@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 v3nn7
+// SPDX-License-Identifier: MPL-2.0
 //! Object security: the security descriptors of kernel objects, window
 //! stations, desktops and files; Get/SetSecurityInfo and the named and
 //! kernel-object variants, SetEntriesInAclW and trustees, string SIDs,
