@@ -907,6 +907,16 @@ impl Prism {
     /// Copies `r` of the back buffer to the framebuffer.
     fn present(&mut self, r: Rect) {
         let r = r.intersect(&Rect::new(0, 0, self.width, self.height));
+        if !self.rgb && self.stride == self.width && r.x == 0 && r.w == self.width {
+            let start = r.y as usize * self.width as usize;
+            let n = r.w as usize * r.h as usize;
+            // SAFETY: `fb` maps `stride * height` pixels and `r` is inside
+            // the surface; both spans have `n` pixels.
+            unsafe {
+                core::ptr::copy_nonoverlapping(self.back.as_ptr().add(start), self.fb.add(start), n);
+            }
+            return;
+        }
         for y in r.y..r.y + r.h as i32 {
             let src = &self.back[y as usize * self.width as usize + r.x as usize..][..r.w as usize];
             // SAFETY: `fb` maps `stride * height` pixels (display_info().size

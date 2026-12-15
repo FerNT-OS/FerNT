@@ -69,3 +69,42 @@ Earlier runs on an already used profile (no crash) reached the title after
   VirtIO-GPU is used as a 2D scan-out only.
 * The Gecko sandbox is still disabled (`MOZ_DISABLE_*` switches in
   `userspace/apps/src/bin/init.rs`).
+
+
+## Optimization pass (2026-12-15)
+
+Changes for the browser's software-rendering and window path:
+
+- `shared/fastmem.rs`: SSE2 `memcpy`/`memmove`/`memset`/`memcmp` override
+  the target's scalar `compiler_builtins` routines in every OSyx user
+  program (`os-std`), plus Win64 ABI wrappers for winrun's ntdll memory
+  exports. Large copies use a 64-byte unrolled `movdqu` loop.
+- `draw_dc` (`compatibility/win32/src/user32/gdi.rs`): 32-bpp memory DCs draw
+  directly into their DIB storage instead of converting every pixel of the
+  whole bitmap out to a top-down `Vec<u32>` and writing it all back on every
+  GDI call. `osyx_gfx::Surface` now supports bottom-up (flipped) views so both
+  DIB orientations use the same drawing primitives.
+- `StretchDIBits`: 1:1 32-bpp `SRCCOPY` copies contiguous source rows in
+  bulk rather than computing two divisions and converting every pixel;
+  solid-colour raster ops use `fill_rect`.
+- `fast_blit`: full-width top-down rows copy in one contiguous block.
+- `prism-core`: opaque `draw::blit` masks two pixels per 64-bit store;
+  `compositor::commit` copies full-width rows as one block; PRISM presents
+  full-width rows with one copy; `Surface::fill_rect` writes two pixels per
+  64-bit store.
+
+Host microbenchmarks (x86_64, release Rust, same CPU; not a QEMU/Zen run):
+
+| Workload | Before | After | Speedup |
+|---|---:|---:|---:|
+| `memcpy` 4 KiB (scalar baseline -> SSE2 asm) | 3.4 GB/s | 60 GB/s | ~18x |
+| `memcpy` 64 KiB (target `rep movsq` -> SSE2 asm on host) | 37.6 GB/s | 39.8 GB/s | 1.06x |
+| `memcpy` 1 MiB (target `rep movsq` -> SSE2 asm on host) | 8.5 GB/s | 41 GB/s | ~4.9x |
+| `memset` 4 KiB (scalar baseline -> SSE2 asm) | 3.8 GB/s | 59 GB/s | ~16x |
+| GDI draw into 1920x1080 32-bpp DIB (old full convert-out/back vs direct fill) | 6.0 ms/call | 0.06 ms/call | ~107x |
+| `StretchDIBits` 1:1 `SRCCOPY` 1920x1080 (per-pixel vs bulk rows) | 10.5 ms/frame | 1.75 ms/frame | ~6x |
+
+The scalar column for memory primitives is a byte-loop baseline and the
+`rep movsq` column is the instruction sequence emitted by the target's
+`compiler_builtins` `memcpy` on the host CPU. Real Zen timing still needs a
+QEMU boot run on the Windows host.
