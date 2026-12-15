@@ -941,6 +941,10 @@ name = "osyx-abi"
 version = "0.1.0"
 
 [[package]]
+name = "osyx-amdgpu"
+version = "0.1.0"
+
+[[package]]
 name = "osyx-apps"
 version = "0.1.0"
 dependencies = [
@@ -1076,6 +1080,7 @@ version = "0.1.0"
 dependencies = [
  "miniz_oxide",
  "osyx-abi",
+ "osyx-amdgpu",
  "osyx-bootinfo",
  "osyx-crypto",
  "osyx-display",
@@ -1089,6 +1094,7 @@ dependencies = [
  "osyx-interrupts",
  "osyx-mm",
  "osyx-net",
+ "osyx-nvidia",
  "osyx-part",
  "osyx-tmpfs",
  "osyx-usb",
@@ -1130,6 +1136,10 @@ version = "0.1.0"
 dependencies = [
  "os-std",
 ]
+
+[[package]]
+name = "osyx-nvidia"
+version = "0.1.0"
 
 [[package]]
 name = "osyx-part"

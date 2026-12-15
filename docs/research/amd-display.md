@@ -17,11 +17,14 @@ step that programs the device needs hardware validation.
 - VirtIO-GPU (`kernel/src/display.rs`): the preferred EDID mode starts the
   scanout; the scanout's own size is retried if the device refuses it, and
   `display.mode=WxH` overrides both.
-- `kernel/src/drivers/amdgpu.rs`: finds AMD display functions, maps known
-  device IDs to a DCN generation, and locates the matching VBIOS in ACPI
-  `VFCT` or the PCI expansion ROM. It identifies the ATOM header through
-  the pointer at offset `0x48` and logs its source; it does not change the
-  display. VFCT matching requires the exact PCI address and vendor/device ID.
+- `kernel/src/drivers/amdgpu.rs`: finds AMD display functions, logs the
+  product/family from the host-tested `drivers/amdgpu` crate (`osyx-amdgpu`,
+  ported from TrustOS; see [gpu-drivers.md](gpu-drivers.md)), logs the PCIe
+  link and BAR sizes, maps known device IDs to a DCN generation, and locates
+  the matching VBIOS in ACPI `VFCT` or the PCI expansion ROM. It identifies
+  the ATOM header through the pointer at offset `0x48` and logs its source;
+  it does not change the display. VFCT matching requires the exact PCI address
+  and vendor/device ID.
 
 ## What a DCN 1.0 mode set needs
 
