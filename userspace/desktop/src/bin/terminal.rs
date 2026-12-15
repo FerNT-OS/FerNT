@@ -3,9 +3,11 @@
 //! them on the OSyx file systems and programs from the root file system,
 //! and their output is what is shown.
 //!
-//! Keys: Enter runs the line, Up/Down walk the history, Ctrl+C stops the
-//! shell and starts a new one, Ctrl+L clears, Ctrl+D ends the shell,
-//! PageUp/PageDown and the wheel scroll back.
+//! Keys: Enter runs the line, Up/Down walk the history, Ctrl+R searches it
+//! backwards (Enter accepts, Esc cancels), Ctrl+C stops the shell and starts
+//! a new one, Ctrl+L clears, Ctrl+D ends the shell, PageUp/PageDown and the
+//! wheel scroll back. The last 500 commands persist in
+//! `~/.config/osyx/terminal_history`.
 
 #![no_std]
 #![no_main]
@@ -14,6 +16,7 @@
 mod common;
 
 use common::{become_user, run_app, App, Ctx};
+use os_std::fs;
 use os_std::io::{Read, Write};
 use os_std::ipc::{self, PipeReader, PipeWriter, WaitItem, WAIT_HANGUP, WAIT_READABLE};
 use os_std::prelude::*;
@@ -21,6 +24,7 @@ use os_std::process::{Child, Command};
 use os_std::system;
 use osyx_gfx::{rgb, Color, Rect};
 use osyx_input::key;
+use osyx_shell::history::{self, Search};
 use osyx_ui::{Event as Ui, FontKind, Painter};
 use prism_client::WindowSpec;
 
@@ -29,6 +33,8 @@ os_std::entry!(main);
 const SHELL: &str = "/bin/axis";
 const SCROLLBACK: usize = 3000;
 const PAD: u32 = 10;
+const CONFIG_DIR: &str = "/home/user/.config/osyx";
+const HISTORY_FILE: &str = "/home/user/.config/osyx/terminal_history";
 
 const BG: Color = rgb(9, 12, 18);
 const FG: Color = rgb(214, 221, 234);
@@ -79,6 +85,7 @@ struct Terminal {
     cursor: usize,
     history: Vec<String>,
     hist_pos: Option<usize>,
+    search: Option<Search>,
     /// Visual rows scrolled back from the bottom.
     scroll: usize,
     cols: usize,
@@ -92,6 +99,8 @@ struct Terminal {
 
 fn main() -> i32 {
     become_user();
+    let _ = fs::create_dir_all(CONFIG_DIR);
+    let saved_history = fs::read_to_string(HISTORY_FILE).map(|text| history::decode(&text)).unwrap_or_default();
     let mut t = Terminal {
         lines: VecDeque::new(),
         cur: Vec::new(),
@@ -102,8 +111,9 @@ fn main() -> i32 {
         utf8: Vec::new(),
         input: String::new(),
         cursor: 0,
-        history: Vec::new(),
+        history: saved_history,
         hist_pos: None,
+        search: None,
         scroll: 0,
         cols: 80,
         rows: 24,
@@ -251,6 +261,7 @@ impl Terminal {
         let line = core::mem::take(&mut self.input);
         self.cursor = 0;
         self.hist_pos = None;
+        self.search = None;
         // Echo the line after the prompt, like a terminal in line mode.
         let fg = self.fg;
         self.fg = FG;
@@ -260,8 +271,8 @@ impl Terminal {
         self.fg = fg;
         self.newline();
         println!("terminal: command {line:?}");
-        if !line.trim().is_empty() && self.history.last() != Some(&line) {
-            self.history.push(line.clone());
+        if history::add(&mut self.history, &line) {
+            let _ = fs::write(HISTORY_FILE, history::encode(&self.history));
         }
         if self.ended {
             self.start_shell();
@@ -288,6 +299,7 @@ impl Terminal {
                     self.output(b"\x1b[93m[shell stopped; starting a new one]\x1b[0m\n");
                     self.input.clear();
                     self.cursor = 0;
+                    self.search = None;
                     self.start_shell();
                     return true;
                 }
@@ -295,11 +307,61 @@ impl Terminal {
                     self.clear();
                     return true;
                 }
-                key::D if self.input.is_empty() => {
+                key::R => {
+                    if let Some(s) = &mut self.search {
+                        s.older(&self.history);
+                    } else {
+                        let search = Search::new(&self.history);
+                        self.search = Some(search);
+                    }
+                    self.scroll = 0;
+                    return true;
+                }
+                key::D if self.input.is_empty() && self.search.is_none() => {
                     self.stdin = None; // end of input: the shell exits
                     return true;
                 }
                 _ => return false,
+            }
+        }
+        if self.search.is_some() {
+            match k.key {
+                key::ENTER | key::KP_ENTER => {
+                    let chosen =
+                        self.search.as_ref().and_then(|s| s.matched()).and_then(|i| self.history.get(i)).cloned();
+                    self.search = None;
+                    match chosen {
+                        Some(line) => {
+                            self.input = line;
+                            self.cursor = self.input.len();
+                            self.send_line();
+                        }
+                        None => self.cursor = self.input.len(),
+                    }
+                    self.scroll = 0;
+                    return true;
+                }
+                key::BACKSPACE => {
+                    if let Some(s) = &mut self.search {
+                        s.backspace(&self.history);
+                    }
+                    self.scroll = 0;
+                    return true;
+                }
+                key::ESCAPE => {
+                    self.search = None;
+                    self.cursor = self.input.len();
+                    self.scroll = 0;
+                    return true;
+                }
+                _ => {
+                    if let (Some(s), Some(c)) = (&mut self.search, k.insertable()) {
+                        s.push(c, &self.history);
+                        self.scroll = 0;
+                        return true;
+                    }
+                    return false;
+                }
             }
         }
         match k.key {
@@ -371,9 +433,25 @@ impl Terminal {
                 rows.push(chunk.to_vec());
             }
         }
-        let mut last: Vec<Cell> = self.cur.clone();
-        let cursor_index = last.len() + self.input[..self.cursor].chars().count();
-        last.extend(self.input.chars().map(|ch| Cell { ch, fg: FG }));
+        let mut last: Vec<Cell>;
+        let cursor_index: usize;
+        if let Some(s) = &self.search {
+            let failed = s.failed();
+            let label = if failed { "(failed reverse-i-search)" } else { "(reverse-i-search)" };
+            let label_fg = if failed { ANSI_BRIGHT[1] } else { ANSI[3] };
+            last = label.chars().map(|ch| Cell { ch, fg: label_fg }).collect();
+            last.extend("`".chars().map(|ch| Cell { ch, fg: FG }));
+            last.extend(s.query().chars().map(|ch| Cell { ch, fg: ANSI[3] }));
+            last.extend("`: ".chars().map(|ch| Cell { ch, fg: FG }));
+            if let Some(line) = s.matched().and_then(|i| self.history.get(i)) {
+                last.extend(line.chars().map(|ch| Cell { ch, fg: FG }));
+            }
+            cursor_index = last.len();
+        } else {
+            last = self.cur.clone();
+            cursor_index = last.len() + self.input[..self.cursor].chars().count();
+            last.extend(self.input.chars().map(|ch| Cell { ch, fg: FG }));
+        }
         let first_row = rows.len();
         if last.is_empty() {
             rows.push(Vec::new());

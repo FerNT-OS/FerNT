@@ -418,4 +418,6 @@ own launcher entries. They draw through the same PRISM compositor.
   (companion controllers of older chipsets); EHCI drives HID and hubs only;
   no isochronous or bulk endpoints; no USB 3 streams.
 * No IOMMU support (none is assumed); DMA buffers are kernel pages.
-* AXIS is minimal (see above); the terminal is a line-mode terminal.
+* AXIS is minimal (see above); job control is not implemented. The terminal
+  keeps the last 500 commands in `~/.config/osyx/terminal_history`: Up/Down
+  walk them and Ctrl+R searches backwards (Enter accepts, Esc cancels).
