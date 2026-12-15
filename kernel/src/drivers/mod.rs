@@ -5,6 +5,7 @@ pub mod amdgpu;
 pub mod e1000;
 pub mod ehci;
 pub mod i2c;
+pub mod nvidia;
 pub mod nvme;
 pub mod ps2;
 pub mod rtl8168;

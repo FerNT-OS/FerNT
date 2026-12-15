@@ -13,9 +13,11 @@ bench = false
 
 [dependencies]
 osyx-abi = { path = "../shared/abi" }
+osyx-amdgpu = { path = "../drivers/amdgpu" }
 osyx-bootinfo = { path = "../shared/bootinfo" }
 osyx-crypto = { path = "../shared/crypto" }
 osyx-display = { path = "../drivers/display" }
+osyx-nvidia = { path = "../drivers/nvidia" }
 osyx-interrupts = { path = "../drivers/interrupts" }
 osyx-elf = { path = "../boot/elf" }
 osyx-ext4 = { path = "../storage/ext4" }

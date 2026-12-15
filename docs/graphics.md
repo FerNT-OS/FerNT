@@ -126,10 +126,13 @@ EDID base blocks and CEA-861 extensions are decoded by the host-tested
 the monitor, its mode count and the preferred mode, and starts the scanout at
 the preferred mode; if the device cannot take it, the scanout's own size is
 used. The `display.mode=WxH` kernel option still overrides both. AMD display
-functions are identified at boot (`kernel/src/drivers/amdgpu.rs`: DCN
-generation for known device IDs and the ATOM header in the VBIOS ROM), but
-native DCN modesetting is not implemented and the GOP framebuffer stays in
-use.
+functions are identified at boot (`kernel/src/drivers/amdgpu.rs`: product and
+family from `osyx-amdgpu`, PCIe link/BARs, DCN generation for known device IDs
+and the ATOM header in the VBIOS ROM) and NVIDIA GPUs are identified from
+nvdriver's admission table and BAR0 `PMC_BOOT` registers
+(`kernel/src/drivers/nvidia.rs`), but native GPU initialization and
+modesetting are not implemented and the GOP framebuffer stays in use. See
+[research/gpu-drivers.md](research/gpu-drivers.md).
 
 **IPC** (ABI v7): pipes, named-service channels (`channel_listen` is root
 only; messages up to 64 KiB with up to 4 passed handles; per-direction

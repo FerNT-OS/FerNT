@@ -1,20 +1,23 @@
-//! AMD display hardware discovery.
+//! AMD GPU and display hardware discovery.
 //!
-//! Native DCN modesetting needs the VBIOS IP discovery table (or the
-//! per-ASIC register bases it replaces), the display microcontroller
-//! firmware and the DCN state tables. None of that is implemented: this
-//! module identifies an AMD display function, looks for its VBIOS in ACPI
-//! VFCT or the PCI ROM and reports it. The firmware framebuffer (GOP) stays
-//! in use.
+//! The host-tested `osyx-amdgpu` crate carries the device IDs, product and
+//! family names, BAR constants, register map and SDMA packet builders ported
+//! from TrustOS (Apache-2.0). This module supplies PCI config access, VBIOS
+//! discovery in ACPI VFCT or the PCI ROM and logs the result.
+//!
+//! Native DCN modesetting needs the VBIOS IP discovery table (or the per-ASIC
+//! register bases it replaces), the display microcontroller firmware and the
+//! DCN state tables. None of that is implemented: this module only identifies
+//! an AMD display function and reports its capabilities. The firmware
+//! framebuffer (GOP) stays in use and display registers are not programmed.
 //!
 //! The VBIOS window is enabled only for the read and restored afterwards.
-//! PCI configuration registers are written temporarily; display registers
-//! are not programmed.
+//! PCI configuration registers are written temporarily.
 
 use crate::pci::{self, Bar, CMD_MEMORY};
-use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use osyx_amdgpu as gpu;
 use osyx_display::amd::{self, DcnVersion};
 
 /// PCI configuration offset of the expansion ROM base address register.
@@ -24,21 +27,52 @@ const ROM_MASK: u32 = 0xFFFF_F800;
 /// Read the first 64 KiB, covering the u16 ATOM ROM header pointer.
 const ROM_SCAN: u64 = 64 * 1024;
 
-/// Logs every AMD display function and its VBIOS. Returns how many were
-/// found.
+/// Logs every AMD display function, its identity, PCIe link, BARs and VBIOS.
+/// Returns how many were found.
 pub fn probe(devices: &[pci::Device]) -> u32 {
     let mut found = 0;
     for dev in devices {
-        if !amd::is_amd_display(dev.vendor, dev.class) {
+        if !gpu::is_amd_display(dev.vendor, dev.class) {
             continue;
         }
         found += 1;
-        let dcn = DcnVersion::for_device(dev.device).map(|d| d.name()).unwrap_or("unrecognised DCN generation");
-        let framebuffer = match dev.bar(0) {
-            Some(Bar::Memory { base, size, .. }) => alloc::format!("BAR0 {:#x} ({} MiB)", base, size >> 20),
-            _ => String::from("no memory BAR0"),
-        };
-        crate::kprintln!("amdgpu: {:04x}:{:04x} at {}, {}, {}", dev.vendor, dev.device, dev.addr, dcn, framebuffer);
+        let revision = dev.addr.read8(0x08);
+        let generation = gpu::generation(dev.device);
+        let family = gpu::family(dev.device);
+        let dcn = DcnVersion::for_device(dev.device).map(|d| d.name()).unwrap_or(family.name());
+        crate::kprintln!(
+            "amdgpu: {:04x}:{:04x} rev {:02x} at {}: {} ({:?}, {})",
+            dev.vendor,
+            dev.device,
+            revision,
+            dev.addr,
+            gpu::device_name(dev.device, revision),
+            generation,
+            dcn
+        );
+        if let Some(cap) = dev.find_capability(gpu::pcie::PCI_EXPRESS_CAPABILITY_ID) {
+            let current = gpu::pcie::decode_link_status(dev.addr.read16(cap + 0x12));
+            let max = gpu::pcie::decode_link_status(dev.addr.read16(cap + 0x0C));
+            crate::kprintln!(
+                "amdgpu: {}: PCIe {} x{}, max {} x{}; MSI {} MSI-X {}",
+                dev.addr,
+                gpu::pcie::speed_name(current.speed),
+                current.width,
+                gpu::pcie::speed_name(max.speed),
+                max.width,
+                yes_no(dev.find_capability(gpu::pcie::MSI_CAPABILITY_ID).is_some()),
+                yes_no(dev.find_capability(gpu::pcie::MSIX_CAPABILITY_ID).is_some())
+            );
+        }
+        for (label, index) in [
+            ("BAR0 VRAM aperture", gpu::bar::VRAM_APERTURE),
+            ("BAR2 doorbell", gpu::bar::DOORBELL),
+            ("BAR5 MMIO", gpu::bar::MMIO_REGISTERS),
+        ] {
+            if let Some(Bar::Memory { base, size, .. }) = dev.bar(index) {
+                crate::kprintln!("amdgpu: {}: {} at {:#x} ({} KiB)", dev.addr, label, base, size >> 10);
+            }
+        }
         let vfct = crate::acpi::table_bytes(b"VFCT", 0).and_then(|table| {
             amd::vfct_vbios(table, dev.addr.bus, dev.addr.device, dev.addr.function, dev.vendor, dev.device)
         });
@@ -64,6 +98,14 @@ pub fn probe(devices: &[pci::Device]) -> u32 {
         }
     }
     found
+}
+
+fn yes_no(value: bool) -> &'static str {
+    if value {
+        "yes"
+    } else {
+        "no"
+    }
 }
 
 /// Size of the expansion ROM window in bytes, or `None` when the function
