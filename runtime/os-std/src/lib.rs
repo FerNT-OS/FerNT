@@ -47,6 +47,9 @@ pub mod env;
 pub mod error;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 mod fastfloat;
+#[cfg(target_arch = "x86_64")]
+#[path = "../../../shared/fastmem.rs"]
+mod fastmem;
 pub mod fs;
 pub mod io;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]

@@ -1200,11 +1200,20 @@ impl Compositor {
             if r.is_empty() {
                 continue;
             }
-            for row in r.y..r.y + r.h as i32 {
-                let src_start = a.offset_px as usize + row as usize * a.stride_px as usize + r.x as usize;
-                let dst_start = row as usize * a.width as usize + r.x as usize;
-                s.pixels[dst_start..dst_start + r.w as usize]
-                    .copy_from_slice(&words[src_start..src_start + r.w as usize]);
+            if a.stride_px == a.width && r.x == 0 && r.w == a.width {
+                // Full-width rows are contiguous in both buffers: one copy
+                // instead of one call per scanline.
+                let src_start = a.offset_px as usize + r.y as usize * a.stride_px as usize;
+                let dst_start = r.y as usize * a.width as usize;
+                let n = r.w as usize * r.h as usize;
+                s.pixels[dst_start..dst_start + n].copy_from_slice(&words[src_start..src_start + n]);
+            } else {
+                for row in r.y..r.y + r.h as i32 {
+                    let src_start = a.offset_px as usize + row as usize * a.stride_px as usize + r.x as usize;
+                    let dst_start = row as usize * a.width as usize + r.x as usize;
+                    s.pixels[dst_start..dst_start + r.w as usize]
+                        .copy_from_slice(&words[src_start..src_start + r.w as usize]);
+                }
             }
             copied.push(r);
         }

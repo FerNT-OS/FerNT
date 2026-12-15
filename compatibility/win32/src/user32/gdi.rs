@@ -814,6 +814,36 @@ extern "win64" fn SetDIBits(
     })
 }
 
+fn draw_on_surface<R>(
+    surface: &mut Surface,
+    d: &Dc,
+    gdi: &BTreeMap<u64, Gdi>,
+    limit: Option<Rect>,
+    f: &mut impl FnMut(&mut Surface, &Dc, &BTreeMap<u64, Gdi>, Rect) -> (R, Rect),
+) -> (Option<R>, Rect) {
+    let mut full = surface.bounds().intersect(&d.paint);
+    if let Some(limit) = limit {
+        full = full.intersect(&limit);
+    }
+    let clips = d.clip.clone().unwrap_or_else(|| Region::from_rect(full));
+    let mut result = None;
+    let mut touched = Rect::EMPTY;
+    for r in &clips.0 {
+        let clip = r.intersect(&full);
+        if clip.w == 0 || clip.h == 0 {
+            continue;
+        }
+        let (v, t) = f(surface, d, gdi, clip);
+        touched = touched.union(&t.intersect(&clip));
+        result = Some(v);
+    }
+    // An empty clip still permits successful no-op drawing.
+    if result.is_none() {
+        result = Some(f(surface, d, gdi, Rect::EMPTY).0);
+    }
+    (result, touched)
+}
+
 /// Both PRISM and memory DCs use this path, so all old primitives inherit
 /// bitmap selection, paint clipping and application regions.
 pub(super) fn draw_dc<R>(
@@ -828,40 +858,33 @@ pub(super) fn draw_dc<R>(
         let d = g.dcs.get(&dc)?;
         // A child window never draws outside its ancestors' client areas.
         let limit = if d.memory { None } else { Some(ancestor_clip(&g.windows, d.hwnd)) };
-        let mut bitmap = if d.memory { g.bitmaps.remove(&d.bitmap) } else { None };
-        let mut pixels = bitmap.as_ref().map(|b| b.pixels());
-        let mut surface = if let (Some(b), Some(p)) = (&bitmap, &mut pixels) {
-            Surface::new(p, b.dib.w, b.dib.h, b.dib.w).ok()?
+        let (result, touched) = if d.memory {
+            let mut bitmap = g.bitmaps.remove(&d.bitmap)?;
+            let (w, h, top, direct) =
+                (bitmap.dib.w, bitmap.dib.h, bitmap.dib.top, bitmap.dib.bpp == 32 && bitmap.dib.compression == 0);
+            let (res, touched) = if direct {
+                // 32-bpp DIB storage is row-major pixels already: draw
+                // directly into it (bottom-up DIBs use a flipped view),
+                // without converting the whole bitmap out and back.
+                let count = w as usize * h as usize;
+                let words: &mut [u32] = &mut bitmap.storage;
+                let mut surface = Surface::new_flipped(&mut words[..count], w, h, w, !top).ok()?;
+                draw_on_surface(&mut surface, d, &g.gdi, limit, &mut f)
+            } else {
+                let mut pixels = bitmap.pixels();
+                let out = {
+                    let mut surface = Surface::new(&mut pixels, w, h, w).ok()?;
+                    draw_on_surface(&mut surface, d, &g.gdi, limit, &mut f)
+                };
+                bitmap.store(&pixels);
+                out
+            };
+            g.bitmaps.insert(d.bitmap, bitmap);
+            (res, touched)
         } else {
-            window_surface(&mut g.windows, d.hwnd)?
+            let mut surface = window_surface(&mut g.windows, d.hwnd)?;
+            draw_on_surface(&mut surface, d, &g.gdi, limit, &mut f)
         };
-        let mut full = surface.bounds().intersect(&d.paint);
-        if let Some(limit) = limit {
-            full = full.intersect(&limit);
-        }
-        let clips = d.clip.clone().unwrap_or_else(|| Region::from_rect(full));
-        let mut result = None;
-        let mut touched = Rect::EMPTY;
-        for r in &clips.0 {
-            let clip = r.intersect(&full);
-            if clip.w == 0 || clip.h == 0 {
-                continue;
-            }
-            let (v, t) = f(&mut surface, d, &g.gdi, clip);
-            touched = touched.union(&t.intersect(&clip));
-            result = Some(v);
-        }
-        // An empty clip still permits successful no-op drawing.
-        if result.is_none() {
-            result = Some(f(&mut surface, d, &g.gdi, Rect::EMPTY).0);
-        }
-
-        if let (Some(b), Some(p)) = (&mut bitmap, pixels) {
-            b.store(&p);
-        }
-        if let Some(b) = bitmap {
-            g.bitmaps.insert(d.bitmap, b);
-        }
         let (host, origin) = surface_host(&g.windows, d.hwnd);
         if let Some(w) = g.windows.get_mut(&host) {
             let touched = Rect::new(touched.x + origin.0, touched.y + origin.1, touched.w, touched.h);
@@ -1136,14 +1159,37 @@ fn fast_blit(dst: u64, x: i32, y: i32, w: i32, h: i32, src: u64, sx: i32, sy: i3
                     SrcView { bits: &b.storage, w: b.dib.w, h: b.dib.h, stride: b.dib.stride / 4, top: b.dib.top };
                 let win = g.windows.get_mut(&dst_hwnd)?;
                 let mut surface = win.win.as_mut()?.surface().ok()?;
-                for row in 0..ph {
-                    let s = view.row(syi + row);
-                    if (py + row) as u32 >= surface.height() {
-                        break;
+                let sw = view.w as usize;
+                if view.top
+                    && sxi == 0
+                    && px == 0
+                    && pw == dw as usize
+                    && pw == sw
+                    && view.stride == sw
+                    && py + ph <= surface.height() as usize
+                    && syi + ph <= view.h as usize
+                {
+                    // Full-width rows of a top-down bitmap and the window
+                    // surface are both contiguous: one bulk copy.
+                    // SAFETY: both slices hold `ph * pw` pixels at these
+                    // offsets (checked against their dimensions above).
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            view.bits.as_ptr().add(syi * sw + sxi),
+                            surface.row_mut(py as u32).as_mut_ptr(),
+                            pw * ph,
+                        );
                     }
-                    let drow = surface.row_mut((py + row) as u32);
-                    let Some(d) = drow.get_mut(px..px + pw) else { continue };
-                    d.copy_from_slice(&s[sxi..sxi + pw]);
+                } else {
+                    for row in 0..ph {
+                        let s = view.row(syi + row);
+                        if (py + row) as u32 >= surface.height() {
+                            break;
+                        }
+                        let drow = surface.row_mut((py + row) as u32);
+                        let Some(d) = drow.get_mut(px..px + pw) else { continue };
+                        d.copy_from_slice(&s[sxi..sxi + pw]);
+                    }
                 }
             }
             touched = touched.union(&part);
@@ -1246,21 +1292,48 @@ extern "win64" fn StretchDIBits(
         let (x, y) = d.transform.point(x, y);
         let r = Rect::new(x.min(x.saturating_add(w)), y.min(y.saturating_add(h)), w.unsigned_abs(), h.unsigned_abs())
             .intersect(&clip);
-        for dy in r.y..r.y + r.h as i32 {
-            for dx in r.x..r.x + r.w as i32 {
-                let px = sx + (((dx - x) as i64 * sw as i64) / w as i64) as i32;
-                let py = sy + (((dy - y) as i64 * sh as i64) / h as i64) as i32;
-                let c = if rop == 0x42 {
-                    rgb(0, 0, 0)
-                } else if rop == 0xff0062 {
-                    rgb(255, 255, 255)
-                } else {
+        if rop == 0xcc0020 && dib.bpp == 32 && dib.compression == 0 && w == sw && h == sh {
+            // 1:1 32-bpp SRCCOPY: copy contiguous source rows in bulk.
+            let ys = r.y.max(y - sy);
+            let ye = (r.y + r.h as i32).min(y - sy + dib.h as i32);
+            let xs = r.x.max(x - sx);
+            let xe = (r.x + r.w as i32).min(x - sx + dib.w as i32);
+            if ys < ye && xs < xe {
+                let bytes = (xe - xs) as usize * 4;
+                let first_px = sx + (xs - x);
+                for dy in ys..ye {
+                    let py = sy + (dy - y);
+                    if py < 0 || py >= dib.h as i32 {
+                        continue;
+                    }
+                    let row = if dib.top { py as u32 } else { dib.h - 1 - py as u32 };
+                    let off = row as usize * dib.stride + first_px as usize * 4;
+                    // SAFETY: `input` has `dib.stride * dib.h` bytes; the row
+                    // and column range were clipped to the DIB bounds, and
+                    // `r` is clipped to the destination surface.
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            input.as_ptr().add(off),
+                            s.row_mut(dy as u32).as_mut_ptr().add(xs as usize).cast::<u8>(),
+                            bytes,
+                        );
+                    }
+                }
+            }
+        } else if rop == 0x42 || rop == 0xff0062 {
+            let c = if rop == 0x42 { rgb(0, 0, 0) } else { rgb(255, 255, 255) };
+            s.fill_rect(r, c);
+        } else {
+            for dy in r.y..r.y + r.h as i32 {
+                for dx in r.x..r.x + r.w as i32 {
+                    let px = sx + (((dx - x) as i64 * sw as i64) / w as i64) as i32;
+                    let py = sy + (((dy - y) as i64 * sh as i64) / h as i64) as i32;
                     if px < 0 || py < 0 || px >= dib.w as i32 || py >= dib.h as i32 {
                         continue;
                     }
-                    dib.pixel(input, px as u32, if dib.top { py as u32 } else { dib.h - 1 - py as u32 })
-                };
-                s.put(dx, dy, c);
+                    let c = dib.pixel(input, px as u32, if dib.top { py as u32 } else { dib.h - 1 - py as u32 });
+                    s.put(dx, dy, c);
+                }
             }
         }
         (sh.unsigned_abs().min(dib.h) as i32, r)

@@ -1634,51 +1634,39 @@ extern "win64" fn RtlCrc64(buffer: *const u8, size: usize, initial: u64) -> u64 
     !crc
 }
 
-extern "win64" fn memcmp(a: *const u8, b: *const u8, len: usize) -> i32 {
-    for i in 0..len {
-        // SAFETY: as above.
-        let (x, y) = unsafe { (*a.add(i), *b.add(i)) };
-        if x != y {
-            return x as i32 - y as i32;
-        }
-    }
-    0
-}
-
-extern "win64" fn memcpy(d: *mut u8, s: *const u8, len: usize) -> *mut u8 {
-    // SAFETY: the caller's buffers (overlap allowed, as ntdll's memcpy is memmove).
-    unsafe { core::ptr::copy(s, d, len) };
-    d
-}
-
-extern "win64" fn memmove(d: *mut u8, s: *const u8, len: usize) -> *mut u8 {
-    // SAFETY: the caller's buffers.
-    unsafe { core::ptr::copy(s, d, len) };
-    d
-}
-
-extern "win64" fn memset(d: *mut u8, c: i32, len: usize) -> *mut u8 {
-    // SAFETY: the caller's buffer.
-    unsafe { core::ptr::write_bytes(d, c as u8, len) };
-    d
+// The Windows memory primitives live in shared/fastmem.rs as SSE2 assembly
+// (os-std links it into winrun); these declarations use the Microsoft ABI.
+extern "win64" {
+    #[link_name = "osyx_win_memcmp"]
+    fn memcmp(a: *const u8, b: *const u8, len: usize) -> i32;
+    #[link_name = "osyx_win_memcpy"]
+    fn memcpy(d: *mut u8, s: *const u8, len: usize) -> *mut u8;
+    #[link_name = "osyx_win_memmove"]
+    fn memmove(d: *mut u8, s: *const u8, len: usize) -> *mut u8;
+    #[link_name = "osyx_win_memset"]
+    fn memset(d: *mut u8, c: i32, len: usize) -> *mut u8;
 }
 
 // The kernel32 names of the memory primitives (the headers turn them into
 // macros; the DLL exports them as well). Each returns its destination.
 extern "win64" fn RtlCopyMemory(d: *mut u8, s: *const u8, len: usize) -> *mut u8 {
-    memcpy(d, s, len)
+    // SAFETY: the caller's buffers hold `len` bytes.
+    unsafe { memcpy(d, s, len) }
 }
 
 extern "win64" fn RtlMoveMemory(d: *mut u8, s: *const u8, len: usize) -> *mut u8 {
-    memmove(d, s, len)
+    // SAFETY: the caller's buffers hold `len` bytes.
+    unsafe { memmove(d, s, len) }
 }
 
 extern "win64" fn RtlFillMemory(d: *mut u8, len: usize, fill: u8) -> *mut u8 {
-    memset(d, fill as i32, len)
+    // SAFETY: the caller's buffer holds `len` bytes.
+    unsafe { memset(d, fill as i32, len) }
 }
 
 extern "win64" fn RtlZeroMemory(d: *mut u8, len: usize) -> *mut u8 {
-    memset(d, 0, len)
+    // SAFETY: the caller's buffer holds `len` bytes.
+    unsafe { memset(d, 0, len) }
 }
 
 /// x86 keeps instruction fetch coherent with stores; changing protection

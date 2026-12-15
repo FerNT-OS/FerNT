@@ -85,8 +85,21 @@ pub fn blit(dst: &mut Surface, x: i32, y: i32, src: &Pixels, opacity: u32, clip:
         let s = src.row(sy, sx, area.w);
         let d = &mut dst.row_mut(dy)[area.x as usize..area.x as usize + area.w as usize];
         if !src.alpha && opacity >= 256 {
-            for (o, &p) in d.iter_mut().zip(s) {
-                *o = p & 0x00FF_FFFF;
+            // Clear the ignored top byte two pixels at a time; the target
+            // has no auto-vectorizer, so scalar u32 stores are half-rate.
+            let n = d.len();
+            let (sp, dp) = (s.as_ptr(), d.as_mut_ptr());
+            let mut i = 0;
+            // SAFETY: both slices have `n` words; pair stores stay inside.
+            unsafe {
+                while i + 2 <= n {
+                    let v = (sp.add(i) as *const u64).read_unaligned();
+                    (dp.add(i) as *mut u64).write_unaligned(v & 0x00FF_FFFF_00FF_FFFF);
+                    i += 2;
+                }
+                if i < n {
+                    *dp.add(i) = *sp.add(i) & 0x00FF_FFFF;
+                }
             }
         } else if !src.alpha {
             for (o, &p) in d.iter_mut().zip(s) {

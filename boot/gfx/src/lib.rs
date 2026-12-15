@@ -142,12 +142,44 @@ pub enum SurfaceError {
     BufferTooSmall,
 }
 
+/// Fills a pixel slice two pixels at a time (the target has no vector
+/// backend, so a scalar `.fill` writes 32 bits per iteration).
+#[inline]
+pub fn fill_pixels(pixels: &mut [Color], c: Color) {
+    let n = pixels.len();
+    let pair = ((c as u64) << 32) | c as u64;
+    let ptr = pixels.as_mut_ptr().cast::<u64>();
+    let pairs = n / 2;
+    let mut i = 0;
+    while i + 4 <= pairs {
+        // SAFETY: writes stay inside `pixels`; unaligned stores are allowed.
+        unsafe {
+            ptr.add(i).write_unaligned(pair);
+            ptr.add(i + 1).write_unaligned(pair);
+            ptr.add(i + 2).write_unaligned(pair);
+            ptr.add(i + 3).write_unaligned(pair);
+        }
+        i += 4;
+    }
+    while i < pairs {
+        // SAFETY: as above.
+        unsafe { ptr.add(i).write_unaligned(pair) };
+        i += 1;
+    }
+    if n % 2 != 0 {
+        pixels[n - 1] = c;
+    }
+}
+
 /// A mutable view over `height` rows of `stride` pixels each.
 pub struct Surface<'a> {
     pixels: &'a mut [Color],
     width: u32,
     height: u32,
     stride: u32,
+    /// When true, logical row 0 is the last row of `pixels` (a bottom-up
+    /// GDI DIB or similar scanout). Normal surfaces are top-down.
+    flipped: bool,
 }
 
 impl<'a> Surface<'a> {
@@ -159,7 +191,37 @@ impl<'a> Surface<'a> {
         if (pixels.len() as u64) < needed {
             return Err(SurfaceError::BufferTooSmall);
         }
-        Ok(Surface { pixels, width, height, stride })
+        Ok(Surface { pixels, width, height, stride, flipped: false })
+    }
+
+    /// Like [`new`](Self::new); with `flipped`, logical row 0 is the last
+    /// row of `pixels` (row-major storage read bottom-up).
+    pub fn new_flipped(
+        pixels: &'a mut [Color],
+        width: u32,
+        height: u32,
+        stride: u32,
+        flipped: bool,
+    ) -> Result<Self, SurfaceError> {
+        if stride < width {
+            return Err(SurfaceError::StrideTooSmall);
+        }
+        let needed = stride as u64 * height as u64;
+        if (pixels.len() as u64) < needed {
+            return Err(SurfaceError::BufferTooSmall);
+        }
+        Ok(Surface { pixels, width, height, stride, flipped })
+    }
+
+    #[inline]
+    fn row_start(&self, y: u32) -> usize {
+        let row = if self.flipped {
+            debug_assert!(y < self.height);
+            (self.height - 1 - y) as usize
+        } else {
+            y as usize
+        };
+        row * self.stride as usize
     }
 
     pub fn width(&self) -> u32 {
@@ -185,9 +247,20 @@ impl<'a> Surface<'a> {
         if r.w == 0 || r.h == 0 {
             return None;
         }
-        let start = r.y as usize * self.stride as usize + r.x as usize;
-        let end = start + (r.h as usize - 1) * self.stride as usize + r.w as usize;
-        Some(Surface { pixels: &mut self.pixels[start..end], width: r.w, height: r.h, stride: self.stride })
+        let (start, end) = if self.flipped {
+            let first = (self.height - (r.y as u32 + r.h)) as usize * self.stride as usize + r.x as usize;
+            (first, first + (r.h as usize - 1) * self.stride as usize + r.w as usize)
+        } else {
+            let first = r.y as usize * self.stride as usize + r.x as usize;
+            (first, first + (r.h as usize - 1) * self.stride as usize + r.w as usize)
+        };
+        Some(Surface {
+            pixels: &mut self.pixels[start..end],
+            width: r.w,
+            height: r.h,
+            stride: self.stride,
+            flipped: self.flipped,
+        })
     }
 
     pub fn pixels(&self) -> &[Color] {
@@ -195,13 +268,13 @@ impl<'a> Surface<'a> {
     }
 
     pub fn row(&self, y: u32) -> &[Color] {
-        let start = (y * self.stride) as usize;
+        let start = self.row_start(y);
         &self.pixels[start..start + self.width as usize]
     }
 
     /// Row `y` (`width` pixels) for in-place writing.
     pub fn row_mut(&mut self, y: u32) -> &mut [Color] {
-        let start = y as usize * self.stride as usize;
+        let start = self.row_start(y);
         &mut self.pixels[start..start + self.width as usize]
     }
 
@@ -210,7 +283,7 @@ impl<'a> Surface<'a> {
         if x < 0 || y < 0 || x as u32 >= self.width || y as u32 >= self.height {
             return None;
         }
-        Some(y as usize * self.stride as usize + x as usize)
+        Some(self.row_start(y as u32) + x as usize)
     }
 
     pub fn get(&self, x: i32, y: i32) -> Option<Color> {
@@ -239,15 +312,15 @@ impl<'a> Surface<'a> {
     pub fn fill_rect(&mut self, r: Rect, c: Color) {
         let r = r.intersect(&self.bounds());
         for y in r.y..r.y + r.h as i32 {
-            let start = y as usize * self.stride as usize + r.x as usize;
-            self.pixels[start..start + r.w as usize].fill(c);
+            let start = self.row_start(y as u32) + r.x as usize;
+            fill_pixels(&mut self.pixels[start..start + r.w as usize], c);
         }
     }
 
     pub fn blend_rect(&mut self, r: Rect, c: Color, alpha: u32) {
         let r = r.intersect(&self.bounds());
         for y in r.y..r.y + r.h as i32 {
-            let start = y as usize * self.stride as usize + r.x as usize;
+            let start = self.row_start(y as u32) + r.x as usize;
             for p in &mut self.pixels[start..start + r.w as usize] {
                 *p = blend(*p, c, alpha);
             }
@@ -376,8 +449,8 @@ impl<'a> Surface<'a> {
     pub fn copy_rect_from(&mut self, src: &Surface, r: Rect) {
         let r = r.intersect(&self.bounds()).intersect(&src.bounds());
         for y in r.y..r.y + r.h as i32 {
-            let d = y as usize * self.stride as usize + r.x as usize;
-            let s = y as usize * src.stride as usize + r.x as usize;
+            let d = self.row_start(y as u32) + r.x as usize;
+            let s = src.row_start(y as u32) + r.x as usize;
             self.pixels[d..d + r.w as usize].copy_from_slice(&src.pixels[s..s + r.w as usize]);
         }
     }
@@ -426,6 +499,28 @@ mod tests {
     }
 
     #[test]
+    fn flipped_surface_maps_logical_rows_bottom_up() {
+        let mut buf = [0u32; 2 * 3];
+        for (i, p) in buf.iter_mut().enumerate() {
+            *p = (10 + i) as u32;
+        }
+        let mut s = Surface::new_flipped(&mut buf, 2, 3, 2, true).unwrap();
+        // Logical row 0 is the last storage row, row 2 the first.
+        assert_eq!(s.row(0), &[14, 15]);
+        assert_eq!(s.row(2), &[10, 11]);
+        assert_eq!(s.get(1, 0), Some(15));
+        s.put(1, 0, 99);
+        s.fill_rect(Rect::new(0, 1, 1, 1), 77);
+        assert_eq!(buf, [10, 11, 77, 13, 14, 99]);
+        // Sub-views keep the bottom-up mapping.
+        let mut sub = Surface::new_flipped(&mut buf, 2, 3, 2, true).unwrap().into_sub(Rect::new(0, 1, 2, 2)).unwrap();
+        assert_eq!(sub.row(0), &[77, 13]);
+        assert_eq!(sub.row(1), &[10, 11]);
+        sub.put(0, 1, 55);
+        assert_eq!(buf, [55, 11, 77, 13, 14, 99]);
+    }
+
+    #[test]
     fn blend_endpoints_and_midpoint() {
         assert_eq!(blend(0x000000, 0xFFFFFF, 0), 0x000000);
         assert_eq!(blend(0x000000, 0xFFFFFF, 255), 0xFFFFFF);
@@ -463,6 +558,17 @@ mod tests {
                 let expect = if y >= 2 && x < 5 { 0xABCDEF } else { 0 };
                 assert_eq!(v, expect, "({x},{y})");
             }
+        }
+    }
+
+    #[test]
+    fn fill_pixels_handles_odd_and_even_lengths() {
+        for n in 0..=17 {
+            let mut buf = [0u32; 20];
+            fill_pixels(&mut buf[1..1 + n], 0xA1B2C3D4);
+            assert_eq!(buf[0], 0);
+            assert!(buf[1..1 + n].iter().all(|&p| p == 0xA1B2C3D4), "n = {n}");
+            assert_eq!(buf[1 + n], 0);
         }
     }
 
