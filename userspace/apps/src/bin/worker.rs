@@ -260,7 +260,7 @@ fn main() -> i32 {
             if raw::open("/tmp/sandbox-secret", raw::OPEN_READ, 0) != Err(raw::Errno::PermissionDenied) {
                 return 11;
             }
-            if raw::raw_syscall(raw::nr::PROC_INFO, 0, 0) != Err(raw::Errno::PermissionDenied) {
+            if raw::raw_syscall(raw::nr::PROC_INFO, 0, 0, 0) != Err(raw::Errno::PermissionDenied) {
                 return 41;
             }
             if os_sys::proc_info(pid).is_err() {
