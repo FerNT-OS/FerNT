@@ -403,6 +403,17 @@ impl MutexObj {
         false
     }
 
+    /// The owning thread id (0 when free) and its recursion count: the
+    /// state NtQueryMutant reports.
+    pub fn owner_count(&self) -> (u32, u32) {
+        let base = self.shared.load(Ordering::SeqCst);
+        if base != 0 {
+            let (owner, count) = Self::words(base);
+            return (owner.load(Ordering::SeqCst), count.load(Ordering::SeqCst));
+        }
+        *self.local.lock().unwrap()
+    }
+
     /// ReleaseMutex by thread `me`: Err if it does not own the mutex.
     pub fn release(&self, me: u32) -> Result<(), ()> {
         let g = self.local.lock().unwrap();

@@ -33,7 +33,7 @@ and symbols produce a loader diagnostic before the entry point executes.
 
 | Module | Implemented subset |
 |---|---|
-| ntdll | File/section/memory operations, thread creation and waits, process/time queries, last-error/status helpers |
+| ntdll | File/section/memory operations, thread creation and waits, process/time queries, last-error/status helpers, events/mutants/semaphores/tokens by native names, NtDuplicateObject (this process), Zw* aliases of the Nt entry points |
 | kernel32 / kernelbase | Console and synchronous file I/O, handles, process/thread identity and exit, threads, events/mutexes/semaphores/waits, TLS, virtual memory/heap, clocks, environment/arguments, dynamic DLL loading, strings and UTF conversion |
 | kernel32 volume APIs | C: root volume information/capacity, drive enumeration, UTF-16 FindFirstFile/FindNextFile/FindClose with ASCII-insensitive wildcards |
 | user32 / gdi32 | Top-level PRISM windows, message queues, paint/input/timers, software GDI text/brushes/pens/rectangles, MB_OK and MB_OKCANCEL dialogs |
@@ -155,6 +155,50 @@ their own assertions and the host TCP/UDP echo server's log:
   insufficient buffers and missing values; the same fixture also runs on Windows.
 - `synch.exe`: concurrent readers, once success/failure retry, condition
   handoff/timeouts, futex wakeups, module handles/capacities and real timers.
+- `ntbase.exe`: the native names under those objects — NtCreateEvent and
+  friends (set, reset, clear, pulse, query, named open and its collision and
+  not-found status codes), NtCreateMutant/NtOpenMutant/NtReleaseMutant/
+  NtQueryMutant, NtCreateSemaphore/NtQuerySemaphore, same-process
+  NtDuplicateObject (including close-source; other processes return
+  STATUS_NOT_SUPPORTED), NtFlushBuffersFile, NtQueryPerformanceCounter,
+  NtOpenProcessToken/NtOpenThreadToken/NtQueryInformationToken and the Zw*
+  aliases of the Nt entry points (they are the same entry point for a
+  user-mode caller). Also the counted-string helpers (copy, append,
+  convert, size, free), RtlCharToInteger, case mapping of wide characters
+  and counted strings, RtlComputeCrc32, RtlCrc32 (CRC-32C), RtlCrc64,
+  RtlTimeFieldsToTime/RtlTimeToTimeFields and the 1970/1980 second
+  conversions, PulseEvent and the ANSI lstr* family including the
+  unsuffixed names. Semaphores stay unnamed, as in kernel32, so
+  NtOpenSemaphore reports STATUS_OBJECT_NAME_NOT_FOUND. Expectations in
+  `ntbase.exe` follow the documented NT semantics (previous event state as
+  a LONG, `\BaseNamedObjects\` names, octal detection, overflow checks and
+  day validation in RtlCharToInteger and RtlTimeFieldsToTime). The same
+  test covers the RtlInit*Ex forms, integer formatting into bytes and wide
+  strings, ANSI/wide string comparison, prefix and x65599 hashing, RTL_BITMAP
+  set/clear/count/query operations, GUID text conversion, the version and
+  product-type queries, RtlUniform, the SID layout and comparison helpers
+  (RtlInitializeSid, the length and subauthority accessors, RtlCopySid,
+  RtlEqualSid, RtlEqualPrefixSid) and the ntdll spellings of the memory
+  primitives. It also checks UTF-8/UTF-16/ANSI counted conversions and UTF-8
+  counted strings, RtlCreateUnicodeString* and RtlEraseUnicodeString,
+  RtlUpperChar/RtlUpperString, RtlCompareMemoryUlong, LUID copy/equality,
+  the 64-bit RTL_BITMAP_EX operations, classic bitmap range counts, run
+  searches, copies and extraction, and the PE header/section/RVA helpers
+  (RtlImageNtHeader, RtlImageNtHeaderEx, RtlImageRvaToSection,
+  RtlImageRvaToVa, RtlAddressInSectionTable, RtlImageDirectoryEntryToData)
+  on a synthetic image and the running module. Native timers are covered
+  through NtCreateTimer/NtOpenTimer/NtSetTimer/NtCancelTimer/NtQueryTimer
+  and their Zw aliases: relative and immediate deadlines, remaining time,
+  cancellation, bad handles/classes, named collision/open and the unsupported
+  APC callback status. NtCompareObjects/ZwCompareObjects compare kernel
+  objects. RtlIpv4AddressToString*/RtlIpv4StringToAddress*,
+  RtlIpv6AddressToString*/RtlIpv6StringToAddress* and the Ethernet
+  address/string helpers cover dotted quads, inet_aton shorthand, ports,
+  IPv6 compression, IPv4-mapped/compatible forms, brackets, scopes and
+  terminators. Bitmap range operations mask whole words and run searches
+  skip non-matching words; UTF conversions avoid per-call heap buffers.
+  OSyx's ANSI code page is UTF-8, so the non-ASCII multibyte expectations in
+  `ntbase.exe` are for OSyx's code page rather than a Windows-1252 host.
 - `security.exe`: independently encoded SID/ACE/descriptor fields, bounds
   and error paths, self-relative offsets, token sizes/pointers, query rights
   and handle lifetimes. Also run after native setuid(1000,1000) and exec.

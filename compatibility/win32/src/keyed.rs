@@ -112,5 +112,11 @@ extern "win64" fn NtReleaseKeyedEvent(handle: u64, key: u64, _alertable: u8, tim
 }
 
 pub fn exports() -> Vec<(&'static str, u64)> {
-    export_table![NtCreateKeyedEvent, NtWaitForKeyedEvent, NtReleaseKeyedEvent]
+    let mut e = export_table![NtCreateKeyedEvent, NtWaitForKeyedEvent, NtReleaseKeyedEvent];
+    e.extend([
+        ("ZwCreateKeyedEvent", NtCreateKeyedEvent as *const () as u64),
+        ("ZwWaitForKeyedEvent", NtWaitForKeyedEvent as *const () as u64),
+        ("ZwReleaseKeyedEvent", NtReleaseKeyedEvent as *const () as u64),
+    ]);
+    e
 }

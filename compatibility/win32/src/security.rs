@@ -232,6 +232,80 @@ extern "win64" fn CopySid(bytes: u32, out: *mut u8, source: *const u8) -> i32 {
 extern "win64" fn EqualSid(a: *const u8, b: *const u8) -> i32 {
     unsafe { same_sid(a, b) as i32 }
 }
+
+const STATUS_BUFFER_TOO_SMALL: NtStatus = 0xC000_0023;
+
+/// The NT forms return NTSTATUS where the advapi32 wrappers return BOOLEAN,
+/// and RtlSubAuthoritySid trusts the caller's index as ntdll does.
+extern "win64" fn RtlInitializeSid(p: *mut u8, authority: *const u8, count: u8) -> NtStatus {
+    if p.is_null() || authority.is_null() || count > 15 {
+        return STATUS_INVALID_PARAMETER;
+    }
+    // SAFETY: the caller's SID buffer holds at least 8 + 4*count bytes.
+    unsafe {
+        *p = 1;
+        *p.add(1) = count;
+        copy_nonoverlapping(authority, p.add(2), 6);
+        core::ptr::write_bytes(p.add(8), 0, count as usize * 4);
+    }
+    STATUS_SUCCESS
+}
+
+extern "win64" fn RtlLengthRequiredSid(count: u32) -> u32 {
+    8 + 4 * count
+}
+
+extern "win64" fn RtlLengthSid(p: *const u8) -> u32 {
+    unsafe { sid_len(p) }.unwrap_or(0) as u32
+}
+
+extern "win64" fn RtlIdentifierAuthoritySid(p: *mut u8) -> *mut u8 {
+    if p.is_null() {
+        return core::ptr::null_mut();
+    }
+    unsafe { p.add(2) }
+}
+
+extern "win64" fn RtlSubAuthorityCountSid(p: *mut u8) -> *mut u8 {
+    if p.is_null() {
+        return core::ptr::null_mut();
+    }
+    unsafe { p.add(1) }
+}
+
+extern "win64" fn RtlSubAuthoritySid(p: *mut u8, index: u32) -> *mut u32 {
+    if p.is_null() {
+        return core::ptr::null_mut();
+    }
+    unsafe { p.add(8 + index as usize * 4).cast() }
+}
+
+extern "win64" fn RtlCopySid(bytes: u32, out: *mut u8, source: *const u8) -> NtStatus {
+    let Some(n) = (unsafe { sid_len(source) }) else { return STATUS_INVALID_PARAMETER };
+    if bytes < n as u32 {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    if out.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    // SAFETY: the destination holds at least `n` bytes.
+    unsafe { core::ptr::copy(source, out, n) };
+    STATUS_SUCCESS
+}
+
+/// Same revision, identifier authority and every subauthority but the last.
+extern "win64" fn RtlEqualPrefixSid(a: *const u8, b: *const u8) -> i32 {
+    let (Some(n), Some(m)) = (unsafe { sid_len(a) }, unsafe { sid_len(b) }) else { return 0 };
+    // SAFETY: both spans are the SIDs `sid_len` just validated.
+    let (x, y) = unsafe { (core::slice::from_raw_parts(a, n), core::slice::from_raw_parts(b, m)) };
+    if n != m || x[0] != y[0] || x[1] != y[1] || x[2..8] != y[2..8] {
+        return 0;
+    }
+    if x[1] == 0 {
+        return 1;
+    }
+    i32::from(x[8..n - 4] == y[8..m - 4])
+}
 pub(crate) fn known_sid(kind: u32, domain: *const u8) -> Result<Vec<u8>, u32> {
     Ok(match kind {
         0 => sid(0, &[0]),
@@ -666,5 +740,21 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         GetSecurityDescriptorDacl,
         GetSecurityDescriptorSacl,
         GetSecurityDescriptorControl,
+    ]
+}
+
+/// The ntdll spellings of the SID helpers above.
+pub fn ntdll_exports() -> Vec<(&'static str, u64)> {
+    alloc::vec![
+        ("RtlLengthRequiredSid", RtlLengthRequiredSid as *const () as u64),
+        ("RtlLengthSid", RtlLengthSid as *const () as u64),
+        ("RtlValidSid", IsValidSid as *const () as u64),
+        ("RtlInitializeSid", RtlInitializeSid as *const () as u64),
+        ("RtlIdentifierAuthoritySid", RtlIdentifierAuthoritySid as *const () as u64),
+        ("RtlSubAuthorityCountSid", RtlSubAuthorityCountSid as *const () as u64),
+        ("RtlSubAuthoritySid", RtlSubAuthoritySid as *const () as u64),
+        ("RtlCopySid", RtlCopySid as *const () as u64),
+        ("RtlEqualSid", EqualSid as *const () as u64),
+        ("RtlEqualPrefixSid", RtlEqualPrefixSid as *const () as u64),
     ]
 }

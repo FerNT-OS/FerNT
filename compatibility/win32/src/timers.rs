@@ -60,6 +60,74 @@ extern "win64" fn CreateWaitableTimerA(security: u64, manual: i32, name: *const 
 extern "win64" fn CreateWaitableTimerW(security: u64, manual: i32, name: *const u16) -> u64 {
     CreateWaitableTimerExW(security, name, u32::from(manual != 0), 0x1f0003)
 }
+/// The native NtCreateTimer path: returns (handle, already_existed).
+pub(crate) fn nt_create(name: Option<String>, manual: bool) -> Result<(u64, bool), u32> {
+    if let Some(old) = name.as_deref().and_then(objects::find_named) {
+        if matches!(old, Object::Timer(_)) {
+            let h = objects::insert(old);
+            return Ok((h, true));
+        }
+        return Err(ERROR_INVALID_HANDLE);
+    }
+    let h = objects::insert(Object::Timer(Arc::new(TimerObj {
+        manual,
+        name,
+        state: Mutex::new(TimerState { due: None, period: Duration::ZERO, signaled: false }),
+    })));
+    Ok((h, false))
+}
+
+fn due_deadline(value: i64) -> Option<Instant> {
+    let units = if value < 0 {
+        value.unsigned_abs()
+    } else {
+        let now_ns = os_sys::clock(osyx_abi::CLOCK_REALTIME).ok()?;
+        let now = now_ns / 100 + 116_444_736_000_000_000;
+        (value as u64).saturating_sub(now)
+    };
+    let ns = units.checked_mul(100)?;
+    Instant::now().checked_add(Duration::from_nanos(ns))
+}
+
+/// Arms a timer and reports whether it was signaled before.
+pub(crate) fn nt_set(timer: &TimerObj, value: i64, period_ms: i32) -> Result<bool, u32> {
+    if period_ms < 0 {
+        return Err(ERROR_INVALID_PARAMETER);
+    }
+    let Some(deadline) = due_deadline(value) else { return Err(ERROR_INVALID_PARAMETER) };
+    let mut state = timer.state.lock().unwrap();
+    let previous = state.signaled;
+    state.due = Some(deadline);
+    state.period = Duration::from_millis(period_ms as u64);
+    state.signaled = false;
+    drop(state);
+    objects::signal_all();
+    Ok(previous)
+}
+
+/// Cancels a pending timer and reports whether it was signaled before.
+pub(crate) fn nt_cancel(timer: &TimerObj) -> bool {
+    let previous = timer.ready(false);
+    timer.state.lock().unwrap().due = None;
+    objects::signal_all();
+    previous
+}
+
+/// TIMER_BASIC_INFORMATION pieces: positive remaining 100ns units, signaled.
+pub(crate) fn nt_query(timer: &TimerObj) -> (i64, bool) {
+    let signaled = timer.ready(false);
+    let now = Instant::now();
+    let state = timer.state.lock().unwrap();
+    let remaining = match state.due {
+        Some(due) if due > now => {
+            let ns = (due - now).as_nanos();
+            (ns / 100).min(i64::MAX as u128) as i64
+        }
+        _ => 0,
+    };
+    (remaining, signaled)
+}
+
 extern "win64" fn SetWaitableTimerEx(
     handle: u64,
     due: *const i64,
@@ -80,17 +148,7 @@ extern "win64" fn SetWaitableTimerEx(
     }
     let Some(Object::Timer(timer)) = objects::get(handle) else { return fail(ERROR_INVALID_HANDLE, 0) };
     let value = unsafe { core::ptr::read_unaligned(due) };
-    let units = if value < 0 {
-        value.unsigned_abs()
-    } else {
-        let Ok(now_ns) = os_sys::clock(osyx_abi::CLOCK_REALTIME) else {
-            return fail(ERROR_GEN_FAILURE, 0);
-        };
-        let now = now_ns / 100 + 116_444_736_000_000_000;
-        (value as u64).saturating_sub(now)
-    };
-    let Some(ns) = units.checked_mul(100) else { return fail(ERROR_INVALID_PARAMETER, 0) };
-    let Some(deadline) = Instant::now().checked_add(Duration::from_nanos(ns)) else {
+    let Some(deadline) = due_deadline(value) else {
         return fail(ERROR_INVALID_PARAMETER, 0);
     };
     {

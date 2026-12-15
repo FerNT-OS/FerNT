@@ -338,6 +338,54 @@ pub(crate) extern "win64" fn GetTokenInformation32(
     token_information(h, class, out, size, needed, 4)
 }
 
+/// The NTSTATUS form of a token call that already set the last error.
+fn last_error_status() -> NtStatus {
+    match crate::teb::last_error() {
+        ERROR_INVALID_HANDLE => STATUS_INVALID_HANDLE,
+        ERROR_INVALID_PARAMETER => STATUS_INVALID_PARAMETER,
+        ERROR_ACCESS_DENIED => STATUS_ACCESS_DENIED,
+        ERROR_INSUFFICIENT_BUFFER => 0xC000_0023, // STATUS_BUFFER_TOO_SMALL
+        ERROR_NOT_SUPPORTED => STATUS_NOT_SUPPORTED,
+        ERROR_NO_TOKEN => 0xC000_0073, // STATUS_NO_TOKEN
+        _ => STATUS_UNSUCCESSFUL,
+    }
+}
+
+/// NtOpenProcessToken: OpenProcessToken with an NTSTATUS result.
+pub(crate) extern "win64" fn NtOpenProcessToken(process: u64, access: u32, out: *mut u64) -> NtStatus {
+    if OpenProcessToken(process, access, out) != 0 {
+        STATUS_SUCCESS
+    } else {
+        last_error_status()
+    }
+}
+
+/// NtOpenThreadToken: OpenThreadToken (advapi32) with an NTSTATUS result.
+pub(crate) extern "win64" fn NtOpenThreadToken(thread: u64, access: u32, open_as_self: u8, out: *mut u64) -> NtStatus {
+    if OpenThreadToken(thread, access, open_as_self as i32, out) != 0 {
+        STATUS_SUCCESS
+    } else {
+        last_error_status()
+    }
+}
+
+/// NtQueryInformationToken: GetTokenInformation with an NTSTATUS result
+/// and the length written to `needed` even when the buffer is short, as
+/// the native call does.
+pub(crate) extern "win64" fn NtQueryInformationToken(
+    h: u64,
+    class: u32,
+    out: *mut u8,
+    size: u32,
+    needed: *mut u32,
+) -> NtStatus {
+    if token_information(h, class, out, size, needed, 8) != 0 {
+        STATUS_SUCCESS
+    } else {
+        last_error_status()
+    }
+}
+
 fn token_information(h: u64, class: u32, out: *mut u8, size: u32, needed: *mut u32, ptr: usize) -> i32 {
     let t = match token(h).and_then(|t| need(&t, TOKEN_QUERY).map(|()| t)) {
         Ok(t) => t,
@@ -887,4 +935,9 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         RevertToSelf,
         CreateProcessAsUserW,
     ]
+}
+
+/// The NT names of the token calls above, for ntdll's export table.
+pub fn ntdll_exports() -> Vec<(&'static str, u64)> {
+    export_table![NtOpenProcessToken, NtOpenThreadToken, NtQueryInformationToken]
 }

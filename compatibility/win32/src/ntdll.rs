@@ -1004,6 +1004,425 @@ extern "win64" fn RtlDosPathNameToNtPathName_U_WithStatus(
 
 const BACKSLASH: char = '\\';
 
+const STATUS_OBJECT_TYPE_MISMATCH: NtStatus = 0xC000_0024;
+const STATUS_MUTANT_NOT_OWNED: NtStatus = 0xC000_004B;
+const DUPLICATE_CLOSE_SOURCE: u32 = 1;
+const DUPLICATE_SAME_ATTRIBUTES: u32 = 4;
+
+/// The object name of an OBJECT_ATTRIBUTES, with a leading
+/// `\BaseNamedObjects\` (any case) removed: kernel32's names are plain.
+unsafe fn nt_object_name(oa: u64) -> Option<String> {
+    // SAFETY: the caller's OBJECT_ATTRIBUTES, as in object_name.
+    let n = unsafe { object_name(oa) }?;
+    let lower = n.to_ascii_lowercase();
+    match lower.strip_prefix("\\basenamedobjects\\") {
+        Some(_) => Some(String::from(&n[18..])),
+        None => Some(n),
+    }
+}
+
+/// Opens a named event or mutant of this process, or one another process
+/// holds under the name (the object namespace, as kernel32 sees it).
+fn open_named_nt(
+    name: Option<String>,
+    kind: crate::namespace::Kind,
+    want: fn(&Object) -> bool,
+) -> Result<u64, NtStatus> {
+    let Some(name) = name else { return Err(STATUS_INVALID_PARAMETER) };
+    match objects::find_named(&name) {
+        Some(o) if want(&o) => Ok(objects::insert(o)),
+        Some(_) => Err(STATUS_OBJECT_TYPE_MISMATCH),
+        None => crate::namespace::open(&name, kind).ok_or(STATUS_OBJECT_NAME_NOT_FOUND),
+    }
+}
+
+fn event_of(h: u64) -> Option<alloc::sync::Arc<objects::EventObj>> {
+    match objects::get(h) {
+        Some(Object::Event(e)) => Some(e),
+        _ => None,
+    }
+}
+
+fn put_prev(prev: *mut i32, was: bool) {
+    if !prev.is_null() {
+        // SAFETY: the caller's out pointer (a LONG previous state).
+        unsafe { *prev = was as i32 };
+    }
+}
+
+/// EventType: NotificationEvent (0) is manual-reset off, SynchronizationEvent (1) on.
+extern "win64" fn NtCreateEvent(out: *mut u64, _access: u32, oa: u64, kind: u32, initial: u8) -> NtStatus {
+    if out.is_null() || kind > 1 {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let h = kernel32::create_event(kind == 1, initial != 0, unsafe { nt_object_name(oa) });
+    if h == 0 {
+        return win32_to_status(teb::last_error());
+    }
+    if teb::last_error() == ERROR_ALREADY_EXISTS {
+        objects::close(h);
+        return STATUS_OBJECT_NAME_COLLISION;
+    }
+    // SAFETY: the caller's out pointer.
+    unsafe { *out = h };
+    STATUS_SUCCESS
+}
+
+extern "win64" fn NtOpenEvent(out: *mut u64, _access: u32, oa: u64) -> NtStatus {
+    match open_named_nt(unsafe { nt_object_name(oa) }, crate::namespace::Kind::Event, |o| matches!(o, Object::Event(_)))
+    {
+        Ok(h) => {
+            // SAFETY: the caller's out pointer.
+            unsafe { *out = h };
+            STATUS_SUCCESS
+        }
+        Err(s) => s,
+    }
+}
+
+extern "win64" fn NtSetEvent(h: u64, prev: *mut i32) -> NtStatus {
+    let Some(e) = event_of(h) else { return STATUS_INVALID_HANDLE };
+    let was = e.is_set();
+    e.set(true);
+    put_prev(prev, was);
+    STATUS_SUCCESS
+}
+
+extern "win64" fn NtResetEvent(h: u64, prev: *mut i32) -> NtStatus {
+    let Some(e) = event_of(h) else { return STATUS_INVALID_HANDLE };
+    let was = e.is_set();
+    e.set(false);
+    put_prev(prev, was);
+    STATUS_SUCCESS
+}
+
+/// NtClearEvent is the reset operation under its other name.
+extern "win64" fn NtClearEvent(h: u64, prev: *mut i32) -> NtStatus {
+    NtResetEvent(h, prev)
+}
+
+extern "win64" fn NtPulseEvent(h: u64, prev: *mut i32) -> NtStatus {
+    let Some(e) = event_of(h) else { return STATUS_INVALID_HANDLE };
+    let was = e.is_set();
+    e.set(true);
+    e.set(false);
+    put_prev(prev, was);
+    STATUS_SUCCESS
+}
+
+/// EventBasicInformation (0): EventType and EventState, one DWORD each.
+extern "win64" fn NtQueryEvent(h: u64, class: u32, out: *mut u8, len: u32, ret: *mut u32) -> NtStatus {
+    if class != 0 {
+        return STATUS_INVALID_INFO_CLASS;
+    }
+    if !ret.is_null() {
+        // SAFETY: the caller's out pointer.
+        unsafe { *ret = 8 };
+    }
+    if out.is_null() || len < 8 {
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+    let Some(e) = event_of(h) else { return STATUS_INVALID_HANDLE };
+    let both = (e.manual as u32 as u64) | ((e.is_set() as u32 as u64) << 32);
+    // SAFETY: the caller's buffer holds the two DWORDs checked above.
+    unsafe { teb::put(out as u64, 0, both) };
+    STATUS_SUCCESS
+}
+
+extern "win64" fn NtCreateMutant(out: *mut u64, _access: u32, oa: u64, initial_owner: u8) -> NtStatus {
+    if out.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let h = kernel32::create_mutex(initial_owner != 0, unsafe { nt_object_name(oa) });
+    if h == 0 {
+        return win32_to_status(teb::last_error());
+    }
+    if teb::last_error() == ERROR_ALREADY_EXISTS {
+        objects::close(h);
+        return STATUS_OBJECT_NAME_COLLISION;
+    }
+    // SAFETY: the caller's out pointer.
+    unsafe { *out = h };
+    STATUS_SUCCESS
+}
+
+extern "win64" fn NtOpenMutant(out: *mut u64, _access: u32, oa: u64) -> NtStatus {
+    match open_named_nt(unsafe { nt_object_name(oa) }, crate::namespace::Kind::Mutex, |o| matches!(o, Object::Mutex(_)))
+    {
+        Ok(h) => {
+            // SAFETY: the caller's out pointer.
+            unsafe { *out = h };
+            STATUS_SUCCESS
+        }
+        Err(s) => s,
+    }
+}
+
+extern "win64" fn NtReleaseMutant(h: u64) -> NtStatus {
+    match objects::get(h) {
+        Some(Object::Mutex(m)) => {
+            if m.release(teb::current_tid() as u32).is_ok() {
+                STATUS_SUCCESS
+            } else {
+                STATUS_MUTANT_NOT_OWNED
+            }
+        }
+        _ => STATUS_INVALID_HANDLE,
+    }
+}
+
+/// MutantBasicInformation (0): CurrentCount, OwnedByCaller, Abandoned.
+/// OSyx tracks no abandonment, so the last byte is always clear.
+extern "win64" fn NtQueryMutant(h: u64, class: u32, out: *mut u8, len: u32, ret: *mut u32) -> NtStatus {
+    if class != 0 {
+        return STATUS_INVALID_INFO_CLASS;
+    }
+    if !ret.is_null() {
+        // SAFETY: the caller's out pointer.
+        unsafe { *ret = 8 };
+    }
+    if out.is_null() || len < 8 {
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+    match objects::get(h) {
+        Some(Object::Mutex(m)) => {
+            let (owner, count) = m.owner_count();
+            let owned = owner != 0 && owner == teb::current_tid() as u32;
+            let both = (count as u32 as u64) | ((owned as u64) << 32);
+            // SAFETY: the caller's buffer holds the structure checked above.
+            unsafe { teb::put(out as u64, 0, both) };
+            STATUS_SUCCESS
+        }
+        _ => STATUS_INVALID_HANDLE,
+    }
+}
+
+/// Semaphores are unnamed here (see CreateSemaphore in kernel32.rs), so
+/// the name in the attributes is not kept.
+extern "win64" fn NtCreateSemaphore(out: *mut u64, _access: u32, _oa: u64, initial: i32, maximum: i32) -> NtStatus {
+    if out.is_null() || maximum <= 0 || initial < 0 || initial > maximum {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let h = kernel32::CreateSemaphoreA(0, initial, maximum, core::ptr::null());
+    if h == 0 {
+        return win32_to_status(teb::last_error());
+    }
+    // SAFETY: the caller's out pointer.
+    unsafe { *out = h };
+    STATUS_SUCCESS
+}
+
+extern "win64" fn NtOpenSemaphore(out: *mut u64, _access: u32, oa: u64) -> NtStatus {
+    if out.is_null() || oa == 0 {
+        return STATUS_INVALID_PARAMETER;
+    }
+    STATUS_OBJECT_NAME_NOT_FOUND
+}
+
+/// SemaphoreBasicInformation (0): CurrentCount and MaximumCount.
+extern "win64" fn NtQuerySemaphore(h: u64, class: u32, out: *mut u8, len: u32, ret: *mut u32) -> NtStatus {
+    if class != 0 {
+        return STATUS_INVALID_INFO_CLASS;
+    }
+    if !ret.is_null() {
+        // SAFETY: the caller's out pointer.
+        unsafe { *ret = 8 };
+    }
+    if out.is_null() || len < 8 {
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+    match objects::get(h) {
+        Some(Object::Semaphore(s)) => {
+            let both = (*s.count.lock().unwrap() as u32 as u64) | ((s.max as u32 as u64) << 32);
+            // SAFETY: the caller's buffer holds the structure checked above.
+            unsafe { teb::put(out as u64, 0, both) };
+            STATUS_SUCCESS
+        }
+        _ => STATUS_INVALID_HANDLE,
+    }
+}
+
+fn timer_of(h: u64) -> Option<alloc::sync::Arc<objects::TimerObj>> {
+    match objects::get(h) {
+        Some(Object::Timer(t)) => Some(t),
+        _ => None,
+    }
+}
+
+/// TimerType: NotificationTimer (0) is manual-reset, SynchronizationTimer
+/// (1) auto-reset.
+extern "win64" fn NtCreateTimer(out: *mut u64, _access: u32, oa: u64, timer_type: u32) -> NtStatus {
+    if out.is_null() || timer_type > 1 {
+        return STATUS_INVALID_PARAMETER;
+    }
+    match crate::timers::nt_create(unsafe { nt_object_name(oa) }, timer_type == 0) {
+        Ok((h, existed)) => {
+            if existed {
+                objects::close(h);
+                return STATUS_OBJECT_NAME_COLLISION;
+            }
+            // SAFETY: the caller's out pointer.
+            unsafe { *out = h };
+            STATUS_SUCCESS
+        }
+        Err(ERROR_INVALID_HANDLE) => STATUS_OBJECT_TYPE_MISMATCH,
+        Err(e) => win32_to_status(e),
+    }
+}
+
+extern "win64" fn NtOpenTimer(out: *mut u64, _access: u32, oa: u64) -> NtStatus {
+    if out.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let Some(name) = (unsafe { nt_object_name(oa) }) else { return STATUS_INVALID_PARAMETER };
+    match objects::find_named(&name) {
+        Some(o @ Object::Timer(_)) => {
+            // SAFETY: the caller's out pointer.
+            unsafe { *out = objects::insert(o) };
+            STATUS_SUCCESS
+        }
+        Some(_) => STATUS_OBJECT_TYPE_MISMATCH,
+        None => STATUS_OBJECT_NAME_NOT_FOUND,
+    }
+}
+
+/// NtSetTimer: negative DueTime is relative to now, non-negative is an
+/// absolute FILETIME; Period is in milliseconds. APC callbacks are not
+/// supported.
+extern "win64" fn NtSetTimer(
+    h: u64,
+    due: *const i64,
+    apc: u64,
+    _context: u64,
+    _wake: u8,
+    period: i32,
+    prev: *mut u8,
+) -> NtStatus {
+    if due.is_null() || period < 0 {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if apc != 0 {
+        return STATUS_NOT_SUPPORTED;
+    }
+    let Some(t) = timer_of(h) else { return STATUS_INVALID_HANDLE };
+    // SAFETY: the caller's LARGE_INTEGER.
+    let value = unsafe { core::ptr::read_unaligned(due) };
+    match crate::timers::nt_set(&t, value, period) {
+        Ok(was) => {
+            if !prev.is_null() {
+                // SAFETY: the caller's optional out pointer.
+                unsafe { *prev = was as u8 };
+            }
+            STATUS_SUCCESS
+        }
+        Err(e) => win32_to_status(e),
+    }
+}
+
+extern "win64" fn NtCancelTimer(h: u64, prev: *mut u8) -> NtStatus {
+    let Some(t) = timer_of(h) else { return STATUS_INVALID_HANDLE };
+    let was = crate::timers::nt_cancel(&t);
+    if !prev.is_null() {
+        // SAFETY: the caller's optional out pointer.
+        unsafe { *prev = was as u8 };
+    }
+    STATUS_SUCCESS
+}
+
+/// TimerBasicInformation (0): TimeRemaining (100ns units, 0 when due) and
+/// SignalState as a byte, padded to 16 bytes.
+extern "win64" fn NtQueryTimer(h: u64, class: u32, out: *mut u8, len: u32, ret: *mut u32) -> NtStatus {
+    if class != 0 {
+        return STATUS_INVALID_INFO_CLASS;
+    }
+    if !ret.is_null() {
+        // SAFETY: the caller's out pointer.
+        unsafe { *ret = 16 };
+    }
+    if out.is_null() || len < 16 {
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+    let Some(t) = timer_of(h) else { return STATUS_INVALID_HANDLE };
+    let (remaining, signaled) = crate::timers::nt_query(&t);
+    // SAFETY: the caller's 16-byte buffer checked above.
+    unsafe {
+        teb::put(out as u64, 0, remaining as u64);
+        *out.add(8) = signaled as u8;
+    }
+    STATUS_SUCCESS
+}
+
+const STATUS_NOT_SAME_OBJECT: NtStatus = 0xC000_01AC;
+
+/// NtCompareObjects: whether two handles refer to the same kernel object.
+extern "win64" fn NtCompareObjects(a: u64, b: u64) -> NtStatus {
+    let (Some(x), Some(y)) = (objects::get(a), objects::get(b)) else { return STATUS_INVALID_HANDLE };
+    if objects::same_kernel_object(&x, &y) {
+        STATUS_SUCCESS
+    } else {
+        STATUS_NOT_SAME_OBJECT
+    }
+}
+
+/// Duplicates a handle of this process into this process: the same object
+/// under a new handle, as DuplicateHandle's same-process case does.
+/// Handles of other processes are not offered here.
+extern "win64" fn NtDuplicateObject(
+    src_process: u64,
+    src: u64,
+    dst_process: u64,
+    dst: *mut u64,
+    _access: u32,
+    _attrs: u32,
+    options: u32,
+) -> NtStatus {
+    if dst.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if src_process != objects::CURRENT_PROCESS || dst_process != objects::CURRENT_PROCESS {
+        return STATUS_NOT_SUPPORTED;
+    }
+    let Some(o) = objects::get(src) else { return STATUS_INVALID_HANDLE };
+    let keep_flags = options & DUPLICATE_SAME_ATTRIBUTES != 0 && objects::is_inheritable(src);
+    let out = objects::insert(o);
+    if keep_flags {
+        objects::set_inheritable(out, true);
+    }
+    // SAFETY: the caller's out pointer.
+    unsafe { *dst = out };
+    if options & DUPLICATE_CLOSE_SOURCE != 0 {
+        objects::close(src);
+    }
+    STATUS_SUCCESS
+}
+
+extern "win64" fn NtFlushBuffersFile(h: u64, io: u64) -> NtStatus {
+    let s = match objects::get(h) {
+        Some(Object::File(f)) => match os_sys::fsync(f.fd) {
+            Ok(()) => STATUS_SUCCESS,
+            Err(e) => errno_to_status(e),
+        },
+        Some(_) => STATUS_INVALID_DEVICE_REQUEST,
+        None => STATUS_INVALID_HANDLE,
+    };
+    iosb(io, s, 0);
+    s
+}
+
+extern "win64" fn NtQueryPerformanceCounter(counter: *mut i64, frequency: *mut i64) -> NtStatus {
+    if counter.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    // SAFETY: the caller's out pointers.
+    unsafe {
+        *counter = os_sys::clock(osyx_abi::CLOCK_MONOTONIC).unwrap_or(0) as i64;
+        if !frequency.is_null() {
+            *frequency = 1_000_000_000;
+        }
+    }
+    STATUS_SUCCESS
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     let mut exports = export_table![
         NtCreateFile,
@@ -1043,7 +1462,85 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         NtQueryDirectoryObject,
         NtQuerySystemInformation,
         RtlDosPathNameToNtPathName_U_WithStatus,
+        NtCreateEvent,
+        NtOpenEvent,
+        NtSetEvent,
+        NtResetEvent,
+        NtClearEvent,
+        NtPulseEvent,
+        NtQueryEvent,
+        NtCreateMutant,
+        NtOpenMutant,
+        NtReleaseMutant,
+        NtQueryMutant,
+        NtCreateSemaphore,
+        NtOpenSemaphore,
+        NtQuerySemaphore,
+        NtDuplicateObject,
+        NtFlushBuffersFile,
+        NtQueryPerformanceCounter,
+        NtCreateTimer,
+        NtOpenTimer,
+        NtSetTimer,
+        NtCancelTimer,
+        NtQueryTimer,
+        NtCompareObjects,
     ];
+    exports.extend(crate::tokens::ntdll_exports());
+    exports.extend(crate::security::ntdll_exports());
+    // Zw* are the same entry points as Nt* for a user-mode caller (the
+    // difference is only the mode the return goes to), so both names
+    // export the one implementation.
+    exports.extend([
+        ("ZwCreateFile", NtCreateFile as *const () as u64),
+        ("ZwOpenFile", NtOpenFile as *const () as u64),
+        ("ZwReadFile", NtReadFile as *const () as u64),
+        ("ZwWriteFile", NtWriteFile as *const () as u64),
+        ("ZwQueryInformationFile", NtQueryInformationFile as *const () as u64),
+        ("ZwClose", NtClose as *const () as u64),
+        ("ZwCreateSection", NtCreateSection as *const () as u64),
+        ("ZwQuerySection", NtQuerySection as *const () as u64),
+        ("ZwMapViewOfSection", NtMapViewOfSection as *const () as u64),
+        ("ZwUnmapViewOfSection", NtUnmapViewOfSection as *const () as u64),
+        ("ZwAllocateVirtualMemory", NtAllocateVirtualMemory as *const () as u64),
+        ("ZwFreeVirtualMemory", NtFreeVirtualMemory as *const () as u64),
+        ("ZwProtectVirtualMemory", NtProtectVirtualMemory as *const () as u64),
+        ("ZwQueryVirtualMemory", NtQueryVirtualMemory as *const () as u64),
+        ("ZwCreateThreadEx", NtCreateThreadEx as *const () as u64),
+        ("ZwWaitForSingleObject", NtWaitForSingleObject as *const () as u64),
+        ("ZwDelayExecution", NtDelayExecution as *const () as u64),
+        ("ZwQueryInformationProcess", NtQueryInformationProcess as *const () as u64),
+        ("ZwTerminateProcess", NtTerminateProcess as *const () as u64),
+        ("ZwQuerySystemTime", NtQuerySystemTime as *const () as u64),
+        ("ZwCancelIoFileEx", NtCancelIoFileEx as *const () as u64),
+        ("ZwDeviceIoControlFile", NtDeviceIoControlFile as *const () as u64),
+        ("ZwOpenDirectoryObject", NtOpenDirectoryObject as *const () as u64),
+        ("ZwQueryDirectoryObject", NtQueryDirectoryObject as *const () as u64),
+        ("ZwQuerySystemInformation", NtQuerySystemInformation as *const () as u64),
+        ("ZwCreateEvent", NtCreateEvent as *const () as u64),
+        ("ZwOpenEvent", NtOpenEvent as *const () as u64),
+        ("ZwSetEvent", NtSetEvent as *const () as u64),
+        ("ZwResetEvent", NtResetEvent as *const () as u64),
+        ("ZwClearEvent", NtClearEvent as *const () as u64),
+        ("ZwPulseEvent", NtPulseEvent as *const () as u64),
+        ("ZwQueryEvent", NtQueryEvent as *const () as u64),
+        ("ZwCreateMutant", NtCreateMutant as *const () as u64),
+        ("ZwOpenMutant", NtOpenMutant as *const () as u64),
+        ("ZwReleaseMutant", NtReleaseMutant as *const () as u64),
+        ("ZwQueryMutant", NtQueryMutant as *const () as u64),
+        ("ZwCreateSemaphore", NtCreateSemaphore as *const () as u64),
+        ("ZwOpenSemaphore", NtOpenSemaphore as *const () as u64),
+        ("ZwQuerySemaphore", NtQuerySemaphore as *const () as u64),
+        ("ZwDuplicateObject", NtDuplicateObject as *const () as u64),
+        ("ZwFlushBuffersFile", NtFlushBuffersFile as *const () as u64),
+        ("ZwQueryPerformanceCounter", NtQueryPerformanceCounter as *const () as u64),
+        ("ZwCreateTimer", NtCreateTimer as *const () as u64),
+        ("ZwOpenTimer", NtOpenTimer as *const () as u64),
+        ("ZwSetTimer", NtSetTimer as *const () as u64),
+        ("ZwCancelTimer", NtCancelTimer as *const () as u64),
+        ("ZwQueryTimer", NtQueryTimer as *const () as u64),
+        ("ZwCompareObjects", NtCompareObjects as *const () as u64),
+    ]);
     exports.extend(crate::exceptions::native_exports());
     exports.extend(crate::rtl::ntdll_exports());
     exports.extend(crate::unwind::ntdll_exports());

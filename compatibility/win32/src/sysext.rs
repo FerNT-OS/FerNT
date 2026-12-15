@@ -1522,7 +1522,9 @@ extern "win64" fn NtQueryObject(h: u64, class: u32, buf: *mut u8, len: u32, ret:
 
 /// ntdll is VerSetConditionMask's real home; kernel32's forwards to it.
 pub fn ntdll_exports() -> Vec<(&'static str, u64)> {
-    export_table![VerSetConditionMask, NtQueryObject]
+    let mut e = export_table![VerSetConditionMask, NtQueryObject];
+    e.extend([("ZwQueryObject", NtQueryObject as *const () as u64)]);
+    e
 }
 
 pub fn exports() -> Vec<(&'static str, u64)> {

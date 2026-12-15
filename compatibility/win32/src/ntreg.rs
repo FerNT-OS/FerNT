@@ -284,7 +284,7 @@ extern "win64" fn RtlFormatCurrentUserKeyPath(out: u64) -> NtStatus {
 }
 
 pub fn exports() -> Vec<(&'static str, u64)> {
-    export_table![
+    let mut e = export_table![
         NtCreateKey,
         NtOpenKeyEx,
         NtOpenKey,
@@ -292,5 +292,14 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         NtSetValueKey,
         NtQueryValueKey,
         RtlFormatCurrentUserKeyPath
-    ]
+    ];
+    e.extend([
+        ("ZwCreateKey", NtCreateKey as *const () as u64),
+        ("ZwOpenKeyEx", NtOpenKeyEx as *const () as u64),
+        ("ZwOpenKey", NtOpenKey as *const () as u64),
+        ("ZwDeleteKey", NtDeleteKey as *const () as u64),
+        ("ZwSetValueKey", NtSetValueKey as *const () as u64),
+        ("ZwQueryValueKey", NtQueryValueKey as *const () as u64),
+    ]);
+    e
 }
