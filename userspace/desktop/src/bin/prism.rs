@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 v3nn7
+// SPDX-License-Identifier: MPL-2.0
 //! PRISM, the OSyx compositor (`/system/bin/prism`). Many surfaces, one vision.
 //!
 //! A ring-3 process that owns the display and the input seat:
@@ -42,6 +44,7 @@ use osyx_gfx::{Rect, Surface};
 use osyx_input::layout::Layout;
 use osyx_input::InputEvent;
 use prism_core::compositor::WindowSnapshot;
+use prism_core::simd;
 use prism_core::{ClientId, Compositor, Config, PixelSource, PointerSettings};
 
 os_std::entry!(main);
@@ -904,16 +907,29 @@ impl Prism {
         self.cursor_updates += 1;
     }
 
-    /// Copies `r` of the back buffer to the framebuffer.
+    /// Copies `r` of the back buffer to the framebuffer. Full-width rows
+    /// use one contiguous pass; RGBX framebuffers convert four pixels per
+    /// SSE2 store instead of one scalar pixel at a time.
     fn present(&mut self, r: Rect) {
         let r = r.intersect(&Rect::new(0, 0, self.width, self.height));
-        if !self.rgb && self.stride == self.width && r.x == 0 && r.w == self.width {
+        if r.w == 0 || r.h == 0 {
+            return;
+        }
+        if self.stride == self.width && r.x == 0 && r.w == self.width {
             let start = r.y as usize * self.width as usize;
             let n = r.w as usize * r.h as usize;
-            // SAFETY: `fb` maps `stride * height` pixels and `r` is inside
-            // the surface; both spans have `n` pixels.
-            unsafe {
-                core::ptr::copy_nonoverlapping(self.back.as_ptr().add(start), self.fb.add(start), n);
+            if self.rgb {
+                let src = &self.back[start..start + n];
+                // SAFETY: `fb` maps `stride * height` pixels and `r` is inside
+                // the surface; `stride == width` makes the rows contiguous.
+                let dst = unsafe { core::slice::from_raw_parts_mut(self.fb.add(start), n) };
+                simd::convert_bgrx_to_rgbx(dst, src);
+            } else {
+                // SAFETY: `fb` maps `stride * height` pixels and `r` is inside
+                // the surface; both spans have `n` pixels.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(self.back.as_ptr().add(start), self.fb.add(start), n);
+                }
             }
             return;
         }
@@ -929,9 +945,7 @@ impl Prism {
                 )
             };
             if self.rgb {
-                for (d, s) in dst.iter_mut().zip(src) {
-                    *d = osyx_gfx::to_device(*s, true);
-                }
+                simd::convert_bgrx_to_rgbx(dst, src);
             } else {
                 dst.copy_from_slice(src);
             }

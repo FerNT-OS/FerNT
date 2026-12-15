@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 v3nn7
+// SPDX-License-Identifier: MPL-2.0
 //! PRISM compositor core.
 //!
 //! Everything PRISM decides is implemented here, independent of the
@@ -16,6 +18,7 @@ extern crate alloc;
 pub mod compositor;
 pub mod damage;
 pub mod draw;
+pub mod simd;
 pub mod taskbar;
 pub mod theme;
 
