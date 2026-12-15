@@ -214,7 +214,6 @@ group whose group has rights of its own), the editor asks
 before it writes the file in place, since a failure there loses the old
 contents.
 
-![Text Editor with an AXIS script](screenshots/editor.jpg)
 
 The shell draws the wallpaper (`/system/share/wallpapers/default.osxi`,
 converted at build time from `graphics/assets/wallpaper/fernt-default.png` by
@@ -340,7 +339,6 @@ and a line break where the text moves to another line. Invisible text
 counts, so scanned pages with a text layer can be searched. Searching
 ignores case, and a space matches a line break.
 
-![Searching a PDF](screenshots/pdf-search.jpg)
 
 ### Screenshots and screen recording
 
@@ -403,7 +401,6 @@ opens in Files as a double click would (`files --open FILE`), a folder
 opens in Files. Applications come first, then up to four settings and
 twelve files, each group best match first.
 
-![The launcher finding a file](screenshots/launcher-search.jpg)
 
 The application launcher also accepts `.exe` paths, invoking `/bin/winrun`.
 The four Windows GUI utilities are installed in `/opt/apps` and have their

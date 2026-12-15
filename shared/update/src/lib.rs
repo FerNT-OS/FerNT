@@ -45,7 +45,7 @@ pub const STAGED_SUFFIX: &str = ".fernt-new";
 pub fn update_url(url: &str) -> &str {
     let url = url.trim_end_matches('/');
     if url == "https://github.com/v3nn7/FerNT/releases/latest/download" {
-        "https://github.com/FerNTSoftware/FerNT/releases/latest/download"
+        "https://github.com/FerNT-OS/FerNT/releases/latest/download"
     } else {
         url
     }
@@ -347,7 +347,7 @@ mod tests {
 mod update_url_tests {
     #[test]
     fn migrates_only_the_old_official_url() {
-        let new = "https://github.com/FerNTSoftware/FerNT/releases/latest/download";
+        let new = "https://github.com/FerNT-OS/FerNT/releases/latest/download";
         assert_eq!(super::update_url("https://github.com/v3nn7/FerNT/releases/latest/download/"), new);
         assert_eq!(super::update_url(new), new);
         assert_eq!(super::update_url("https://example.org/releases/"), "https://example.org/releases");

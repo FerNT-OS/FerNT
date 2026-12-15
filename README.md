@@ -4,7 +4,7 @@
 
 **A new x86-64 operating system, written from scratch in Rust.**
 
-[![CI](https://github.com/FerNTSoftware/FerNT/actions/workflows/ci.yml/badge.svg)](https://github.com/FerNTSoftware/FerNT/actions/workflows/ci.yml)
+[![CI](https://github.com/FerNT-OS/FerNT/actions/workflows/ci.yml/badge.svg)](https://github.com/FerNT-OS/FerNT/actions/workflows/ci.yml)
 
 Its own UEFI boot manager, kernel, file systems, network stack, compositor
 and desktop, and a compatibility layer that runs Windows PE32+ programs.
@@ -12,9 +12,9 @@ and desktop, and a compatibility layer that runs Windows PE32+ programs.
 **Status:** under active development and not abandoned — see
 [STATUS.md](STATUS.md) for what is being worked on.
 
-[![Animated introduction to FerNT and its desktop](site/assets/fernt-ad.gif)](https://ferntsoftware.github.io/FerNT/)
+[![FerNT desktop](site/assets/desktop.jpg)](https://fernt-os.github.io/FerNT/)
 
-**[Visit ferntsoftware.github.io/FerNT →](https://ferntsoftware.github.io/FerNT/)**
+**[Visit fernt-os.github.io/FerNT →](https://fernt-os.github.io/FerNT/)**
 
 </div>
 
@@ -26,8 +26,8 @@ and desktop, and a compatibility layer that runs Windows PE32+ programs.
 | **Launcher and Files** | **AXIS Terminal** |
 | ![Settings](docs/screenshots/settings.jpg) | ![Task Manager](docs/screenshots/task-manager.jpg) |
 | **Settings** | **Task Manager** |
-| ![A Windows program](docs/screenshots/windows-app.jpg) | ![FerNT Setup](docs/screenshots/installer.jpg) |
-| **A Windows program (Text Editor, PE32+)** | **FerNT Setup** |
+| ![Files](docs/screenshots/files.jpg) | ![FerNT Setup](docs/screenshots/installer.jpg) |
+| **Files** | **FerNT Setup** |
 
 ## What it is
 
@@ -62,7 +62,7 @@ in QEMU with OVMF in the automated tests.
 ## Try it
 
 1. Download the live USB image from
-   [Releases](https://github.com/FerNTSoftware/FerNT/releases)
+   [Releases](https://github.com/FerNT-OS/FerNT/releases)
    (`fernt--live-usb.img` release, `fernt-<channel>--live-usb.img` pre-releases)
    and write it to a USB
    stick (Rufus, balenaEtcher or `dd`; this erases the stick).
@@ -75,7 +75,7 @@ in QEMU with OVMF in the automated tests.
 ## Updates
 
 Installed systems keep themselves up to date. `/bin/fernt-update` checks the
-latest [release](https://github.com/FerNTSoftware/FerNT/releases) once a day,
+latest [release](https://github.com/FerNT-OS/FerNT/releases) once a day,
 verifies its Ed25519 signature against the key built into the system and
 installs the new programs, kernel and boot loader; your settings and files
 in `/etc`, `/home` and `/var` stay as they are. A notification asks for a
