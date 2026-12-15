@@ -1,4 +1,4 @@
-# Builds the Windows PE32+ and 32-bit PE32 test programs of the OSyx Windows
+# Builds the Windows PE32+ and 32-bit PE32 test programs of the FerNT Windows
 # runtime (compatibility/win32/tests/src) with the MSYS2 clang + lld toolchain
 # and no C runtime, into build/wintests. build.ps1 installs them as
 # /opt/wintests on the root file system. Rebuilds only what changed; without

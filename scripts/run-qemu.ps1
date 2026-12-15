@@ -18,10 +18,10 @@ param(
 )
 . (Join-Path $PSScriptRoot 'common.ps1')
 # Each interactive VM owns its disk for its entire lifetime. Builds/tests
-# can replace build/osyx.img without changing this VM's filesystem blocks.
+# can replace build/fernt.img without changing this VM's filesystem blocks.
 $runDir = Join-Path $BuildDir 'run'
 New-Item -ItemType Directory -Force $runDir | Out-Null
-$runName = 'osyx-' + [guid]::NewGuid().ToString('N') + '.img'
+$runName = 'fernt-' + [guid]::NewGuid().ToString('N') + '.img'
 $runImage = Join-Path $runDir $runName
 if (-not $NoBuild) {
     & (Join-Path $PSScriptRoot 'build.ps1') -Cmdline $Cmdline -RootMiB $RootMiB -NoZen:$NoZen -OutputImage $runImage

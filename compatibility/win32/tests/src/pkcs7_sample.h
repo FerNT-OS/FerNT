@@ -1,5 +1,5 @@
 /* PKCS#7 SignedData over "hello" (attached), signed by a self-signed
- * test certificate C=PL, O=OSyx, OU=Compatibility, CN=OSyx Test Signer,
+ * test certificate C=PL, O=FerNT, OU=Compatibility, CN=FerNT Test Signer,
  * serial 0x1234ABCD, made with OpenSSL (smime -sign -binary -nodetach). */
 static const unsigned char pkcs7_sample[1183] = {
     0x30, 0x82, 0x04, 0x9b, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02, 0xa0,

@@ -1,13 +1,13 @@
 //! AXIS Terminal (`/system/bin/terminal`): a graphical terminal running the
 //! AXIS shell (`/bin/axis`) on pipes. Commands are real: the shell runs
-//! them on the OSyx file systems and programs from the root file system,
+//! them on the FerNT file systems and programs from the root file system,
 //! and their output is what is shown.
 //!
 //! Keys: Enter runs the line, Up/Down walk the history, Ctrl+R searches it
 //! backwards (Enter accepts, Esc cancels), Ctrl+C stops the shell and starts
 //! a new one, Ctrl+L clears, Ctrl+D ends the shell, PageUp/PageDown and the
 //! wheel scroll back. The last 500 commands persist in
-//! `~/.config/osyx/terminal_history`.
+//! `~/.config/fernt/terminal_history`.
 
 #![no_std]
 #![no_main]
@@ -16,16 +16,16 @@
 mod common;
 
 use common::{become_user, run_app, App, Ctx};
+use fernt_gfx::{rgb, Color, Rect};
+use fernt_input::key;
+use fernt_shell::history::{self, Search};
+use fernt_ui::{Event as Ui, FontKind, Painter};
 use os_std::fs;
 use os_std::io::{Read, Write};
 use os_std::ipc::{self, PipeReader, PipeWriter, WaitItem, WAIT_HANGUP, WAIT_READABLE};
 use os_std::prelude::*;
 use os_std::process::{Child, Command};
 use os_std::system;
-use osyx_gfx::{rgb, Color, Rect};
-use osyx_input::key;
-use osyx_shell::history::{self, Search};
-use osyx_ui::{Event as Ui, FontKind, Painter};
 use prism_client::WindowSpec;
 
 os_std::entry!(main);
@@ -33,8 +33,8 @@ os_std::entry!(main);
 const SHELL: &str = "/bin/axis";
 const SCROLLBACK: usize = 3000;
 const PAD: u32 = 10;
-const CONFIG_DIR: &str = "/home/user/.config/osyx";
-const HISTORY_FILE: &str = "/home/user/.config/osyx/terminal_history";
+const CONFIG_DIR: &str = "/home/user/.config/fernt";
+const HISTORY_FILE: &str = "/home/user/.config/fernt/terminal_history";
 
 const BG: Color = rgb(9, 12, 18);
 const FG: Color = rgb(214, 221, 234);
@@ -287,7 +287,7 @@ impl Terminal {
         }
     }
 
-    fn key(&mut self, k: osyx_ui::KeyEvent) -> bool {
+    fn key(&mut self, k: fernt_ui::KeyEvent) -> bool {
         if !k.down {
             return false;
         }
@@ -588,7 +588,7 @@ impl App for Terminal {
             let lw = cx.fonts.measure(FontKind::Ui, &label) + 20;
             let r = Rect::new(w as i32 - lw as i32 - 12, 8, lw, 26);
             p.rounded(r, 8, cx.theme.raised, 230);
-            p.text_in(FontKind::Ui, r, &label, cx.theme.text_dim, osyx_ui::Align::Center);
+            p.text_in(FontKind::Ui, r, &label, cx.theme.text_dim, fernt_ui::Align::Center);
         }
     }
 

@@ -1,4 +1,4 @@
-//! OSyx PE loader core (PE32 and PE32+): API set schema, image layout and
+//! FerNT PE loader core (PE32 and PE32+): API set schema, image layout and
 //! relocation, import binding with forwarders, and module initialisation
 //! order.
 //!

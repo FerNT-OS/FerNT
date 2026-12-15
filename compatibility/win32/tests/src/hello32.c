@@ -1,7 +1,7 @@
-/* Target: a 32-bit (PE32/i386) console program that proves the OSyx loader
+/* Target: a 32-bit (PE32/i386) console program that proves the FerNT loader
  * maps a WoW64-style image and executes i386 code. Freestanding: no C
  * runtime, only kernel32 imports through an import library built from
- * kernel32_x86.def (the OSyx loader resolves imports by undecorated name).
+ * kernel32_x86.def (the FerNT loader resolves imports by undecorated name).
  *
  * The i686 ABI decorates stdcall symbols (_GetStdHandle@4); the import
  * library therefore carries decorated symbols while the import table keeps

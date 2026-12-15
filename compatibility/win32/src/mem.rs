@@ -3,13 +3,13 @@
 //! loader structures (PEB, loader entries, strings) that live as long as
 //! the process.
 //!
-//! OSyx gives anonymous memory a frame on first access (demand-zero) and
+//! FerNT gives anonymous memory a frame on first access (demand-zero) and
 //! enforces W^X, so:
 //! * `MEM_RESERVE` costs address space only; the pages are tracked as
 //!   reserved and become usable on commit;
 //! * `MEM_DECOMMIT` drops the pages' frames (`discard`), so a later commit
 //!   reads zeros again;
-//! * `PAGE_NOACCESS` pages are mapped read-only (OSyx has no "no access"
+//! * `PAGE_NOACCESS` pages are mapped read-only (FerNT has no "no access"
 //!   user mapping); `VirtualQuery` still reports `PAGE_NOACCESS`;
 //! * private `PAGE_EXECUTE_READWRITE` memory alternates between RW/NX and
 //!   RX on write/execute faults; the kernel never maps a page W+X. A write
@@ -19,8 +19,8 @@
 use crate::error::*;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
+use fernt_abi::{PROT_EXEC, PROT_READ, PROT_WRITE};
 use os_std::sync::Mutex;
-use osyx_abi::{PROT_EXEC, PROT_READ, PROT_WRITE};
 
 pub const PAGE: usize = 4096;
 pub const GRANULARITY: usize = 0x10000;
@@ -59,7 +59,7 @@ fn prot_bits(p: Prot) -> u64 {
     }
 }
 
-/// OSyx protection for a Windows `PAGE_*` value; Err is an NTSTATUS.
+/// FerNT protection for a Windows `PAGE_*` value; Err is an NTSTATUS.
 pub fn from_win(protect: u32) -> Result<Prot, NtStatus> {
     match protect & !PAGE_GUARD {
         PAGE_NOACCESS | PAGE_READONLY => Ok(Prot::ReadOnly),
@@ -82,18 +82,18 @@ fn private_prot(protect: u32) -> Result<Prot, NtStatus> {
 
 /// Fresh zeroed pages (whole pages, 64 KiB aligned).
 pub fn alloc_pages(size: usize, prot: Prot) -> Option<u64> {
-    os_sys::map_ex(0, size.next_multiple_of(PAGE), prot_bits(prot), osyx_abi::MAP_ALIGN_64K).ok().map(|p| p as u64)
+    os_sys::map_ex(0, size.next_multiple_of(PAGE), prot_bits(prot), fernt_abi::MAP_ALIGN_64K).ok().map(|p| p as u64)
 }
 
 /// Pages at exactly `addr` (for images that cannot be relocated).
 pub fn alloc_fixed(addr: u64, size: usize, prot: Prot) -> Option<u64> {
-    os_sys::map_ex(addr as usize, size.next_multiple_of(PAGE), prot_bits(prot), osyx_abi::MAP_FIXED)
+    os_sys::map_ex(addr as usize, size.next_multiple_of(PAGE), prot_bits(prot), fernt_abi::MAP_FIXED)
         .ok()
         .map(|p| p as u64)
 }
 
 /// Changes the protection of whole pages of a mapping made here.
-pub fn protect(addr: u64, size: usize, prot: Prot) -> Result<(), osyx_abi::Errno> {
+pub fn protect(addr: u64, size: usize, prot: Prot) -> Result<(), fernt_abi::Errno> {
     // SAFETY: callers only change pages of mappings they own and no
     // longer write through when making them read-only or executable.
     unsafe { os_sys::protect(addr as *mut u8, size.next_multiple_of(PAGE), prot_bits(prot)) }
@@ -207,7 +207,7 @@ pub(crate) fn release_if_owner_gone(tid: u64) -> bool {
 
 /// A thread stack: committed read/write private memory, as VirtualQuery
 /// reports a Windows stack (its pages get frames when first touched),
-/// above a guard page of its own. The guard is read-only (OSyx has no
+/// above a guard page of its own. The guard is read-only (FerNT has no
 /// no-access pages), which is enough: an overflowing stack writes, and
 /// the write faults instead of landing in whatever is mapped below. The
 /// guard belongs to the stack's mapping, so nothing else can take it.
@@ -237,7 +237,7 @@ pub fn free_stack(base: u64, size: usize) {
 pub fn virtual_alloc(addr: u64, size: usize, kind: u32, protect: u32) -> Result<u64, NtStatus> {
     // MEM_RESET says the pages' contents are no longer needed; it is what an
     // allocator calls when it returns memory to the system (jemalloc's
-    // purge). OSyx hands the frames back; the pages stay committed with
+    // purge). FerNT hands the frames back; the pages stay committed with
     // their protection, as on Windows, and a later access sees zeros.
     if kind == MEM_RESET {
         if addr == 0 || size == 0 {
@@ -288,7 +288,7 @@ pub fn virtual_alloc(addr: u64, size: usize, kind: u32, protect: u32) -> Result<
     Ok(base)
 }
 
-fn protect_range(addr: u64, size: usize, prot: Prot) -> Result<(), osyx_abi::Errno> {
+fn protect_range(addr: u64, size: usize, prot: Prot) -> Result<(), fernt_abi::Errno> {
     protect(addr, size, prot)?;
     // The pages have the protection just set, not one a fault gave them.
     JIT_EXEC.lock().unwrap().retain(|&p| p < addr || p >= addr + size as u64);
@@ -302,7 +302,7 @@ static JIT_EXEC: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
 
 /// Emulates private RWX pages without granting simultaneous write and
 /// execute permission. Other faults retain normal Windows SEH handling.
-pub fn jit_fault(n: &osyx_abi::fault::Context) -> bool {
+pub fn jit_fault(n: &fernt_abi::fault::Context) -> bool {
     if n.vector != 14 {
         return false;
     }
@@ -398,7 +398,7 @@ pub fn image_page_protect(page: u64) -> Option<u32> {
 /// VirtualProtect set on them, so they read as their section's again: an
 /// image loaded again after FreeLibrary starts as a fresh mapping would.
 /// Takes no loader lock (the loader calls it).
-pub fn reset_image_pages(start: u64, size: usize, prot: Prot) -> Result<(), osyx_abi::Errno> {
+pub fn reset_image_pages(start: u64, size: usize, prot: Prot) -> Result<(), fernt_abi::Errno> {
     let end = (start + size as u64).next_multiple_of(PAGE as u64);
     let start = start & !(PAGE as u64 - 1);
     protect_range(start, (end - start) as usize, prot)?;

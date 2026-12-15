@@ -1,4 +1,4 @@
-//! Event Tracing for Windows, provider side. OSyx has no trace sessions:
+//! Event Tracing for Windows, provider side. FerNT has no trace sessions:
 //! a provider registers and its events are accepted and dropped, which is
 //! what Windows does when no session has enabled the provider (EventWrite
 //! succeeds). The enable callback is therefore never called, and classic
@@ -143,7 +143,7 @@ extern "win64" fn GetTraceEnableLevel(_logger: u64) -> u8 {
 
 const ERROR_WMI_INSTANCE_NOT_FOUND: u32 = 4201;
 
-/// OSyx has no ETW sessions to start: a controller cannot create one.
+/// FerNT has no ETW sessions to start: a controller cannot create one.
 extern "win64" fn StartTraceW(handle: *mut u64, _name: *const u16, props: *mut u8) -> u32 {
     if handle.is_null() || props.is_null() {
         return ERROR_INVALID_PARAMETER;

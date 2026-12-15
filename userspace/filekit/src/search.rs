@@ -73,7 +73,7 @@ pub const SETTINGS: [Setting; 22] = [
     s("Disks", "storage", "storage volumes space usage"),
     s("Installed applications", "apps", "programs default browser"),
     s("Check for updates", "about", "update upgrade version"),
-    s("About this computer", "about", "system version osyx"),
+    s("About this computer", "about", "system version fernt"),
     s("Settings", "general", "preferences options configuration"),
 ];
 

@@ -1,4 +1,4 @@
-/* Minimal PE32+ console program for the OSyx PE parser tests (and, later,
+/* Minimal PE32+ console program for the FerNT PE parser tests (and, later,
  * the PE loader): no C runtime, imports only GetStdHandle, WriteFile and
  * ExitProcess from kernel32. Built by scripts/gen-pe-fixtures.ps1; never
  * executed by the tests. */

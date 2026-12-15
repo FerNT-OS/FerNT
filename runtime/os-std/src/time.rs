@@ -1,5 +1,5 @@
 //! Monotonic time ([`Instant`]) and wall-clock time ([`SystemTime`]). On
-//! OSyx the monotonic clock is the timer tick (1 ms) interpolated with the
+//! FerNT the monotonic clock is the timer tick (1 ms) interpolated with the
 //! TSC (sub-microsecond); the wall clock is the CMOS RTC read at boot plus
 //! the uptime.
 
@@ -7,7 +7,7 @@ use crate::sys;
 use core::ops::{Add, Sub};
 pub use core::time::Duration;
 
-/// A point on the monotonic clock (time since boot on OSyx).
+/// A point on the monotonic clock (time since boot on FerNT).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Instant {
     ns: u64,
@@ -37,7 +37,7 @@ impl Instant {
         self.ns.checked_add(ns).map(|ns| Instant { ns })
     }
 
-    /// Nanoseconds since the clock's epoch (boot on OSyx).
+    /// Nanoseconds since the clock's epoch (boot on FerNT).
     pub fn as_nanos_since_boot(&self) -> u64 {
         self.ns
     }

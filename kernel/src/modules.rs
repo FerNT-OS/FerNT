@@ -1,4 +1,4 @@
-//! Boot modules: the files the loader read from `\EFI\OSYX\BIN\`, copied
+//! Boot modules: the files the loader read from `\EFI\FERNT\BIN\`, copied
 //! into kernel memory before bootloader memory is reclaimed. Programs run
 //! from the root file system; the modules only matter when there is no
 //! usable root partition: they are then installed into `/bin` of the
@@ -8,7 +8,7 @@ use crate::kprintln;
 use crate::sync::BootCell;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use osyx_bootinfo::BootInfo;
+use fernt_bootinfo::BootInfo;
 
 static MODULES: BootCell<Vec<(String, Vec<u8>)>> = BootCell::new();
 

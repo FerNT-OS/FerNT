@@ -1,43 +1,43 @@
 # SPDX-FileCopyrightText: 2026 v3nn7
 # SPDX-License-Identifier: MPL-2.0
 [package]
-name = "osyx-kernel"
-description = "The OSyx kernel"
+name = "fernt-kernel"
+description = "The FerNT kernel"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "osyx-kernel"
+name = "fernt-kernel"
 path = "src/main.rs"
 test = false
 bench = false
 
 [dependencies]
-osyx-abi = { path = "../shared/abi" }
-osyx-amdgpu = { path = "../drivers/amdgpu" }
-osyx-bootinfo = { path = "../shared/bootinfo" }
-osyx-crypto = { path = "../shared/crypto" }
-osyx-display = { path = "../drivers/display" }
-osyx-nvidia = { path = "../drivers/nvidia" }
-osyx-interrupts = { path = "../drivers/interrupts" }
-osyx-elf = { path = "../boot/elf" }
-osyx-ext4 = { path = "../storage/ext4" }
-osyx-fat = { path = "../storage/fat" }
-osyx-exfat = { path = "../storage/exfat" }
-osyx-gfx = { path = "../boot/gfx" }
-osyx-gpu = { path = "../drivers/gpu" }
-osyx-gpu-firmware = { path = "../firmware" }
-osyx-i2c = { path = "../drivers/i2c" }
-osyx-input = { path = "../shared/input" }
-osyx-mm = { path = "mm" }
-osyx-net = { path = "../network/net" }
-osyx-usb = { path = "../drivers/usb" }
-osyx-wireless = { path = "../drivers/wireless", default-features = false }
-osyx-part = { path = "../storage/part" }
-osyx-tmpfs = { path = "../storage/tmpfs" }
-osyx-vfs = { path = "../storage/vfs" }
+fernt-abi = { path = "../shared/abi" }
+fernt-amdgpu = { path = "../drivers/amdgpu" }
+fernt-bootinfo = { path = "../shared/bootinfo" }
+fernt-crypto = { path = "../shared/crypto" }
+fernt-display = { path = "../drivers/display" }
+fernt-nvidia = { path = "../drivers/nvidia" }
+fernt-interrupts = { path = "../drivers/interrupts" }
+fernt-elf = { path = "../boot/elf" }
+fernt-ext4 = { path = "../storage/ext4" }
+fernt-fat = { path = "../storage/fat" }
+fernt-exfat = { path = "../storage/exfat" }
+fernt-gfx = { path = "../boot/gfx" }
+fernt-gpu = { path = "../drivers/gpu" }
+fernt-gpu-firmware = { path = "../firmware" }
+fernt-i2c = { path = "../drivers/i2c" }
+fernt-input = { path = "../shared/input" }
+fernt-mm = { path = "mm" }
+fernt-net = { path = "../network/net" }
+fernt-usb = { path = "../drivers/usb" }
+fernt-wireless = { path = "../drivers/wireless", default-features = false }
+fernt-part = { path = "../storage/part" }
+fernt-tmpfs = { path = "../storage/tmpfs" }
+fernt-vfs = { path = "../storage/vfs" }
 # The live root (a boot module) is zlib-compressed; no_std with alloc only.
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
-# Zstandard decoder (pure Rust, MIT) for the live root (OSYXLR2).
+# Zstandard decoder (pure Rust, MIT) for the live root (FERNTL2).
 ruzstd = { version = "0.9.1", default-features = false }

@@ -7,8 +7,8 @@ use crate::{
 };
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::sync::atomic::{AtomicU64, Ordering};
+use fernt_abi::ipc::DeviceInfo;
 use os_std::{sync::Mutex, system};
-use osyx_abi::ipc::DeviceInfo;
 
 static SETS: Mutex<BTreeMap<u64, Vec<DeviceInfo>>> = Mutex::new(BTreeMap::new());
 static NEXT: AtomicU64 = AtomicU64::new(0x4000_0000);

@@ -68,7 +68,7 @@ fn main() -> i32 {
         let answer = PingSocket::new()
             .and_then(|s| {
                 s.set_read_timeout(Some(Duration::from_secs(3)))?;
-                s.send(Ipv4Addr(gateway), seq, b"osyx-wifi-health")?;
+                s.send(Ipv4Addr(gateway), seq, b"fernt-wifi-health")?;
                 let mut buf = [0u8; 64];
                 let reply = s.recv(&mut buf)?;
                 Ok(reply.seq == seq && reply.from == Ipv4Addr(gateway))

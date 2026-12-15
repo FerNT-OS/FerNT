@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Converts a PNG to the OSyx OSXI image format (straight-alpha RGBA).
+"""Converts a PNG to the FerNT OSXI image format (straight-alpha RGBA).
 
     png2osxi.py <in.png> <out.osxi>
 

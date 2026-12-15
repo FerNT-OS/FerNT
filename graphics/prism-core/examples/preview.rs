@@ -1,9 +1,9 @@
 //! Renders a compositor scene to a PPM image on the host (for checking the
-//! look of decorations, shadows and the cursor without booting OSyx).
+//! look of decorations, shadows and the cursor without booting FerNT).
 //!
 //! cargo run -p prism-core --example preview -- out.ppm
 
-use osyx_gfx::Surface;
+use fernt_gfx::Surface;
 use prism_core::{Compositor, Config, PixelSource};
 use prism_proto::{window_flags, Request, Role};
 use std::io::Write;

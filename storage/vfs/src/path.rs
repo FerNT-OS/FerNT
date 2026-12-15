@@ -7,7 +7,7 @@
 use crate::Result;
 use alloc::string::String;
 use alloc::vec::Vec;
-use osyx_abi::{Errno, MAX_NAME_LEN, MAX_PATH};
+use fernt_abi::{Errno, MAX_NAME_LEN, MAX_PATH};
 
 /// Checks a whole path argument: non-empty, at most `MAX_PATH` bytes, no NUL.
 pub fn validate(path: &str) -> Result<()> {

@@ -4,7 +4,7 @@
 
 mod common;
 
-use osyx_pe::PeFile;
+use fernt_pe::PeFile;
 
 static HELLO: &[u8] = include_bytes!("fixtures/hello.exe");
 static SAMPLE: &[u8] = include_bytes!("fixtures/sample.dll");
@@ -18,11 +18,11 @@ fn exercise(data: &[u8]) {
 fn synthetic() -> Vec<u8> {
     // The builder image with every directory populated (see malformed.rs).
     let mut b = common::Builder::new();
-    b.dir(osyx_pe::dir::BASERELOC, common::RDATA_RVA + 0x800, 14);
+    b.dir(fernt_pe::dir::BASERELOC, common::RDATA_RVA + 0x800, 14);
     b.rd_u32(0x800, common::DATA_RVA);
     b.rd_u32(0x804, 14);
     b.rd_u16(0x808, 0xA010);
-    b.dir(osyx_pe::dir::EXCEPTION, common::RDATA_RVA + 0xA00, 12);
+    b.dir(fernt_pe::dir::EXCEPTION, common::RDATA_RVA + 0xA00, 12);
     b.rd_u32(0xA00, common::TEXT_RVA);
     b.rd_u32(0xA04, common::TEXT_RVA + 4);
     b.rd_u32(0xA08, common::RDATA_RVA + 0xA80);

@@ -6,8 +6,8 @@ use crate::layout::{center, contains, inset};
 use crate::paint::{Align, FontKind, Fonts, Painter};
 use alloc::string::String;
 use alloc::vec::Vec;
-use osyx_gfx::Rect;
-use osyx_input::key;
+use fernt_gfx::Rect;
+use fernt_input::key;
 
 /// A modal dialog drawn over a window's content: title, message, an
 /// optional text input and a row of buttons (the last one is the default,

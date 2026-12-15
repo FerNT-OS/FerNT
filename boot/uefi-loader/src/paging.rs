@@ -1,6 +1,6 @@
 //! Construction of the kernel's initial 4-level page tables.
 //!
-//! Layout (see `osyx_bootinfo` docs):
+//! Layout (see `fernt_bootinfo` docs):
 //! * `PML4[0..n]`: identity map of `[0, hhdm_size)` with 2 MiB pages,
 //!   executable, needed by the loader's CR3-switch trampoline.
 //! * `PML4[256..256+n]`: the same PDPTs again, forming the HHDM at
@@ -9,7 +9,7 @@
 //! * `PML4[511]`: kernel segments in the top 2 GiB with 4 KiB pages and
 //!   per-segment R / RW / RX permissions.
 
-use osyx_elf::{KernelImage, PAGE_SIZE};
+use fernt_elf::{KernelImage, PAGE_SIZE};
 
 pub const HHDM_OFFSET: u64 = 0xFFFF_8000_0000_0000;
 const PRESENT: u64 = 1 << 0;

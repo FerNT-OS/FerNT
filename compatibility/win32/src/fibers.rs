@@ -10,7 +10,7 @@
 //! (and, for 32-bit code, the head of the SEH chain) into the current fiber
 //! and loads them from the target.
 //!
-//! 64-bit programs switch in `osyx_fiber_switch64`. A 32-bit switch must
+//! 64-bit programs switch in `fernt_fiber_switch64`. A 32-bit switch must
 //! change the 32-bit stack and registers, which the WoW64 gate keeps, so
 //! 32-bit programs switch in 32-bit code: the bridge binds their
 //! SwitchToFiber import straight to [`SWITCH32_CODE`] (see
@@ -41,8 +41,8 @@ const MIN_STACK: usize = 64 * 1024;
 const INITIAL_FPUCW: u32 = 0x27F;
 const INITIAL_MXCSR: u32 = 0x1F80;
 
-/// A 64-bit fiber. The offsets are used by `osyx_fiber_switch64` and
-/// `osyx_fiber_start64`.
+/// A 64-bit fiber. The offsets are used by `fernt_fiber_switch64` and
+/// `fernt_fiber_start64`.
 #[repr(C)]
 struct Fiber64 {
     /// 0: the fiber's parameter (GetFiberData).
@@ -180,8 +180,8 @@ global_asm!(
     r#"
     .section .text
     .balign 16
-    .global osyx_fiber_switch64
-osyx_fiber_switch64:
+    .global fernt_fiber_switch64
+fernt_fiber_switch64:
     // Win64: RCX = the target fiber.
     mov rax, gs:[0x30]              // TEB
     mov rdx, [rax + 0x20]           // the current fiber
@@ -246,8 +246,8 @@ osyx_fiber_switch64:
     // A new fiber's first switch returns here, with RSP 8 below a 16-byte
     // boundary as at a function entry.
     .balign 16
-    .global osyx_fiber_start64
-osyx_fiber_start64:
+    .global fernt_fiber_start64
+fernt_fiber_start64:
     mov rax, gs:[0x30]
     mov rax, [rax + 0x20]
     mov rcx, [rax]                  // the parameter
@@ -261,11 +261,11 @@ osyx_fiber_start64:
 );
 
 extern "C" {
-    fn osyx_fiber_start64();
+    fn fernt_fiber_start64();
 }
 
 extern "win64" {
-    fn osyx_fiber_switch64(fiber: u64);
+    fn fernt_fiber_switch64(fiber: u64);
 }
 
 /// The 32-bit TEB of the calling thread when it runs a 32-bit program.
@@ -435,7 +435,7 @@ extern "win64" fn CreateFiberEx(commit: usize, reserve: usize, _flags: u32, star
             // The first switch's `ret` pops the start code, leaving RSP at
             // top - 8, as after a call.
             let rsp = top - 16;
-            core::ptr::write(rsp as *mut u64, osyx_fiber_start64 as *const () as u64);
+            core::ptr::write(rsp as *mut u64, fernt_fiber_start64 as *const () as u64);
             (*f).rsp = rsp;
         }
     }
@@ -475,7 +475,7 @@ extern "win64" fn SwitchToFiber(fiber: u64) {
     }
     // SAFETY: `fiber` is a fiber block made here; the switch saves the
     // caller's state into the current fiber and resumes the target.
-    unsafe { osyx_fiber_switch64(fiber) }
+    unsafe { fernt_fiber_switch64(fiber) }
 }
 
 extern "win64" fn IsThreadAFiber() -> i32 {

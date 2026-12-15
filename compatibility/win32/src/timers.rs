@@ -1,5 +1,5 @@
 //! Waitable timers participate in the same object waits as events/threads.
-//! Deadlines use real OSyx clocks/futex timeouts; no background polling
+//! Deadlines use real FerNT clocks/futex timeouts; no background polling
 //! thread or success stub. Timers can be named and inherited; the high
 //! resolution and wake-context hints are accepted because every timer here
 //! already has the kernel tick's resolution and the system never suspends.
@@ -81,7 +81,7 @@ fn due_deadline(value: i64) -> Option<Instant> {
     let units = if value < 0 {
         value.unsigned_abs()
     } else {
-        let now_ns = os_sys::clock(osyx_abi::CLOCK_REALTIME).ok()?;
+        let now_ns = os_sys::clock(fernt_abi::CLOCK_REALTIME).ok()?;
         let now = now_ns / 100 + 116_444_736_000_000_000;
         (value as u64).saturating_sub(now)
     };
@@ -141,7 +141,7 @@ extern "win64" fn SetWaitableTimerEx(
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
     // The wake context is only consulted when resuming from suspend, which
-    // OSyx never enters; a completion routine would need APC delivery.
+    // FerNT never enters; a completion routine would need APC delivery.
     let _ = wake_context;
     if callback != 0 {
         return fail(ERROR_NOT_SUPPORTED, 0);

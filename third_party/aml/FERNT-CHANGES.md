@@ -1,10 +1,10 @@
-# aml 0.16.4 in OSyx
+# aml 0.16.4 in FerNT
 
 Source: crates.io `aml` 0.16.4, <https://github.com/rust-osdev/acpi>,
 licensed MIT OR Apache-2.0 (copyright Isaac Woods and the rust-osdev
 contributors). The license texts are those of the upstream repository.
 
-Changes for OSyx (`src/lib.rs`):
+Changes for FerNT (`src/lib.rs`):
 
 - `Handler` has `read_ec_u8` / `write_ec_u8` (default: no embedded
   controller), and `EmbeddedControl` operation regions are read and written
@@ -30,7 +30,7 @@ Changes for OSyx (`src/lib.rs`):
 Found by running tables compiled with the reference compiler (`iasl`) and
 written the way laptop firmware is (`userspace/battery/tests/fixtures`).
 Before these changes a ThinkPad-style table lost every method of its battery
-device and OSyx showed no battery state.
+device and FerNT showed no battery state.
 
 Loading tables:
 

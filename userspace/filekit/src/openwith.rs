@@ -3,7 +3,7 @@
 //! Installed applications (`/system/share/applications/*.app`) say which
 //! files they handle with a `Handles=` line of extensions and kind names
 //! (`Handles=mp4,mkv,video`). The user's choices per extension or kind live
-//! in `~/.config/osyx/openwith.conf` as `mp4=/opt/player` lines. Files shows
+//! in `~/.config/fernt/openwith.conf` as `mp4=/opt/player` lines. Files shows
 //! pictures, text and source itself (other pictures through the default
 //! browser), plays sound files and WebM/Matroska videos, shows PDF documents and unpacks archives itself, and hands
 //! everything else to a registered application.

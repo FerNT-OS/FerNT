@@ -1,13 +1,13 @@
 # 32-bit (PE32) Windows programs: plan and status
 
-OSyx runs 64-bit PE32+ programs through `winrun`. Many installers and older
+FerNT runs 64-bit PE32+ programs through `winrun`. Many installers and older
 applications (SteamSetup.exe, NSIS installers) are 32-bit PE32 and are refused:
 `optional header magic 0x10b is not PE32+`. This document is the plan for
 running them, and the record of what exists.
 
 ## Inventory: SteamSetup.exe
 
-Checked with `cargo run -p osyx-pe --example pe32-imports -- SteamSetup.exe`:
+Checked with `cargo run -p fernt-pe --example pe32-imports -- SteamSetup.exe`:
 PE32, machine 0x14c, GUI subsystem, 166 imports in 8 DLLs: KERNEL32 66,
 USER32 65, GDI32 8, ADVAPI32 13, SHELL32 6, COMCTL32 4, ole32 4. That is an
 NSIS installer: a bounded, ordinary API surface, and most of those functions
@@ -58,10 +58,10 @@ the loader state with it. One binary keeps one implementation.
 Trade-off: the host's own code and data are addressable by the 32-bit
 program, so a wild write can corrupt the runtime as it could on 32-bit
 Windows in a shared address space. Accepted: the bridge already trusts the
-program with the process, and OSyx has no 32-bit kernel split either.
+program with the process, and FerNT has no 32-bit kernel split either.
 
 The loader hook is `Host::import_thunk` (defaulted, forwards `address`):
-`osyx-pe-loader` calls it for each import of a PE32 image before writing
+`fernt-pe-loader` calls it for each import of a PE32 image before writing
 the 4-byte IAT slot, and `winrun`'s host asks the bridge for a stub. A host
 that returns 0 fails the load, so an unbridged import is an error that names
 the symbol, never a null thunk. PE32+ images never call the hook.
@@ -70,9 +70,9 @@ the symbol, never a null thunk. PE32+ images never call the hook.
 
 | # | Milestone | Status |
 |---|---|---|
-| 1 | `osyx-pe` parses PE32 (`PeFile::parse_any`, `is_pe32`): headers, 4-byte import thunks, TLS directory and callbacks; `pe32-imports` example | Done (host tested on a real installer) |
-| 2 | Loader support in `osyx-pe-loader`: HIGHLOW relocations, 32-bit image layout below 4 GiB, imports written as 32-bit stubs | Done in the crate: `relocate` applies HIGHLOW under the 4 GiB limit, `reserve_below` places images, `write_thunk` writes 4-byte slots, `import_thunk` maps built-ins to bridge stubs; `compatibility/pe-loader/tests/pe32.rs` passes, and `winrun`'s `WinHost` implements the hook (`reserve_below` not yet exercised on OSyx) |
-| 3 | Kernel: 32-bit user code segment and per-thread FS descriptor, switched on context switch | Done: GDT entries 7/8 built by `osyx_abi::wow64` and installed per CPU, `Thread::fs32_base` restored on every switch, syscall 96 sets the calling thread's base; the four `shared/abi/src/wow64.rs` host tests pass and the milestone 4 bridge enters ring 3 with CS32 on QEMU |
+| 1 | `fernt-pe` parses PE32 (`PeFile::parse_any`, `is_pe32`): headers, 4-byte import thunks, TLS directory and callbacks; `pe32-imports` example | Done (host tested on a real installer) |
+| 2 | Loader support in `fernt-pe-loader`: HIGHLOW relocations, 32-bit image layout below 4 GiB, imports written as 32-bit stubs | Done in the crate: `relocate` applies HIGHLOW under the 4 GiB limit, `reserve_below` places images, `write_thunk` writes 4-byte slots, `import_thunk` maps built-ins to bridge stubs; `compatibility/pe-loader/tests/pe32.rs` passes, and `winrun`'s `WinHost` implements the hook (`reserve_below` not yet exercised on FerNT) |
+| 3 | Kernel: 32-bit user code segment and per-thread FS descriptor, switched on context switch | Done: GDT entries 7/8 built by `fernt_abi::wow64` and installed per CPU, `Thread::fs32_base` restored on every switch, syscall 96 sets the calling thread's base; the four `shared/abi/src/wow64.rs` host tests pass and the milestone 4 bridge enters ring 3 with CS32 on QEMU |
 | 4 | Bridge for a console program (`GetStdHandle`, `WriteFile`, `ExitProcess`...) and a 32-bit test program in `compatibility/win32/tests` | Done: `winrun` reserves the arena at `0x2000_0000`, binds the three imports to 12-byte stubs, enters `hello32.exe` through a five-slot `iretq` into CS32, the guest prints `hello32: 32-bit code ran` through `WriteFile` and `ExitProcess(7)` reaches `init`; `win-test.ps1` passes with it (2200 passed, 0 failed) |
 | 5 | The 166 imports of SteamSetup.exe: kernel32, advapi32, then user32/gdi32/comctl32 with callbacks | Not started |
 | 6 | 32-bit SEH, WOW64-style file system and registry views | Not started |
@@ -91,7 +91,7 @@ and switches to its own 64 KiB stack before calling `bridge_dispatch`.
 
 Returning works in both directions with the same rule: an `iretq` from
 64-bit mode into a compatibility segment reloads SS:RSP from the frame even
-at the same privilege. The gate and `osyx_wow64_enter32` therefore push a
+at the same privilege. The gate and `fernt_wow64_enter32` therefore push a
 five-slot frame (SS, RSP, RFLAGS, CS, RIP) whose RSP is the value the 32-bit
 caller resumes with — the gate places it past the return address and the
 stdcall arguments, `enter32` places it at the initial stack top.
@@ -107,8 +107,8 @@ Two defects surfaced only inside `win-test.ps1` (hardware virtualization,
 * **Null DS after `sysret`.** A 64-bit return to user mode leaves DS/ES null.
   QEMU TCG tolerates the null selector, WHPX does not, and the first
   compatibility-mode data access (`GetStdHandle` through the IAT) faulted with
-  `#GP(0)` at `0x401005`. The gate, `osyx_wow64_enter32` and the kernel's
-  `osyx_fault_resume` now load DS/ES with the flat ring-3 data selector before
+  `#GP(0)` at `0x401005`. The gate, `fernt_wow64_enter32` and the kernel's
+  `fernt_fault_resume` now load DS/ES with the flat ring-3 data selector before
   every `iretq` into CS32.
 * **Oversized `RaiseException` frame.** The raise entry built its captured
   `NativeContext` in a 720-byte frame while the bridge copies the full
@@ -140,7 +140,7 @@ after the TSS serve 32-bit code:
 | 8 | 0x43 | `0x00CF_F200_0000_FFFF` + base | user data for FS, base per thread |
 
 The code and data descriptors are built and decoded by
-`osyx_abi::wow64`; the same module defines the selectors, so kernel and
+`fernt_abi::wow64`; the same module defines the selectors, so kernel and
 bridge cannot drift. The GDT limit covers all nine slots.
 
 * **FS32 base per thread.** `Thread::fs32_base` follows the thread like
@@ -164,8 +164,8 @@ bridge cannot drift. The GDT limit covers all nine slots.
   half and bases that are not page-aligned. 64-bit `set_fs_base` keeps its
   old meaning.
 * **Entering 32-bit code.** `process::enter_compat(entry, rsp, arg)` and
-  the `osyx_iret_to_user32` stub build the IRETQ frame from
-  `osyx_abi::wow64::CompatIretFrame`: CS 0x3B, SS 0x1B, RFLAGS 0x202. The
+  the `fernt_iret_to_user32` stub build the IRETQ frame from
+  `fernt_abi::wow64::CompatIretFrame`: CS 0x3B, SS 0x1B, RFLAGS 0x202. The
   entry point and `rsp` must lie below 4 GiB and `rsp` must be 16-byte
   aligned at a call boundary; `CompatIretFrame::new` refuses anything else.
   The FPU/AVX state is the thread's normal 832-byte XSAVE image; compat

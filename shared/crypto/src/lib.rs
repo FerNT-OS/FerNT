@@ -188,7 +188,7 @@ impl Drbg {
     /// key = SHA-256(old key || seed).
     pub fn reseed(&mut self, seed: &[u8; 32]) {
         let mut h = Sha256::new();
-        h.update(b"OSyx DRBG reseed");
+        h.update(b"FerNT DRBG reseed");
         h.update(&self.key);
         h.update(seed);
         self.key = h.finish();
@@ -201,7 +201,7 @@ impl Drbg {
         if !self.seeded {
             return None;
         }
-        const NONCE: [u8; 12] = *b"OSyx-random\0";
+        const NONCE: [u8; 12] = *b"FerNT-rand\0\0";
         // Block 0 becomes the next key (and its second half is discarded);
         // output starts at block 1.
         let first = chacha20_block(&self.key, 0, &NONCE);

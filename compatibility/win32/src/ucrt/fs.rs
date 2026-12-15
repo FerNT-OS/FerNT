@@ -12,7 +12,7 @@ k32fn!(fn remove_directory = "RemoveDirectoryW"(p: *const u16) -> i32);
 k32fn!(fn create_directory = "CreateDirectoryW"(p: *const u16, sa: u64) -> i32);
 k32fn!(pub fn get_file_attributes = "GetFileAttributesW"(p: *const u16) -> u32);
 
-/// A narrow path as a NUL-terminated wide string (ANSI = UTF-8 on OSyx).
+/// A narrow path as a NUL-terminated wide string (ANSI = UTF-8 on FerNT).
 pub fn widen_path(p: *const u8) -> Vec<u16> {
     // SAFETY: a NUL-terminated path.
     let mut w: Vec<u16> = String::from_utf8_lossy(unsafe { cstr(p) }).encode_utf16().collect();

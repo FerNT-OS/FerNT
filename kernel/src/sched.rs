@@ -3,7 +3,7 @@
 //! * Every thread has its own 64 KiB kernel stack (the boot thread keeps the
 //!   loader's stack), a saved stack pointer and a 64-byte aligned XSAVE area
 //!   (832 bytes: x87, SSE and AVX YMM upper halves; FXSAVE fallback).
-//! * [`schedule`] picks the next ready thread and calls `osyx_switch`, which
+//! * [`schedule`] picks the next ready thread and calls `fernt_switch`, which
 //!   saves the callee-saved registers and RFLAGS on the old stack and resumes
 //!   the new one. Caller-saved registers are already saved by whoever called
 //!   `schedule` (the compiler, or the interrupt stub when preempting).
@@ -118,7 +118,7 @@ pub struct Thread {
     /// The CPU this thread last ran on: it is queued there again while its
     /// caches are warm, unless another allowed CPU is idle.
     last_cpu: usize,
-    /// Scheduling priority (`osyx_abi::priority`, IDLE 0 .. REALTIME 6).
+    /// Scheduling priority (`fernt_abi::priority`, IDLE 0 .. REALTIME 6).
     priority: u8,
     /// Temporary levels on top of `priority` after a wait ended by an event
     /// (input, IPC, a released lock); one level drops per used time slice.
@@ -169,9 +169,9 @@ static SCHED: IrqSpinLock<Option<Scheduler>> = IrqSpinLock::new(None);
 global_asm!(
     r#"
     .section .text
-    // void osyx_switch(u64 *save_rsp, u64 new_rsp)
-    .global osyx_switch
-osyx_switch:
+    // void fernt_switch(u64 *save_rsp, u64 new_rsp)
+    .global fernt_switch
+fernt_switch:
     push rbp
     push rbx
     push r12
@@ -191,26 +191,26 @@ osyx_switch:
     ret
 
     // First "return" of a new thread: r12 = entry, r13/r14 = arguments.
-    .global osyx_thread_trampoline
-osyx_thread_trampoline:
+    .global fernt_thread_trampoline
+fernt_thread_trampoline:
     mov rdi, r12
     mov rsi, r13
     mov rdx, r14
-    call osyx_thread_start
+    call fernt_thread_start
     ud2
     "#
 );
 
 extern "C" {
-    fn osyx_switch(save_rsp: *mut u64, new_rsp: u64);
-    fn osyx_thread_trampoline();
+    fn fernt_switch(save_rsp: *mut u64, new_rsp: u64);
+    fn fernt_thread_trampoline();
 }
 
 /// Thread entry point: `entry(a, b)`; returning ends the thread.
 pub type Entry = fn(u64, u64);
 
 #[no_mangle]
-extern "C" fn osyx_thread_start(entry: u64, a: u64, b: u64) -> ! {
+extern "C" fn fernt_thread_start(entry: u64, a: u64, b: u64) -> ! {
     after_switch();
     cpu::enable_interrupts();
     // SAFETY: `entry` was produced from an `Entry` in `spawn`.
@@ -226,7 +226,7 @@ fn idle_loop(_: u64, _: u64) {
 pub fn secondary_idle() -> ! {
     loop {
         schedule();
-        crate::smp::osyx_kernel_leave();
+        crate::smp::fernt_kernel_leave();
         if crate::smp::index() != 0 && crate::arch::timer::secondary_available() {
             idle_without_tick();
         } else {
@@ -274,8 +274,8 @@ fn new_thread(tid: Tid, name: &str, pid: u64, root: u64, entry: Entry, a: u64, b
     stack[0] = STACK_CANARY as u128;
     stack[1] = STACK_CANARY as u128;
     let top = stack.as_mut_ptr() as u64 + size as u64;
-    // Frame consumed by osyx_switch: rflags, r15, r14, r13, r12, rbx, rbp, ret.
-    let frame: [u64; 8] = [0x2, 0, b, a, entry as *const () as u64, 0, 0, osyx_thread_trampoline as *const () as u64];
+    // Frame consumed by fernt_switch: rflags, r15, r14, r13, r12, rbx, rbp, ret.
+    let frame: [u64; 8] = [0x2, 0, b, a, entry as *const () as u64, 0, 0, fernt_thread_trampoline as *const () as u64];
     let rsp = top - 64;
     // SAFETY: the frame lies inside the freshly allocated stack.
     unsafe { core::ptr::copy_nonoverlapping(frame.as_ptr(), rsp as *mut u64, 8) };
@@ -467,7 +467,7 @@ pub fn spawn_kernel(name: &str, entry: Entry, a: u64, b: u64) -> Tid {
 
 type SwitchPlan = (*mut u64, u64, *mut FpuState, *const FpuState);
 
-/// `osyx_abi::priority::NORMAL`.
+/// `fernt_abi::priority::NORMAL`.
 const NORMAL: u8 = 3;
 const MAX_PRIORITY: u8 = 6;
 /// A queued thread gains one priority level per this many ticks it waits,
@@ -705,7 +705,7 @@ pub fn schedule() {
         unsafe {
             cpu::fpu_save(old_fpu as *mut u8);
             cpu::fpu_restore(new_fpu as *const u8);
-            osyx_switch(old_rsp, new_rsp);
+            fernt_switch(old_rsp, new_rsp);
         }
         after_switch();
     }
@@ -1084,8 +1084,8 @@ pub fn park_if_suspended() {
 /// the caller's process and returns the previous count. Suspending another
 /// thread returns once it has stopped (or is waiting inside the kernel, where
 /// it stops when the wait ends).
-pub fn thread_suspend(tid: Tid, op: u64) -> Result<u64, osyx_abi::Errno> {
-    use osyx_abi::{suspend, Errno};
+pub fn thread_suspend(tid: Tid, op: u64) -> Result<u64, fernt_abi::Errno> {
+    use fernt_abi::{suspend, Errno};
     let me = current_tid();
     let tid = if tid == 0 { me } else { tid };
     let pid = current_pid();
@@ -1145,8 +1145,8 @@ pub fn thread_suspend(tid: Tid, op: u64) -> Result<u64, osyx_abi::Errno> {
 /// `nr::THREAD_STATE`: a thread's state, last system call and the user
 /// stack words above its stack pointer (copied with fault fixups, so a
 /// stack that is gone ends the copy instead of faulting).
-pub fn thread_state(tid: Tid, buf: u64, cap: u64) -> Result<u64, osyx_abi::Errno> {
-    use osyx_abi::{thread_state as ts, Errno};
+pub fn thread_state(tid: Tid, buf: u64, cap: u64) -> Result<u64, fernt_abi::Errno> {
+    use fernt_abi::{thread_state as ts, Errno};
     const MAX_WORDS: u64 = 4096;
     let pid = current_pid();
     let state = {
@@ -1191,8 +1191,8 @@ pub fn thread_state(tid: Tid, buf: u64, cap: u64) -> Result<u64, osyx_abi::Errno
 }
 
 /// `nr::THREAD_TIMES`: scheduler samples the thread has used.
-pub fn thread_times(tid: Tid) -> Result<u64, osyx_abi::Errno> {
-    use osyx_abi::Errno;
+pub fn thread_times(tid: Tid) -> Result<u64, fernt_abi::Errno> {
+    use fernt_abi::Errno;
     let tid = if tid == 0 { current_tid() } else { tid };
     let pid = current_pid();
     let guard = SCHED.lock();
@@ -1207,8 +1207,8 @@ pub fn thread_times(tid: Tid) -> Result<u64, osyx_abi::Errno> {
 /// Ends thread `tid` of the caller's process at its next safe point with
 /// status `code`; tid 0 ends the calling thread, which never returns from
 /// here. A thread blocked inside the kernel is woken first.
-pub fn thread_kill(tid: Tid, code: i32) -> Result<u64, osyx_abi::Errno> {
-    use osyx_abi::Errno;
+pub fn thread_kill(tid: Tid, code: i32) -> Result<u64, fernt_abi::Errno> {
+    use fernt_abi::Errno;
     let me = current_tid();
     let tid = if tid == 0 { me } else { tid };
     let pid = current_pid();
@@ -1389,20 +1389,20 @@ pub fn current_tid() -> Tid {
     SCHED.lock().as_ref().map_or(1, |s| s.current[crate::smp::index()])
 }
 
-pub fn set_affinity(tid: Tid, mask: u64) -> Result<u64, osyx_abi::Errno> {
+pub fn set_affinity(tid: Tid, mask: u64) -> Result<u64, fernt_abi::Errno> {
     let available = (1u64 << crate::smp::online()) - 1;
     if mask & !available != 0 {
-        return Err(osyx_abi::Errno::InvalidArgument);
+        return Err(fernt_abi::Errno::InvalidArgument);
     }
     let me = current_tid();
     let tid = if tid == 0 { me } else { tid };
     let pid = current_pid();
     let old = {
         let mut guard = SCHED.lock();
-        let s = guard.as_mut().ok_or(osyx_abi::Errno::NotSupported)?;
-        let thread = s.threads.get_mut(&tid).ok_or(osyx_abi::Errno::NotFound)?;
+        let s = guard.as_mut().ok_or(fernt_abi::Errno::NotSupported)?;
+        let thread = s.threads.get_mut(&tid).ok_or(fernt_abi::Errno::NotFound)?;
         if thread.pid != pid {
-            return Err(osyx_abi::Errno::PermissionDenied);
+            return Err(fernt_abi::Errno::PermissionDenied);
         }
         let old = thread.affinity & available;
         if mask == 0 {
@@ -1419,23 +1419,23 @@ pub fn set_affinity(tid: Tid, mask: u64) -> Result<u64, osyx_abi::Errno> {
 
 /// Sets (or with `priority::QUERY` reads) the priority of a thread of the
 /// caller's process (tid 0 = the caller); returns the previous one.
-pub fn set_priority(tid: Tid, priority: u64) -> Result<u64, osyx_abi::Errno> {
+pub fn set_priority(tid: Tid, priority: u64) -> Result<u64, fernt_abi::Errno> {
     let me = current_tid();
     let tid = if tid == 0 { me } else { tid };
     let pid = current_pid();
     let mut guard = SCHED.lock();
-    let s = guard.as_mut().ok_or(osyx_abi::Errno::NotSupported)?;
-    let t = s.threads.get_mut(&tid).ok_or(osyx_abi::Errno::NotFound)?;
+    let s = guard.as_mut().ok_or(fernt_abi::Errno::NotSupported)?;
+    let t = s.threads.get_mut(&tid).ok_or(fernt_abi::Errno::NotFound)?;
     if t.pid != pid {
-        return Err(osyx_abi::Errno::PermissionDenied);
+        return Err(fernt_abi::Errno::PermissionDenied);
     }
     let old = t.priority as u64;
-    if priority == osyx_abi::priority::INFO {
+    if priority == fernt_abi::priority::INFO {
         return Ok(old | (effective(t) as u64) << 8 | (t.boost as u64) << 16 | (t.inherited as u64) << 24);
     }
-    if priority != osyx_abi::priority::QUERY {
+    if priority != fernt_abi::priority::QUERY {
         if priority > MAX_PRIORITY as u64 {
-            return Err(osyx_abi::Errno::InvalidArgument);
+            return Err(fernt_abi::Errno::InvalidArgument);
         }
         t.priority = priority as u8;
     }

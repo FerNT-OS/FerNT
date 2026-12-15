@@ -6,7 +6,7 @@
 #![allow(non_snake_case)]
 use crate::{error::*, kernel32::fail, path};
 use alloc::{string::String, vec::Vec};
-use osyx_pe::{version_value, PeFile};
+use fernt_pe::{version_value, PeFile};
 
 /// Appends a VS_VERSIONINFO-style node: its header, `key`, the value
 /// (DWORD-aligned) and the children, fixing up wLength.
@@ -86,8 +86,8 @@ fn read_version(filename: *const u16) -> Result<Vec<u8>, u32> {
 fn read_file_version(name: &str) -> Result<Vec<u8>, u32> {
     let name = String::from(name);
     let cwd = os_std::env::current_dir().map(|p| path::to_windows(p.as_str())).map_err(|_| ERROR_PATH_NOT_FOUND)?;
-    let osyx = path::to_osyx(&name, &cwd)?;
-    let (file, exists) = path::resolve(&osyx)?;
+    let fernt = path::to_fernt(&name, &cwd)?;
+    let (file, exists) = path::resolve(&fernt)?;
     if !exists {
         return Err(ERROR_FILE_NOT_FOUND);
     }

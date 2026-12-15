@@ -1,4 +1,4 @@
-//! National language support for OSyx's one locale. OSyx has no locale
+//! National language support for FerNT's one locale. FerNT has no locale
 //! database: the system and user locale is English (United States), LCID
 //! 0x0409, consistent with its US keyboard layout, and every code page is
 //! UTF-8 (GetACP/GetOEMCP report 65001). Other locale names fail.
@@ -571,7 +571,7 @@ extern "win64" fn EnumSystemLocalesEx(proc_: u64, flags: u32, param: u64, reserv
     1
 }
 
-/// The system locale is the user's: OSyx has one locale for everything.
+/// The system locale is the user's: FerNT has one locale for everything.
 extern "win64" fn GetSystemDefaultLCID() -> u32 {
     GetUserDefaultLCID()
 }

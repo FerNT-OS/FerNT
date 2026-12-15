@@ -82,12 +82,12 @@ pub fn run(t: &mut Tests, tcp_port: u16, udp_port: u16) {
         let mut buf = [0u8; 128];
         for seq in 1..=3u16 {
             let t0 = Instant::now();
-            if p.send(GATEWAY, seq, b"OSyx ping payload").is_err() {
+            if p.send(GATEWAY, seq, b"FerNT ping payload").is_err() {
                 continue;
             }
             if let Ok(r) = p.recv(&mut buf) {
                 let us = t0.elapsed().as_micros();
-                if r.seq == seq && r.from == GATEWAY && &buf[..r.len] == b"OSyx ping payload" {
+                if r.seq == seq && r.from == GATEWAY && &buf[..r.len] == b"FerNT ping payload" {
                     println!("net: echo reply from {} seq {} ttl {} in {} us", r.from, r.seq, r.ttl, us);
                     ok += 1;
                 }
@@ -121,7 +121,7 @@ pub fn run(t: &mut Tests, tcp_port: u16, udp_port: u16) {
     });
     t.check(
         "net: a name that does not exist is HostNotFound",
-        || matches!(net::lookup_host("osyx-does-not-exist.invalid"), Err(e) if e.kind() == ErrorKind::HostNotFound),
+        || matches!(net::lookup_host("fernt-does-not-exist.invalid"), Err(e) if e.kind() == ErrorKind::HostNotFound),
     );
     t.check("net: /bin/dns lookup example.com exits 0", || run_tool(&["/bin/dns", "lookup", "example.com"]));
     t.check("net: UDP echo with the host (5 datagrams)", || {
@@ -130,7 +130,7 @@ pub fn run(t: &mut Tests, tcp_port: u16, udp_port: u16) {
         let to = SocketAddr::new(GATEWAY, udp_port);
         let mut ok = 0;
         for i in 0..5 {
-            let msg = format!("udp datagram {i} from OSyx");
+            let msg = format!("udp datagram {i} from FerNT");
             if s.send_to(msg.as_bytes(), &to).is_err() {
                 continue;
             }

@@ -11,14 +11,14 @@ on 2026-10-30.
 | 2 | Graphical UEFI boot loader | Done |
 | 3 | Kernel boot (serial, panic, CPU init, exceptions) | Done |
 | 4 | Memory subsystem (frames, paging, heap) | Done |
-| 5 | Initial OSyx Std | Done (convenience std; real `std` port planned) |
+| 5 | Initial FerNT Std | Done (convenience std; real `std` port planned) |
 | 6 | PE32+ parser | Done (host tested) |
 | 7 | User-space foundations (ring 3, syscalls, exit, console) | Done |
 | 7b | Scheduler, kernel threads, preemption, FPU state, spawn/wait | Done (SMP) |
-| 7c | Threads per process, futexes, FS-base TLS, OSyx Std `thread`/`Mutex`/`Condvar` | Done (SMP) |
-| 7d | Storage: PCI, virtio-blk, block layer, FAT32, VFS, file handles, OSyx Std `fs` | Done (completion interrupts with a polling fallback; SMP) |
+| 7c | Threads per process, futexes, FS-base TLS, FerNT Std `thread`/`Mutex`/`Condvar` | Done (SMP) |
+| 7d | Storage: PCI, virtio-blk, block layer, FAT32, VFS, file handles, FerNT Std `fs` | Done (completion interrupts with a polling fallback; SMP) |
 | 7e | File system architecture: ext4 root (journalled), FAT32 `/boot`, tmpfs, devfs, GPT, permissions, cwd, symlinks, mount/umount | Done (see storage.md for limits) |
-| 7f | Native executable loader: ELF64 from the VFS (`/bin`, `/usr/bin`), `execve`, argv/envp/auxv, OSyx Std environment | Done (static `ET_EXEC` only; see kernel.md) |
+| 7f | Native executable loader: ELF64 from the VFS (`/bin`, `/usr/bin`), `execve`, argv/envp/auxv, FerNT Std environment | Done (static `ET_EXEC` only; see kernel.md) |
 | 7g | Kernel objects and IPC: pipes, channels, shared memory, wait_handles (ABI v7) | Done |
 | 7h | Native xHCI driver, USB enumeration, HID keyboard/mouse, input core | Done (root ports, boot keyboards; see graphics.md) |
 | 7i | PRISM compositor, protocol v1, UI toolkit, desktop shell, AXIS Terminal, Files, System Information | Done (software composition; see graphics.md) |
@@ -26,8 +26,8 @@ on 2026-10-30.
 | 9 | Native networking | Implemented (VirtIO-Net and IPv4 stack; see network/net) |
 | 10 | VirtIO-GPU display backend | Implemented (2D scanout/damage/cursor; software composition) |
 | 11 | Task Manager, Settings and four PE32+ desktop utilities | Implemented initial versions |
-| 12 | Unmodified Windows browser (Zen) on OSyx | Runs and plays YouTube in QEMU; software rendering, OSyx kernel content-process sandbox enabled, Gecko Windows broker off (QEMU validation pending; see research/zen-bringup.md, research/browser-sandbox-design.md) |
-| 13 | Signed system updates and live image | Done (`/bin/osyx-update`, GitHub releases, `scripts/release.ps1`) |
+| 12 | Unmodified Windows browser (Zen) on FerNT | Runs and plays YouTube in QEMU; software rendering, FerNT kernel content-process sandbox enabled, Gecko Windows broker off (QEMU validation pending; see research/zen-bringup.md, research/browser-sandbox-design.md) |
+| 13 | Signed system updates and live image | Done (`/bin/fernt-update`, GitHub releases, `scripts/release.ps1`) |
 | 14 | Battery indicator (ACPI/EC) | Done in code (multi-battery, hotplug, EC tolerance, AML tests); unverified on most hardware |
 | 15 | Kernel profiler and flame graphs | Done (`prof=N`, `scripts/flamegraph.py`) |
 
@@ -45,7 +45,7 @@ Planned work, roughly by priority. Items marked (in progress) have a branch.
 2. **Settings that work**: done. Accent, wallpaper, keyboard layout, time
    zone, host name and IPv4 configuration are written and read back by the
    applications; About has Check for updates and Install update on top of
-   `/bin/osyx-update` (`userspace/desktop/src/bin/settings.rs`).
+   `/bin/fernt-update` (`userspace/desktop/src/bin/settings.rs`).
 3. **Battery detection**: done in code. Multiple batteries are aggregated,
    ACPI hotplug is followed, unknown or implausible EC values are filtered,
    and the AML tests cover two batteries, a missing battery and wild values
@@ -112,7 +112,7 @@ What is left, in the order it blocks the applications:
 | Steam, `msvcrt.dll` | `??2@YAPAXI@Z` | partial | allocation works, but `operator new` returns NULL instead of throwing `std::bad_alloc`: winrun has no MSVC C++ exception objects, the throw lives in the application's `vcruntime140`/`msvcp140` |
 | Zen, many DLLs | 69 rows | partial | job objects and tokens, service control, event log, crypt32 stores, hooks and window stations, D3D11/DXGI, the GDI path calls, pointer confinement, and queries of other processes |
 
-Zen's partial rows are capabilities OSyx does not model (Windows jobs,
+Zen's partial rows are capabilities FerNT does not model (Windows jobs,
 logon sessions, the service database, certificate stores); none of them stops
 the browser from starting.
 
@@ -192,7 +192,7 @@ Status on 2026-11-04 (`fix/steam-vgui2`):
 ### Security
 
 10. Enable a sandbox for browser content processes: Zen content processes
-    now get OSyx-native read-only filesystem views, a syscall filter and a
+    now get FerNT-native read-only filesystem views, a syscall filter and a
     brokered IPC channel, and the installed launcher enables remote content.
     Still open: validate a real Gecko content process under the policy in
     QEMU, extend restrictions to other browser process types, and decide
@@ -222,7 +222,7 @@ Status on 2026-11-04 (`fix/steam-vgui2`):
     memory until then).
 14. **SMP**: finer-grained kernel locking (still one kernel entry lock and
     `TABLE` for mappings and page faults) and load balancing policies.
-15. **OSyx Std**: `thread`, futex-based `Mutex`, `Condvar`, `RwLock`,
+15. **FerNT Std**: `thread`, futex-based `Mutex`, `Condvar`, `RwLock`,
     `Once`/`OnceLock` and `mpsc` are implemented; next is the genuine `std`
     port ([rust-std.md](rust-std.md)).
 16. **Desktop**: per-pixel alpha (ARGB8888 windows), raw-report keyboards,

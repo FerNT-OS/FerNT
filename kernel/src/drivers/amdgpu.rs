@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! AMD GPU and display hardware discovery.
 //!
-//! The host-tested `osyx-amdgpu` crate carries the device IDs, product and
+//! The host-tested `fernt-amdgpu` crate carries the device IDs, product and
 //! family names, BAR constants, register map and SDMA packet builders ported
 //! from TrustOS (Apache-2.0). This module supplies PCI config access, VBIOS
 //! discovery in ACPI VFCT or the PCI ROM and logs the result.
 //!
 //! Official `linux-firmware` blobs named by the device manifest are read from
-//! the VFS, validated with `osyx-gpu-firmware` and copied into contiguous
+//! the VFS, validated with `fernt-gpu-firmware` and copied into contiguous
 //! DMA buffers when present. Hardware engine bring-up (PSP/SDMA/DCN) is not
 //! enabled yet: the firmware framebuffer (GOP) stays in use and display
 //! registers are not programmed.
@@ -22,10 +22,10 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use osyx_amdgpu as gpu;
-use osyx_display::amd::{self, DcnVersion};
-use osyx_gpu_firmware::amd as fw_amd;
-use osyx_gpu_firmware::Error as FirmwareParseError;
+use fernt_amdgpu as gpu;
+use fernt_display::amd::{self, DcnVersion};
+use fernt_gpu_firmware::amd as fw_amd;
+use fernt_gpu_firmware::Error as FirmwareParseError;
 
 /// PCI configuration offset of the expansion ROM base address register.
 const ROM_BAR: u8 = 0x30;
@@ -152,7 +152,7 @@ fn load_firmware(dev: &pci::Device) {
             Err(error) => crate::kprintln!("amdgpu: firmware {}: {}", spec.path, error.describe()),
         }
     }
-    let choice = gpu_support::runtime_select(loaded > 0, Err(osyx_gpu::CopyError::Unsupported));
+    let choice = gpu_support::runtime_select(loaded > 0, Err(fernt_gpu::CopyError::Unsupported));
     let reason = choice.reason.map(|r| r.as_str()).unwrap_or("ready");
     let first = first_missing.unwrap_or("-");
     crate::kprintln!(

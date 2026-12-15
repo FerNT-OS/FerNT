@@ -1,4 +1,4 @@
-//! Hardware-independent memory management algorithms of the OSyx kernel.
+//! Hardware-independent memory management algorithms of the FerNT kernel.
 //!
 //! Nothing in this crate touches page tables, control registers or physical
 //! memory directly, so it is unit tested on the host. The kernel supplies the

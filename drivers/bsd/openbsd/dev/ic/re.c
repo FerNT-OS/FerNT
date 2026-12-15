@@ -1527,15 +1527,15 @@ re_tick(void *xsc)
 	if ((sc->rl_flags & RL_FLAG_LINK) == 0)
 		re_miibus_statchg(&sc->sc_dev);
 
-#ifdef __OSYX__
+#ifdef __FERNT__
 	/* Record stalled DMA state without flooding the log on quiet links. */
 	if ((sc->rl_flags & RL_FLAG_LINK) == 0) {
-		sc->rl_osyx_diag_ticks = 0;
-		sc->rl_osyx_isr_seen = 0;
+		sc->rl_fernt_diag_ticks = 0;
+		sc->rl_fernt_isr_seen = 0;
 	}
 	if ((sc->rl_flags & RL_FLAG_LINK) != 0 &&
 	    sc->sc_arpcom.ac_if.if_ipackets == 0 &&
-	    sc->rl_osyx_diag_ticks < 30 && ++sc->rl_osyx_diag_ticks % 10 == 0) {
+	    sc->rl_fernt_diag_ticks < 30 && ++sc->rl_fernt_diag_ticks % 10 == 0) {
 		int rx = sc->rl_ldata.rl_rx_considx;
 		int tx = sc->rl_ldata.rl_txq_considx;
 		int pending = sc->rl_ldata.rl_txq_prodidx != tx;
@@ -1553,8 +1553,8 @@ re_tick(void *xsc)
 		    sc->sc_dev.dv_xname, if_rxr_inuse(&sc->rl_ldata.rl_rx_ring),
 		    rx, rxdesc, tx, sc->rl_ldata.rl_txq_prodidx, txdesc,
 		    CSR_READ_1(sc, RL_COMMAND), CSR_READ_4(sc, RL_RXCFG),
-		    sc->rl_osyx_isr_seen);
-		sc->rl_osyx_isr_seen = 0;
+		    sc->rl_fernt_isr_seen);
+		sc->rl_fernt_isr_seen = 0;
 	}
 #endif
 
@@ -1584,8 +1584,8 @@ re_intr(void *arg)
 	/* If the card has gone away the read returns 0xffff. */
 	if (status == 0xffff)
 		return (0);
-#ifdef __OSYX__
-	sc->rl_osyx_isr_seen |= status;
+#ifdef __FERNT__
+	sc->rl_fernt_isr_seen |= status;
 #endif
 	if (status)
 		CSR_WRITE_2(sc, RL_ISR, status);

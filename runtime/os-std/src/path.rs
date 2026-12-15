@@ -1,6 +1,6 @@
 //! Paths: `/`-separated UTF-8 strings ([`Path`] borrowed, [`PathBuf`] owned).
 //!
-//! OSyx paths are always UTF-8, so unlike Rust's `std::path` these types are
+//! FerNT paths are always UTF-8, so unlike Rust's `std::path` these types are
 //! thin wrappers around `str` / `String`. File system calls require absolute
 //! paths; there is no current directory yet.
 

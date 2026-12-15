@@ -1,21 +1,21 @@
 //! The image viewer built into Files: PNG, JPEG, GIF (animated), BMP and
-//! ICO decoded by `osyx_media::image` on a thread of their own, shown to
+//! ICO decoded by `fernt_media::image` on a thread of their own, shown to
 //! fit the window or zoomed, with the other pictures of the folder a key
 //! away.
 //!
 //! Keys: Left/Right (or Page Up/Down) for the previous/next picture, + and
 //! - zoom, 0 fits the window, 1 shows actual size; dragging pans.
 
+use fernt_gfx::{rgb, Rect};
+use fernt_input::{button, key};
+use fernt_media::image::{self, Picture};
+use fernt_ui::layout::{contains, split_top};
+use fernt_ui::widget::{Button, ButtonStyle};
+use fernt_ui::{Align, Event as Ui, FontKind, Painter, Response};
 use os_std::prelude::*;
 use os_std::sync::atomic::{AtomicU64, Ordering};
 use os_std::thread;
 use os_std::time::Instant;
-use osyx_gfx::{rgb, Rect};
-use osyx_input::{button, key};
-use osyx_media::image::{self, Picture};
-use osyx_ui::layout::{contains, split_top};
-use osyx_ui::widget::{Button, ButtonStyle};
-use osyx_ui::{Align, Event as Ui, FontKind, Painter, Response};
 
 /// Extensions the viewer decodes (lower case).
 pub const EXTENSIONS: [&str; 17] = [
@@ -278,7 +278,7 @@ impl ImageView {
         let (head, body) = split_top(r, 44);
         p.fill(head, t.surface);
         p.hline(head.x, head.bottom() as i32 - 1, head.w, t.border);
-        osyx_ui::icon::draw(p, osyx_ui::Icon::File, Rect::new(head.x + 14, head.y + 12, 20, 20), t.text_dim);
+        fernt_ui::icon::draw(p, fernt_ui::Icon::File, Rect::new(head.x + 14, head.y + 12, 20, 20), t.text_dim);
         let name = self.path.rsplit('/').next().unwrap_or(&self.path).to_string();
         let pic = self.picture();
         let title = match &pic {

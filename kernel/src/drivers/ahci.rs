@@ -554,7 +554,7 @@ impl AhciDisk {
                 // above bounds it) instead of disabling the disk.
                 match result {
                     Ok(()) => {}
-                    Err(osyx_abi::Errno::Interrupted) => crate::sched::yield_now(),
+                    Err(fernt_abi::Errno::Interrupted) => crate::sched::yield_now(),
                     Err(_) => continue,
                 }
                 if checks > 2 {

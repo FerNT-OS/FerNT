@@ -14,7 +14,7 @@
 //! * Parsing never executes anything; this crate only reads bytes.
 //!
 //! What "valid" means here is structural consistency. Loader policy (which
-//! machine types, relocation types or subsystems OSyx accepts) belongs to the
+//! machine types, relocation types or subsystems FerNT accepts) belongs to the
 //! loader.
 
 #![no_std]

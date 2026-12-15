@@ -3,8 +3,8 @@ use crate::event::{Event, KeyEvent, Response};
 use crate::layout::{contains, inset_xy};
 use crate::paint::{Align, FontKind, Fonts, Painter};
 use alloc::string::String;
-use osyx_gfx::Rect;
-use osyx_input::{button, key};
+use fernt_gfx::Rect;
+use fernt_input::{button, key};
 
 /// A single-line text input with a cursor, selection and horizontal scrolling.
 #[derive(Clone, Debug)]

@@ -414,8 +414,8 @@ impl VirtioBlk {
                     // keeps waiting for the completion, bounded by the
                     // deadline above, instead of disabling the disk for every
                     // other process.
-                    Err(osyx_abi::Errno::Interrupted) => crate::sched::yield_now(),
-                    Err(osyx_abi::Errno::TimedOut) => {}
+                    Err(fernt_abi::Errno::Interrupted) => crate::sched::yield_now(),
+                    Err(fernt_abi::Errno::TimedOut) => {}
                     Err(e) => {
                         crate::kprintln!(
                             "virtio-blk {}: waiting for a completion failed ({e:?}); disk disabled",

@@ -15,7 +15,7 @@
 //!                            the callback return stub in the last 16 bytes
 //! 0x2000_8000  page 8        TEB32, the FS base of compatibility mode
 //! 0x2000_9000  page 9        PEB32, its loader data and process parameters
-//! 0x2000_A000  page 10       stack guard (read-only; OSyx has no no-access page)
+//! 0x2000_A000  page 10       stack guard (read-only; FerNT has no no-access page)
 //! 0x2000_B000  pages 11..    main 32-bit stack, 1 MiB
 //! ```
 //!
@@ -33,15 +33,15 @@
 //! a host function may call back into 32-bit code ([`call32`]: window
 //! procedures, thread start routines), and that code may call imports
 //! again. A callback returns through a 32-bit stub that far-jumps to
-//! `osyx_wow64_callback_return`, which restores the 64-bit stack saved in
+//! `fernt_wow64_callback_return`, which restores the 64-bit stack saved in
 //! `Ctx::landing_rsp`.
 
 use crate::mem::{self, Prot, PAGE};
 use alloc::vec::Vec;
 use core::arch::global_asm;
 use core::sync::atomic::{AtomicPtr, Ordering};
+use fernt_abi::wow64::{ENTRY_RFLAGS, USER_CS, USER_CS32, USER_DS};
 use os_std::sync::Mutex;
-use osyx_abi::wow64::{ENTRY_RFLAGS, USER_CS, USER_CS32, USER_DS};
 
 // The ABI constants and the literals in the assembly below must not drift.
 const _: () = assert!(USER_CS == 0x23 && USER_CS32 == 0x3B && USER_DS == 0x1B && ENTRY_RFLAGS == 0x202);
@@ -171,7 +171,7 @@ pub(crate) struct Ctx {
     stack_top: u64,
     /// 24: the thread's TEB32 (its FS32 base).
     teb32: u64,
-    /// 32: RSP that `osyx_wow64_callback_return` restores.
+    /// 32: RSP that `fernt_wow64_callback_return` restores.
     landing_rsp: u64,
 }
 
@@ -197,8 +197,8 @@ global_asm!(
     r#"
     .section .text
     .balign 16
-    .global osyx_wow64_gate
-osyx_wow64_gate:
+    .global fernt_wow64_gate
+fernt_wow64_gate:
     // Entered from 32-bit code with EAX = import index and RSP = rsp32.
     // Compatibility mode leaves the upper halves undefined; make RSP a
     // usable 64-bit pointer (the arena is below 4 GiB).
@@ -244,15 +244,15 @@ osyx_wow64_gate:
     mov es, cx
     iretq
 
-    // osyx_wow64_call32(target: u32, args: *const u32, n: u32, ctx: *mut Ctx) -> u32
+    // fernt_wow64_call32(target: u32, args: *const u32, n: u32, ctx: *mut Ctx) -> u32
     //
     // SysV entry. Pushes the stdcall arguments and the return stub below
     // Ctx::esp and enters `target` in compatibility mode; the callee's
     // `ret` reaches the stub, whose far jump lands in
-    // osyx_wow64_callback_return with the result in EAX.
+    // fernt_wow64_callback_return with the result in EAX.
     .balign 16
-    .global osyx_wow64_call32
-osyx_wow64_call32:
+    .global fernt_wow64_call32
+fernt_wow64_call32:
     push rbp
     push rbx
     push r12
@@ -292,8 +292,8 @@ osyx_wow64_call32:
     iretq
 
     .balign 16
-    .global osyx_wow64_callback_return
-osyx_wow64_callback_return:
+    .global fernt_wow64_callback_return
+fernt_wow64_callback_return:
     // From the return stub: EAX = result, all else undefined.
     cld
     mov r11, gs:[0x30]
@@ -311,9 +311,9 @@ osyx_wow64_callback_return:
     ret
 
     .balign 16
-    .global osyx_wow64_enter32
-osyx_wow64_enter32:
-    // OSyxWin32: fn(entry: u32, stack_top: u32) -> !, SysV arguments.
+    .global fernt_wow64_enter32
+fernt_wow64_enter32:
+    // FerNTWin32: fn(entry: u32, stack_top: u32) -> !, SysV arguments.
     // The frame is pushed on the 32-bit stack itself, below `stack_top`,
     // because the IRET takes RSP from the frame.
     mov edi, edi
@@ -330,15 +330,15 @@ osyx_wow64_enter32:
     mov es, cx
     iretq
 
-    // osyx_win64_invoke(f: u64, args: *const u64, n: u32) -> u64
+    // fernt_win64_invoke(f: u64, args: *const u64, n: u32) -> u64
     //
     // SysV entry (RDI/RSI/EDX). Loads RCX/RDX/R8/R9 from the argument
     // array and copies arguments 4..n to the Win64 stack argument area
     // above the 32-byte shadow space. The stack is 16-byte aligned before
     // the call, as the Win64 ABI requires.
     .balign 16
-    .global osyx_win64_invoke
-osyx_win64_invoke:
+    .global fernt_win64_invoke
+fernt_win64_invoke:
     push rbp
     push rbx
     push r12
@@ -403,15 +403,15 @@ osyx_win64_invoke:
 
 extern "C" {
     /// The 64-bit gate reached by a far jump from every 32-bit stub.
-    fn osyx_wow64_gate();
+    fn fernt_wow64_gate();
     /// Builds an IRETQ frame to compatibility mode and never returns.
-    fn osyx_wow64_enter32(entry: u32, stack_top: u32) -> !;
+    fn fernt_wow64_enter32(entry: u32, stack_top: u32) -> !;
     /// Calls a dynamic Win64 function with `n` already-widened arguments.
-    fn osyx_win64_invoke(host: u64, args: *const u64, n: u32) -> u64;
+    fn fernt_win64_invoke(host: u64, args: *const u64, n: u32) -> u64;
     /// Calls a 32-bit stdcall function; returns its EAX.
-    fn osyx_wow64_call32(target: u32, args: *const u32, n: u32, ctx: *mut Ctx) -> u32;
+    fn fernt_wow64_call32(target: u32, args: *const u32, n: u32, ctx: *mut Ctx) -> u32;
     /// The 64-bit landing of the callback return stub.
-    fn osyx_wow64_callback_return();
+    fn fernt_wow64_callback_return();
 }
 
 /// The 32-bit arena and the import dispatcher for one process.
@@ -444,8 +444,8 @@ impl Bridge {
             poke32(TEB32 + TEB_PEB, PEB32);
         }
 
-        // The callback return stub: jmp far USER_CS:osyx_wow64_callback_return.
-        let landing = osyx_wow64_callback_return as *const () as usize;
+        // The callback return stub: jmp far USER_CS:fernt_wow64_callback_return.
+        let landing = fernt_wow64_callback_return as *const () as usize;
         assert!(landing != 0 && landing < 1usize << 32, "wow64: callback landing is not below 4 GiB");
         // SAFETY: the stub pages are writable until `prepare` protects them;
         // the last 16 bytes are reserved for this stub (MAX_IMPORTS).
@@ -458,7 +458,7 @@ impl Bridge {
 
         // All gates are written before the pages become executable. Later
         // imports only publish an entry, so they never change RX memory.
-        let gate = osyx_wow64_gate as *const () as usize;
+        let gate = fernt_wow64_gate as *const () as usize;
         assert!(gate != 0 && gate < 1usize << 32, "wow64: gate is not below 4 GiB");
         for index in 0..MAX_IMPORTS {
             let p = (STUB_PAGE + index as u32 * STUB_SIZE) as *mut u8;
@@ -478,7 +478,7 @@ impl Bridge {
             core::ptr::copy_nonoverlapping(code.as_ptr(), FIBER_CODE as *mut u8, code.len());
         }
 
-        // OSyx cannot map a page with no access; a read-only page is the
+        // FerNT cannot map a page with no access; a read-only page is the
         // guard: a stack overflow writing into it faults.
         mem::protect(GUARD32 as u64, PAGE, Prot::ReadOnly)
             .map_err(|_| "wow64: cannot make the 32-bit stack guard page read-only")?;
@@ -564,7 +564,7 @@ impl Bridge {
         }
         // SAFETY: the stub pages are RX; the TEB and stack are mapped; the
         // IRETQ frame targets DPL-3 selectors from CPL 3.
-        unsafe { osyx_wow64_enter32(entry, self.stack_top) }
+        unsafe { fernt_wow64_enter32(entry, self.stack_top) }
     }
 }
 
@@ -729,7 +729,7 @@ pub(crate) fn call32(target: u32, args: &[u32]) -> u32 {
         if os_sys::set_fs32_base(teb as usize).is_err() {
             os_std::process::exit(0xC000_0005u32 as i32);
         }
-        let r = osyx_wow64_call32(target, args.as_ptr(), args.len() as u32, c);
+        let r = fernt_wow64_call32(target, args.as_ptr(), args.len() as u32, c);
         let _ = os_sys::set_fs32_base(0);
         r
     }
@@ -821,7 +821,7 @@ pub(crate) fn callback(f: u64, args: &[u64]) -> u64 {
     }
     assert!(args.len() <= MAX_ARG_SLOTS, "wow64: callback has too many arguments");
     // SAFETY: `f` is the caller's Win64 callback taking `args`.
-    unsafe { osyx_win64_invoke(f, args.as_ptr(), args.len() as u32) }
+    unsafe { fernt_win64_invoke(f, args.as_ptr(), args.len() as u32) }
 }
 
 /// Set up a 32-bit callback thread and execute its start routine.
@@ -1249,7 +1249,7 @@ fn dispatch(bridge: &Bridge, index: u32, args: *const u32) -> (u64, u32, u32) {
     let cleanup = if entry.is_cdecl { 0 } else { (guest_slot * 4) as u32 };
     // SAFETY: `entry.host` is a Win64 function with the signature recorded
     // in SIGNATURES; `values` has one 64-bit slot per argument.
-    let result = unsafe { osyx_win64_invoke(entry.host, values.as_ptr(), out as u32) };
+    let result = unsafe { fernt_win64_invoke(entry.host, values.as_ptr(), out as u32) };
     for &(guest, value) in &wide[..nwide] {
         // SAFETY: as above; the 32-bit slot receives the low half.
         unsafe { core::ptr::write_unaligned(guest as *mut u32, value as u32) };

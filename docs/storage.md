@@ -16,29 +16,29 @@ Without a usable root partition a 16 MiB tmpfs becomes `/` (with the mount
 point directories created), and the log says so. Root can also mount and
 unmount volumes at run time (`mount` / `umount`).
 
-The boot disk `build/osyx.img` is a GPT disk built by `scripts/build.ps1`:
-the ESP (FAT32, `osyx-fat` `mkfat32`) and the root partition (ext4,
+The boot disk `build/fernt.img` is a GPT disk built by `scripts/build.ps1`:
+the ESP (FAT32, `fernt-fat` `mkfat32`) and the root partition (ext4,
 `mke2fs -d` in WSL via `scripts/mkrootfs.sh`), assembled by
-`osyx-part`'s `mkdisk`. OVMF boots from the ESP; the kernel finds both
+`fernt-part`'s `mkdisk`. OVMF boots from the ESP; the kernel finds both
 partitions by their GPT type GUIDs.
 
 ```
 ring 3     os_std::fs, env::current_dir, os::mount ── os-sys ── ABI v6 (open … statfs)
 ring 0     process: handle table, credentials (uid/gid), current directory
            vfs/mod.rs   resolution, permissions, mount table, open files
-           ├─ vfs/ext4.rs   ── osyx-ext4  (storage/ext4)
-           ├─ vfs/fat.rs    ── osyx-fat   (storage/fat)
-           ├─ vfs/exfat.rs  ── osyx-exfat (storage/exfat)
-           ├─ vfs/tmpfs.rs  ── osyx-tmpfs (storage/tmpfs)
+           ├─ vfs/ext4.rs   ── fernt-ext4  (storage/ext4)
+           ├─ vfs/fat.rs    ── fernt-fat   (storage/fat)
+           ├─ vfs/exfat.rs  ── fernt-exfat (storage/exfat)
+           ├─ vfs/tmpfs.rs  ── fernt-tmpfs (storage/tmpfs)
            └─ vfs/devfs.rs  ── devices.rs (registry, /dev/null, zero, random, console, disks)
-           block.rs     disks vda…, GPT and MBR partitions vda1… (osyx-part)
+           block.rs     disks vda…, GPT and MBR partitions vda1… (fernt-part)
            media.rs     removable media: automount, safe eject, unplug handling
            drivers/     virtio-blk, virtio-rng (modern virtio-pci, polled)
 ```
 
-Host-testable building blocks live in no_std crates: `osyx-vfs` (path
-syntax, permission checks, mount table), `osyx-tmpfs`, `osyx-ext4`,
-`osyx-fat`, `osyx-exfat`, `osyx-part`, `osyx-crypto`.
+Host-testable building blocks live in no_std crates: `fernt-vfs` (path
+syntax, permission checks, mount table), `fernt-tmpfs`, `fernt-ext4`,
+`fernt-fat`, `fernt-exfat`, `fernt-part`, `fernt-crypto`.
 
 ## AHCI completion interrupts
 
@@ -119,7 +119,7 @@ NVMe controllers and the MSI and polling fallback paths still need testing.
   file → volume → disk); the mount table is a spinlock never held while a
   driver runs.
 
-## ext4 (`storage/ext4`, crate `osyx-ext4`)
+## ext4 (`storage/ext4`, crate `fernt-ext4`)
 
 Written from the on-disk format description; tested against images made by
 e2fsprogs 1.47 (`storage/ext4/tests/gen-fixtures.sh`).
@@ -169,14 +169,14 @@ state clean), which `e2fsck -fn` confirms after every QEMU test run.
 
 ## FAT32, tmpfs, devfs
 
-- FAT32 (`osyx-fat`): see the driver's own documentation in the crate; the
+- FAT32 (`fernt-fat`): see the driver's own documentation in the crate; the
   VFS adapter assigns stable inode numbers by path, synthesises root-owned
   0755/0644 permissions (0444 with the read-only attribute) and the FAT
   timestamp. Dirty FAT sectors and FSInfo stay in memory and reach the
   medium once the volume has been quiet for two seconds, on `sync` and on
   unmount (the write-back thread); directory entries and file data are
   written at once.
-- tmpfs (`osyx-tmpfs`): 4 KiB pages allocated on first write (holes are
+- tmpfs (`fernt-tmpfs`): 4 KiB pages allocated on first write (holes are
   free), a per-instance memory limit (nodes, names, pages are charged;
   `NoSpace` when exceeded, short writes when partly possible), memory
   returned on removal or last close of a removed file, case-sensitive.
@@ -185,7 +185,7 @@ state clean), which `e2fsck -fn` confirms after every QEMU test run.
   0600, raw writes refused while a volume on the disk is mounted). Drivers
   register and unregister nodes at run time.
 
-## exFAT (`storage/exfat`, crate `osyx-exfat`)
+## exFAT (`storage/exfat`, crate `fernt-exfat`)
 
 The format of USB sticks and SD cards above 32 GiB. The driver reads and
 writes volumes made by Windows, macOS and Linux and can format one
@@ -237,7 +237,7 @@ storage) is not mounted under `/mnt` but handled here.
   the dead device. A thread of the media manager then detaches the volumes by
   force (open files fail with I/O errors), removes the mount points and the
   block devices, and removes the entry from the list.
-- **Status.** `/run/media.status` (format and parser: `osyx_abi::media`),
+- **Status.** `/run/media.status` (format and parser: `fernt_abi::media`),
   rewritten on every change; the desktop shows it.
 
 Partitions of a disk whose name ends in a digit are `<disk>p<n>`
@@ -246,7 +246,7 @@ Partitions of a disk whose name ends in a digit are `<disk>p<n>`
 ## /dev/random
 
 `kernel/src/random.rs`: a ChaCha20 DRBG with fast key erasure
-(`osyx-crypto`, checked against RFC 8439 and FIPS 180-4 vectors), seeded
+(`fernt-crypto`, checked against RFC 8439 and FIPS 180-4 vectors), seeded
 with SHA-256 over 64 bytes from each hardware source: RDSEED/RDRAND (when
 CPUID reports them) and virtio-rng. RDRAND output is mixed in on every
 request, virtio-rng every 64 requests. Without a source the generator is
@@ -256,13 +256,13 @@ bytes. QEMU's `qemu64` CPU has no RDRAND; the test VM gets
 
 ## Tests
 
-- Host: `osyx-ext4` (read: 6 image variants, sparse 6 GiB files, refused
+- Host: `fernt-ext4` (read: 6 image variants, sparse 6 GiB files, refused
   features, journal replay; corruption and fuzz; write: three feature sets
   checked by e2fsck and debugfs, extent trees, ENOSPC, orphans, journal
   replay to disk, **power cut after every device write of a workload**,
-  model-based random operations), `osyx-tmpfs` (limits, reclamation,
-  rename semantics, model test), `osyx-vfs`, `osyx-part` (sgdisk interop,
-  corruption), `osyx-crypto` (vectors), `os-std` fs/env.
+  model-based random operations), `fernt-tmpfs` (limits, reclamation,
+  rename semantics, model test), `fernt-vfs`, `fernt-part` (sgdisk interop,
+  corruption), `fernt-crypto` (vectors), `os-std` fs/env.
 - Kernel self-tests: tmpfs through the VFS, symlinks/cwd/permissions/
   case-insensitive lookup, mount/unmount/limits, devfs and `/dev/random`,
   FAT32 `/boot`, ext4 `/`, concurrent writers on all three.

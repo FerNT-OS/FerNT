@@ -7,7 +7,7 @@
 //! button → WM_CLOSE, keyboard → WM_KEYDOWN/UP and WM_CHAR, pointer →
 //! WM_MOUSEMOVE / WM_xBUTTONDOWN/UP / WM_MOUSEWHEEL) plus the program's own
 //! posted messages, timers and WM_PAINT for invalid areas. GDI draws with
-//! OSyx's software renderer into the surface; EndPaint/ReleaseDC present
+//! FerNT's software renderer into the surface; EndPaint/ReleaseDC present
 //! the damaged rectangle to PRISM.
 //!
 //! Window procedures are never called while the GUI lock is held.
@@ -21,11 +21,11 @@ use alloc::collections::{BTreeMap, VecDeque};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::time::Duration;
+use fernt_gfx::prop::PropFont;
+use fernt_gfx::text::Font as MonoFont;
+use fernt_gfx::{Color, Rect, Surface};
 use os_std::sync::Mutex;
 use os_std::time::Instant;
-use osyx_gfx::prop::PropFont;
-use osyx_gfx::text::Font as MonoFont;
-use osyx_gfx::{Color, Rect, Surface};
 use prism_client::{proto, Connection, Event, Window, WindowSpec};
 
 mod cefui;
@@ -84,7 +84,7 @@ pub const WM_MBUTTONDOWN: u32 = 0x0207;
 pub const WM_MBUTTONUP: u32 = 0x0208;
 pub const WM_MOUSEWHEEL: u32 = 0x020A;
 const WM_CAPTURECHANGED: u32 = 0x0215;
-const WM_OSYX_FILE_DROP: u32 = 0x7fff_ff01;
+const WM_FERNT_FILE_DROP: u32 = 0x7fff_ff01;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 const WS_CHILD: u32 = 0x4000_0000;
@@ -548,10 +548,10 @@ pub(crate) fn blit_from_other_process(hwnd: u64, x: i32, y: i32, w: u32, h: u32,
 }
 
 fn rgb(r: u8, g: u8, b: u8) -> Color {
-    osyx_gfx::rgb(r, g, b)
+    fernt_gfx::rgb(r, g, b)
 }
 
-/// COLORREF (0x00BBGGRR) → OSyx color.
+/// COLORREF (0x00BBGGRR) → FerNT color.
 fn colorref(c: u32) -> Color {
     rgb(c as u8, (c >> 8) as u8, (c >> 16) as u8)
 }
@@ -896,7 +896,7 @@ impl Gui {
                 if let Some(w) = self.windows.get(&hwnd) {
                     let token = crate::ole32::queue_file_drop(hwnd, path, w.pos.0 + x, w.pos.1 + y);
                     if token != 0 {
-                        self.post(hwnd, WM_OSYX_FILE_DROP, token, 0);
+                        self.post(hwnd, WM_FERNT_FILE_DROP, token, 0);
                     }
                 }
             }
@@ -917,7 +917,7 @@ impl Gui {
                     self.toggles[vk as usize] ^= true;
                 }
                 self.keys[vk as usize] = down;
-                let alt = modifiers & osyx_input::modifier::ALT != 0;
+                let alt = modifiers & fernt_input::modifier::ALT != 0;
                 let scan = scan_of(vk);
                 let lparam = 1
                     | ((scan as i64 & 0xFF) << 16)
@@ -942,7 +942,7 @@ impl Gui {
                         0x09 => Some('\t'),
                         0x0D => Some('\r'),
                         0x1B => Some('\u{1b}'),
-                        _ => text.filter(|_| modifiers & osyx_input::modifier::CTRL == 0),
+                        _ => text.filter(|_| modifiers & fernt_input::modifier::CTRL == 0),
                     };
                     if let Some(c) = ch {
                         self.chars.push_back((vk, c));
@@ -971,9 +971,9 @@ impl Gui {
                     proto::pointer::MOTION => self.post(hwnd, WM_MOUSEMOVE, mk, lp),
                     proto::pointer::BUTTON => {
                         let (vk, down_msg, up_msg) = match button {
-                            osyx_input::button::LEFT => (0x01, WM_LBUTTONDOWN, WM_LBUTTONUP),
-                            osyx_input::button::RIGHT => (0x02, WM_RBUTTONDOWN, WM_RBUTTONUP),
-                            osyx_input::button::MIDDLE => (0x04, WM_MBUTTONDOWN, WM_MBUTTONUP),
+                            fernt_input::button::LEFT => (0x01, WM_LBUTTONDOWN, WM_LBUTTONUP),
+                            fernt_input::button::RIGHT => (0x02, WM_RBUTTONDOWN, WM_RBUTTONUP),
+                            fernt_input::button::MIDDLE => (0x04, WM_MBUTTONDOWN, WM_MBUTTONUP),
                             _ => return,
                         };
                         self.keys[vk] = pressed;
@@ -1621,7 +1621,7 @@ fn register_class_ex(wc: *const u8, wide: bool) -> u16 {
 /// their meaning; the name is cleared so it can be registered again.
 fn unregister_class(name: Option<String>) -> Bool {
     let Some(name) = name else { return fail(ERROR_INVALID_PARAMETER, FALSE) };
-    if ["BUTTON", "STATIC", "EDIT", "OSyxDialog"].iter().any(|n| name.eq_ignore_ascii_case(n)) {
+    if ["BUTTON", "STATIC", "EDIT", "FerNTDialog"].iter().any(|n| name.eq_ignore_ascii_case(n)) {
         return fail(1411, FALSE);
     }
     with(|g| {
@@ -2696,7 +2696,7 @@ fn idle(seq: u32, timeout: Duration) {
     });
 }
 
-// ---- counting (`OSYX_WINRUN_COUNT=1`) ---------------------------------------------
+// ---- counting (`FERNT_WINRUN_COUNT=1`) ---------------------------------------------
 
 const HIST_SLOTS: usize = 12;
 
@@ -3148,7 +3148,7 @@ extern "win64" fn DispatchMessageA(msg: *const u8) -> i64 {
     if crate::EVENTS.load(core::sync::atomic::Ordering::Relaxed) && m.msg == WM_CHAR {
         os_std::eprintln!("winrun: char hwnd={:#x} c={:#x} ({})", m.hwnd, m.wparam, m.wparam as u8 as char);
     }
-    if m.msg == WM_OSYX_FILE_DROP {
+    if m.msg == WM_FERNT_FILE_DROP {
         crate::ole32::dispatch_file_drop(m.hwnd, m.wparam);
         return 0;
     }
@@ -3332,7 +3332,7 @@ fn create_dialog_from(raw: &[u8], module: u64, owner: u64, proc_: u64, param: u6
         return Err(ERROR_INVALID_WINDOW_HANDLE);
     }
     let spec = dialog_template::parse(raw)?;
-    let internal = "OSyxDialog";
+    let internal = "FerNTDialog";
     with(|g| {
         if !g.classes.iter().any(|c| c.name == internal) {
             // COLOR_BTNFACE, the background Windows gives dialogs.
@@ -4565,7 +4565,7 @@ extern "win64" fn GetSystemMetrics(i: i32) -> i32 {
     v
 }
 
-/// The system-wide settings a program reads. OSyx has one configuration, so
+/// The system-wide settings a program reads. FerNT has one configuration, so
 /// the queries answer from it and a change request is refused: the desktop
 /// keeps its own appearance, and `SystemParametersInfo` is how Windows
 /// programs learn about it rather than how they set it.
@@ -4900,7 +4900,7 @@ const IMAGE_CURSOR: u32 = 2;
 const LR_LOADFROMFILE: u32 = 0x10;
 
 /// System icons and cursors by ordinal; images from resources or files
-/// are not supported (OSyx has no image resources to give).
+/// are not supported (FerNT has no image resources to give).
 const IMAGE_BITMAP: u32 = 0;
 const RT_BITMAP: u16 = 2;
 
@@ -5110,7 +5110,7 @@ extern "win64" fn BeginPaint(hwnd: u64, ps: *mut u8) -> u64 {
 }
 
 /// Sampled hash of a surface rectangle for diagnosing which regions change.
-fn band_hash(s: &osyx_gfx::Surface<'_>, r: Rect) -> u32 {
+fn band_hash(s: &fernt_gfx::Surface<'_>, r: Rect) -> u32 {
     let mut h = 2_166_136_261u32;
     let x0 = r.x.max(0) as u32;
     let x1 = (r.x + r.w as i32).max(0) as u32;
@@ -5129,7 +5129,7 @@ fn band_hash(s: &osyx_gfx::Surface<'_>, r: Rect) -> u32 {
 }
 
 /// Sampled row hash for diagnosing which window bands actually change.
-fn band_hash_rows(s: &osyx_gfx::Surface<'_>, y0: u32, y1: u32) -> u32 {
+fn band_hash_rows(s: &fernt_gfx::Surface<'_>, y0: u32, y1: u32) -> u32 {
     band_hash(s, Rect::new(0, y0 as i32, s.width(), y1.saturating_sub(y0)))
 }
 
@@ -6362,7 +6362,7 @@ extern "win64" fn GetMessageTime() -> i32 {
 }
 
 /// Per-thread value of SetMessageExtraInfo. The pointer and keyboard input
-/// of OSyx carries no extra information, so it starts at 0.
+/// of FerNT carries no extra information, so it starts at 0.
 static MESSAGE_EXTRA: os_std::sync::Mutex<BTreeMap<u64, i64>> = os_std::sync::Mutex::new(BTreeMap::new());
 
 extern "win64" fn GetMessageExtraInfo() -> i64 {
@@ -6480,7 +6480,7 @@ extern "win64" fn ReplyMessage(_result: i64) -> Bool {
     FALSE
 }
 
-/// OSyx never delivers a message from another process's SendMessage in a way
+/// FerNT never delivers a message from another process's SendMessage in a way
 /// the receiver could answer, so every thread is outside a send.
 extern "win64" fn InSendMessage() -> Bool {
     FALSE
@@ -6914,7 +6914,7 @@ fn screen_rect() -> Rect4 {
 }
 
 /// MONITOR_DEFAULTTONULL is 0: a rectangle that touches nothing then has no
-/// monitor. OSyx has one screen, so everything else belongs to it.
+/// monitor. FerNT has one screen, so everything else belongs to it.
 fn monitor_from(r: Rect4, flags: u32) -> u64 {
     if !empty(r) {
         let s = screen_rect();
@@ -7234,7 +7234,7 @@ pub(crate) extern "win64" fn EnumDisplayDevicesW(device: *const u16, index: u32,
     // SAFETY: a NUL-terminated device name, or NULL.
     let parent = unsafe { path::wide_to_string(device) };
     let (name, text, flags) = match parent.as_deref() {
-        None | Some("") => (String::from(DISPLAY_NAME), "OSyx PRISM display", 0x1 | 0x4), // ATTACHED_TO_DESKTOP | PRIMARY_DEVICE
+        None | Some("") => (String::from(DISPLAY_NAME), "FerNT PRISM display", 0x1 | 0x4), // ATTACHED_TO_DESKTOP | PRIMARY_DEVICE
         Some(p) if p.eq_ignore_ascii_case(DISPLAY_NAME) => {
             (alloc::format!(r"{DISPLAY_NAME}\Monitor0"), "Generic PnP Monitor", 0x1 | 0x2)
         } // ACTIVE | ATTACHED
@@ -7318,7 +7318,7 @@ extern "win64" fn SetGestureConfig(hwnd: u64, _reserved: u32, _n: u32, _configs:
     }
 }
 
-/// RAWINPUTDEVICE (16 bytes) registrations are accepted; OSyx delivers
+/// RAWINPUTDEVICE (16 bytes) registrations are accepted; FerNT delivers
 /// input as window messages only, never WM_INPUT.
 extern "win64" fn RegisterRawInputDevices(devices: *const u8, n: u32, size: u32) -> Bool {
     // RAWINPUTDEVICE ends with an HWND: 12 bytes on x86.
@@ -7387,7 +7387,7 @@ extern "win64" fn GetPointerFrameTouchInfo(_pointer_id: u32, _pointer_count: *mu
     fail(ERROR_INVALID_PARAMETER, FALSE)
 }
 
-/// A synthetic pointer device; OSyx keeps the type and the record limit,
+/// A synthetic pointer device; FerNT keeps the type and the record limit,
 /// since injected input becomes PRISM pointer events and feedback visuals
 /// are not drawn.
 #[derive(Clone, Copy)]
@@ -7497,11 +7497,11 @@ extern "win64" fn InjectSyntheticPointerInput(device: u64, pointer_info: *const 
         let (x, y) = (sx - pos.0, sy - pos.1);
         let flag = |bit: u32| record.flags & bit != 0;
         let button = if flag(SECONDBUTTON) {
-            osyx_input::button::RIGHT
+            fernt_input::button::RIGHT
         } else if flag(THIRDBUTTON) {
-            osyx_input::button::MIDDLE
+            fernt_input::button::MIDDLE
         } else {
-            osyx_input::button::LEFT
+            fernt_input::button::LEFT
         };
         let (kind, pressed, wheel_v, wheel_h) = if flag(WHEEL) || flag(HWHEEL) {
             let delta = record.input as i64;
@@ -8301,7 +8301,7 @@ extern "win64" fn ExitWindowsEx(flags: u32, _reason: u32) -> Bool {
         return fail(1314, FALSE); // ERROR_PRIVILEGE_NOT_HELD
     }
     if action == 0 {
-        // EWX_LOGOFF: OSyx has no session manager, so the session's windows
+        // EWX_LOGOFF: FerNT has no session manager, so the session's windows
         // are this process's. Ask them first (unless forced) and end the
         // process once they have been told the session is over.
         let ask = |msg: u32, wparam: u64| -> Option<Bool> {
@@ -8326,8 +8326,8 @@ extern "win64" fn ExitWindowsEx(flags: u32, _reason: u32) -> Bool {
         os_std::process::exit(0);
     }
     let command = match action {
-        1 | 8 => osyx_abi::ipc::POWER_OFF,
-        2 => osyx_abi::ipc::POWER_REBOOT,
+        1 | 8 => fernt_abi::ipc::POWER_OFF,
+        2 => fernt_abi::ipc::POWER_REBOOT,
         _ => return fail(ERROR_INVALID_PARAMETER, FALSE),
     };
     // A successful native power request does not return.
@@ -8887,10 +8887,10 @@ pub(crate) fn thread_has_windows() -> bool {
     with(|g| g.windows.values().any(|w| w.thread == me))
 }
 
-/// Device and power notifications are accepted and never delivered: OSyx
+/// Device and power notifications are accepted and never delivered: FerNT
 /// reports no device arrival and has no power events to send.
 /// Registrations are recorded so they can be released; nothing is ever
-/// delivered because OSyx reports no device arrival or removal.
+/// delivered because FerNT reports no device arrival or removal.
 static NOTIFICATIONS: os_std::sync::Mutex<(u64, alloc::collections::BTreeSet<u64>)> =
     os_std::sync::Mutex::new((0x30_0000, alloc::collections::BTreeSet::new()));
 
@@ -8932,7 +8932,7 @@ extern "win64" fn UnregisterPowerSettingNotification(notify: u64) -> Bool {
     unregister_notification(notify)
 }
 
-/// OSyx does not suspend, so a registered recipient (a window, or a
+/// FerNT does not suspend, so a registered recipient (a window, or a
 /// DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS callback) is never told of one.
 extern "win64" fn RegisterSuspendResumeNotification(recipient: u64, flags: u32) -> u64 {
     if recipient == 0 || flags & !2 != 0 {
@@ -9116,7 +9116,7 @@ extern "win64" fn CallWindowProcW(proc_: u64, wnd: u64, msg: u32, wparam: u64, l
 
 // ---- display configuration ---------------------------------------------------------------------
 //
-// OSyx has one display: one adapter (LUID 1:0), one source and one target
+// FerNT has one display: one adapter (LUID 1:0), one source and one target
 // (id 0), joined by one active path. QueryDisplayConfig reports it with two
 // modes (the source mode and the target mode) at the compositor's size and
 // 60 Hz; DisplayConfigGetDeviceInfo names the source, the target and the
@@ -9285,8 +9285,12 @@ extern "win64" fn DisplayConfigGetDeviceInfo(packet: *mut u8) -> u32 {
             DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME => {
                 // flags 0 (no EDID name), output technology OTHER, no EDID ids, connector 0.
                 put_u32(packet, 24, u32::MAX);
-                put_wide(packet.add(36), 64, "OSyx PRISM display");
-                put_wide(packet.add(164), 128, r"\\?\DISPLAY#OSYX0001#1&0&UID0#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}");
+                put_wide(packet.add(36), 64, "FerNT PRISM display");
+                put_wide(
+                    packet.add(164),
+                    128,
+                    r"\\?\DISPLAY#FERNT0001#1&0&UID0#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}",
+                );
             }
             DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_PREFERRED_MODE => {
                 let r = screen_rect();
@@ -9307,7 +9311,7 @@ extern "win64" fn DisplayConfigGetDeviceInfo(packet: *mut u8) -> u32 {
                 put_u32(t, 40, 255);
                 put_u32(t, 44, 1);
             }
-            _ => put_wide(packet.add(20), 128, r"\\?\OSYX#DISPLAY#0#{5b45201d-f2f2-4f3b-85bb-30ff1f953599}"),
+            _ => put_wide(packet.add(20), 128, r"\\?\FERNT#DISPLAY#0#{5b45201d-f2f2-4f3b-85bb-30ff1f953599}"),
         }
     }
     0
@@ -9638,7 +9642,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
 
 // ---- device contexts -----------------------------------------------------------------------
 
-/// `GetDeviceCaps`: OSyx's screens are 32-bit colour at 96 DPI, which is the
+/// `GetDeviceCaps`: FerNT's screens are 32-bit colour at 96 DPI, which is the
 /// one configuration the software compositor draws.
 extern "win64" fn GetDeviceCaps(_dc: u64, index: i32) -> i32 {
     let (w, h) = {
@@ -9690,7 +9694,7 @@ extern "win64" fn EndPage(dc: u64) -> i32 {
     printer_dc_only(dc)
 }
 
-/// OSyx has no printers, so no device context is a printer's: the print
+/// FerNT has no printers, so no device context is a printer's: the print
 /// calls fail with SP_ERROR (-1) and ERROR_INVALID_HANDLE, as Windows does for
 /// a screen or invalid DC.
 fn printer_dc_only(_dc: u64) -> i32 {

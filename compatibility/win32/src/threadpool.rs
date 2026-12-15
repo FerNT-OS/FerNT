@@ -289,7 +289,7 @@ fn deadline(ft: i64) -> Instant {
     let units = if ft < 0 {
         ft.unsigned_abs()
     } else {
-        let now = kernel32::filetime(os_sys::clock(osyx_abi::CLOCK_REALTIME).unwrap_or(0) as i64);
+        let now = kernel32::filetime(os_sys::clock(fernt_abi::CLOCK_REALTIME).unwrap_or(0) as i64);
         (ft as u64).saturating_sub(now)
     };
     Instant::now() + Duration::from_nanos(units.saturating_mul(100))

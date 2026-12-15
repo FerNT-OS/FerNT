@@ -1,7 +1,7 @@
 //! Packet formats: checksums, parsing, generation and malformed input.
 
-use osyx_net::wire::{self, Ipv4Addr, MacAddr};
-use osyx_net::{arp, dhcp, dns, ethernet, icmp, ipv4, tcp, udp};
+use fernt_net::wire::{self, Ipv4Addr, MacAddr};
+use fernt_net::{arp, dhcp, dns, ethernet, icmp, ipv4, tcp, udp};
 
 #[test]
 fn internet_checksum_matches_rfc1071_example() {
@@ -239,7 +239,7 @@ fn udp_checksum_and_lengths_are_validated() {
 
 #[test]
 fn tcp_segments_round_trip_with_options_and_reject_garbage() {
-    use osyx_net::wire::Endpoint;
+    use fernt_net::wire::Endpoint;
     let a = Endpoint::new(Ipv4Addr::new(10, 0, 0, 1), 40000);
     let b = Endpoint::new(Ipv4Addr::new(10, 0, 0, 2), 80);
     let s = tcp::build(a, b, 1000, 0, tcp::SYN, 65535, Some(1460), Some(7), &[]);
@@ -273,7 +273,7 @@ fn recompute_tcp_checksum(s: &mut [u8], src: Ipv4Addr, dst: Ipv4Addr) -> Vec<u8>
 #[test]
 fn dhcp_messages_round_trip() {
     let mac = MacAddr([0x52, 0x54, 0, 0x12, 0x34, 0x56]);
-    let req = dhcp::build_request(dhcp::DISCOVER, 0xABCD, mac, Ipv4Addr::UNSPECIFIED, None, None, 0, "osyx");
+    let req = dhcp::build_request(dhcp::DISCOVER, 0xABCD, mac, Ipv4Addr::UNSPECIFIED, None, None, 0, "fernt");
     assert!(req.len() >= 300);
     let m = dhcp::Message::parse(&req).unwrap();
     assert_eq!((m.op, m.xid, m.chaddr, m.msg_type), (1, 0xABCD, mac, dhcp::DISCOVER));
@@ -305,7 +305,7 @@ fn dhcp_messages_round_trip() {
 #[test]
 fn dhcp_client_walks_through_the_lease_states() {
     let mac = MacAddr([0x52, 0x54, 0, 0, 0, 9]);
-    let mut c = dhcp::Client::new(mac, 7, "osyx");
+    let mut c = dhcp::Client::new(mac, 7, "fernt");
     let (tx, _) = c.poll(0);
     let discover = dhcp::Message::parse(&tx.unwrap().payload).unwrap();
     assert_eq!(c.phase(), dhcp::Phase::Selecting);
@@ -372,7 +372,7 @@ fn dhcp_client_walks_through_the_lease_states() {
 #[test]
 fn dhcp_ignores_replies_from_unselected_server() {
     let mac = MacAddr([0x52, 0x54, 0, 0, 0, 9]);
-    let mut client = dhcp::Client::new(mac, 7, "osyx");
+    let mut client = dhcp::Client::new(mac, 7, "fernt");
     let xid = dhcp::Message::parse(&client.poll(0).0.unwrap().payload).unwrap().xid;
     let selected = Ipv4Addr::new(10, 0, 2, 2);
     let other = Ipv4Addr::new(10, 0, 2, 3);
@@ -410,7 +410,7 @@ fn dhcp_accepts_replies_without_server_identifier() {
     let server = Ipv4Addr::new(10, 0, 2, 2);
     let address = Ipv4Addr::new(10, 0, 2, 15);
     for kind in [dhcp::ACK, dhcp::NAK] {
-        let mut client = dhcp::Client::new(mac, 7, "osyx");
+        let mut client = dhcp::Client::new(mac, 7, "fernt");
         let xid = dhcp::Message::parse(&client.poll(0).0.unwrap().payload).unwrap().xid;
         let reply = |kind| {
             dhcp::build_reply(kind, xid, mac, address, server, Ipv4Addr::new(255, 255, 255, 0), server, server, 120)
@@ -436,7 +436,7 @@ fn dhcp_uses_ordered_lease_timers() {
     for (t1, t2, expected) in
         [(110, None, (60, 105)), (100, Some(90), (60, 105)), (0, Some(90), (60, 105)), (30, Some(90), (30, 90))]
     {
-        let mut client = dhcp::Client::new(mac, 7, "osyx");
+        let mut client = dhcp::Client::new(mac, 7, "fernt");
         let xid = dhcp::Message::parse(&client.poll(0).0.unwrap().payload).unwrap().xid;
         let reply = |kind| {
             dhcp::build_reply(kind, xid, mac, address, server, Ipv4Addr::new(255, 255, 255, 0), server, server, 120)

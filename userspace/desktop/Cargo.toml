@@ -1,6 +1,6 @@
 [package]
-name = "osyx-desktop"
-description = "The OSyx graphical session: PRISM compositor, desktop shell, AXIS shell and terminal, file manager, system information"
+name = "fernt-desktop"
+description = "The FerNT graphical session: PRISM compositor, desktop shell, AXIS shell and terminal, file manager, system information"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -42,20 +42,20 @@ test = false
 bench = false
 
 [dependencies]
-osyx-abi = { path = "../../shared/abi" }
+fernt-abi = { path = "../../shared/abi" }
 os-std = { path = "../../runtime/os-std" }
-osyx-gfx = { path = "../../boot/gfx" }
-osyx-input = { path = "../../shared/input" }
-osyx-ui = { path = "../../graphics/ui" }
-osyx-pe = { path = "../../compatibility/pe-parser" }
+fernt-gfx = { path = "../../boot/gfx" }
+fernt-input = { path = "../../shared/input" }
+fernt-ui = { path = "../../graphics/ui" }
+fernt-pe = { path = "../../compatibility/pe-parser" }
 prism-client = { path = "../../graphics/prism-client" }
 prism-core = { path = "../../graphics/prism-core" }
 prism-proto = { path = "../../graphics/prism-proto" }
-osyx-install = { path = "../install" }
-osyx-crypto = { path = "../../shared/crypto" }
-osyx-filekit = { path = "../filekit" }
-osyx-media = { path = "../media" }
-osyx-shell = { path = "../shell" }
-osyx-7z = { path = "../../storage/sevenz" }
+fernt-install = { path = "../install" }
+fernt-crypto = { path = "../../shared/crypto" }
+fernt-filekit = { path = "../filekit" }
+fernt-media = { path = "../media" }
+fernt-shell = { path = "../shell" }
+fernt-7z = { path = "../../storage/sevenz" }
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 qrcodegen-no-heap = "1.8.1"

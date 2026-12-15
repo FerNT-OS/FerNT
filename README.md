@@ -1,10 +1,10 @@
 <div align="center">
 
-# OSyx
+# FerNT
 
 **A new x86-64 operating system, written from scratch in Rust.**
 
-[![CI](https://github.com/OSyxSoftware/OSyx/actions/workflows/ci.yml/badge.svg)](https://github.com/OSyxSoftware/OSyx/actions/workflows/ci.yml)
+[![CI](https://github.com/FerNTSoftware/FerNT/actions/workflows/ci.yml/badge.svg)](https://github.com/FerNTSoftware/FerNT/actions/workflows/ci.yml)
 
 Its own UEFI boot manager, kernel, file systems, network stack, compositor
 and desktop, and a compatibility layer that runs Windows PE32+ programs.
@@ -12,9 +12,9 @@ and desktop, and a compatibility layer that runs Windows PE32+ programs.
 **Status:** under active development and not abandoned — see
 [STATUS.md](STATUS.md) for what is being worked on.
 
-[![Animated introduction to OSyx and its desktop](site/assets/osyx-ad.gif)](https://osyxsoftware.github.io/OSyx/)
+[![Animated introduction to FerNT and its desktop](site/assets/fernt-ad.gif)](https://ferntsoftware.github.io/FerNT/)
 
-**[Visit osyxsoftware.github.io/OSyx →](https://osyxsoftware.github.io/OSyx/)**
+**[Visit ferntsoftware.github.io/FerNT →](https://ferntsoftware.github.io/FerNT/)**
 
 </div>
 
@@ -26,12 +26,12 @@ and desktop, and a compatibility layer that runs Windows PE32+ programs.
 | **Launcher and Files** | **AXIS Terminal** |
 | ![Settings](docs/screenshots/settings.jpg) | ![Task Manager](docs/screenshots/task-manager.jpg) |
 | **Settings** | **Task Manager** |
-| ![A Windows program](docs/screenshots/windows-app.jpg) | ![OSyx Setup](docs/screenshots/installer.jpg) |
-| **A Windows program (Text Editor, PE32+)** | **OSyx Setup** |
+| ![A Windows program](docs/screenshots/windows-app.jpg) | ![FerNT Setup](docs/screenshots/installer.jpg) |
+| **A Windows program (Text Editor, PE32+)** | **FerNT Setup** |
 
 ## What it is
 
-- **Boot**: OSyx Boot Manager, a graphical UEFI application that validates
+- **Boot**: FerNT Boot Manager, a graphical UEFI application that validates
   and starts the kernel.
 - **Kernel**: SMP (ACPI MADT, APIC), 4-level paging with W^X, preemptive
   scheduler, ring 3 processes and threads, futexes, a system call ABI with
@@ -43,11 +43,11 @@ and desktop, and a compatibility layer that runs Windows PE32+ programs.
 - **Desktop**: PRISM, a compositor running as an ordinary process, with a
   panel, launcher, quick settings, notifications, desktop shortcuts and
   native applications (Files, AXIS Terminal, Text Editor, Settings, Task Manager, System
-  Information, OSyx Setup).
+  Information, FerNT Setup).
 - **Windows programs**: `winrun` loads PE32+ programs and DLLs with
   original implementations of a subset of ntdll, kernel32, user32/gdi32,
   comdlg32, Winsock and more. The Zen Browser (Windows build) runs on it.
-- **Drivers** written for OSyx, plus OpenBSD drivers through a small
+- **Drivers** written for FerNT, plus OpenBSD drivers through a small
   compatibility layer: `re(4)` (Realtek Ethernet), `iwm(4)` (Intel Wi-Fi)
   with net80211, `azalia(4)` (HD Audio). Input from USB (xHCI and EHCI) keyboards, mice,
   tablets and touch screens, PS/2, HID over I2C and virtio-input.
@@ -61,19 +61,21 @@ in QEMU with OVMF in the automated tests.
 
 ## Try it
 
-1. Download `osyx-<version>-live-usb.img` from
-   [Releases](https://github.com/OSyxSoftware/OSyx/releases) and write it to a USB
+1. Download the live USB image from
+   [Releases](https://github.com/FerNTSoftware/FerNT/releases)
+   (`fernt--live-usb.img` release, `fernt-<channel>--live-usb.img` pre-releases)
+   and write it to a USB
    stick (Rufus, balenaEtcher or `dd`; this erases the stick).
 2. Boot the computer from the stick (x86-64 UEFI, Secure Boot off, at least 512 MiB of RAM).
    The live system runs entirely in RAM and touches no disk.
 3. To install, connect to the Internet (Wi-Fi in quick settings, or a
-   cable) and open **Install OSyx** on the desktop. Setup erases the disk
+   cable) and open **Install FerNT** on the desktop. Setup erases the disk
    you choose.
 
 ## Updates
 
-Installed systems keep themselves up to date. `/bin/osyx-update` checks the
-latest [release](https://github.com/OSyxSoftware/OSyx/releases) once a day,
+Installed systems keep themselves up to date. `/bin/fernt-update` checks the
+latest [release](https://github.com/FerNTSoftware/FerNT/releases) once a day,
 verifies its Ed25519 signature against the key built into the system and
 installs the new programs, kernel and boot loader; your settings and files
 in `/etc`, `/home` and `/var` stay as they are. A notification asks for a
@@ -87,8 +89,20 @@ signed the same way; a package can write only its own directory
 Publishing a release (maintainers):
 
 ```powershell
-.\scripts\release.ps1 -Version 0.2.0   # signed update + live images in build\release
+.\scripts\release.ps1 -Version 0.2.0   # signed release update + live images in build\release
 ```
+
+## Release channels and CI
+
+`FERNT_CHANNEL` selects the build channel: `canary`, `dev` (default), `beta`,
+`preview` or `release`. Channel builds show their edition and build tag in the
+desktop watermark and system information (hidden by default on `release`,
+where Settings can enable it), log with channel-appropriate diagnostics, and
+name their live images `fernt-<channel>--live-usb.img` / `.iso` (`fernt--live.*`
+on `release`). GitHub Actions builds `canary` from the `canary` branch into
+`canary-latest`, `dev` from `main` into `dev-latest`, `beta` from `v*-beta*`
+tags, `preview` from `v*-preview*` and `v*-rc*` tags, and standard releases
+from clean `v*` tags.
 
 ## Build
 
@@ -97,7 +111,7 @@ On a Windows 11 host with Rust, MSYS2 (QEMU, OVMF, clang) and WSL
 
 ```powershell
 .\scripts\check-env.ps1          # verify Rust targets, QEMU, OVMF
-.\scripts\build.ps1 -Live        # live USB image and ISO (build\osyx-live-usb.img)
+.\scripts\build.ps1 -Live        # live USB image and ISO (build\fernt-<channel>--live-usb.img; release: build\fernt--live-usb.img)
 .\scripts\run-qemu.ps1           # build and boot the desktop in a QEMU window
 .\scripts\test.ps1               # host unit tests and QEMU tests
 .\scripts\net-test.ps1           # network tests in QEMU
@@ -116,20 +130,20 @@ Only image files under `build/` are written; no host disk is touched.
 | `network/` | the network stack |
 | `graphics/` | PRISM compositor, protocol, UI toolkit |
 | `compatibility/` | PE parser and loader, Win32 subsystem (`winrun`) |
-| `runtime/` | system calls and OSyx Std |
+| `runtime/` | system calls and FerNT Std |
 | `userspace/` | init, desktop and applications, Setup, HTTPS tools, updates |
 | `shared/` | boot protocol, system call ABI, crypto, input, update manifest |
 | `docs/` | design documentation; [overview](docs/overview.md), [architecture](docs/architecture.md) |
 
 ## License & Trademarks
 
-OSyx is free software under the Mozilla Public License, version 2.0
+FerNT is free software under the Mozilla Public License, version 2.0
 (`MPL-2.0`, see [LICENSE](LICENSE)).
 
-The OSyx name, wordmark and logo are trademarks of the OSyx project and its
-contributors. All original OSyx visual assets, logos, icons, wallpapers,
+The FerNT name, wordmark and logo are trademarks of the FerNT project and its
+contributors. All original FerNT visual assets, logos, icons, wallpapers,
 branding files and screenshots, including the trademarked assets in `assets/`,
-are Copyright (c) OSyx contributors, **All Rights Reserved**, and are excluded
+are Copyright (c) FerNT contributors, **All Rights Reserved**, and are excluded
 from MPL-2.0. See [assets/LICENSE](assets/LICENSE) and
 [TRADEMARK.md](TRADEMARK.md) for the full terms.
 
@@ -138,9 +152,9 @@ Corporate Sponsorship status and prior written trademark permission. Any
 company, organization, or commercial entity wishing to use, display,
 distribute, or bundle trademarked assets or brand elements from `assets/`
 (including in modified builds, commercial products, hardware, or services)
-must have active Corporate Sponsorship status with the OSyx project and hold
-explicit written permission from the OSyx copyright/trademark holder. Without
-both, commercial entities must strip all trademarked assets and OSyx branding
+must have active Corporate Sponsorship status with the FerNT project and hold
+explicit written permission from the FerNT copyright/trademark holder. Without
+both, commercial entities must strip all trademarked assets and FerNT branding
 before distributing any derivative work.
 
 Third-party parts keep their own licences: the OpenBSD and NetBSD sources in
@@ -152,7 +166,7 @@ and license files in those directories).
 
 ## Support
 
-OSyx is developed in spare time and has no company behind it. If you find it
+FerNT is developed in spare time and has no company behind it. If you find it
 useful and want to help it continue, you can support the work through:
 
 - [GitHub Sponsors](https://github.com/sponsors/v3nn7)

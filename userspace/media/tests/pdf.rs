@@ -1,8 +1,8 @@
 //! The PDF renderer against PDFium's renderings of the same files
-//! (`make_pdf_fixtures.py`). Set `OSYX_PDF_DUMP=<dir>` to also write both
+//! (`make_pdf_fixtures.py`). Set `FERNT_PDF_DUMP=<dir>` to also write both
 //! images as PPM files for a look.
 
-use osyx_media::pdf::Pdf;
+use fernt_media::pdf::Pdf;
 
 fn path(name: &str) -> String {
     format!("{}/tests/data/pdf/{name}", env!("CARGO_MANIFEST_DIR"))
@@ -22,7 +22,7 @@ fn reference(stem: &str, page: usize) -> (usize, usize, Vec<u8>) {
 }
 
 fn dump(name: &str, w: usize, h: usize, rgb: &[u8]) {
-    if let Ok(dir) = std::env::var("OSYX_PDF_DUMP") {
+    if let Ok(dir) = std::env::var("FERNT_PDF_DUMP") {
         let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
         out.extend_from_slice(rgb);
         std::fs::write(format!("{dir}/{name}.ppm"), out).unwrap();
@@ -38,7 +38,7 @@ fn compare(stem: &str) -> (f64, f64) {
     let (w, h, want) = reference(stem, 0);
     assert!(bmp.w.abs_diff(w) <= 1 && bmp.h.abs_diff(h) <= 1, "{stem}: {}x{} against {w}x{h}", bmp.w, bmp.h);
     let got: Vec<u8> = bmp.px.iter().flatten().copied().collect();
-    dump(&format!("{stem}-osyx"), bmp.w, bmp.h, &got);
+    dump(&format!("{stem}-fernt"), bmp.w, bmp.h, &got);
     dump(&format!("{stem}-pdfium"), w, h, &want);
     let (mut sum, mut bad, mut n) = (0u64, 0usize, 0usize);
     for y in 0..h.min(bmp.h) {

@@ -7,7 +7,7 @@
 //! heaps keep the set of their live blocks (for validation, walking and
 //! destruction), a byte limit when a maximum size was given, and a lock.
 //!
-//! Limits, as the Windows documentation puts them where OSyx differs:
+//! Limits, as the Windows documentation puts them where FerNT differs:
 //! * `HeapValidate(process heap, NULL)` checks only the handle: the process
 //!   heap's blocks are not tracked (allocation speed of the C runtime), so a
 //!   whole-heap walk is possible for private heaps only.

@@ -320,6 +320,11 @@ impl LocalTime {
         text
     }
 
+    /// `23.10.2026`
+    pub fn numeric_date(&self) -> String {
+        alloc::format!("{:02}.{:02}.{:04}", self.day, self.month, self.year)
+    }
+
     /// `Fri 23 Oct`
     pub fn short_date(&self) -> String {
         alloc::format!(

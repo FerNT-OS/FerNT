@@ -21,7 +21,7 @@ use crate::sync::IrqSpinLock;
 use crate::{interrupts, process::Pid};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
-use osyx_abi::Errno;
+use fernt_abi::Errno;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Key {

@@ -5,7 +5,7 @@
 ```
 UEFI firmware (OVMF)
   └─ BOOTX64.EFI  ── boot/uefi-loader  (+ boot/gfx, boot/elf, shared/bootinfo)
-       │  loads \EFI\OSYX\KERNEL.ELF, \EFI\OSYX\BIN\*, CMDLINE.TXT
+       │  loads \EFI\FERNT\KERNEL.ELF, \EFI\FERNT\BIN\*, CMDLINE.TXT
        │  builds page tables + BootInfo, ExitBootServices, jumps
        ▼
   kernel (ring 0)  ── kernel (+ kernel/mm, boot/gfx, shared/abi)
@@ -50,7 +50,7 @@ UEFI firmware (OVMF)
 | Threads per process, futexes, FS-base TLS | Implemented (SMP) | in-kernel + QEMU user tests |
 | Kernel threads, preemptive scheduler, FPU state | Implemented (SMP) | in-kernel + QEMU user tests |
 | spawn / wait / zombies / orphans | Implemented | QEMU user tests |
-| OSyx Std (convenience std) | Partially implemented | host tests + running on OSyx |
+| FerNT Std (convenience std) | Partially implemented | host tests + running on FerNT |
 | Genuine Rust `std` port | Planned | Not tested |
 | SMP | Implemented: MADT, INIT/SIPI, per-CPU state, parallel user threads, affinity, NMI TLB invalidation; coarse kernel entry lock | QEMU 2/4 CPUs; native SMP checks and Win32 regressions |
 | PCI enumeration (port I/O config space) | Implemented | in-kernel test, QEMU |

@@ -1,15 +1,15 @@
 /*
- * Audio for OSyx on top of OpenBSD audio drivers (azalia(4)): the part of
+ * Audio for FerNT on top of OpenBSD audio drivers (azalia(4)): the part of
  * OpenBSD's audio(4) that drives the hardware ring buffers through
  * struct audio_hw_if. Playback and recording, each in one fixed format:
  * 48 kHz, signed 16-bit little-endian, stereo. The kernel
  * (kernel/src/audio.rs) supplies the samples to play block by block
- * through osyx_bsd_audio_fill and receives the recorded ones through
- * osyx_bsd_audio_take.
+ * through fernt_bsd_audio_fill and receives the recorded ones through
+ * fernt_bsd_audio_take.
  *
  * SPDX-License-Identifier: MPL-2.0
  */
-#include <osyx_bsd.h>
+#include <fernt_bsd.h>
 #include <sys/audioio.h>
 #include <dev/audio_if.h>
 
@@ -43,8 +43,8 @@ struct audio_dev {
 static struct audio_dev devs[MAX_AUDIO];
 static int ndevs;
 
-/* Set by osyx_bsd_pci_attach while a driver attaches. */
-extern uint32_t osyx_bsd_attaching_id;
+/* Set by fernt_bsd_pci_attach while a driver attaches. */
+extern uint32_t fernt_bsd_attaching_id;
 
 /*
  * Response acknowledgement while azalia polls for codec responses with
@@ -58,7 +58,7 @@ extern uint32_t osyx_bsd_attaching_id;
 #define HDA_RIRBSTS_RINTFL 0x01
 static uint64_t hda_regs[MAX_HDA];
 
-void osyx_bsd_hda_regs(uint64_t va)
+void fernt_bsd_hda_regs(uint64_t va)
 {
 	for (int i = 0; i < MAX_HDA; i++)
 		if (hda_regs[i] == 0 || hda_regs[i] == va) {
@@ -67,7 +67,7 @@ void osyx_bsd_hda_regs(uint64_t va)
 		}
 }
 
-void osyx_bsd_hda_kick(void)
+void fernt_bsd_hda_kick(void)
 {
 	if (audio_lock.mtx_depth <= 0)
 		return;
@@ -79,9 +79,9 @@ void osyx_bsd_hda_kick(void)
 }
 
 /* Kernel side: copies the next `len` bytes of PCM (or silence) to `dst`. */
-void osyx_bsd_audio_fill(int unit, void *dst, int len);
+void fernt_bsd_audio_fill(int unit, void *dst, int len);
 /* Kernel side: takes `len` bytes of recorded PCM from `src`. */
-void osyx_bsd_audio_take(int unit, const void *src, int len);
+void fernt_bsd_audio_take(int unit, const void *src, int len);
 
 struct device *audio_attach_mi(const struct audio_hw_if *hw, void *hdl, void *cookie, struct device *dev)
 {
@@ -94,7 +94,7 @@ struct device *audio_attach_mi(const struct audio_hw_if *hw, void *hdl, void *co
 	a->hw = hw;
 	a->hdl = hdl;
 	a->dev = dev;
-	a->pciid = osyx_bsd_attaching_id;
+	a->pciid = fernt_bsd_attaching_id;
 	printf("audio%d at %s\n", ndevs, dev->dv_xname);
 	ndevs++;
 	return dev;
@@ -108,10 +108,10 @@ int audio_blksz_bytes(int mode, struct audio_params *p, struct audio_params *r, 
 	return frames * pr->bps * pr->channels;
 }
 
-int osyx_bsd_audio_count(void) { return ndevs; }
+int fernt_bsd_audio_count(void) { return ndevs; }
 
 /* Name ("azalia0") and PCI id of an audio device. */
-uint32_t osyx_bsd_audio_info(int unit, char *name, size_t cap)
+uint32_t fernt_bsd_audio_info(int unit, char *name, size_t cap)
 {
 	if (unit < 0 || unit >= ndevs)
 		return 0;
@@ -124,7 +124,7 @@ uint32_t osyx_bsd_audio_info(int unit, char *name, size_t cap)
  * open() refuses a direction its codec has no converters for (azalia: no
  * DAC or no ADC group), and is otherwise a reference count.
  */
-int osyx_bsd_audio_caps(int unit)
+int fernt_bsd_audio_caps(int unit)
 {
 	if (unit < 0 || unit >= ndevs)
 		return 0;
@@ -148,7 +148,7 @@ static void play_intr(void *arg)
 	struct audio_ring *r = &a->play;
 	if (!r->running)
 		return;
-	osyx_bsd_audio_fill(a - devs, r->ring + r->next * r->blksz, r->blksz);
+	fernt_bsd_audio_fill(a - devs, r->ring + r->next * r->blksz, r->blksz);
 	r->next = (r->next + 1) % r->nblks;
 }
 
@@ -159,7 +159,7 @@ static void rec_intr(void *arg)
 	struct audio_ring *r = &a->rec;
 	if (!r->running)
 		return;
-	osyx_bsd_audio_take(a - devs, r->ring + r->next * r->blksz, r->blksz);
+	fernt_bsd_audio_take(a - devs, r->ring + r->next * r->blksz, r->blksz);
 	r->next = (r->next + 1) % r->nblks;
 }
 
@@ -213,7 +213,7 @@ static int start(int unit, int mode, int *rate)
 	r->params = *got;
 	if (mode == AUMODE_PLAY)
 		for (int i = 0; i < nblks; i++)
-			osyx_bsd_audio_fill(unit, r->ring + i * blksz, blksz);
+			fernt_bsd_audio_fill(unit, r->ring + i * blksz, blksz);
 	r->running = 1;
 	mtx_enter(&audio_lock);
 	if (mode == AUMODE_PLAY)
@@ -258,7 +258,7 @@ static void stop(int unit, int mode)
 	a->hw->close(a->hdl);
 }
 
-int osyx_bsd_audio_start(int unit, int *rate) { return start(unit, AUMODE_PLAY, rate); }
-void osyx_bsd_audio_stop(int unit) { stop(unit, AUMODE_PLAY); }
-int osyx_bsd_audio_start_rec(int unit, int *rate) { return start(unit, AUMODE_RECORD, rate); }
-void osyx_bsd_audio_stop_rec(int unit) { stop(unit, AUMODE_RECORD); }
+int fernt_bsd_audio_start(int unit, int *rate) { return start(unit, AUMODE_PLAY, rate); }
+void fernt_bsd_audio_stop(int unit) { stop(unit, AUMODE_PLAY); }
+int fernt_bsd_audio_start_rec(int unit, int *rate) { return start(unit, AUMODE_RECORD, rate); }
+void fernt_bsd_audio_stop_rec(int unit) { stop(unit, AUMODE_RECORD); }

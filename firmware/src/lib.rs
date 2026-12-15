@@ -91,7 +91,7 @@ mod tests {
     fn crc32_known_vectors() {
         assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
         assert_eq!(crc32_ieee(b""), 0);
-        assert_eq!(crc32_ieee(b"osyx"), 0xB495_D5F1);
+        assert_eq!(crc32_ieee(b"fernt"), 0x27CB_3DF3);
     }
 
     #[test]

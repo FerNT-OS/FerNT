@@ -1,7 +1,7 @@
-//! OSyx Setup (`/system/bin/setup`): the graphical installer of the live
+//! FerNT Setup (`/system/bin/setup`): the graphical installer of the live
 //! system. A step list on the left (Welcome, Disk, Account, Options,
 //! Summary, Install, Finish) and one page per step, in the style of
-//! Calamares. The work is done by `osyx-install` on the raw disk node
+//! Calamares. The work is done by `fernt-install` on the raw disk node
 //! (`/dev/disks/<name>`). The disk the running system uses (`/` or
 //! `/boot`, i.e. the live medium) is shown as unavailable; other disks
 //! whose volumes are merely mounted (below `/mnt`) can be chosen, and
@@ -13,7 +13,7 @@
 //! same disk as `--disk`.
 //!
 //! The installer runs as root (it opens raw disks). Its log goes to
-//! `/tmp/osyx-install.log` here and to `/var/log/osyx-install.log` on the
+//! `/tmp/fernt-install.log` here and to `/var/log/fernt-install.log` on the
 //! installed system.
 
 #![no_std]
@@ -23,21 +23,21 @@
 mod common;
 
 use common::{human_size, run_app, App, Ctx};
+use fernt_gfx::{Color, Rect};
+use fernt_install::{Config, Disk, Kind, Layout, Plan, Progress, Source, SourceEntry, Stage};
+use fernt_ui::widget::{Button, ButtonStyle, Checkbox, Dialog, TextField};
+use fernt_ui::{icon, Align, Event as Ui, FontKind, Icon, Painter, Response};
 use os_std::io::{Read, Seek, SeekFrom, Write};
 use os_std::prelude::*;
 use os_std::{env, fs, os, system};
-use osyx_gfx::{Color, Rect};
-use osyx_install::{Config, Disk, Kind, Layout, Plan, Progress, Source, SourceEntry, Stage};
-use osyx_ui::widget::{Button, ButtonStyle, Checkbox, Dialog, TextField};
-use osyx_ui::{icon, Align, Event as Ui, FontKind, Icon, Painter, Response};
 use prism_client::WindowSpec;
 
 os_std::entry!(main);
 
 const SIDEBAR: u32 = 230;
-const PAYLOAD: &str = "/system/share/osyx-setup";
-const LOG: &str = "/tmp/osyx-install.log";
-/// The live system's "Install OSyx" entries (not part of the installed system).
+const PAYLOAD: &str = "/system/share/fernt-setup";
+const LOG: &str = "/tmp/fernt-install.log";
+/// The live system's "Install FerNT" entries (not part of the installed system).
 const LIVE_ENTRIES: [&str; 2] = ["/home/user/Desktop/05-setup.app", "/system/share/applications/05-setup.app"];
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -135,15 +135,15 @@ fn scan_disks() -> Vec<DiskInfo> {
         let bytes = fs::metadata(&path).map_or(0, |m| m.len());
         let partitions = names.iter().filter(|p| is_part_of(p, n)).count();
         let mut mounted = Vec::new();
-        let blocked = if bytes < osyx_install::MIN_DISK_MIB << 20 {
-            Some(format!("too small (OSyx needs {} MiB)", osyx_install::MIN_DISK_MIB))
+        let blocked = if bytes < fernt_install::MIN_DISK_MIB << 20 {
+            Some(format!("too small (FerNT needs {} MiB)", fernt_install::MIN_DISK_MIB))
         } else {
             match fs::OpenOptions::new().read(true).write(true).open(&path) {
                 Ok(_) => None,
                 Err(e) if e.kind() == os_std::error::ErrorKind::ResourceBusy => {
                     mounted = mounts_of(n);
                     if mounted.iter().any(|m| m == "/" || m == "/boot") {
-                        Some(String::from("OSyx is running from this disk"))
+                        Some(String::from("FerNT is running from this disk"))
                     } else if mounted.is_empty() {
                         Some(String::from("in use by the running system"))
                     } else {
@@ -168,7 +168,7 @@ impl RawDisk {
     fn open(name: &str) -> Result<RawDisk, String> {
         let path = format!("/dev/disks/{name}");
         let file = fs::OpenOptions::new().read(true).write(true).open(&path).map_err(|e| format!("{path}: {e}"))?;
-        let sectors = file.metadata().map_err(|e| format!("{path}: {e}"))?.len() / osyx_install::SECTOR;
+        let sectors = file.metadata().map_err(|e| format!("{path}: {e}"))?.len() / fernt_install::SECTOR;
         Ok(RawDisk { file, sectors })
     }
 }
@@ -178,11 +178,11 @@ impl Disk for RawDisk {
         self.sectors
     }
     fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), String> {
-        self.file.seek(SeekFrom::Start(lba * osyx_install::SECTOR)).map_err(|e| format!("seek: {e}"))?;
+        self.file.seek(SeekFrom::Start(lba * fernt_install::SECTOR)).map_err(|e| format!("seek: {e}"))?;
         self.file.read_exact(buf).map_err(|e| format!("read at sector {lba}: {e}"))
     }
     fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), String> {
-        self.file.seek(SeekFrom::Start(lba * osyx_install::SECTOR)).map_err(|e| format!("seek: {e}"))?;
+        self.file.seek(SeekFrom::Start(lba * fernt_install::SECTOR)).map_err(|e| format!("seek: {e}"))?;
         self.file.write_all(buf).map_err(|e| format!("write at sector {lba}: {e}"))
     }
     fn flush(&mut self) -> Result<(), String> {
@@ -249,7 +249,7 @@ impl Source for LiveSource {
         let mut files = Vec::new();
         collect_files(&format!("{PAYLOAD}/esp"), "", &mut files)?;
         // The live command line ("live ...") must not reach the new system.
-        files.retain(|(p, _)| !p.eq_ignore_ascii_case("EFI/OSYX/CMDLINE.TXT"));
+        files.retain(|(p, _)| !p.eq_ignore_ascii_case("EFI/FERNT/CMDLINE.TXT"));
         Ok(files)
     }
 }
@@ -295,7 +295,7 @@ fn random_seed() -> [u8; 32] {
         }
     }
     // No entropy device: condense the clock and process state.
-    let mut h = osyx_crypto::Sha256::new();
+    let mut h = fernt_crypto::Sha256::new();
     h.update(&common::unix_now().to_le_bytes());
     h.update(&os_std::time::Instant::now().as_nanos_since_boot().to_le_bytes());
     h.finish()
@@ -307,11 +307,11 @@ fn start_job(disk: String, plan: Plan, config: Config) -> Arc<Mutex<JobState>> {
     os_std::thread::spawn(move || {
         let file = fs::File::create(LOG).ok();
         let mut rep = Reporter { state: shared.clone(), file };
-        rep.log(&format!("OSyx Setup: installing on /dev/disks/{disk} for host {}", config.hostname));
+        rep.log(&format!("FerNT Setup: installing on /dev/disks/{disk} for host {}", config.hostname));
         let result = release_disk(&disk)
             .and_then(|_| RawDisk::open(&disk))
-            .map_err(osyx_install::Error::Io)
-            .and_then(|mut d| osyx_install::install(&mut d, &plan, &mut LiveSource, &config, &mut rep));
+            .map_err(fernt_install::Error::Io)
+            .and_then(|mut d| fernt_install::install(&mut d, &plan, &mut LiveSource, &config, &mut rep));
         let outcome = match result {
             Ok(r) => {
                 let msg = format!("{} files ({}) copied to {disk}", r.files, human_size(r.bytes));
@@ -388,7 +388,7 @@ impl Setup {
             .text()
             .trim()
             .parse::<u64>()
-            .map_err(|_| String::from("Enter the OSyx partition size in MiB (0 = rest of the disk)."))?;
+            .map_err(|_| String::from("Enter the FerNT partition size in MiB (0 = rest of the disk)."))?;
         Ok(Layout::Manual { esp_mib: esp, root_mib: root })
     }
 
@@ -396,11 +396,11 @@ impl Setup {
         let d = self
             .disk
             .and_then(|i| self.disks.get(i))
-            .ok_or_else(|| String::from("Choose the disk to install OSyx on."))?;
+            .ok_or_else(|| String::from("Choose the disk to install FerNT on."))?;
         if let Some(why) = &d.blocked {
             return Err(format!("{} cannot be used: {why}.", d.name));
         }
-        osyx_install::plan(d.bytes / osyx_install::SECTOR, self.layout_choice()?).map_err(|e| format!("{e}"))
+        fernt_install::plan(d.bytes / fernt_install::SECTOR, self.layout_choice()?).map_err(|e| format!("{e}"))
     }
 
     fn config(&self) -> Config {
@@ -437,7 +437,7 @@ impl Setup {
                 if self.password.text() != self.password2.text() {
                     return Err(String::from("The passwords do not match."));
                 }
-                osyx_install::validate(&self.config())
+                fernt_install::validate(&self.config())
             }
             _ => Ok(()),
         }
@@ -466,7 +466,7 @@ impl Setup {
     fn confirm(&mut self) {
         let Some(d) = self.disk.and_then(|i| self.disks.get(i)) else { return };
         let text = format!(
-            "Everything on {} ({}, {} partition(s)) will be erased and replaced by OSyx. This cannot be undone.",
+            "Everything on {} ({}, {} partition(s)) will be erased and replaced by FerNT. This cannot be undone.",
             d.name,
             human_size(d.bytes),
             d.partitions
@@ -489,12 +489,12 @@ impl Setup {
 
     fn page_title(&self) -> &'static str {
         match self.step {
-            Step::Welcome => "Welcome to OSyx",
-            Step::Disk => "Where should OSyx be installed?",
+            Step::Welcome => "Welcome to FerNT",
+            Step::Disk => "Where should FerNT be installed?",
             Step::Account => "Who will use this computer?",
             Step::Options => "Additional software",
             Step::Summary => "Ready to install",
-            Step::Install => "Installing OSyx",
+            Step::Install => "Installing FerNT",
             Step::Finish => "Finished",
         }
     }
@@ -603,7 +603,7 @@ impl App for Setup {
             }
         }
         if let Ui::Key(k) = &ev {
-            if k.down && k.key == osyx_input::key::TAB {
+            if k.down && k.key == fernt_input::key::TAB {
                 let n = self.fields().len().max(1);
                 self.focus = if k.shift() { (self.focus + n - 1) % n } else { (self.focus + 1) % n };
                 return true;
@@ -697,29 +697,36 @@ impl App for Setup {
         let t = cx.theme;
         p.fill(Rect::new(0, 0, w, h), t.window);
         // Steps.
-        p.vertical_gradient(Rect::new(0, 0, SIDEBAR, h), osyx_gfx::rgb(22, 40, 84), osyx_gfx::rgb(14, 20, 40));
-        p.text(FontKind::Large, 24, 22, "OSyx Setup", osyx_gfx::rgb(255, 255, 255));
+        p.vertical_gradient(Rect::new(0, 0, SIDEBAR, h), fernt_gfx::rgb(22, 40, 84), fernt_gfx::rgb(14, 20, 40));
+        p.text(FontKind::Large, 24, 22, "FerNT Setup", fernt_gfx::rgb(255, 255, 255));
+        p.text(
+            FontKind::Ui,
+            24,
+            50,
+            &format!("{}  ({})", env!("FERNT_EDITION_TITLE"), env!("FERNT_CHANNEL_ID")),
+            fernt_gfx::rgb(170, 180, 205),
+        );
         for (i, (s, label)) in STEPS.iter().enumerate() {
             let r = Rect::new(14, 76 + i as i32 * 44, SIDEBAR - 28, 36);
             let current = *s == self.step;
             let done = *s < self.step;
             if current {
-                p.rounded(r, 8, osyx_gfx::rgb(255, 255, 255), 36);
+                p.rounded(r, 8, fernt_gfx::rgb(255, 255, 255), 36);
             }
-            let dot: Color = if current || done { t.accent } else { osyx_gfx::rgb(90, 100, 130) };
+            let dot: Color = if current || done { t.accent } else { fernt_gfx::rgb(90, 100, 130) };
             p.disc(r.x + 18, r.y + 18, 9, dot, 255);
             if done {
                 // A check mark (as the toolkit's check box draws it).
                 let pt =
                     |fx: i32, fy: i32| (((r.x + 9) << 8) + 18 * fx * 256 / 100, ((r.y + 9) << 8) + 18 * fy * 256 / 100);
-                p.segment(pt(26, 52), pt(44, 70), 520, osyx_gfx::rgb(255, 255, 255), 255);
-                p.segment(pt(44, 70), pt(76, 32), 520, osyx_gfx::rgb(255, 255, 255), 255);
+                p.segment(pt(26, 52), pt(44, 70), 520, fernt_gfx::rgb(255, 255, 255), 255);
+                p.segment(pt(44, 70), pt(76, 32), 520, fernt_gfx::rgb(255, 255, 255), 255);
             } else {
                 p.text_in(
                     FontKind::Ui,
                     Rect::new(r.x + 9, r.y + 9, 18, 18),
                     &format!("{}", i + 1),
-                    osyx_gfx::rgb(255, 255, 255),
+                    fernt_gfx::rgb(255, 255, 255),
                     Align::Center,
                 );
             }
@@ -728,7 +735,7 @@ impl App for Setup {
                 r.x + 40,
                 r.y + 9,
                 label,
-                if current || done { osyx_gfx::rgb(255, 255, 255) } else { osyx_gfx::rgb(170, 180, 205) },
+                if current || done { fernt_gfx::rgb(255, 255, 255) } else { fernt_gfx::rgb(170, 180, 205) },
             );
         }
         let c = self.content();
@@ -736,19 +743,27 @@ impl App for Setup {
         let focused = cx.focused;
         match self.step {
             Step::Welcome => {
+                p.text(
+                    FontKind::Bold,
+                    c.x,
+                    c.y + 34,
+                    &format!("{} — {} channel", env!("FERNT_EDITION_TITLE"), env!("FERNT_CHANNEL_ID")),
+                    t.accent,
+                );
+                p.text(FontKind::Ui, c.x, c.y + 56, env!("FERNT_BUILD_TAG"), t.text_dim);
                 let lines = [
-                    "This assistant installs OSyx on a disk of this computer.",
+                    "This assistant installs FerNT on a disk of this computer.",
                     "",
                     "You will choose the disk and how to divide it, create your user",
                     "account and name the computer. Nothing is written to any disk",
                     "until you confirm the summary.",
                     "",
                     "Installed system: UEFI boot loader on a FAT32 EFI system partition,",
-                    "OSyx on a journalled ext4 partition, the PRISM desktop and the",
+                    "FerNT on a journalled ext4 partition, the PRISM desktop and the",
                     "Windows program runtime.",
                 ];
                 for (i, l) in lines.iter().enumerate() {
-                    p.text(FontKind::Ui, c.x, c.y + 60 + i as i32 * 24, l, t.text_dim);
+                    p.text(FontKind::Ui, c.x, c.y + 86 + i as i32 * 24, l, t.text_dim);
                 }
                 let si = os::sysinfo().ok();
                 let mem = si.map_or(String::new(), |i| human_size(i.total_memory));
@@ -756,7 +771,7 @@ impl App for Setup {
                 p.text(
                     FontKind::Bold,
                     c.x,
-                    c.y + 300,
+                    c.y + 310,
                     &format!("Memory: {mem}    Disks: {} found, {usable} usable", self.disks.len()),
                     t.text,
                 );
@@ -766,7 +781,7 @@ impl App for Setup {
                     FontKind::Ui,
                     c.x,
                     c.y + 36,
-                    "Select a disk. The disk OSyx is running from cannot be chosen.",
+                    "Select a disk. The disk FerNT is running from cannot be chosen.",
                     t.text_dim,
                 );
                 self.rescan.draw(p, focused);
@@ -800,13 +815,17 @@ impl App for Setup {
                         FontKind::Ui,
                         Rect::new(r.x, r.y + 14, r.w - 16, 20),
                         &status,
-                        if d.blocked.is_some() { osyx_gfx::rgb(240, 150, 90) } else { osyx_gfx::rgb(110, 200, 130) },
+                        if d.blocked.is_some() { fernt_gfx::rgb(240, 150, 90) } else { fernt_gfx::rgb(110, 200, 130) },
                         Align::Right,
                     );
                 }
                 let [auto, manual] = self.mode_rows();
                 for (r, on, label) in [
-                    (auto, !self.manual, "Erase the disk and divide it automatically (256 MiB EFI, the rest for OSyx)"),
+                    (
+                        auto,
+                        !self.manual,
+                        "Erase the disk and divide it automatically (256 MiB EFI, the rest for FerNT)",
+                    ),
                     (manual, self.manual, "Manual partitioning: choose the partition sizes"),
                 ] {
                     p.ring(r.x + 12, r.y + 18, 8, 2, if on { t.accent } else { t.text_faint }, 255, false);
@@ -817,7 +836,7 @@ impl App for Setup {
                 }
                 if self.manual {
                     p.text(FontKind::Ui, manual.x + 30, self.esp_mib.rect.y + 7, "EFI (MiB)", t.text_dim);
-                    p.text(FontKind::Ui, manual.x + 290, self.root_mib.rect.y + 7, "OSyx (MiB, 0 = rest)", t.text_dim);
+                    p.text(FontKind::Ui, manual.x + 290, self.root_mib.rect.y + 7, "FerNT (MiB, 0 = rest)", t.text_dim);
                     let f = self.focus;
                     self.esp_mib.draw(p, focused && f == 0);
                     self.root_mib.draw(p, focused && f == 1);
@@ -834,7 +853,7 @@ impl App for Setup {
                     p.rounded(
                         Rect::new(bar.x + px(plan.esp_first) as i32, y, esp_w, 26),
                         6,
-                        osyx_gfx::rgb(240, 180, 70),
+                        fernt_gfx::rgb(240, 180, 70),
                         255,
                     );
                     p.rounded(Rect::new(root_x, y, px(plan.root_sectors).max(6), 26), 6, t.accent, 255);
@@ -843,7 +862,7 @@ impl App for Setup {
                         c.x,
                         y + 32,
                         &format!(
-                            "EFI system partition {} MiB (FAT32)   ·   OSyx {} MiB (ext4)",
+                            "EFI system partition {} MiB (FAT32)   ·   FerNT {} MiB (ext4)",
                             plan.esp_mib(),
                             plan.root_mib()
                         ),
@@ -873,7 +892,7 @@ impl App for Setup {
             Step::Options => {
                 self.zen.draw(p, focused);
                 let lines = [
-                    "Zen Browser is not part of OSyx. When this is checked, the installed",
+                    "Zen Browser is not part of FerNT. When this is checked, the installed",
                     "system downloads the official Windows installer of Zen Browser from",
                     "github.com/zen-browser on its first start, runs it, and adds Zen to",
                     "the applications and the desktop. This needs an Internet connection;",
@@ -896,9 +915,11 @@ impl App for Setup {
                     (
                         "Partitions",
                         plan.map_or(String::new(), |p| {
-                            format!("EFI {} MiB FAT32, OSyx {} MiB ext4", p.esp_mib(), p.root_mib())
+                            format!("EFI {} MiB FAT32, FerNT {} MiB ext4", p.esp_mib(), p.root_mib())
                         }),
                     ),
+                    ("Edition", format!("{} ({})", env!("FERNT_EDITION_TITLE"), env!("FERNT_CHANNEL_ID"))),
+                    ("Build", String::from(env!("FERNT_BUILD_TAG"))),
                     ("User", format!("{} ({})", self.user_name.text(), self.full_name.text())),
                     ("Password", String::from(if self.password.text().is_empty() { "none" } else { "set" })),
                     ("Computer name", String::from(self.hostname.text())),
@@ -924,7 +945,7 @@ impl App for Setup {
                     None => (None, 0.0, Vec::new(), None),
                 };
                 let headline = match &result {
-                    Some(Ok(m)) => format!("OSyx was installed: {m}."),
+                    Some(Ok(m)) => format!("FerNT was installed: {m}."),
                     Some(Err(m)) => format!("The installation failed: {m}"),
                     None => String::from(stage.map_or("Starting", |s| s.describe())),
                 };
@@ -932,7 +953,7 @@ impl App for Setup {
                 let bar = Rect::new(c.x, c.y + 84, c.w, 14);
                 p.rounded(bar, 7, t.field, 255);
                 let fw = ((frac.clamp(0.0, 1.0) * bar.w as f32) as u32).max(14);
-                let color = if matches!(result, Some(Err(_))) { osyx_gfx::rgb(230, 90, 90) } else { t.accent };
+                let color = if matches!(result, Some(Err(_))) { fernt_gfx::rgb(230, 90, 90) } else { t.accent };
                 p.rounded(Rect::new(bar.x, bar.y, fw, 14), 7, color, 255);
                 p.text_in(
                     FontKind::Ui,
@@ -948,7 +969,7 @@ impl App for Setup {
                     let note = if matches!(result, Some(Ok(_))) {
                         "Remove the installation medium, then restart."
                     } else {
-                        "The disk is not bootable. The full log is in /tmp/osyx-install.log."
+                        "The disk is not bootable. The full log is in /tmp/fernt-install.log."
                     };
                     p.text(FontKind::Ui, c.x + 196, c.y + 160, note, t.text_dim);
                 }
@@ -967,7 +988,7 @@ impl App for Setup {
             }
         }
         if !self.message.is_empty() {
-            p.text(FontKind::Ui, c.x, h as i32 - 48, &self.message, osyx_gfx::rgb(240, 150, 90));
+            p.text(FontKind::Ui, c.x, h as i32 - 48, &self.message, fernt_gfx::rgb(240, 150, 90));
         }
         if self.step < Step::Install {
             if self.step > Step::Welcome {
@@ -1006,7 +1027,7 @@ fn main() -> i32 {
         user_name: field("user"),
         password,
         password2,
-        hostname: field(if hostname.is_empty() || hostname == "osyx-live" { "osyx" } else { &hostname }),
+        hostname: field(if hostname.is_empty() || hostname == "fernt-live" { "fernt" } else { &hostname }),
         zen: Checkbox::new("Download and install Zen Browser (official Windows installer)", true),
         back: Button::new(1, "Back", ButtonStyle::Secondary),
         next: Button::new(2, "Next", ButtonStyle::Primary),
@@ -1061,7 +1082,12 @@ fn main() -> i32 {
         app.begin();
         app.auto = Some(AutoPlan { reboot: args.iter().any(|a| a == "--reboot"), reboot_at: None });
     }
-    println!("setup: started");
+    println!(
+        "setup: started  {} ({})  {}",
+        env!("FERNT_EDITION_TITLE"),
+        env!("FERNT_CHANNEL_ID"),
+        env!("FERNT_BUILD_TAG")
+    );
     // Started together with the session: wait until PRISM accepts clients.
     let tries = if args.iter().any(|a| a == "--wait-session") { 60 } else { 1 };
     for attempt in 1..=tries {
@@ -1070,7 +1096,7 @@ fn main() -> i32 {
         }
         os_std::thread::sleep(os_std::time::Duration::from_millis(500));
     }
-    let mut spec = WindowSpec::normal("OSyx Setup", 1000, 680);
+    let mut spec = WindowSpec::normal("FerNT Setup", 1000, 680);
     spec.min_width = 900;
     spec.min_height = 620;
     let code = run_app("setup", spec, &mut app);

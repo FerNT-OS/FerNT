@@ -32,7 +32,7 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
-use osyx_abi::Errno;
+use fernt_abi::Errno;
 
 /// Bytes per frame (two 16-bit channels).
 pub const FRAME: usize = 4;
@@ -64,7 +64,7 @@ struct Unit {
     play: IrqSpinLock<VecDeque<u8>>,
     /// Woken when the hardware took samples from `play`.
     space: WaitQueue,
-    /// Blocks the hardware has taken (each `osyx_bsd_audio_fill` call).
+    /// Blocks the hardware has taken (each `fernt_bsd_audio_fill` call).
     fills: AtomicU64,
     /// Open playback handles, and whether the hardware plays.
     play_opens: KMutex<(u32, bool)>,
@@ -108,15 +108,15 @@ static CARDS: KMutex<Vec<Card>> = KMutex::new(Vec::new());
 /// while they are open.
 static ALIAS_OPENS: KMutex<[u32; 2]> = KMutex::new([0, 0]);
 
-#[cfg(osyx_bsd)]
+#[cfg(fernt_bsd)]
 extern "C" {
-    fn osyx_bsd_audio_count() -> i32;
-    fn osyx_bsd_audio_info(unit: i32, name: *mut u8, cap: usize) -> u32;
-    fn osyx_bsd_audio_caps(unit: i32) -> i32;
-    fn osyx_bsd_audio_start(unit: i32, rate: *mut i32) -> i32;
-    fn osyx_bsd_audio_stop(unit: i32);
-    fn osyx_bsd_audio_start_rec(unit: i32, rate: *mut i32) -> i32;
-    fn osyx_bsd_audio_stop_rec(unit: i32);
+    fn fernt_bsd_audio_count() -> i32;
+    fn fernt_bsd_audio_info(unit: i32, name: *mut u8, cap: usize) -> u32;
+    fn fernt_bsd_audio_caps(unit: i32) -> i32;
+    fn fernt_bsd_audio_start(unit: i32, rate: *mut i32) -> i32;
+    fn fernt_bsd_audio_stop(unit: i32);
+    fn fernt_bsd_audio_start_rec(unit: i32, rate: *mut i32) -> i32;
+    fn fernt_bsd_audio_stop_rec(unit: i32);
 }
 
 /// HDMI-only controllers (AMD/ATI graphics, vendor 1002): laptops such as
@@ -134,16 +134,16 @@ fn pick_default(cards: &[Card], cap: u32) -> i32 {
 
 /// Finds the sound cards and adds the device nodes.
 pub fn init() {
-    #[cfg(osyx_bsd)]
+    #[cfg(fernt_bsd)]
     {
         let mut cards = Vec::new();
         {
             let _g = bsd::BIG_LOCK.lock();
             // SAFETY: the lock is held; the name buffer has the given capacity.
-            for unit in 0..unsafe { osyx_bsd_audio_count() }.min(MAX_UNITS as i32) {
+            for unit in 0..unsafe { fernt_bsd_audio_count() }.min(MAX_UNITS as i32) {
                 let mut name = [0u8; 32];
-                let id = unsafe { osyx_bsd_audio_info(unit, name.as_mut_ptr(), name.len()) };
-                let caps = unsafe { osyx_bsd_audio_caps(unit) } as u32;
+                let id = unsafe { fernt_bsd_audio_info(unit, name.as_mut_ptr(), name.len()) };
+                let caps = unsafe { fernt_bsd_audio_caps(unit) } as u32;
                 let len = name.iter().position(|&b| b == 0).unwrap_or(name.len());
                 let name = String::from_utf8_lossy(&name[..len]).into_owned();
                 kprintln!(
@@ -227,7 +227,7 @@ fn write_status() {
 /// Called by the C side from the bsd thread (with the big lock held): the
 /// next `len` bytes the hardware will play.
 #[no_mangle]
-extern "C" fn osyx_bsd_audio_fill(unit: i32, dst: *mut u8, len: i32) {
+extern "C" fn fernt_bsd_audio_fill(unit: i32, dst: *mut u8, len: i32) {
     // SAFETY: C passes `len` writable bytes of the DMA ring.
     let out = unsafe { core::slice::from_raw_parts_mut(dst, len.max(0) as usize) };
     let Some(u) = usize::try_from(unit).ok().and_then(|i| UNITS.get(i)) else {
@@ -257,7 +257,7 @@ extern "C" fn osyx_bsd_audio_fill(unit: i32, dst: *mut u8, len: i32) {
 /// Called by the C side from the bsd thread (with the big lock held):
 /// `len` bytes the hardware has recorded.
 #[no_mangle]
-extern "C" fn osyx_bsd_audio_take(unit: i32, src: *const u8, len: i32) {
+extern "C" fn fernt_bsd_audio_take(unit: i32, src: *const u8, len: i32) {
     let Some(u) = usize::try_from(unit).ok().and_then(|i| UNITS.get(i)) else { return };
     // SAFETY: C passes `len` readable bytes of the DMA ring.
     let block = unsafe { core::slice::from_raw_parts(src, len.max(0) as usize) };
@@ -310,7 +310,7 @@ impl CharDevice for Output {
 
     fn poll(&self) -> u32 {
         match resolve(self.unit, &DEFAULT_OUT) {
-            Ok(u) if UNITS[u].play.lock().len() < QUEUE_MAX => osyx_abi::ipc::WAIT_WRITABLE,
+            Ok(u) if UNITS[u].play.lock().len() < QUEUE_MAX => fernt_abi::ipc::WAIT_WRITABLE,
             _ => 0,
         }
     }
@@ -404,7 +404,7 @@ impl CharDevice for Input {
 
     fn poll(&self) -> u32 {
         match resolve(self.unit, &DEFAULT_IN) {
-            Ok(u) if UNITS[u].rec.lock().len() >= FRAME => osyx_abi::ipc::WAIT_READABLE,
+            Ok(u) if UNITS[u].rec.lock().len() >= FRAME => fernt_abi::ipc::WAIT_READABLE,
             _ => 0,
         }
     }
@@ -459,13 +459,13 @@ impl CharDevice for Input {
 }
 
 fn start(unit: usize) -> Result<(), Errno> {
-    #[cfg(osyx_bsd)]
+    #[cfg(fernt_bsd)]
     {
         let mut rate = 0;
         let e = {
             let _g = bsd::BIG_LOCK.lock();
             // SAFETY: the lock is held.
-            unsafe { osyx_bsd_audio_start(unit as i32, &mut rate) }
+            unsafe { fernt_bsd_audio_start(unit as i32, &mut rate) }
         };
         let name = name_of(unit as i32).unwrap_or_default();
         if e != 0 {
@@ -477,7 +477,7 @@ fn start(unit: usize) -> Result<(), Errno> {
         }
         Ok(())
     }
-    #[cfg(not(osyx_bsd))]
+    #[cfg(not(fernt_bsd))]
     {
         let _ = unit;
         Err(Errno::NotSupported)
@@ -485,24 +485,24 @@ fn start(unit: usize) -> Result<(), Errno> {
 }
 
 fn stop(unit: usize) {
-    #[cfg(osyx_bsd)]
+    #[cfg(fernt_bsd)]
     {
         let _g = bsd::BIG_LOCK.lock();
         // SAFETY: the lock is held.
-        unsafe { osyx_bsd_audio_stop(unit as i32) };
+        unsafe { fernt_bsd_audio_stop(unit as i32) };
     }
-    #[cfg(not(osyx_bsd))]
+    #[cfg(not(fernt_bsd))]
     let _ = unit;
 }
 
 fn start_rec(unit: usize) -> Result<(), Errno> {
-    #[cfg(osyx_bsd)]
+    #[cfg(fernt_bsd)]
     {
         let mut rate = 0;
         let e = {
             let _g = bsd::BIG_LOCK.lock();
             // SAFETY: the lock is held.
-            unsafe { osyx_bsd_audio_start_rec(unit as i32, &mut rate) }
+            unsafe { fernt_bsd_audio_start_rec(unit as i32, &mut rate) }
         };
         let name = name_of(unit as i32).unwrap_or_default();
         if e != 0 {
@@ -514,7 +514,7 @@ fn start_rec(unit: usize) -> Result<(), Errno> {
         }
         Ok(())
     }
-    #[cfg(not(osyx_bsd))]
+    #[cfg(not(fernt_bsd))]
     {
         let _ = unit;
         Err(Errno::NotSupported)
@@ -522,13 +522,13 @@ fn start_rec(unit: usize) -> Result<(), Errno> {
 }
 
 fn stop_rec(unit: usize) {
-    #[cfg(osyx_bsd)]
+    #[cfg(fernt_bsd)]
     {
         let _g = bsd::BIG_LOCK.lock();
         // SAFETY: the lock is held.
-        unsafe { osyx_bsd_audio_stop_rec(unit as i32) };
+        unsafe { fernt_bsd_audio_stop_rec(unit as i32) };
     }
-    #[cfg(not(osyx_bsd))]
+    #[cfg(not(fernt_bsd))]
     let _ = unit;
 }
 

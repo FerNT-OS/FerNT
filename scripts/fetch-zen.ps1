@@ -5,7 +5,7 @@ param([string]$Version = '1.23.4b')
 if ($Version -notmatch '^[0-9][0-9A-Za-z.\-]+$') { throw 'Invalid release tag' }
 $base = Join-Path $BuildDir 'zen'
 New-Item -ItemType Directory -Force $base | Out-Null
-$release = Invoke-RestMethod -Uri "https://api.github.com/repos/zen-browser/desktop/releases/tags/$Version" -Headers @{ 'User-Agent' = 'OSyx-compatibility-research' }
+$release = Invoke-RestMethod -Uri "https://api.github.com/repos/zen-browser/desktop/releases/tags/$Version" -Headers @{ 'User-Agent' = 'FerNT-compatibility-research' }
 $asset = @($release.assets | Where-Object name -EQ 'zen.installer.exe')
 if ($asset.Count -ne 1 -or $asset[0].digest -notmatch '^sha256:([a-fA-F0-9]{64})$') { throw 'Official x64 asset or SHA-256 digest missing' }
 $asset = $asset[0]

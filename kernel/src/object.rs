@@ -13,8 +13,8 @@ use crate::shm::SharedMemory;
 use crate::waitq::{block_on, WaitQueue};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use osyx_abi::ipc::{WAIT_READABLE, WAIT_WRITABLE};
-use osyx_abi::Errno;
+use fernt_abi::ipc::{WAIT_READABLE, WAIT_WRITABLE};
+use fernt_abi::Errno;
 
 #[derive(Clone)]
 pub enum Object {
@@ -98,7 +98,7 @@ impl Waitable {
 pub fn wait_any(items: &[(Waitable, u32)], deadline: Option<u64>) -> Result<Vec<u32>, Errno> {
     let queues: Vec<&WaitQueue> = items.iter().filter_map(|(w, _)| w.queue()).collect();
     let check = || {
-        let r: Vec<u32> = items.iter().map(|(w, want)| w.poll() & (*want | osyx_abi::ipc::WAIT_HANGUP)).collect();
+        let r: Vec<u32> = items.iter().map(|(w, want)| w.poll() & (*want | fernt_abi::ipc::WAIT_HANGUP)).collect();
         r.iter().any(|&e| e != 0).then_some(r)
     };
     match block_on(&queues, deadline, check) {

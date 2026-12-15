@@ -12,7 +12,7 @@ os_std::entry!(main);
 
 struct Stdout;
 
-impl osyx_web::Sink for Stdout {
+impl fernt_web::Sink for Stdout {
     fn start(&mut self, _url: &str, _length: Option<u64>) -> Result<(), String> {
         Ok(())
     }
@@ -31,11 +31,11 @@ fn main() -> i32 {
         return 2;
     };
     let result = match plain.get(1) {
-        Some(out) => osyx_web::download(url, out, sha.as_deref(), &mut |done, total| match total {
+        Some(out) => fernt_web::download(url, out, sha.as_deref(), &mut |done, total| match total {
             Some(t) => eprintln!("fetch: {} / {} KiB", done >> 10, t >> 10),
             None => eprintln!("fetch: {} KiB", done >> 10),
         }),
-        None => osyx_web::get(url, &mut Stdout),
+        None => fernt_web::get(url, &mut Stdout),
     };
     match result {
         Ok(n) => {

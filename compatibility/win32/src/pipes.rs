@@ -1,4 +1,4 @@
-//! Named pipes (\\.\pipe\NAME) over OSyx IPC channels, so the two ends
+//! Named pipes (\\.\pipe\NAME) over FerNT IPC channels, so the two ends
 //! can live in different processes. CreateNamedPipe listens on the kernel
 //! service "winpipe:<name>" (one listener per name, shared by this
 //! process's instances); a client's CreateFile connects to it, and each
@@ -27,8 +27,8 @@ use alloc::{
     vec::Vec,
 };
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use fernt_abi::Errno;
 use os_std::sync::Mutex;
-use osyx_abi::Errno;
 
 const ERROR_BROKEN_PIPE: u32 = 109;
 const ERROR_BAD_PIPE: u32 = 230;
@@ -58,7 +58,7 @@ const PIPE_READMODE_MESSAGE: u32 = 0x2;
 const PIPE_NOWAIT: u32 = 0x1;
 const PIPE_REJECT_REMOTE_CLIENTS: u32 = 0x8;
 
-const CHUNK: usize = osyx_abi::ipc::MAX_MESSAGE;
+const CHUNK: usize = fernt_abi::ipc::MAX_MESSAGE;
 const SLICE_NS: u64 = 50_000_000;
 /// Internal result of `try_read` / `try_write`: the operation must wait.
 const WOULD_BLOCK: u32 = ERROR_IO_PENDING;
@@ -123,12 +123,12 @@ fn service(name: &str) -> String {
     let lower = name.to_lowercase();
     let allowed = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.';
     let full = format!("{prefix}{lower}");
-    if lower.chars().all(allowed) && full.len() <= osyx_abi::ipc::MAX_SERVICE_NAME {
+    if lower.chars().all(allowed) && full.len() <= fernt_abi::ipc::MAX_SERVICE_NAME {
         return full;
     }
-    let h = osyx_crypto::Sha256::digest(lower.as_bytes());
+    let h = fernt_crypto::Sha256::digest(lower.as_bytes());
     let tail: String = h[..8].iter().map(|b| format!("{b:02x}")).collect();
-    let keep = osyx_abi::ipc::MAX_SERVICE_NAME - prefix.len() - tail.len() - 1;
+    let keep = fernt_abi::ipc::MAX_SERVICE_NAME - prefix.len() - tail.len() - 1;
     let kept: String = lower.chars().map(|c| if allowed(c) { c } else { '_' }).take(keep).collect();
     format!("{prefix}{kept}-{tail}")
 }
@@ -145,7 +145,7 @@ pub fn pipe_name(win: &str) -> Option<&str> {
 }
 
 fn wait(fd: u64, events: u32, timeout: u64) -> Result<bool, u32> {
-    let mut items = [os_sys::ipc::WaitItem { handle: fd, events: events | osyx_abi::ipc::WAIT_HANGUP, revents: 0 }];
+    let mut items = [os_sys::ipc::WaitItem { handle: fd, events: events | fernt_abi::ipc::WAIT_HANGUP, revents: 0 }];
     let _blocked = crate::stall::waiting("PipeWait", fd, events as u64);
     match os_sys::wait_handles(&mut items, timeout) {
         Ok(_) => Ok(items[0].revents != 0),
@@ -188,7 +188,7 @@ impl PipeObj {
                     self.disconnected.store(false, Ordering::SeqCst);
                     return Ok(());
                 }
-                Err(Errno::WouldBlock) if wait_for_client => self.block(l.0, osyx_abi::ipc::WAIT_READABLE, epoch)?,
+                Err(Errno::WouldBlock) if wait_for_client => self.block(l.0, fernt_abi::ipc::WAIT_READABLE, epoch)?,
                 Err(Errno::WouldBlock) => return Err(ERROR_PIPE_LISTENING),
                 Err(e) => return Err(errno_to_win32(e)),
             }
@@ -295,7 +295,7 @@ impl PipeObj {
                             return Err(ERROR_NO_DATA);
                         }
                         Errno::WouldBlock if !wait => return Err(WOULD_BLOCK),
-                        Errno::WouldBlock => self.block(chan.0, osyx_abi::ipc::WAIT_READABLE, epoch)?,
+                        Errno::WouldBlock => self.block(chan.0, fernt_abi::ipc::WAIT_READABLE, epoch)?,
                         Errno::BrokenPipe => return Err(ERROR_BROKEN_PIPE),
                         e => return Err(errno_to_win32(e)),
                     }
@@ -339,7 +339,7 @@ impl PipeObj {
             loop {
                 match os_sys::channel_send(chan.0, c, &[]) {
                     Ok(()) => break,
-                    Err(Errno::WouldBlock) => self.block(chan.0, osyx_abi::ipc::WAIT_WRITABLE, epoch)?,
+                    Err(Errno::WouldBlock) => self.block(chan.0, fernt_abi::ipc::WAIT_WRITABLE, epoch)?,
                     Err(Errno::BrokenPipe) => return Err(ERROR_NO_DATA),
                     Err(e) => return Err(errno_to_win32(e)),
                 }
@@ -725,7 +725,7 @@ fn take_reserved(svc: &str) -> Option<u64> {
 }
 
 /// WaitNamedPipeW: waits until an instance of the pipe can take a
-/// connection. OSyx cannot ask whether a server's queue has room without
+/// connection. FerNT cannot ask whether a server's queue has room without
 /// connecting, so the wait connects; the connection is kept for this
 /// process's next CreateFile of the pipe (the server sees its client a
 /// little earlier than on Windows). No server at all is ERROR_FILE_NOT_FOUND
@@ -1081,7 +1081,7 @@ fn forward(to: u64, data: &[u8]) -> bool {
         match os_sys::channel_send(to, data, &[]) {
             Ok(()) => return true,
             Err(Errno::WouldBlock) => {
-                if wait(to, osyx_abi::ipc::WAIT_WRITABLE, SLICE_NS).is_err() {
+                if wait(to, fernt_abi::ipc::WAIT_WRITABLE, SLICE_NS).is_err() {
                     return false;
                 }
             }
@@ -1105,7 +1105,7 @@ pub(crate) fn relay_out(h: u64) -> Result<(u32, u32), u32> {
     let rest = core::mem::take(&mut *p.rest.lock().unwrap());
     let spawned = os_std::thread::Builder::new().stack_size(64 << 10).spawn(move || {
         let _pipe = p;
-        if !matches!(wait(listener.0, osyx_abi::ipc::WAIT_READABLE, RELAY_WAIT_NS), Ok(true)) {
+        if !matches!(wait(listener.0, fernt_abi::ipc::WAIT_READABLE, RELAY_WAIT_NS), Ok(true)) {
             return;
         }
         let Ok(other) = os_sys::channel_accept(listener.0).map(Fd) else { return };
@@ -1118,12 +1118,12 @@ pub(crate) fn relay_out(h: u64) -> Result<(u32, u32), u32> {
             let mut items = [
                 os_sys::ipc::WaitItem {
                     handle: chan.0,
-                    events: osyx_abi::ipc::WAIT_READABLE | osyx_abi::ipc::WAIT_HANGUP,
+                    events: fernt_abi::ipc::WAIT_READABLE | fernt_abi::ipc::WAIT_HANGUP,
                     revents: 0,
                 },
                 os_sys::ipc::WaitItem {
                     handle: other.0,
-                    events: osyx_abi::ipc::WAIT_READABLE | osyx_abi::ipc::WAIT_HANGUP,
+                    events: fernt_abi::ipc::WAIT_READABLE | fernt_abi::ipc::WAIT_HANGUP,
                     revents: 0,
                 },
             ];
@@ -1176,12 +1176,12 @@ pub(crate) fn relay_out_channel(h: u64) -> Result<(u64, u32), u32> {
             let mut items = [
                 os_sys::ipc::WaitItem {
                     handle: chan.0,
-                    events: osyx_abi::ipc::WAIT_READABLE | osyx_abi::ipc::WAIT_HANGUP,
+                    events: fernt_abi::ipc::WAIT_READABLE | fernt_abi::ipc::WAIT_HANGUP,
                     revents: 0,
                 },
                 os_sys::ipc::WaitItem {
                     handle: parent.0,
-                    events: osyx_abi::ipc::WAIT_READABLE | osyx_abi::ipc::WAIT_HANGUP,
+                    events: fernt_abi::ipc::WAIT_READABLE | fernt_abi::ipc::WAIT_HANGUP,
                     revents: 0,
                 },
             ];

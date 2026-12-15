@@ -53,7 +53,7 @@ where
     )
 }
 
-/// OSyx: `Load` asks the host to load a table kept in a region or field
+/// FerNT: `Load` asks the host to load a table kept in a region or field
 /// (CPU power tables, usually); none is loaded, and the statement is
 /// consumed so the method goes on.
 fn def_load<'a, 'c>() -> impl Parser<'a, 'c, ()>
@@ -72,7 +72,7 @@ where
         .discard_result()
 }
 
-/// OSyx: `Unload` of a table that was never loaded: nothing to do.
+/// FerNT: `Unload` of a table that was never loaded: nothing to do.
 fn def_unload<'a, 'c>() -> impl Parser<'a, 'c, ()>
 where
     'c: 'a,

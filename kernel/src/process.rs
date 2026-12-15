@@ -21,7 +21,7 @@
 //!   random offset below `MAP_SLIDE`), a guard page after each region
 //! * stack: `STACK_PAGES` pages below the process's stack top (`STACK_TOP`
 //!   minus a random offset below `STACK_SLIDE`), guard page below that;
-//!   at its top the System V start-up data (`osyx_abi::startup`)
+//!   at its top the System V start-up data (`fernt_abi::startup`)
 
 use crate::arch::cpu;
 use crate::exec::{self, ExecRequest, Program};
@@ -40,11 +40,11 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::arch::global_asm;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use osyx_abi::sandbox::SyscallPolicy;
-use osyx_abi::{auxv, startup, wow64, Errno};
-use osyx_elf::{AddressRange, ElfError, ElfImage};
-use osyx_vfs::sandbox::PathPolicy;
-use osyx_vfs::Cred;
+use fernt_abi::sandbox::SyscallPolicy;
+use fernt_abi::{auxv, startup, wow64, Errno};
+use fernt_elf::{AddressRange, ElfError, ElfImage};
+use fernt_vfs::sandbox::PathPolicy;
+use fernt_vfs::Cred;
 
 pub type Pid = u64;
 /// Parent id of processes started (or adopted) by the kernel.
@@ -63,7 +63,7 @@ const MAP_SLIDE: u64 = 1 << 40;
 const STACK_LIMIT: u64 = STACK_TOP - STACK_SLIDE - (STACK_PAGES + 1) * PAGE_SIZE;
 const MAP_BASE: u64 = 0x0000_1000_0000_0000;
 /// Where program segments may lie: above the null guard, below `MAP_BASE`.
-const PROGRAM_RANGE: AddressRange = AddressRange { start: osyx_elf::USER_RANGE.start, end: MAP_BASE };
+const PROGRAM_RANGE: AddressRange = AddressRange { start: fernt_elf::USER_RANGE.start, end: MAP_BASE };
 /// Per-process cap on anonymous address space (32 TiB of the ~112 TiB
 /// above `MAP_BASE`). Anonymous memory is demand-zero: a frame is taken on
 /// the first access to a page, and a region costs the same bookkeeping
@@ -141,7 +141,7 @@ struct Region {
     /// Pages moved to compressed memory: page index -> compressed bytes
     /// (empty: an all-zero page). Restored on the next access.
     swapped: BTreeMap<u64, SwappedPage>,
-    refault_guard: osyx_mm::adaptive::RefaultGuard,
+    refault_guard: fernt_mm::adaptive::RefaultGuard,
     /// Next page to inspect during compressed-memory reclaim.
     reclaim_cursor: u64,
 }
@@ -460,7 +460,7 @@ static POLICY_PTR: [AtomicU64; crate::smp::MAX_CPUS] = [const { AtomicU64::new(0
 /// handles to it are open, and a parent that reaps a child at once still
 /// answers for it. Bounded: the oldest record goes first. Process ids are
 /// not reused, so a record never names a newer process.
-static REAPED: IrqSpinLock<alloc::collections::VecDeque<osyx_abi::ipc::ProcInfo>> =
+static REAPED: IrqSpinLock<alloc::collections::VecDeque<fernt_abi::ipc::ProcInfo>> =
     IrqSpinLock::new(alloc::collections::VecDeque::new());
 const REAPED_KEEP: usize = 256;
 /// Published before the first thread can run, removed before teardown.
@@ -489,7 +489,7 @@ pub fn memory_lock_selftest() -> Result<(), String> {
     let mut second = Process::new(KERNEL_PID, "memory-lock-b", Lookup::kernel(), None, space);
     MEMORY.lock().insert(first.pid, first.memory.clone());
     MEMORY.lock().insert(second.pid, second.memory.clone());
-    second.memory.lock().regions.insert(MAP_BASE, Region::new(1, osyx_abi::PROT_READ | osyx_abi::PROT_WRITE));
+    second.memory.lock().regions.insert(MAP_BASE, Region::new(1, fernt_abi::PROT_READ | fernt_abi::PROT_WRITE));
     let retained = second.memory.clone();
     let result = (|| {
         let _table = TABLE.lock();
@@ -571,16 +571,16 @@ static OUTPUT_TAIL: IrqSpinLock<VecDeque<String>> = IrqSpinLock::new(VecDeque::n
 global_asm!(
     r#"
     .section .text
-    // ! osyx_iret_to_user(entry: u64, user_rsp: u64, arg: u64)
+    // ! fernt_iret_to_user(entry: u64, user_rsp: u64, arg: u64)
     // Enters ring 3 at `entry` with rsp = user_rsp, rdi = arg and every
     // other general purpose register zero.
-    .global osyx_iret_to_user
-osyx_iret_to_user:
+    .global fernt_iret_to_user
+fernt_iret_to_user:
     cli
     push rdi
     push rsi
     push rdx
-    call osyx_kernel_leave
+    call fernt_kernel_leave
     pop rdx
     pop rsi
     pop rdi
@@ -610,24 +610,24 @@ osyx_iret_to_user:
 );
 
 extern "C" {
-    fn osyx_iret_to_user(entry: u64, user_rsp: u64, arg: u64) -> !;
+    fn fernt_iret_to_user(entry: u64, user_rsp: u64, arg: u64) -> !;
 }
 
 global_asm!(
     r#"
     .section .text
-    // ! osyx_iret_to_user32(frame: *const osyx_abi::wow64::CompatIretFrame,
+    // ! fernt_iret_to_user32(frame: *const fernt_abi::wow64::CompatIretFrame,
     //                      arg: u64)
     // Enters ring 3 in compatibility mode. The frame carries RIP, CS
     // (USER_CS32), RFLAGS, RSP and SS (USER_DS) in the order iretq pops them;
     // rdi = arg and every other general purpose register is zero.
-    .global osyx_iret_to_user32
-osyx_iret_to_user32:
+    .global fernt_iret_to_user32
+fernt_iret_to_user32:
     cli
     push rdi
     push rsi
     push rdx
-    call osyx_kernel_leave
+    call fernt_kernel_leave
     pop rdx
     pop rsi
     pop rdi
@@ -657,7 +657,7 @@ osyx_iret_to_user32:
 );
 
 extern "C" {
-    fn osyx_iret_to_user32(frame: *const wow64::CompatIretFrame, arg: u64) -> !;
+    fn fernt_iret_to_user32(frame: *const wow64::CompatIretFrame, arg: u64) -> !;
 }
 
 /// Enters `entry` in 32-bit compatibility mode with `rsp` and `rdi = arg`.
@@ -687,7 +687,7 @@ pub unsafe fn enter_compat(entry: u64, user_rsp: u64, arg: u64) -> ! {
     };
     // SAFETY: forwarded caller contract; `frame` lives on this kernel stack
     // until `iretq` consumes it.
-    unsafe { osyx_iret_to_user32(&frame, arg) }
+    unsafe { fernt_iret_to_user32(&frame, arg) }
 }
 
 /// Where a user thread starts in ring 3.
@@ -709,7 +709,7 @@ fn user_thread_entry(start: u64, _: u64) {
     }
     // SAFETY: the entry and stack lie in the user half of the address space
     // that is active for this thread; a bad value only faults in ring 3.
-    unsafe { osyx_iret_to_user(rip, rsp, arg) }
+    unsafe { fernt_iret_to_user(rip, rsp, arg) }
 }
 
 /// Creates a thread of process `p` (caller holds no locks and has
@@ -953,10 +953,10 @@ fn spawn_impl(
         }
     }
     if let Some(channel) = broker {
-        initial_handles.insert(osyx_abi::FIRST_FILE_HANDLE, channel);
+        initial_handles.insert(fernt_abi::FIRST_FILE_HANDLE, channel);
     }
     for (i, channel) in channels.into_iter().enumerate() {
-        initial_handles.insert(osyx_abi::FIRST_FILE_HANDLE + 1 + i as u64, channel);
+        initial_handles.insert(fernt_abi::FIRST_FILE_HANDLE + 1 + i as u64, channel);
     }
     if p.name == "winrun" && !req.argv.iter().any(|a| a == "-contentproc") {
         crate::smp::set_sample_pid(pid);
@@ -1000,7 +1000,7 @@ fn spawn_impl(
 
 /// `thread_spawn` back end: a new thread in the current process.
 pub fn spawn_thread(entry: u64, stack_top: u64, arg: u64, fs_base: u64) -> Result<Tid, Errno> {
-    let user = paging::USER_START..osyx_abi::USER_END;
+    let user = paging::USER_START..fernt_abi::USER_END;
     if !user.contains(&entry) || !user.contains(&(stack_top.wrapping_sub(16))) || !stack_top.is_multiple_of(16) {
         return Err(Errno::InvalidArgument);
     }
@@ -1014,7 +1014,7 @@ pub fn spawn_thread(entry: u64, stack_top: u64, arg: u64, fs_base: u64) -> Resul
         let mut t = TABLE.lock();
         match t.procs.get_mut(&pid) {
             Some(p) if p.exit_status.is_some() => Err(Errno::Interrupted),
-            Some(p) if p.threads.len() >= osyx_abi::MAX_THREADS => Err(Errno::NoMemory),
+            Some(p) if p.threads.len() >= fernt_abi::MAX_THREADS => Err(Errno::NoMemory),
             Some(p) => Ok(start_thread(p, entry, stack_top, arg, fs_base, false)),
             None => Err(Errno::NotSupported),
         }
@@ -1089,7 +1089,7 @@ pub fn exec_current(req: ExecRequest) -> ExecError {
     report_release(pid, &name, "old image ", r);
     drop((name, path));
     // SAFETY: entry and stack were mapped into the now active address space.
-    unsafe { osyx_iret_to_user(entry, rsp, 0) }
+    unsafe { fernt_iret_to_user(entry, rsp, 0) }
 }
 
 /// Waits for child `target` of `parent` (any child if `target` is 0) to exit,
@@ -1232,7 +1232,7 @@ pub fn finish_current_thread(code: i32) -> ! {
             // No process can resume an orphaned initial thread. Reap it
             // without running user code rather than leaking it forever.
             if c.primary_suspended {
-                c.exit_status.get_or_insert(osyx_abi::KILLED_STATUS);
+                c.exit_status.get_or_insert(fernt_abi::KILLED_STATUS);
                 held_orphans.extend(c.threads.iter().copied());
             }
         }
@@ -1274,11 +1274,11 @@ pub fn add_objects(objects: Vec<Object>) -> Result<Vec<u64>, Errno> {
     let table = ensure_handle_table(pid).ok_or(Errno::BadHandle)?;
     let mut handles = table.lock();
     let p = &mut *handles;
-    if p.len() + objects.len() > osyx_abi::MAX_HANDLES {
+    if p.len() + objects.len() > fernt_abi::MAX_HANDLES {
         return Err(Errno::TooManyHandles);
     }
     let mut out = Vec::with_capacity(objects.len());
-    let mut h = osyx_abi::FIRST_FILE_HANDLE;
+    let mut h = fernt_abi::FIRST_FILE_HANDLE;
     for o in objects {
         while p.contains_key(&h) {
             h += 1;
@@ -1319,10 +1319,10 @@ pub fn grant_child_channel(pid: Pid, handle: u64) -> Result<u64, Errno> {
         tables.get(&pid).cloned().ok_or(Errno::NotFound)?
     };
     let mut target = target_table.lock();
-    if target.len() >= osyx_abi::MAX_HANDLES {
+    if target.len() >= fernt_abi::MAX_HANDLES {
         return Err(Errno::TooManyHandles);
     }
-    let mut h = osyx_abi::FIRST_FILE_HANDLE;
+    let mut h = fernt_abi::FIRST_FILE_HANDLE;
     while target.contains_key(&h) {
         h += 1;
     }
@@ -1396,7 +1396,7 @@ const VIEW_ALIGN: u64 = 64 * 1024;
 /// section's backing on its first touch, so mapping a 177 MiB archive costs
 /// no reads until it is used.
 pub fn map_section(section: Arc<crate::filemap::Section>, offset: u64, len: u64, writable: bool) -> Result<u64, Errno> {
-    use osyx_abi::{PROT_READ, PROT_WRITE};
+    use fernt_abi::{PROT_READ, PROT_WRITE};
     let prot = if writable { PROT_READ | PROT_WRITE } else { PROT_READ };
     let pages = len.div_ceil(PAGE_SIZE);
     let pid = sched::current_pid();
@@ -1473,7 +1473,7 @@ pub fn kill(pid: Pid) -> Result<(), Errno> {
         if p.life != Life::Running {
             return Err(Errno::NotFound);
         }
-        p.exit_status.get_or_insert(osyx_abi::KILLED_STATUS);
+        p.exit_status.get_or_insert(fernt_abi::KILLED_STATUS);
         p.threads.clone()
     };
     kprintln!("process {} killed by {}", pid, me);
@@ -1483,19 +1483,19 @@ pub fn kill(pid: Pid) -> Result<(), Errno> {
     Ok(())
 }
 
-fn make_info(p: &Process) -> osyx_abi::ipc::ProcInfo {
-    let mut info = osyx_abi::ipc::ProcInfo {
+fn make_info(p: &Process) -> fernt_abi::ipc::ProcInfo {
+    let mut info = fernt_abi::ipc::ProcInfo {
         pid: p.pid,
         parent: p.parent,
         uid: p.cred.uid,
         gid: p.cred.gid,
         threads: p.threads.len() as u32,
-        state: if p.life == Life::Running { osyx_abi::ipc::PROC_RUNNING } else { osyx_abi::ipc::PROC_ZOMBIE },
+        state: if p.life == Life::Running { fernt_abi::ipc::PROC_RUNNING } else { fernt_abi::ipc::PROC_ZOMBIE },
         frames: p.memory.lock().space.frames,
         name: [0; 32],
         cpu_ticks: p.exited_cpu_ticks.saturating_add(p.threads.iter().map(|&tid| sched::cpu_ticks(tid)).sum()),
     };
-    osyx_abi::ipc::fill_field(&mut info.name, &p.name);
+    fernt_abi::ipc::fill_field(&mut info.name, &p.name);
     info
 }
 
@@ -1513,7 +1513,7 @@ pub fn working_set_root(pid: Pid, caller: Pid) -> Result<u64, Errno> {
 }
 
 /// The record for one process (for `proc_info`).
-pub fn info(pid: Pid) -> Result<osyx_abi::ipc::ProcInfo, Errno> {
+pub fn info(pid: Pid) -> Result<fernt_abi::ipc::ProcInfo, Errno> {
     if let Some(info) = TABLE.lock().procs.get(&pid).map(make_info) {
         return Ok(info);
     }
@@ -1523,7 +1523,7 @@ pub fn info(pid: Pid) -> Result<osyx_abi::ipc::ProcInfo, Errno> {
 }
 
 /// One record per process (for `proc_list`).
-pub fn list() -> Vec<osyx_abi::ipc::ProcInfo> {
+pub fn list() -> Vec<fernt_abi::ipc::ProcInfo> {
     TABLE.lock().procs.values().map(make_info).collect()
 }
 
@@ -1575,7 +1575,7 @@ pub fn write_output(bytes: &[u8]) {
 
 /// Page flags for `prot`, W^X enforced.
 fn prot_flags(prot: u64) -> Result<Flags, Errno> {
-    use osyx_abi::{PROT_EXEC, PROT_READ, PROT_WRITE};
+    use fernt_abi::{PROT_EXEC, PROT_READ, PROT_WRITE};
     if prot & !(PROT_READ | PROT_WRITE | PROT_EXEC) != 0 {
         return Err(Errno::InvalidArgument);
     }
@@ -1593,7 +1593,7 @@ pub fn map_anonymous(len: u64, prot: u64) -> Result<u64, Errno> {
 /// `map_ex` back end: like `map`, at a fixed address (`MAP_FIXED`) or
 /// 64 KiB aligned (`MAP_ALIGN_64K`).
 pub fn map_ex(addr: u64, len: u64, prot: u64, mflags: u64) -> Result<u64, Errno> {
-    use osyx_abi::{MAP_ALIGN_64K, MAP_FIXED};
+    use fernt_abi::{MAP_ALIGN_64K, MAP_FIXED};
     if len == 0 || mflags & !(MAP_FIXED | MAP_ALIGN_64K) != 0 {
         return Err(Errno::InvalidArgument);
     }
@@ -2078,7 +2078,7 @@ pub fn reclaim(want: u64) -> u64 {
                 } else if full {
                     None
                 } else {
-                    osyx_mm::lz::compress(page, &mut buf).and_then(|n| {
+                    fernt_mm::lz::compress(page, &mut buf).and_then(|n| {
                         if n as u64 > SWAP_MAX_BYTES.saturating_sub(SWAPPED_BYTES.load(Ordering::Relaxed)) {
                             return None;
                         }
@@ -2138,7 +2138,7 @@ fn restore_page(root: u64, start: u64, r: &mut Region, index: u64, flags: Flags)
     if !data.data.is_empty() {
         // SAFETY: a fresh frame owned here, reachable through the HHDM.
         let dst = unsafe { &mut *(phys_to_virt(frame) as *mut [u8; PAGE_SIZE as usize]) };
-        if osyx_mm::lz::decompress(&data.data, dst).is_err() {
+        if fernt_mm::lz::decompress(&data.data, dst).is_err() {
             let _ = free_frame(frame);
             return Err(RestoreError::Corrupt);
         }
@@ -2258,7 +2258,7 @@ fn demand_fault_in(va: u64, write: bool, fetch: bool, wait: bool) -> Demand {
 }
 
 fn demand_fault_for(pid: Pid, va: u64, write: bool, fetch: bool, wait: bool) -> Demand {
-    if !(paging::USER_START..osyx_abi::USER_END).contains(&va) {
+    if !(paging::USER_START..fernt_abi::USER_END).contains(&va) {
         return Demand::Refused;
     }
     let Some(memory) = process_memory(pid, wait) else { return Demand::Refused };
@@ -2448,7 +2448,7 @@ pub fn unmap_region(addr: u64, len: u64) -> Result<(), Errno> {
 /// as in [`demand_fault_user`]: kernel copies must not wait for a process
 /// memory lock they might hold.
 pub fn cow_fault(va: u64, wait: bool) -> bool {
-    if !(paging::USER_START..osyx_abi::USER_END).contains(&va) {
+    if !(paging::USER_START..fernt_abi::USER_END).contains(&va) {
         return false;
     }
     let pid = sched::current_pid();

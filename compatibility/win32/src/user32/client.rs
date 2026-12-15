@@ -237,7 +237,7 @@ extern "win64" fn CreateIconFromResourceEx(
     } else {
         ((u16::from_le_bytes([data[0], data[1]]) as u32, u16::from_le_bytes([data[2], data[3]]) as u32), &data[4..])
     };
-    let Some(bitmap) = osyx_ui::icon::decode_image(image) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    let Some(bitmap) = fernt_ui::icon::decode_image(image) else { return fail(ERROR_INVALID_PARAMETER, 0) };
     with(|g| {
         let Some((mask, color)) = gdi::icon_bitmaps(g, bitmap.width, bitmap.height, &bitmap.pixels) else {
             return fail(ERROR_NOT_ENOUGH_MEMORY, 0);
@@ -515,7 +515,7 @@ extern "win64" fn SetLayeredWindowAttributes(wnd: u64, key: u32, alpha: u8, flag
 }
 
 /// GetShellWindow: the shell's desktop window belongs to a shell process
-/// (Explorer); OSyx's desktop is not a Windows program, so there is none.
+/// (Explorer); FerNT's desktop is not a Windows program, so there is none.
 extern "win64" fn GetShellWindow() -> u64 {
     0
 }
@@ -925,7 +925,7 @@ extern "win64" fn InjectTouchInput(count: u32, contacts: *const u8) -> Bool {
         y: sy - pos.1,
         screen_x: sx,
         screen_y: sy,
-        button: if kind == proto::pointer::BUTTON { osyx_input::button::LEFT } else { 0 },
+        button: if kind == proto::pointer::BUTTON { fernt_input::button::LEFT } else { 0 },
         pressed,
         wheel_v: 0,
         wheel_h: 0,

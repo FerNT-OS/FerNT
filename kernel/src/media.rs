@@ -17,7 +17,7 @@
 //!   with I/O errors, and nothing in the kernel waits for the dead device.
 //!
 //! `/run/media.status` lists the media for the desktop, rewritten on every
-//! change; its format is `osyx_abi::media`.
+//! change; its format is `fernt_abi::media`.
 
 use crate::block::{self, BlockDev};
 use crate::devices::{self, CharDevice, DeviceKind};
@@ -30,8 +30,8 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
-use osyx_abi::media::{self as status, Disk, DiskState, Volume};
-use osyx_abi::{Errno, MOUNT_READ_ONLY, OPEN_CREATE, OPEN_TRUNCATE, OPEN_WRITE};
+use fernt_abi::media::{self as status, Disk, DiskState, Volume};
+use fernt_abi::{Errno, MOUNT_READ_ONLY, OPEN_CREATE, OPEN_TRUNCATE, OPEN_WRITE};
 
 const STATUS_TMP: &str = "/run/media.status.tmp";
 const ROOTS: [&str; 2] = ["/media", "/run/media"];

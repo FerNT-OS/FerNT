@@ -51,7 +51,7 @@ fn main() -> i32 {
     };
     println!("get: {url} -> {out}");
     let mut shown = u64::MAX;
-    let result = osyx_web::download(url, &out, sha.as_deref(), &mut |done, total| {
+    let result = fernt_web::download(url, &out, sha.as_deref(), &mut |done, total| {
         // One line per MiB (and the first one).
         if shown == u64::MAX || done >> 20 != shown >> 20 {
             shown = done;

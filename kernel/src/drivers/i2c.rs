@@ -18,12 +18,12 @@
 //! every 4 ms while it is in use and every 16 ms otherwise. A device is only
 //! polled if it answers a read with nothing pending by a zero length or a
 //! NACK; one that repeats its last report would make the pointer drift and
-//! is refused (see `osyx_i2c::hid::I2cHid::verify_idle_signal`). Reading
+//! is refused (see `fernt_i2c::hid::I2cHid::verify_idle_signal`). Reading
 //! the input register is destructive, so the idle poll reads the whole
 //! report length (`wMaxInputLength`); the bus load is the price of having
 //! no interrupt.
 //!
-//! The reports are decoded by `osyx_i2c::report` (keyboards, mice and
+//! The reports are decoded by `fernt_i2c::report` (keyboards, mice and
 //! precision touchpads) and delivered to the input core. On power off or
 //! reboot the devices are put to sleep (`SET_POWER`).
 
@@ -37,12 +37,12 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
-use osyx_abi::Errno;
-use osyx_i2c::bus::{Clock, I2cBus, I2cError, Mmio};
-use osyx_i2c::designware::{BusSpeed, DesignWare, ProbeError, Timing};
-use osyx_i2c::hid::{HidError, I2cHid, Poll};
-use osyx_i2c::report::{Action, DecodeError, DeviceClass, ReportDecoder};
-use osyx_i2c::spec::{self, ControllerSpec, Interrupt, Location};
+use fernt_abi::Errno;
+use fernt_i2c::bus::{Clock, I2cBus, I2cError, Mmio};
+use fernt_i2c::designware::{BusSpeed, DesignWare, ProbeError, Timing};
+use fernt_i2c::hid::{HidError, I2cHid, Poll};
+use fernt_i2c::report::{Action, DecodeError, DeviceClass, ReportDecoder};
+use fernt_i2c::spec::{self, ControllerSpec, Interrupt, Location};
 
 /// Poll interval while reports are arriving, and otherwise.
 const POLL_ACTIVE_MS: u64 = 4;
@@ -193,7 +193,7 @@ fn open_pci(bus: u8, device: u8, function: u8) -> Result<KernelMmio, String> {
     // An Intel LPSS function can come up held in reset: its DesignWare
     // registers read as zero or ones until the private reset is released.
     let is_lpss = dev.vendor == INTEL && dev.class == 0x0C && dev.subclass == 0x80 && len >= 0x400;
-    if is_lpss && mmio.read32(osyx_i2c::designware::reg::COMP_TYPE) != osyx_i2c::designware::COMP_TYPE_MAGIC {
+    if is_lpss && mmio.read32(fernt_i2c::designware::reg::COMP_TYPE) != fernt_i2c::designware::COMP_TYPE_MAGIC {
         kprintln!("i2c: {}: LPSS function in reset, releasing it", dev.addr);
         mmio.write32(LPSS_PRIV_RESETS, LPSS_RESETS_DEASSERT);
         timer::sleep_ms(1);
@@ -227,8 +227,8 @@ fn claim_controller(spec: &ControllerSpec, speed: BusSpeed) -> Result<Arc<Contro
         dw.version(),
         speed.hz(),
         match source {
-            osyx_i2c::designware::TimingSource::Firmware => "firmware",
-            osyx_i2c::designware::TimingSource::ControllerDefault => "controller defaults",
+            fernt_i2c::designware::TimingSource::Firmware => "firmware",
+            fernt_i2c::designware::TimingSource::ControllerDefault => "controller defaults",
         }
     );
     Ok(Arc::new(Controller {
@@ -260,7 +260,7 @@ struct Task {
     outcome: Arc<AtomicU8>,
 }
 
-/// Parses `blob` (an `osyx_i2c::spec` description) and starts a thread per
+/// Parses `blob` (an `fernt_i2c::spec` description) and starts a thread per
 /// new device. Waits (bounded) until every device is probed and returns how
 /// many of the described devices are claimed (already running ones
 /// included). May be called again with the same description: running
@@ -531,7 +531,7 @@ pub fn status() -> Vec<String> {
 /// driver, protocol, report decoding and the real input core. Only real
 /// hardware can show that a given laptop's controller behaves like the model.
 pub fn selftest() -> Result<(), String> {
-    use osyx_i2c::sim::{SimClock, SimHid, SimMmio};
+    use fernt_i2c::sim::{SimClock, SimHid, SimMmio};
     // Keyboard (id 1) and mouse (id 2) in one device.
     const DESCRIPTOR: &[u8] = &[
         0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01,

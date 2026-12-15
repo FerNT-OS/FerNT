@@ -1,7 +1,7 @@
 # Wired interrupts through the I/O APIC
 
 The kernel discovers I/O APIC controllers and ISA source overrides from the
-ACPI MADT. `osyx-interrupts` validates lengths, checksums, duplicate records,
+ACPI MADT. `fernt-interrupts` validates lengths, checksums, duplicate records,
 reserved flag encodings and physical-destination redirection entries on the
 host. ISA conforming flags mean active-high, edge-triggered delivery.
 

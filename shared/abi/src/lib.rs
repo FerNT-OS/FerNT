@@ -1,4 +1,4 @@
-//! OSyx system call ABI, version 13.
+//! FerNT system call ABI, version 13.
 //!
 //! Version 13 adds SET_FS32_BASE: the FS base that 32-bit compatibility-mode
 //! code uses (see [`wow64`]). 64-bit code keeps using SET_FS_BASE.
@@ -504,7 +504,7 @@ pub mod firmware {
     /// write, value) -> value read`: PCI configuration, segment 0.
     pub const PCI: u64 = 4;
     /// `(buf, len) -> devices claimed`: hands the kernel the HID over I2C
-    /// devices that the ACPI service found (`osyx_i2c::spec` encoding). The
+    /// devices that the ACPI service found (`fernt_i2c::spec` encoding). The
     /// call returns when every device has been probed (bounded); a device
     /// the kernel cannot or will not drive is logged and left alone.
     pub const I2C_HID: u64 = 5;
@@ -755,7 +755,7 @@ pub mod auxv {
     pub const AT_EUID: u64 = 12;
     pub const AT_GID: u64 = 13;
     pub const AT_EGID: u64 = 14;
-    /// 1 if the program runs with privileges it was not started with (never on OSyx).
+    /// 1 if the program runs with privileges it was not started with (never on FerNT).
     pub const AT_SECURE: u64 = 23;
     /// Address of 16 random bytes.
     pub const AT_RANDOM: u64 = 25;

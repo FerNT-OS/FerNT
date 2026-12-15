@@ -1,5 +1,5 @@
 /*
- * A laptop firmware table written for the OSyx battery tests. It has two
+ * A laptop firmware table written for the FerNT battery tests. It has two
  * batteries implemented the way two common firmware families do it:
  *
  *   BAT0: capacities in mAh converted to mWh by the firmware, its embedded
@@ -14,7 +14,7 @@
  * Match, FindSetRightBit, Timer, RefOf. Not copied from any vendor's table.
  * Compile with: iasl laptop.asl
  */
-DefinitionBlock ("", "DSDT", 2, "OSYX  ", "LAPTOP  ", 0x00000001)
+DefinitionBlock ("", "DSDT", 2, "FERNT ", "LAPTOP  ", 0x00000001)
 {
     Name (OSYS, 0x07D0)
     Name (ECFL, Zero)
@@ -221,12 +221,12 @@ DefinitionBlock ("", "DSDT", 2, "OSYX  ", "LAPTOP  ", 0x00000001)
                     {
                         Package (0x0D)
                         {
-                            One, 0xFFFFFFFF, 0xFFFFFFFF, One, 0xFFFFFFFF, Zero, Zero, 0x64, 0x64, "Primary", "100000", "LIon", "OSyx"
+                            One, 0xFFFFFFFF, 0xFFFFFFFF, One, 0xFFFFFFFF, Zero, Zero, 0x64, 0x64, "Primary", "100000", "LIon", "FerNT"
                         },
 
                         Package (0x0D)
                         {
-                            One, 0xFFFFFFFF, 0xFFFFFFFF, One, 0xFFFFFFFF, Zero, Zero, 0x64, 0x64, "Travel", "100000", "LIon", "OSyx"
+                            One, 0xFFFFFFFF, 0xFFFFFFFF, One, 0xFFFFFFFF, Zero, Zero, 0x64, 0x64, "Travel", "100000", "LIon", "FerNT"
                         }
                     })
                     Name (NBST, Package (0x02)
@@ -397,7 +397,7 @@ DefinitionBlock ("", "DSDT", 2, "OSYX  ", "LAPTOP  ", 0x00000001)
                 })
                 Name (PBIF, Package (0x0D)
                 {
-                    One, 0x1770, 0x1770, One, 0x39D0, 0x0258, 0x012C, 0x3C, 0x3C, "M3N", " ", "LIon", "OSyx"
+                    One, 0x1770, 0x1770, One, 0x39D0, 0x0258, 0x012C, 0x3C, 0x3C, "M3N", " ", "LIon", "FerNT"
                 })
                 Name (PBST, Package (0x04)
                 {

@@ -7,8 +7,8 @@ use alloc::boxed::Box;
 use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
-use osyx_gfx::{Rect, Surface};
-use osyx_input::{key, kind, modifier, InputEvent};
+use fernt_gfx::{Rect, Surface};
+use fernt_input::{key, kind, modifier, InputEvent};
 use prism_proto::{self as proto, window_flags, Action, Event, Request, Role};
 
 const W: u32 = 800;
@@ -88,7 +88,7 @@ fn changing_the_palette_redraws_decorations_in_the_new_colours() {
 }
 
 fn key_event(h: &mut Harness, code: u16, down: bool, mods: u32) {
-    h.input(kind::KEY, code, if down { osyx_input::KEY_DOWN } else { osyx_input::KEY_UP }, 0, mods);
+    h.input(kind::KEY, code, if down { fernt_input::KEY_DOWN } else { fernt_input::KEY_UP }, 0, mods);
 }
 
 #[test]
@@ -542,7 +542,7 @@ fn layers_keep_panels_above_and_desktop_below() {
     h.render();
     assert_eq!(h.px(5, H as i32 - 5), 0x405060, "panel stays visible");
     assert_eq!(h.px(150, 134), 0x0A0A0A, "old content until the client redraws");
-    let body_glass = osyx_gfx::blend(0x203040, theme::WINDOW_BODY, theme::GLASS_ALPHA);
+    let body_glass = fernt_gfx::blend(0x203040, theme::WINDOW_BODY, theme::GLASS_ALPHA);
     assert_eq!(h.px(600, 400), body_glass, "the rest shows the window body over the desktop");
     // An ordinary client may not create shell roles.
     h.send(app, Request::CreateSurface { surface: 9 });
@@ -630,7 +630,7 @@ fn minimize_and_restore_report_state_to_the_client() {
 #[test]
 fn keyboard_goes_to_the_focused_window_with_layout_text() {
     let mut h = Harness::new();
-    h.c.set_layout(osyx_input::layout::Layout::Polish);
+    h.c.set_layout(fernt_input::layout::Layout::Polish);
     let a = h.client(2);
     let b = h.client(3);
     h.window(a, 1, 200, 200, 0);
@@ -716,7 +716,7 @@ fn pointer_events_use_local_coordinates_and_capture_while_dragging() {
 #[test]
 fn absolute_positions_map_to_the_whole_screen() {
     let mut h = Harness::new();
-    let max = osyx_input::ABSOLUTE_MAX;
+    let max = fernt_input::ABSOLUTE_MAX;
     h.input(kind::ABSOLUTE, 0, 0, 0, 0);
     assert_eq!(h.c.pointer(), (0, 0));
     h.input(kind::ABSOLUTE, 0, max, max, 0);
@@ -1112,7 +1112,7 @@ fn removed_mouse_releases_grabs() {
     let r = h.rect_of(w);
     h.move_to(r.x + 50, r.y - 10);
     h.input(kind::BUTTON, 1, 1, 0, 0);
-    h.input(kind::DEVICE, osyx_input::DEVICE_REMOVED, osyx_input::class::MOUSE, 0, 0);
+    h.input(kind::DEVICE, fernt_input::DEVICE_REMOVED, fernt_input::class::MOUSE, 0, 0);
     // The grab ended: moving the pointer no longer drags the window.
     h.move_to(10, 10);
     assert_eq!(h.rect_of(w), r);

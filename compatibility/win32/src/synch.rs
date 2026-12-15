@@ -8,7 +8,7 @@ use crate::{
 };
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use osyx_abi::Errno;
+use fernt_abi::Errno;
 fn word(p: u64) -> &'static AtomicU32 {
     unsafe { &*(p as *const AtomicU32) }
 }

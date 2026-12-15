@@ -1,10 +1,10 @@
-/* Target C: Windows file I/O on OSyx file systems: drive letters and
+/* Target C: Windows file I/O on FerNT file systems: drive letters and
  * backslashes, create/write/read/seek, sizes and attributes,
  * case-insensitive names, sharing modes, delete-on-close, directories,
- * error codes. C: is the OSyx root; \tmp is a tmpfs. */
+ * error codes. C: is the FerNT root; \tmp is a tmpfs. */
 #include "common.h"
 
-static const char text[] = "Windows file I/O on OSyx: ext4, FAT32 and tmpfs behind C:\\\r\n";
+static const char text[] = "Windows file I/O on FerNT: ext4, FAT32 and tmpfs behind C:\\\r\n";
 
 void __stdcall start(void) {
     const char *name = "C:\\tmp\\WinTest.txt";
@@ -73,7 +73,7 @@ void __stdcall start(void) {
     CloseHandle(h);
     check("file is gone after CloseHandle", GetFileAttributesA("C:\\tmp\\temp.bin") == INVALID_FILE_ATTRIBUTES);
 
-    /* Wide-character API on an ext4 file written by OSyx's build. */
+    /* Wide-character API on an ext4 file written by FerNT's build. */
     h = CreateFileW(L"C:\\home\\user\\Documents\\Welcome.txt", GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     check("CreateFileW reads an ext4 file", h != INVALID_HANDLE_VALUE && GetFileSize(h, NULL) > 0);
     CloseHandle(h);

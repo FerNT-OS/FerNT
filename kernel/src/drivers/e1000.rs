@@ -16,7 +16,7 @@ use crate::sync::IrqSpinLock;
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicU64, Ordering};
-use osyx_net::wire::MacAddr;
+use fernt_net::wire::MacAddr;
 
 /// Device ids handled (vendor 0x8086).
 pub const DEVICE_IDS: &[u16] = &[

@@ -11,8 +11,8 @@ use crate::widget::*;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use osyx_gfx::{Rect, Surface};
-use osyx_input::{button, key, modifier};
+use fernt_gfx::{Rect, Surface};
+use fernt_input::{button, key, modifier};
 
 fn key_down(k: u16, text: Option<char>, mods: u32) -> Event {
     Event::Key(KeyEvent { key: k, text, mods, down: true, repeat: false })
@@ -341,7 +341,7 @@ fn painter_never_draws_outside_its_clip() {
     p.rounded(Rect::new(-10, -10, 200, 200), 12, 0xFFFFFF, 255);
     p.disc(40, 20, 50, 0xFFFFFF, 255);
     p.segment((0, 0), (120 << 8, 80 << 8), 2048, 0xFFFFFF, 255);
-    p.text(FontKind::Large, 0, 0, "OSyx PRISM", 0xFFFFFF);
+    p.text(FontKind::Large, 0, 0, "FerNT PRISM", 0xFFFFFF);
     p.text(FontKind::Mono, 0, 12, "terminal text", 0xFFFFFF);
     p.ring(40, 30, 30, 4, 0xFFFFFF, 255, true);
     icon::draw(&mut p, Icon::Folder, Rect::new(0, 0, 120, 80), 0xFFFFFF);
@@ -1061,7 +1061,7 @@ fn theme_choices_parse_and_follow_the_sun() {
 
 #[test]
 fn painter_shapes_match_scalar_reference() {
-    use osyx_gfx::{blend, isqrt};
+    use fernt_gfx::{blend, isqrt};
     fn ref_rounded(s: &mut Surface, clip: Rect, r: Rect, radius: u32, c: u32, alpha: u32) {
         let area = r.intersect(&clip);
         if area.is_empty() || alpha == 0 {

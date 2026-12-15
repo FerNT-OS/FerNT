@@ -1,4 +1,4 @@
-//! The event log. OSyx has no event log service; an event source writes
+//! The event log. FerNT has no event log service; an event source writes
 //! each report as one line to the process's error stream (the system
 //! console when nothing else is attached), the way OutputDebugString does:
 //! `[event] <source> <type> <id>: <strings>`. The process also keeps its
@@ -155,7 +155,7 @@ pub(crate) extern "win64" fn ReportEventW(
         .collect();
     // The low 16 bits are the event code; the high bits severity and facility.
     os_std::eprintln!("[event] {source} {kind} {}: {}", id & 0xffff, text.join(" | "));
-    let time = (os_sys::clock(osyx_abi::CLOCK_REALTIME).unwrap_or(0) / 1_000_000_000) as u32;
+    let time = (os_sys::clock(fernt_abi::CLOCK_REALTIME).unwrap_or(0) / 1_000_000_000) as u32;
     let mut log = LOG.lock().unwrap();
     // The oldest records make room, by count and by data size.
     while log.records.len() == LOG_LIMIT || (!log.records.is_empty() && log.data_bytes + data.len() > DATA_BUDGET) {

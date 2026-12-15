@@ -5628,8 +5628,8 @@ iwm_rx_tx_cmd_single(struct iwm_softc *sc, struct iwm_rx_packet *pkt,
 
 	txfail = (status != IWM_TX_STATUS_SUCCESS &&
 	    status != IWM_TX_STATUS_DIRECT_DONE);
-#ifdef __OSYX__
-	/* OSyx: report failed transmissions (handshake debugging). */
+#ifdef __FERNT__
+	/* FerNT: report failed transmissions (handshake debugging). */
 	if (txfail && (ifp->if_flags & IFF_DEBUG))
 		printf("%s: tx failed, status 0x%x, rate 0x%x\n",
 		    DEVNAME(sc), status, initial_rate);
@@ -10425,7 +10425,7 @@ iwm_init(struct ifnet *ifp)
 	 * Wait until the transition to SCAN state has completed. The state
 	 * is checked before sleeping: a join that restarts an interface
 	 * already scanning gets no wakeup and must not time out. INFSLP is
-	 * capped at 10 s by the OSyx compat layer instead of never timing
+	 * capped at 10 s by the FerNT compat layer instead of never timing
 	 * out as on OpenBSD.
 	 */
 	while (ic->ic_state != IEEE80211_S_SCAN) {

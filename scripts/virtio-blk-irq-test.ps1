@@ -5,14 +5,14 @@ $vm = $null
 Push-Location $Root
 try {
     if (-not $SkipBuild) {
-        Invoke-Checked 'kernel build' { cargo build -p osyx-kernel --target x86_64-unknown-none --release } | Out-Null
+        Invoke-Checked 'kernel build' { cargo build -p fernt-kernel --target x86_64-unknown-none --release } | Out-Null
     }
     $name = 'virtio-blk-irq-' + [guid]::NewGuid().ToString('N')
     $stage = Join-Path $BuildDir "$name/esp"
-    New-Item -ItemType Directory -Force "$stage/EFI/BOOT", "$stage/EFI/OSYX" | Out-Null
+    New-Item -ItemType Directory -Force "$stage/EFI/BOOT", "$stage/EFI/FERNT" | Out-Null
     Copy-Item -LiteralPath (Join-Path $EspDir 'EFI/BOOT/BOOTX64.EFI') -Destination "$stage/EFI/BOOT/BOOTX64.EFI"
-    Copy-Item -LiteralPath 'target/x86_64-unknown-none/release/osyx-kernel' -Destination "$stage/EFI/OSYX/KERNEL.ELF"
-    [IO.File]::WriteAllText("$stage/EFI/OSYX/CMDLINE.TXT", 'test.exit boot.fast init.args=tests')
+    Copy-Item -LiteralPath 'target/x86_64-unknown-none/release/fernt-kernel' -Destination "$stage/EFI/FERNT/KERNEL.ELF"
+    [IO.File]::WriteAllText("$stage/EFI/FERNT/CMDLINE.TXT", 'test.exit boot.fast init.args=tests')
     $diskPath = Join-Path $BuildDir "$name/scratch.img"
     $disk = [IO.File]::Open($diskPath, 'CreateNew', 'ReadWrite')
     try {

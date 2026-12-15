@@ -1,4 +1,4 @@
-//! Files (`/system/bin/files`): the OSyx file manager. Everything goes
+//! Files (`/system/bin/files`): the FerNT file manager. Everything goes
 //! through `os_std::fs` on the mounted file systems (ext4 `/`, FAT32
 //! `/boot`, tmpfs `/tmp` and `/run`, devfs `/dev`).
 //!
@@ -38,21 +38,21 @@ mod pdf_view;
 mod video_view;
 
 use common::{become_user, human_size, run_app, system_tz, App, Ctx, USER_HOME};
+use fernt_filekit::openwith::{self, Builtin, Choices, Handler, Target};
+use fernt_filekit::{classify, select, Kind};
+use fernt_gfx::Rect;
+use fernt_input::{button, key, modifier};
+use fernt_ui::layout::{contains, inset, split_bottom, split_left, split_top};
+use fernt_ui::time::Tz;
+use fernt_ui::widget::{
+    Button, ButtonStyle, Checkbox, Column, Dialog, ListItem, ListView, Menu, MenuItem, ScrollView, TextField,
+};
+use fernt_ui::{icon, Align, Event as Ui, FontKind, Icon, Painter, Response};
 use os_std::fs::{self, Metadata};
 use os_std::prelude::*;
 use os_std::process::Command;
 use os_std::time::{Duration, Instant};
 use os_std::{env, system, thread};
-use osyx_filekit::openwith::{self, Builtin, Choices, Handler, Target};
-use osyx_filekit::{classify, select, Kind};
-use osyx_gfx::Rect;
-use osyx_input::{button, key, modifier};
-use osyx_ui::layout::{contains, inset, split_bottom, split_left, split_top};
-use osyx_ui::time::Tz;
-use osyx_ui::widget::{
-    Button, ButtonStyle, Checkbox, Column, Dialog, ListItem, ListView, Menu, MenuItem, ScrollView, TextField,
-};
-use osyx_ui::{icon, Align, Event as Ui, FontKind, Icon, Painter, Response};
 use prism_client::WindowSpec;
 
 os_std::entry!(main);
@@ -77,7 +77,7 @@ const BUILTIN_PLACES: usize = 4;
 /// the media manager mounted show their volume label.
 fn volume_places() -> Vec<(String, String, Icon)> {
     let Ok(mounts) = system::mounts() else { return Vec::new() };
-    let media = osyx_abi::media::parse(&fs::read_to_string(osyx_abi::media::STATUS_PATH).unwrap_or_default());
+    let media = fernt_abi::media::parse(&fs::read_to_string(fernt_abi::media::STATUS_PATH).unwrap_or_default());
     mounts
         .iter()
         .map(|m| (system::field_str(&m.path), system::field_str(&m.fstype)))
@@ -85,7 +85,7 @@ fn volume_places() -> Vec<(String, String, Icon)> {
         .map(|(path, fstype)| {
             let volume = media.iter().flat_map(|d| d.volumes.iter()).find(|v| v.mount.as_deref() == Some(&path[..]));
             let label = match volume {
-                Some(v) => format!("{} ({})", v.name(), osyx_abi::media::fs_name(&v.fstype)),
+                Some(v) => format!("{} ({})", v.name(), fernt_abi::media::fs_name(&v.fstype)),
                 None => format!("{path} ({fstype})"),
             };
             (label, String::from(path), Icon::Drive)
@@ -224,7 +224,7 @@ struct Files {
     open_now: bool,
 }
 
-const CHOICES_FILE: &str = "/home/user/.config/osyx/openwith.conf";
+const CHOICES_FILE: &str = "/home/user/.config/fernt/openwith.conf";
 
 /// What a context menu item does.
 #[derive(Clone, Debug)]
@@ -333,7 +333,7 @@ fn main() -> i32 {
         clipboard: None,
         handlers: load_handlers(),
         choices: Choices::parse(&fs::read_to_string(CHOICES_FILE).unwrap_or_default()),
-        browser: fs::read_to_string("/etc/osyx/default-browser").is_ok_and(|b| b.trim().starts_with('/')),
+        browser: fs::read_to_string("/etc/fernt/default-browser").is_ok_and(|b| b.trim().starts_with('/')),
         menu: None,
         band: None,
         delete_names: Vec::new(),
@@ -533,7 +533,7 @@ impl Files {
             match openwith::default_target(&name, kind, &self.handlers, &self.choices, self.browser) {
                 Some(t) => self.run_target(&path, &t),
                 None => {
-                    let what = osyx_filekit::kind::extension(&name)
+                    let what = fernt_filekit::kind::extension(&name)
                         .map_or(String::from("this kind of file"), |x| format!(".{x} files"));
                     self.set_status(
                         format!("No application is registered for {what}: add Handles=... to an application's .app file, or use Open with > Hex viewer"),
@@ -943,7 +943,7 @@ impl Files {
             p.view.set_content_height(p.lines.len() as u32 * 20 + 20);
         }
         if let Some(d) = &mut self.dialog {
-            let fonts = osyx_ui::Fonts::load();
+            let fonts = fernt_ui::Fonts::load();
             d.layout(full, &fonts);
         }
     }
@@ -1176,13 +1176,13 @@ impl Files {
     }
 
     fn save_choices(&mut self) {
-        let _ = fs::create_dir_all("/home/user/.config/osyx");
+        let _ = fs::create_dir_all("/home/user/.config/fernt");
         if let Err(e) = fs::write(CHOICES_FILE, self.choices.render().as_bytes()) {
             self.set_status(format!("Cannot save the choice: {e}"), true);
         }
     }
 
-    fn open_context_menu(&mut self, x: i32, y: i32, fonts: &osyx_ui::Fonts) {
+    fn open_context_menu(&mut self, x: i32, y: i32, fonts: &fernt_ui::Fonts) {
         let mut items: Vec<MenuItem> = Vec::new();
         let mut acts: Vec<Act> = Vec::new();
         let mut add = |items: &mut Vec<MenuItem>, acts: &mut Vec<Act>, item: MenuItem, act: Act| {
@@ -1207,7 +1207,7 @@ impl Files {
                     }
                     add(&mut items, &mut acts, item, Act::With(c.target.clone()));
                 }
-                let ext = osyx_filekit::kind::extension(name).map_or(String::from("this type"), |x| format!(".{x}"));
+                let ext = fernt_filekit::kind::extension(name).map_or(String::from("this type"), |x| format!(".{x}"));
                 for c in list.iter().filter(|c| Some(&c.target) != current.as_ref()).take(3) {
                     add(
                         &mut items,
@@ -1304,7 +1304,7 @@ impl Files {
                     self.choices.set(&name, kind, t.clone());
                     self.save_choices();
                     let ext =
-                        osyx_filekit::kind::extension(&name).map_or(String::from("this type"), |x| format!(".{x}"));
+                        fernt_filekit::kind::extension(&name).map_or(String::from("this type"), |x| format!(".{x}"));
                     println!("files: default for {ext} set");
                     self.set_status(format!("{ext} files now open with the chosen program"), false);
                 }

@@ -1,4 +1,4 @@
-//! Locale identifiers and formatting for OSyx's one locale (en-US, see
+//! Locale identifiers and formatting for FerNT's one locale (en-US, see
 //! `locale`): LCID and name conversion, preferred UI languages, the
 //! geographic location, and date, time, number and currency formatting
 //! with Windows picture strings and NUMBERFMT/CURRENCYFMT overrides.

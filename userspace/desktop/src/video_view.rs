@@ -1,5 +1,5 @@
 //! The video player built into Files: WebM and Matroska with VP8 video and
-//! Vorbis or Opus sound (`osyx_media::video`). One thread decodes pictures
+//! Vorbis or Opus sound (`fernt_media::video`). One thread decodes pictures
 //! a few frames ahead; the audio player's thread plays the sound, and the
 //! frames written to the sound card are the clock the pictures follow. A
 //! movie without sound follows the system clock.
@@ -8,16 +8,16 @@
 //! volume, Home goes to the start, Escape closes.
 
 use super::audio_view::{self, clock, Shared};
+use fernt_gfx::{rgb, Rect};
+use fernt_input::{button, key};
+use fernt_media::video::{Movie, Picture};
+use fernt_ui::layout::contains;
+use fernt_ui::widget::{Button, ButtonStyle};
+use fernt_ui::{Align, Event as Ui, FontKind, Painter, Response};
 use os_std::prelude::*;
 use os_std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use os_std::thread;
 use os_std::time::{Duration, Instant};
-use osyx_gfx::{rgb, Rect};
-use osyx_input::{button, key};
-use osyx_media::video::{Movie, Picture};
-use osyx_ui::layout::contains;
-use osyx_ui::widget::{Button, ButtonStyle};
-use osyx_ui::{Align, Event as Ui, FontKind, Painter, Response};
 
 /// Pictures decoded ahead of the clock.
 const AHEAD: usize = 6;
@@ -338,10 +338,10 @@ impl VideoView {
     pub fn draw(&mut self, p: &mut Painter, r: Rect) {
         self.advance();
         let t = *p.theme;
-        let (head, _) = osyx_ui::layout::split_top(r, 44);
+        let (head, _) = fernt_ui::layout::split_top(r, 44);
         p.fill(head, t.surface);
         p.hline(head.x, head.bottom() as i32 - 1, head.w, t.border);
-        osyx_ui::icon::draw(p, osyx_ui::Icon::Volume, Rect::new(head.x + 14, head.y + 12, 20, 20), t.text_dim);
+        fernt_ui::icon::draw(p, fernt_ui::Icon::Volume, Rect::new(head.x + 14, head.y + 12, 20, 20), t.text_dim);
         let name = self.path.rsplit('/').next().unwrap_or(&self.path);
         let title = format!("{name}  ·  {}", self.describe);
         p.text_in(
@@ -448,7 +448,7 @@ fn draw_picture(p: &mut Painter, pic: &Picture, x0: i32, y0: i32, w: u32, h: u32
 }
 
 /// The picture thread: decodes ahead, follows seeks.
-fn decode(mut v: osyx_media::video::VideoStream, f: Arc<Frames>) {
+fn decode(mut v: fernt_media::video::VideoStream, f: Arc<Frames>) {
     loop {
         if f.quit.load(Ordering::Relaxed) {
             break;

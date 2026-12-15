@@ -1,5 +1,5 @@
 //! shlwapi path helpers and the WinRT string/activation entry points of
-//! combase. HSTRINGs are real counted strings; OSyx registers no WinRT
+//! combase. HSTRINGs are real counted strings; FerNT registers no WinRT
 //! runtime classes, so activation reports REGDB_E_CLASSNOTREG.
 #![allow(non_snake_case)]
 use crate::kernel32;
@@ -350,7 +350,7 @@ extern "win64" fn PathFindFileNameW(p: *const u16) -> *const u16 {
     unsafe { p.add(start) }
 }
 
-/// OSyx has no network drives: only UNC paths are network paths.
+/// FerNT has no network drives: only UNC paths are network paths.
 extern "win64" fn PathIsNetworkPathW(p: *const u16) -> i32 {
     if p.is_null() {
         return 0;
@@ -410,7 +410,7 @@ extern "win64" fn StrStrIW(hay: *const u16, needle: *const u16) -> *const u16 {
     }
 }
 
-/// OSyx registers no file associations.
+/// FerNT registers no file associations.
 extern "win64" fn AssocQueryStringW(
     _flags: u32,
     _what: u32,
@@ -653,7 +653,7 @@ extern "win64" fn RoGetActivationFactory(class: u64, _iid: u64, out: *mut u64) -
     REGDB_E_CLASSNOTREG
 }
 
-/// Nothing on OSyx is an activatable WinRT class, so activation reports the
+/// Nothing on FerNT is an activatable WinRT class, so activation reports the
 /// class as not registered (as `RoGetActivationFactory` does) and the caller
 /// takes its non-WinRT path.
 extern "win64" fn RoActivateInstance(class: u64, out: *mut u64) -> u32 {

@@ -601,7 +601,7 @@ fn acquire(yielding: bool) -> bool {
     loop {
         // The CPU index is re-read every attempt: a waiter can be scheduled
         // on the other CPU, and claiming the lock under its old id would
-        // leave an owner that CPU's `osyx_kernel_leave` never clears.
+        // leave an owner that CPU's `fernt_kernel_leave` never clears.
         let me = index() as u32 + 1;
         if KERNEL_OWNER.compare_exchange_weak(0, me, Ordering::Acquire, Ordering::Relaxed).is_ok() {
             break;
@@ -671,7 +671,7 @@ pub fn owner_is_me() -> bool {
 /// switched in without holding it (a fresh user thread, an idle CPU) must
 /// not clear another CPU's ownership.
 #[no_mangle]
-pub extern "C" fn osyx_kernel_leave() {
+pub extern "C" fn fernt_kernel_leave() {
     if release_lock() {
         wake_bkl_waiters();
     }
@@ -743,7 +743,7 @@ impl KernelEntry {
 impl Drop for KernelEntry {
     fn drop(&mut self) {
         if self.0 {
-            osyx_kernel_leave();
+            fernt_kernel_leave();
         }
     }
 }
@@ -815,9 +815,9 @@ global_asm!(
     r#"
     .section .rodata.smp_trampoline,"a"
     .balign 16
-    .global osyx_ap_trampoline_start
-    .global osyx_ap_trampoline_end
-osyx_ap_trampoline_start:
+    .global fernt_ap_trampoline_start
+    .global fernt_ap_trampoline_end
+fernt_ap_trampoline_start:
     .code16
     cli
     cld
@@ -832,7 +832,7 @@ osyx_ap_trampoline_start:
     or eax,1
     mov cr0,eax
     .byte 0x66,0xea
-    .long 0x8000 + (.Lap_protected - osyx_ap_trampoline_start)
+    .long 0x8000 + (.Lap_protected - fernt_ap_trampoline_start)
     .word 0x08
 .Lap_protected:
     .code32
@@ -857,7 +857,7 @@ osyx_ap_trampoline_start:
     or eax,0x80010000
     mov cr0,eax
     .byte 0xea
-    .long 0x8000 + (.Lap_long - osyx_ap_trampoline_start)
+    .long 0x8000 + (.Lap_long - fernt_ap_trampoline_start)
     .word 0x18
 .Lap_long:
     .code64
@@ -868,7 +868,7 @@ osyx_ap_trampoline_start:
     mov rdi,qword ptr [0x8f18]
     mov rax,qword ptr [0x8f10]
     jmp rax
-    .org osyx_ap_trampoline_start + 0xed0
+    .org fernt_ap_trampoline_start + 0xed0
 .Lap_gdt:
     .quad 0
     .quad 0x00cf9a000000ffff
@@ -876,14 +876,14 @@ osyx_ap_trampoline_start:
     .quad 0x00af9a000000ffff
 .Lap_gdt_pointer:
     .word 31
-    .long 0x8000 + (.Lap_gdt - osyx_ap_trampoline_start)
-osyx_ap_trampoline_end:
+    .long 0x8000 + (.Lap_gdt - fernt_ap_trampoline_start)
+fernt_ap_trampoline_end:
     .code64
 "#
 );
 extern "C" {
-    static osyx_ap_trampoline_start: u8;
-    static osyx_ap_trampoline_end: u8;
+    static fernt_ap_trampoline_start: u8;
+    static fernt_ap_trampoline_end: u8;
 }
 
 fn processor_ids() -> alloc::vec::Vec<u32> {
@@ -955,7 +955,7 @@ pub fn start(boot: &BootData) {
             && region.end() >= 0xa000
             && matches!(
                 region.kind,
-                osyx_bootinfo::MemoryKind::Usable | osyx_bootinfo::MemoryKind::BootloaderReclaimable
+                fernt_bootinfo::MemoryKind::Usable | fernt_bootinfo::MemoryKind::BootloaderReclaimable
             )
     }) {
         kprintln!("smp: low bootstrap pages are not usable RAM; keeping one CPU");
@@ -966,11 +966,11 @@ pub fn start(boot: &BootData) {
         return;
     };
     BOOT_PAT.store(unsafe { cpu::rdmsr(0x277) }, Ordering::Relaxed);
-    let len = (&raw const osyx_ap_trampoline_end) as usize - (&raw const osyx_ap_trampoline_start) as usize;
+    let len = (&raw const fernt_ap_trampoline_end) as usize - (&raw const fernt_ap_trampoline_start) as usize;
     assert!(len < PARAMS);
     unsafe {
         core::ptr::copy_nonoverlapping(
-            &raw const osyx_ap_trampoline_start,
+            &raw const fernt_ap_trampoline_start,
             mem::phys_to_virt(TRAMPOLINE) as *mut u8,
             len,
         );

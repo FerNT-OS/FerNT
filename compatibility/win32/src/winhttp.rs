@@ -1,4 +1,4 @@
-//! winhttp.dll: HTTP/1.1 client sessions over OSyx's TCP sockets, with
+//! winhttp.dll: HTTP/1.1 client sessions over FerNT's TCP sockets, with
 //! TLS 1.2/1.3 from rustls (the RustCrypto provider and the Mozilla root
 //! store CertGetCertificateChain uses), URL cracking and proxy queries.
 //!
@@ -9,7 +9,7 @@
 //!
 //! Proxy settings come from the registry key Windows keeps them in
 //! (Internet Settings of the current user). Proxy auto-configuration
-//! needs a PAC script to run, and OSyx has no JavaScript engine for it: an
+//! needs a PAC script to run, and FerNT has no JavaScript engine for it: an
 //! auto-detection with no WPAD host fails as on Windows, and a script that
 //! exists cannot be run (ERROR_WINHTTP_BAD_AUTO_PROXY_SCRIPT).
 //!
@@ -75,7 +75,7 @@ struct Clock;
 
 impl rustls::time_provider::TimeProvider for Clock {
     fn current_time(&self) -> Option<UnixTime> {
-        let ns = os_sys::clock(osyx_abi::CLOCK_REALTIME).ok()?;
+        let ns = os_sys::clock(fernt_abi::CLOCK_REALTIME).ok()?;
         Some(UnixTime::since_unix_epoch(core::time::Duration::from_nanos(ns)))
     }
 }
@@ -1152,8 +1152,8 @@ fn http_date(s: &str) -> Option<[u16; 8]> {
     }
     let mut t = f.next()?.split(':').map(|x| x.parse::<u16>().ok());
     let (h, m, sec) = (t.next()??, t.next()??, t.next()??);
-    let days = osyx_ui::time::days_from_civil(year as i64, month as u32, day as u32);
-    let weekday = osyx_ui::time::weekday(days) as u16;
+    let days = fernt_ui::time::days_from_civil(year as i64, month as u32, day as u32);
+    let weekday = fernt_ui::time::weekday(days) as u16;
     Some([year, month, weekday, day, h, m, sec, 0])
 }
 

@@ -1,4 +1,4 @@
-# ACPI power test: boots OSyx with `init.args=tests,poweroff` and then
+# ACPI power test: boots FerNT with `init.args=tests,poweroff` and then
 # `tests,reboot` and checks that QEMU ends because the guest switched itself
 # off (S5 from the FADT and the DSDT's \_S5) or reset itself (FADT reset
 # register; QEMU runs with -no-reboot, so a reset also ends it).

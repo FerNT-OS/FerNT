@@ -64,7 +64,7 @@ impl fmt::Write for Serial {
 macro_rules! log {
     ($($arg:tt)*) => {{
         use core::fmt::Write as _;
-        let _ = write!($crate::serial::Serial, "[osyx-boot] ");
+        let _ = write!($crate::serial::Serial, "[fernt-boot] ");
         let _ = writeln!($crate::serial::Serial, $($arg)*);
     }};
 }

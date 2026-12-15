@@ -1,6 +1,6 @@
 [package]
-name = "osyx-abi"
-description = "OSyx system call ABI shared by the kernel and the user runtime"
+name = "fernt-abi"
+description = "FerNT system call ABI shared by the kernel and the user runtime"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

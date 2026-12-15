@@ -135,7 +135,7 @@ fn legacy(name: &[u8], unsigned: bool) -> u32 {
 }
 
 /// The (major, minor) hash of `name` (`ext4fs_dirhash`). `version`
-/// includes the unsigned offset; `None` for versions OSyx does not know.
+/// includes the unsigned offset; `None` for versions FerNT does not know.
 pub(crate) fn dirhash(name: &[u8], version: u8, seed: &[u32; 4]) -> Option<(u32, u32)> {
     let mut buf =
         if seed.iter().any(|&s| s != 0) { *seed } else { [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476] };
@@ -235,7 +235,7 @@ impl<D: BlockDevice> Ext4<D> {
     }
 
     /// Follows the index of `dir` towards `hash`; `None` when the index
-    /// cannot be used (damaged, or a hash OSyx does not implement).
+    /// cannot be used (damaged, or a hash FerNT does not implement).
     fn dx_probe(&mut self, dir: &Inode, hash_of: &[u8]) -> Result<Option<(Path, u32)>> {
         let bs = self.sb.block_size as usize;
         let (_, root) = self.dir_block(dir, 0)?;
@@ -422,7 +422,7 @@ impl<D: BlockDevice> Ext4<D> {
     /// Adds `name` to the hashed directory `dir`.
     pub(crate) fn dx_add(&mut self, dir: &mut Inode, name: &[u8], ino: u32, ft: u8) -> Result<()> {
         let Some((mut path, hash)) = self.dx_probe(dir, name)? else {
-            return Err(Error::Unsupported("a hashed directory with an index OSyx cannot use"));
+            return Err(Error::Unsupported("a hashed directory with an index FerNT cannot use"));
         };
         let bottom = path.levels.len() - 1;
         let leaf = path.levels[bottom].entries[path.levels[bottom].at].1 as u64;

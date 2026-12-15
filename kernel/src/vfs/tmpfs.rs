@@ -1,12 +1,12 @@
-//! VFS adapter for `osyx-tmpfs`: one sleeping mutex per instance.
+//! VFS adapter for `fernt-tmpfs`: one sleeping mutex per instance.
 
 use super::{Filesystem, Result};
 use crate::sync::KMutex;
 use alloc::string::String;
 use alloc::vec::Vec;
-use osyx_abi::FileStat;
-use osyx_tmpfs::TmpFs;
-use osyx_vfs::{Cred, DirEntry, FsUsage, NewNode};
+use fernt_abi::FileStat;
+use fernt_tmpfs::TmpFs;
+use fernt_vfs::{Cred, DirEntry, FsUsage, NewNode};
 
 /// Memory limit of a tmpfs mounted without an explicit size.
 pub const DEFAULT_LIMIT: u64 = 32 << 20;
@@ -27,7 +27,7 @@ impl Filesystem for TmpfsVolume {
     }
 
     fn root(&self) -> u64 {
-        osyx_tmpfs::ROOT
+        fernt_tmpfs::ROOT
     }
 
     fn lookup(&self, dir: u64, name: &str) -> Result<u64> {

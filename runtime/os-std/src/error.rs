@@ -1,7 +1,7 @@
-//! Error type shared by all OSyx Std APIs.
+//! Error type shared by all FerNT Std APIs.
 
 use core::fmt;
-use osyx_abi::Errno;
+use fernt_abi::Errno;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -35,7 +35,7 @@ pub enum ErrorKind {
     InvalidData,
     /// Storage hardware or volume error.
     Io,
-    /// The file is not a program OSyx can load (`spawn` / `exec`).
+    /// The file is not a program FerNT can load (`spawn` / `exec`).
     InvalidExecutable,
     /// The other end of a pipe or channel is closed.
     BrokenPipe,
@@ -101,7 +101,7 @@ impl ErrorKind {
     }
 }
 
-/// An error from the OSyx platform or from OSyx Std itself.
+/// An error from the FerNT platform or from FerNT Std itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Error {
     kind: ErrorKind,

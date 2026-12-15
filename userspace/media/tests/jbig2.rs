@@ -5,7 +5,7 @@
 
 mod common;
 
-use osyx_media::jbig2::{self, Bitmap};
+use fernt_media::jbig2::{self, Bitmap};
 
 fn dir() -> String {
     format!("{}/tests/data/jbig2", env!("CARGO_MANIFEST_DIR"))
@@ -120,7 +120,7 @@ fn pdf_jbig2decode_with_globals() {
         if page_no == 0 { &mut globals } else { &mut page }.extend_from_slice(bytes);
     }
     assert!(!globals.is_empty());
-    let pdf = osyx_media::pdf::Pdf::open(common::pdf_with_image(
+    let pdf = fernt_media::pdf::Pdf::open(common::pdf_with_image(
         399,
         400,
         "/Width 399 /Height 400 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode          /DecodeParms << /JBIG2Globals 6 0 R >>",
@@ -139,7 +139,7 @@ fn pdf_jbig2decode_with_globals() {
 #[test]
 fn jbig2_files_open_as_pictures() {
     let data = std::fs::read(format!("{}/bitmap.jbig2", dir())).unwrap();
-    let pic = osyx_media::image::decode(&data).unwrap();
+    let pic = fernt_media::image::decode(&data).unwrap();
     let want = reference();
     assert_eq!((pic.w, pic.h, pic.format.as_str()), (want.w, want.h, "JBIG2"));
     for (p, &b) in pic.frames[0].px.iter().zip(&want.px) {

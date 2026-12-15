@@ -13,13 +13,13 @@ use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use osyx_bootinfo::MemoryKind;
+use fernt_bootinfo::MemoryKind;
 
 /// Scratch virtual address for mapping tests (PML4 slot 416, unused otherwise).
 const TEST_VA: u64 = 0xFFFF_D000_0000_0000;
 
-static RODATA_PROBE: [u8; 8] = *b"OSyx-ro\0";
-static mut DATA_PROBE: [u8; 8] = *b"OSyx-rw\0";
+static RODATA_PROBE: [u8; 8] = *b"FerNT-R\0";
+static mut DATA_PROBE: [u8; 8] = *b"FerNT-W\0";
 
 pub struct Summary {
     pub passed: u32,
@@ -248,8 +248,8 @@ fn heap_workload() -> TestResult {
     ensure!(*b == 0xDEAD_BEEF, "box content");
     let v: Vec<u64> = (0..100_000).collect();
     ensure!(v.iter().sum::<u64>() == 4_999_950_000, "vec sum");
-    let s = format!("{}-{:x}-{:?}", "OSyx", 0xC0FFEEu32, [1, 2, 3]);
-    ensure!(s == "OSyx-c0ffee-[1, 2, 3]", "format produced {s:?}");
+    let s = format!("{}-{:x}-{:?}", "FerNT", 0xC0FFEEu32, [1, 2, 3]);
+    ensure!(s == "FerNT-c0ffee-[1, 2, 3]", "format produced {s:?}");
     let mut m = BTreeMap::new();
     for i in 0..2000u32 {
         m.insert(i.wrapping_mul(2_654_435_761), i);
@@ -309,12 +309,12 @@ fn timer() -> TestResult {
 }
 
 fn user_copy() -> TestResult {
-    use osyx_abi::Errno;
+    use fernt_abi::Errno;
     let mut buf = [0u8; 16];
     // Kernel addresses are rejected by the range check, before any access.
     ensure!(copy_from_user(&mut buf, RODATA_PROBE.as_ptr() as u64) == Err(Errno::Fault), "kernel address accepted");
     ensure!(copy_from_user(&mut buf, 0) == Err(Errno::Fault), "null pointer accepted");
-    ensure!(copy_from_user(&mut buf, osyx_abi::USER_END - 8) == Err(Errno::Fault), "range crossing USER_END accepted");
+    ensure!(copy_from_user(&mut buf, fernt_abi::USER_END - 8) == Err(Errno::Fault), "range crossing USER_END accepted");
     ensure!(copy_from_user(&mut buf, u64::MAX - 4) == Err(Errno::Fault), "overflowing range accepted");
     // In range but unmapped: rejected through the fault fixup.
     ensure!(copy_from_user(&mut buf, 0x40_0000) == Err(Errno::Fault), "unmapped user page readable");
@@ -344,16 +344,16 @@ fn supervisor_protection() -> TestResult {
     unsafe { cpu::write_cr3(root) };
     let result = (|| {
         let mut buf = [0u8; 8];
-        ensure!(copy_to_user(VA, b"osyxsmap") == Ok(()), "copy to a mapped user page failed");
-        ensure!(copy_from_user(&mut buf, VA) == Ok(()) && &buf == b"osyxsmap", "copy from a mapped user page failed");
-        ensure!(probe_read_u8(VA) == Ok(b'o'), "probe of a mapped user page failed");
+        ensure!(copy_to_user(VA, b"ferntmap") == Ok(()), "copy to a mapped user page failed");
+        ensure!(copy_from_user(&mut buf, VA) == Ok(()) && &buf == b"ferntmap", "copy from a mapped user page failed");
+        ensure!(probe_read_u8(VA) == Ok(b'f'), "probe of a mapped user page failed");
         let closed = crate::fixup::probe_read_u8_closed(VA);
         if cpu::smap_enabled() {
             ensure!(closed.is_err(), "kernel read a user page outside an access window");
             // The fault must not leave the access window open.
             ensure!(crate::fixup::probe_read_u8_closed(VA).is_err(), "user access stayed open after a fault");
         } else {
-            ensure!(closed == Ok(b'o'), "plain kernel read of a user page failed without SMAP");
+            ensure!(closed == Ok(b'f'), "plain kernel read of a user page failed without SMAP");
         }
         let flags: u64;
         // SAFETY: reads RFLAGS through the stack.
@@ -579,7 +579,7 @@ fn fs_base() -> TestResult {
 /// per-thread FS32 base switch and the IRET frame that enters compatibility
 /// mode. The ring-3 jump itself is the M4 bridge's job.
 fn compat_segments() -> TestResult {
-    use osyx_abi::wow64;
+    use fernt_abi::wow64;
     const TEB: u64 = 0x7FFD_F000;
 
     let code = crate::arch::gdt::descriptor(7);

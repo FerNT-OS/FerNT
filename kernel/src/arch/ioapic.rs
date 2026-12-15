@@ -13,7 +13,7 @@ struct Controller {
 }
 struct State {
     controllers: Vec<Controller>,
-    madt: osyx_interrupts::Madt,
+    madt: fernt_interrupts::Madt,
 }
 static STATE: IrqSpinLock<Option<State>> = IrqSpinLock::new(None);
 const MASK: u32 = 1 << 16;
@@ -35,7 +35,7 @@ fn write(base: u64, register: u32, value: u32) {
 
 pub fn init() -> bool {
     let Some(table) = crate::acpi::table_bytes(b"APIC", 0) else { return false };
-    let Some(madt) = osyx_interrupts::parse_madt(table) else { return false };
+    let Some(madt) = fernt_interrupts::parse_madt(table) else { return false };
     let mut state = STATE.lock();
     if state.is_some() {
         return true;
@@ -76,7 +76,7 @@ pub fn route(gsi: u32, vector: u8, low: bool, level: bool) -> Result<Route, &'st
     if !(crate::irq::FIRST..=crate::irq::LAST).contains(&vector) {
         return Err("vector outside device IRQ range");
     }
-    let entry = osyx_interrupts::redirection(vector, super::apic::id(), low, level)
+    let entry = fernt_interrupts::redirection(vector, super::apic::id(), low, level)
         .ok_or("invalid vector or APIC destination")?;
     if !super::apic::available() {
         return Err("no local APIC");

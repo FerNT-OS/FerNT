@@ -1,7 +1,7 @@
 //! End-to-end scenarios on in-memory volumes; every test ends with the
 //! consistency check (bitmap against the files' clusters, free count).
 
-use osyx_exfat::{entry_set_checksum, format, BlockDevice, FileSystem, FsError, OpenOptions};
+use fernt_exfat::{entry_set_checksum, format, BlockDevice, FileSystem, FsError, OpenOptions};
 
 const MIB: usize = 1024 * 1024;
 
@@ -35,7 +35,7 @@ fn pattern(len: usize, seed: u32) -> Vec<u8> {
         .collect()
 }
 
-fn check(fs: &mut FileSystem<Vec<u8>>) -> osyx_exfat::CheckReport {
+fn check(fs: &mut FileSystem<Vec<u8>>) -> fernt_exfat::CheckReport {
     fs.check().expect("consistency check")
 }
 
@@ -349,14 +349,14 @@ fn unplugged_device_reports_io_errors() {
         fn sector_count(&self) -> u64 {
             self.inner.sector_count()
         }
-        fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> osyx_exfat::Result<()> {
+        fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> fernt_exfat::Result<()> {
             if self.alive {
                 self.inner.read_sectors(lba, buf)
             } else {
                 Err(FsError::Io)
             }
         }
-        fn write_sectors(&mut self, lba: u64, buf: &[u8]) -> osyx_exfat::Result<()> {
+        fn write_sectors(&mut self, lba: u64, buf: &[u8]) -> fernt_exfat::Result<()> {
             if self.alive {
                 self.inner.write_sectors(lba, buf)
             } else {

@@ -4,13 +4,13 @@
 
 > Update (2026-12-15): the installed `/system/bin/zen` launcher now enables
 > remote content processes and winrun starts every `zen.exe -contentproc`
-> child inside OSyx's kernel content sandbox. Gecko's own Windows sandbox
+> child inside FerNT's kernel content sandbox. Gecko's own Windows sandbox
 > remains disabled. The historical notes below were captured without this
 > content sandbox and have not been re-run under it; see
 > [browser-sandbox-design.md](browser-sandbox-design.md).
 
 This work uses the unmodified official Windows x64 package, never a
-replacement browser. OSyx stays at version 0.1.0. Zen is not registered in
+replacement browser. FerNT stays at version 0.1.0. Zen is not registered in
 the launcher or as the default browser until functional tests pass.
 
 ## Reproduction and provenance
@@ -101,7 +101,7 @@ The added functions perform real work:
   Condition variables release/reacquire the actual SRW lock around a
   kernel futex wait. WaitOnAddress supports aligned DWORDs; other sizes
   return ERROR_NOT_SUPPORTED.
-- Waitable timers use real monotonic deadlines and OSyx futex timeouts,
+- Waitable timers use real monotonic deadlines and FerNT futex timeouts,
   including periodic/manual/automatic reset, cancellation and absolute
   FILETIME conversion through the real wall clock. Timer APC callbacks,
   suspend wakeups and requested high-resolution timers fail explicitly.
@@ -118,7 +118,7 @@ API-set schema. The host audit consumes that QEMU manifest and the
 unmodified package, rather than assuming Windows DLL availability:
 
 ```powershell
-cargo run -q -p osyx-pe-loader --example dependency-audit -- `
+cargo run -q -p fernt-pe-loader --example dependency-audit -- `
   build/zen/1.23.4b/core build/zen/attempt-4.serial.log build/zen/dependencies.json
 ```
 
@@ -168,7 +168,7 @@ is loaded later and therefore is not in that static closure.
    PathRemoveFileSpecW imports. Many other unresolved imports are listed
    individually in the detailed JSON.
 3. **Gecko's process and window/graphics dependencies remain unimplemented.**
-   OSyx lacks general Windows process creation, SEH unwinding, COM,
+   FerNT lacks general Windows process creation, SEH unwinding, COM,
    registry service, complex child controls and DirectX. The package
    imports shell32, ole32/oleaut32, rpcrt4, advapi32, comctl32, imm32,
    dxgi, d3d11, dcomp and windowscodecs. Some are optional/delay loaded;
@@ -182,7 +182,7 @@ is loaded later and therefore is not in that static closure.
    blocker inferred from code and image sizes; this allocation has not
    been reached in the actual Zen run. Raising a constant would not
    supply Windows reservation, demand paging or shared file mappings.
-5. **Network support is not yet browser HTTPS support.** OSyx's WinSock
+5. **Network support is not yet browser HTTPS support.** FerNT's WinSock
    subset already uses the native TCP/IP stack, but Zen has not reached
    it. NSS, softokn3 and freebl3 are present in the official payload;
    their existence does not demonstrate TLS initialization, trust-store
@@ -215,7 +215,7 @@ Win32 creation calls reject custom DACL/inheritance requests they cannot
 enforce, before creating the object or file.
 
 The same PE security fixture passed **40 checks on Windows** and **46 checks
-per invocation on OSyx**, including runs as native uid 0 and uid 1000.
+per invocation on FerNT**, including runs as native uid 0 and uid 1000.
 The updated QEMU Windows integration suite passed **293 checks, 0 failed**;
 Clippy for the changed userspace crates passed with -D warnings. Evidence:
 `build/zen/security-final-windows.log`, `security-final-qemu.serial.log`,
@@ -252,16 +252,16 @@ not an acceptable way to satisfy this import.
 Every attempt: QEMU exit 33, winrun 126, no kernel panic. Evidence:
 `build/zen/attempt-{6,7,8}.serial.log`, `.result.json`, `.dependencies.json`.
 
-File mappings: page-file sections are shared OSyx memory; file-backed
+File mappings: page-file sections are shared FerNT memory; file-backed
 sections give read-only, execute-read and copy-on-write views at 64 KiB
 offsets, filled from the file without moving its file pointer.
 VirtualQuery reports them as MEM_MAPPED. Writable shared file views
 and SEC_IMAGE need kernel page-cache sharing and fail with
 ERROR_NOT_SUPPORTED. The `mapping.exe` fixture passed 34/34 on Windows and
-on OSyx; the Windows QEMU suite passed 348/348. The full regression after
+on FerNT; the Windows QEMU suite passed 348/348. The full regression after
 the exception work was green: desktop 34/34, VirtIO-GPU 38/38, Win32 312/312,
 network 29/29 (rerun alone after an interactive build replaced
-build/osyx.img mid-run; the exit-code boot was rerun for the same reason).
+build/fernt.img mid-run; the exit-code boot was rerun for the same reason).
 
 Contract revisions added to the schema (file-l1-1-0, heap-l2-1-0,
 interlocked-l1-1-0, localization-l1-2-0, processenvironment-l1-1-0,
@@ -281,7 +281,7 @@ process creation, FLS, SList and locale APIs, and shlwapi paths.
 ## Attempt 9: mozglue fully linked
 
 New in `84d781e`, all exercised by `runtime.exe` (55/55 on Windows, 56/56 on
-OSyx; Win32 QEMU suite 406/406):
+FerNT; Win32 QEMU suite 406/406):
 
 - `rtl.rs`: Rtl heap calls on the process heap, counted strings, interlocked
   SLists on the x64 header layout (CMPXCHG16B), Encode/DecodePointer with a
@@ -291,16 +291,16 @@ OSyx; Win32 QEMU suite 406/406):
   RtlAddFunctionTable tables, RtlVirtualUnwind including epilogue
   detection, chained unwind info and machine frames, RtlCaptureContext,
   RtlCaptureStackBackTrace, GetThreadContext for the calling thread only
-  (OSyx cannot stop another thread to read its registers).
-- `registry.rs`: persistent HKLM (`/etc/osyx/registry/machine.reg`) and
-  HKCU (`$HOME/.osyx-registry/user.reg`) hives, atomic rewrite, per-handle
+  (FerNT cannot stop another thread to read its registers).
+- `registry.rs`: persistent HKLM (`/etc/fernt/registry/machine.reg`) and
+  HKCU (`$HOME/.fernt-registry/user.reg`) hives, atomic rewrite, per-handle
   access rights, volatile keys, RegGetValueW type filtering and expansion.
 - `sysext.rs`: GetSystemTime/SystemTimeToFileTime, unbiased interrupt
-  time, GetProcessTimes (scheduler samples; OSyx has no kernel/user split,
+  time, GetProcessTimes (scheduler samples; FerNT has no kernel/user split,
   so all CPU time is reported as user time), VerSetConditionMask and
   VerifyVersionInfoW against the reported 10.0.19041, IsBadReadPtr probing
   through a kernel copy that returns EFAULT, SearchPathW, FormatMessageA/W
-  (system text in English for the errors OSyx reports; message tables of
+  (system text in English for the errors FerNT reports; message tables of
   PE modules are not read). WER registration returns E_NOTIMPL.
 
 Actual result (QEMU exit 33, winrun 126, no kernel panic):
@@ -344,7 +344,7 @@ zen.exe and msvcp140.dll listed by attempt 9 (86 occurrences):
 - `process.rs`: CreateProcessW (PE children under a child winrun, native
   programs directly), waitable process handles with exit codes, job
   objects (kill-on-close, accounting, process lists), attribute lists,
-  and the "remote" memory calls on the calling process only: OSyx gives a
+  and the "remote" memory calls on the calling process only: FerNT gives a
   process no access to another's memory, so other targets fail with
   ERROR_ACCESS_DENIED.
 - `shlwapi.rs`: shlwapi.dll path helpers and combase.dll WinRT strings;
@@ -356,7 +356,7 @@ zen.exe and msvcp140.dll listed by attempt 9 (86 occurrences):
   search list), CreateSemaphoreExW, NtQueryObject.
 
 The `platform.exe` fixture exercises them: 96/96 on Windows and 96/96 on
-OSyx; the Win32 QEMU suite passed 522/522. Its first OSyx runs found
+FerNT; the Win32 QEMU suite passed 522/522. Its first FerNT runs found
 three bugs, now fixed: the read-only attribute did not stop root from
 opening a file for writing, LCMapStringEx left out the terminator of a
 NUL-terminated source, and CreateProcessW passed console streams to the
@@ -382,12 +382,12 @@ winrun is built soft-float (x86_64-unknown-none), so Rust passes f32/f64
 in integer registers, while Windows code passes and returns them in
 xmm0-3. The 38 functions with float arguments or results are exported
 through naked trampolines (`xmm_abi!`) that move them between the two.
-Without them every math and strtod result was wrong in OSyx while the same
+Without them every math and strtod result was wrong in FerNT while the same
 fixture passed on Windows.
 
 The `ucrt.exe` fixture links the real UCRT import library: 242/242 on
-Windows and 242/242 on OSyx; the Win32 QEMU suite passed 767/767. Bugs
-the OSyx runs found and fixed: the float ABI above, fopen rejecting every
+Windows and 242/242 on FerNT; the Win32 QEMU suite passed 767/767. Bugs
+the FerNT runs found and fixed: the float ABI above, fopen rejecting every
 mode (the terminator was parsed as a mode character), setvbuf dropping a
 "w" stream's write mode, and strtol("0x") converting a "0".
 
@@ -404,7 +404,7 @@ winrun: delay load failed: SHELL32.dll!SHGetKnownFolderPath
 
 QEMU exit 33, no kernel panic. Evidence: `build/zen/attempt-{10,11}.*`.
 The next requirement is shell32's known folders, with paths that exist on
-OSyx.
+FerNT.
 
 ## Attempt 12: shell32 known folders
 
@@ -417,7 +417,7 @@ CSIDL_FLAG_CREATE creates it or KF_FLAG_DONT_VERIFY skips the check;
 other users' folders (a non-NULL token) are not supported. `ole32.rs`
 provides the task allocator the returned path is freed with; COM itself
 is not provided. The `shell.exe` fixture passed 13/13 on Windows (the
-OSyx-only missing-folder checks are skipped there) and 16/16 on OSyx; the
+FerNT-only missing-folder checks are skipped there) and 16/16 on FerNT; the
 Win32 QEMU suite passed 785/785.
 
 Attempt 12 got past the known-folder lookup and stopped at:
@@ -433,18 +433,18 @@ SetEntriesInAclW, SetKernelObjectSecurity), restricted and impersonation
 tokens (CreateRestrictedToken, DuplicateTokenEx, SetTokenInformation,
 SetThreadToken, OpenThreadToken, RevertToSelf, AdjustTokenPrivileges,
 CreateProcessAsUserW), AccessCheck and the event log. They need a real
-model of object security descriptors and restricted tokens on OSyx.
+model of object security descriptors and restricted tokens on FerNT.
 
 ## winmm timers
 
 `winmm.rs` provides timeGetTime (the monotonic clock in milliseconds),
 timeBeginPeriod/timeEndPeriod and timeGetDevCaps, which zen.exe and
-mozglue delay-import. The OSyx kernel ticks at a fixed 100 Hz, so the
+mozglue delay-import. The FerNT kernel ticks at a fixed 100 Hz, so the
 reported minimum period is 10 ms; finer requests (such as the usual
 timeBeginPeriod(1)) return TIMERR_NOCANDO rather than claiming a
-resolution OSyx does not have, and timeEndPeriod must match an earlier
+resolution FerNT does not have, and timeEndPeriod must match an earlier
 timeBeginPeriod. The `winmm.exe` fixture passed 7/7 on Windows and 10/10
-on OSyx; the Win32 QEMU suite passed 797/797. No new Zen attempt was
+on FerNT; the Win32 QEMU suite passed 797/797. No new Zen attempt was
 run: Zen still stops first at the advapi32 delay import of attempt 12.
 
 ## Validation
@@ -473,7 +473,7 @@ The complete script emitted 330 PASS records and 0 FAIL records; those
 records include component summaries and are not 330 additional independent
 unit tests. Filesystem crash recovery, process teardown, controlled faults,
 USB input and screenshot checks also passed. The PE audit example's two
-unit tests passed separately with `cargo test -p osyx-pe -p osyx-pe-loader
+unit tests passed separately with `cargo test -p fernt-pe -p fernt-pe-loader
 --all-targets`. Clippy for the final timer security/access checks was rerun
 successfully before the final QEMU Windows test.
 
@@ -561,7 +561,7 @@ can modify or release it after return. Another thread sees and can replace
 the process ID; a child process starts unset and cannot change the parent's
 ID. Calling the native getter with a NULL output slot caused an access
 violation in the isolated exploratory probe; the regression fixture only
-passes valid output slots. The OSyx implementation rejects NULL safely.
+passes valid output slots. The FerNT implementation rejects NULL safely.
 
 The fixture passed 36/0 on native Windows, plus 3/0 in its child process,
 before QEMU testing. It verifies copy ownership, boundary lengths, clearing,
@@ -629,7 +629,7 @@ waiters at once, and PRISM input is polled every 10 ms while idle.
 
 Attempt 58 is the first time Gecko launches a child process: the IPC pipe
 `winpipe.gecko.*` is listening and the broker marks a handle inheritable.
-OSyx winrun has no handle inheritance, and events, mutexes and semaphores
+FerNT winrun has no handle inheritance, and events, mutexes and semaphores
 exist only inside one process. The next stage is cross-process handles
 (inheritance and PROC_THREAD_ATTRIBUTE_HANDLE_LIST, shared sections and
 events) and the Chromium sandbox broker's requirements (jobs, restricted
@@ -784,7 +784,7 @@ replacement uses explicit, separate registers for the address, replacement
 low word and success byte. The runtime fixture varies RBX seeds and pushes
 512 distinct entries from four threads, checking register preservation,
 depth and exactly-once retrieval. Its six new checks pass on Windows and
-OSyx; the complete OSyx runtime fixture passes 62/0. The native runtime
+FerNT; the complete FerNT runtime fixture passes 62/0. The native runtime
 fixture still has 15 pre-existing HKLM permission failures on this host.
 
 Gecko's FrameState also depends on WM_WINDOWPOSCHANGING/CHANGED. SetWindowPos
@@ -843,7 +843,7 @@ boundaries. The basic 40-byte query remains bounded to that structure.
 
 Eight new native checks exercise both names through CreateDC, bounds,
 ANSI/Unicode agreement, canaries and invalid sizes. Native gdi2 passes
-166/0; the full OSyx Win32 suite passes 2068/0, including gdi2 166/0.
+166/0; the full FerNT Win32 suite passes 2068/0, including gdi2 166/0.
 Targeted clippy passes with -D warnings. Evidence is
 build/zen/monitor-native-97.log, win-monitor-97.log and
 clippy-monitor-97.log. Attempt 96 was manually stopped after this diagnosis;
@@ -881,7 +881,7 @@ larger writable sections and SEC_IMAGE remain unsupported. Named section
 lookup remains process-local. FlushViewOfFile does not promise physical
 storage durability; callers can follow it with FlushFileBuffers.
 
-Native Windows fixtures pass mapping 45/0 and childproc 18/0. The full OSyx
+Native Windows fixtures pass mapping 45/0 and childproc 18/0. The full FerNT
 Win32 suite passes 2080/0, including direct kernel checks on tmpfs and ext4
 for rights, bounds, aliases, deferred writeback and truncation. Host tests
 pass 360/0 and all clippy targets pass with -D warnings. Evidence:
@@ -893,7 +893,7 @@ errors disappear. The real vendor browser renders its chrome and the local
 HTML page, including Lato text, the blue background and green rectangle.
 Injected USB mouse input activates the real page's button: its label changes
 to Click verified, the rectangle turns orange and the window/tab title
-becomes OSyx click verified. Typed input and multiple tabs also work; the
+becomes FerNT click verified. Typed input and multiple tabs also work; the
 desktop continues to show one task for the whole browser family. Screenshots:
 build/zen/attempt-100-render.png, attempt-100-click2.png and
 attempt-100-mouse-tab.png. The fresh probe profile skips the welcome screen
@@ -917,8 +917,8 @@ References: [MapViewOfFile](https://learn.microsoft.com/en-us/windows/win32/api/
 Attempts 101/103 isolate the generic socket-create error to NSPR's
 PR_OpenTCPSocket. The same unmodified vendor nss3.dll passes an eight-check
 initialization/TCP/SSL preflight on Windows but fails its TCP descriptor
-check on OSyx with PR_UNKNOWN_ERROR and OS error zero. Disassembling the
-vendor DLL shows it importing WSOCK32 ordinal 12 for ioctlsocket. OSyx had
+check on FerNT with PR_UNKNOWN_ERROR and OS error zero. Disassembling the
+vendor DLL shows it importing WSOCK32 ordinal 12 for ioctlsocket. FerNT had
 used the WS2_32 table for both libraries: ordinal 12 instead returned the
 non-null string pointer from inet_ntoa. NSPR interpreted it as ioctl failure.
 
@@ -926,7 +926,7 @@ The DLLs now have separate ordinal tables for the three differing entries:
 WSOCK32 10/11/12 are inet_addr/inet_ntoa/ioctlsocket; WS2_32 retains
 ioctlsocket/inet_addr/inet_ntoa. Pointer comparisons against both native
 Windows DLLs and direct legacy ioctl calls form the regression fixture.
-Attempt 104 then passes the same vendor NSS preflight 8/0 in OSyx, including
+Attempt 104 then passes the same vendor NSS preflight 8/0 in FerNT, including
 SSL_ImportFD, hostname setup and client-handshake initialization.
 
 The subsequent endpoint error is independent: getsockname/getpeername
@@ -934,7 +934,7 @@ passed zero to the kernel control call and assumed a packed return value,
 although the ABI writes a SockAddr into a supplied buffer. Both now pass a
 real output structure and validate the Windows buffer and length pointers.
 Six reference checks cover listener/local/remote endpoints and invalid
-buffers. Native wsock32 passes 34/0; the complete OSyx Win32 suite passes
+buffers. Native wsock32 passes 34/0; the complete FerNT Win32 suite passes
 2094/0, including all 34 checks; targeted clippy passes with -D warnings.
 Evidence: build/zen/wsock-endpoint-native-105.log, win-wsock-105.log,
 clippy-wsock-final-106.log and attempt-104.serial.log.
@@ -957,7 +957,7 @@ attempt-107-late.png.
 
 Firefox's pollable event creates a loopback TCP listener with bind(port 0),
 queries the assigned port before listen, then connects a second socket.
-OSyx previously only remembered the requested endpoint in bind and rejected
+FerNT previously only remembered the requested endpoint in bind and rejected
 port zero in listen. TCP bindings now reserve a stack socket and an actual
 dynamic port immediately. That reservation converts in place into a
 listener or connection, remains reserved after rejected connect parameters,
@@ -966,8 +966,8 @@ cannot reuse the reserved port. Netstat reports the intermediate BOUND state.
 
 A host network regression covers reservation, rejected parameters, bound
 connect, loopback transfer and releasing an unused binding. The native
-Windows and OSyx wsock32 fixture both pass 42/0, including eight checks for
-the browser's dynamic-port loopback signal sequence. The complete OSyx
+Windows and FerNT wsock32 fixture both pass 42/0, including eight checks for
+the browser's dynamic-port loopback signal sequence. The complete FerNT
 Win32 suite passes 2102/0; network tests and network/kernel clippy pass.
 Evidence: build/zen/net-bind-tests-109.log, net-bind-clippy-109.log,
 kernel-bind-clippy-109.log, wsock-bind-native-109.log and win-bind-109.log.
@@ -984,15 +984,15 @@ attempt-108.serial.log records the warning.
 Attempts 110/112 then isolate an earlier startup stall exposed by the now
 successful socket-pair creation. The socket thread sends its priming byte,
 select wakes and recv reads that byte, but the next recv never returns.
-Winsock accept must inherit the listener's nonblocking mode; OSyx's native
+Winsock accept must inherit the listener's nonblocking mode; FerNT's native
 accept starts in blocking mode. The shim now records successful FIONBIO
 changes and applies the listener's mode to each accepted socket. Changes to
 the listener after accept do not change the accepted endpoint's saved mode.
-The I/O trace is bounded to 96 lines and requires OSYX_WINRUN_TRACE.
+The I/O trace is bounded to 96 lines and requires FERNT_WINRUN_TRACE.
 
-The expanded native Windows and OSyx fixtures both pass 51/0. They cover inherited mode,
+The expanded native Windows and FerNT fixtures both pass 51/0. They cover inherited mode,
 draining an empty nonblocking reader, and select waking when another thread
-sends a signal. The complete OSyx Win32 suite passes 2111/0, recorded in
+sends a signal. The complete FerNT Win32 suite passes 2111/0, recorded in
 build/zen/win-inherit-nonblock-113.log. Win32 clippy passes with -D warnings. Preserved diagnostic
 evidence is build/zen/attempt-112.serial.log; reference results are in
 wsock-inherit-native-113.log and clippy-inherit-nonblock-113.log.

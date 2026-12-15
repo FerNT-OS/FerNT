@@ -1,5 +1,5 @@
 //! Minimal hand-written UEFI 2.x bindings: exactly the tables, protocols and
-//! services the OSyx loader uses. Layouts follow the UEFI 2.10 specification.
+//! services the FerNT loader uses. Layouts follow the UEFI 2.10 specification.
 
 #![allow(dead_code)]
 

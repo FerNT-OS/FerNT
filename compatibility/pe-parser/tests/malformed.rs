@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use osyx_pe::{dir, ExportTarget, ImportEntry, PeError, PeFile, RelocationKind};
+use fernt_pe::{dir, ExportTarget, ImportEntry, PeError, PeFile, RelocationKind};
 
 /// A named corruption applied to a valid builder image.
 type Case = (&'static str, fn(&mut Builder));

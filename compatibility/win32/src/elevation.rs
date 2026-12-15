@@ -10,18 +10,18 @@
 //! own result.
 //!
 //! ShellExecute's "runas" verb starts such a winrun as a proxy and names a
-//! service in `OSYX_ELEVATE_NOTIFY`; the proxy tells it `started` once the
+//! service in `FERNT_ELEVATE_NOTIFY`; the proxy tells it `started` once the
 //! user agreed, or `denied`, so ShellExecute can return the user's answer as
 //! Windows does (see shell32.rs).
 
 use alloc::string::String;
+use fernt_pe::{execution_level, PeFile};
 use os_std::elevate::Outcome;
 use os_std::eprintln;
 use os_std::ipc::Channel;
-use osyx_pe::{execution_level, PeFile};
 
 /// The variable naming the service a "runas" caller listens on.
-pub(crate) const NOTIFY_ENV: &str = "OSYX_ELEVATE_NOTIFY";
+pub(crate) const NOTIFY_ENV: &str = "FERNT_ELEVATE_NOTIFY";
 
 /// ERROR_ELEVATION_REQUIRED: the program needs rights it was not given.
 const ELEVATION_REQUIRED: i32 = 740;

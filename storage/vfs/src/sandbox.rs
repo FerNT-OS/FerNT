@@ -9,7 +9,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::{path, Access, Result};
-use osyx_abi::Errno;
+use fernt_abi::Errno;
 
 /// An immutable allowlist of canonical, absolute filesystem subtrees.
 ///
@@ -115,7 +115,7 @@ mod tests {
 
     #[test]
     fn zen_content_policy_confines_paths_to_read_only_allowlist() {
-        use osyx_abi::sandbox::{PATH_EXEC, PATH_READ, PATH_WRITE, ZEN_CONTENT_PATHS};
+        use fernt_abi::sandbox::{PATH_EXEC, PATH_READ, PATH_WRITE, ZEN_CONTENT_PATHS};
         let rules: Vec<(&str, Access)> = ZEN_CONTENT_PATHS
             .iter()
             .map(|&(path, bits)| {
@@ -133,7 +133,7 @@ mod tests {
             "/bin/winrun",
             "/etc/TZ",
             "/etc/hostname",
-            "/etc/osyx/registry/machine.reg",
+            "/etc/fernt/registry/machine.reg",
             "/dev/random",
         ] {
             assert!(policy.allows(allowed, Access::READ), "{allowed} should be readable");
@@ -143,17 +143,17 @@ mod tests {
         assert!(!policy.allows("/bin/sh", Access::READ));
         assert!(!policy.allows("/opt/zen/zen.exe", Access::WRITE));
         for denied in [
-            "/etc/osyx/wifi.conf",
+            "/etc/fernt/wifi.conf",
             "/etc/shadow",
             "/etc/passwd",
-            "/etc/osyx/dpapi.key",
+            "/etc/fernt/dpapi.key",
             "/home/user/.config/zen/profile/prefs.js",
             "/home/user/.mozilla/firefox/cookies.sqlite",
             "/tmp/other",
             "/run/winrun-objects/1000/x",
             "/dev/audio",
             "/dev/mem",
-            "/opt/zen/../etc/osyx/wifi.conf",
+            "/opt/zen/../etc/fernt/wifi.conf",
             "/opt/zen/zen.exe/../../home/user/Documents/Welcome.txt",
             "/usr/bin/sh",
             "/system/bin/prism",
@@ -164,7 +164,7 @@ mod tests {
         assert!(!policy.allows("/opt", Access::READ));
         assert!(policy.may_traverse("/etc"));
         assert!(!policy.allows("/etc", Access::READ));
-        assert!(policy.may_inspect_ancestor("/etc/osyx/registry"));
+        assert!(policy.may_inspect_ancestor("/etc/fernt/registry"));
         assert!(!policy.may_inspect_ancestor("/opt/zen"));
     }
 

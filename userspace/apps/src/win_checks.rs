@@ -52,7 +52,7 @@ pub fn run_all(t: &mut Tests, tcp: u16, udp: u16) {
         run("fibers.exe", &[]) == Some(0)
     });
     t.check("PE32 32-bit program: fibers through the bridge", || run("fibers32.exe", &[]) == Some(0));
-    t.check("Windows file I/O on OSyx file systems (target C)", || run("fileio.exe", &[]) == Some(0));
+    t.check("Windows file I/O on FerNT file systems (target C)", || run("fileio.exe", &[]) == Some(0));
     t.check("Windows volume, device and adapter inventory", || run("sysadmin.exe", &[]) == Some(0));
     t.check("Windows file version resources and queries", || run("version.exe", &[]) == Some(0));
     t.check("Windows vectored hardware exceptions and context resumption", || run("exceptions.exe", &[]) == Some(0));
@@ -122,7 +122,7 @@ pub fn run_all(t: &mut Tests, tcp: u16, udp: u16) {
         run("threads.exe", &[]) == Some(0)
     });
     let (tp, up) = (format!("{tcp}"), format!("{udp}"));
-    t.check("Winsock over the OSyx network stack (target F)", || run("winsock.exe", &[&tp, &up]) == Some(0));
+    t.check("Winsock over the FerNT network stack (target F)", || run("winsock.exe", &[&tp, &up]) == Some(0));
     t.check("legacy Winsock 1.1 through wsock32.dll ordinals", || run("wsock32.exe", &[]) == Some(0));
     t.check("Winsock 2 extensions, address text and the provider catalog", || run("wsaext.exe", &[]) == Some(0));
     t.check("ANSI file and process calls, file locks, pipes and memory status", || run("k32ansi.exe", &[]) == Some(0));

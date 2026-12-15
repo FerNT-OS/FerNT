@@ -138,7 +138,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            parts("ls -l /osyx-seed | cat"),
+            parts("ls -l /fernt-seed | cat"),
             [s("ls", Kind::Command), s("-", Kind::Operator), s("|", Kind::Operator), s("cat", Kind::Command)]
         );
         assert_eq!(parts("  # only a comment"), [s("# only a comment", Kind::Comment)]);
@@ -151,7 +151,7 @@ mod tests {
             parts("count = 2 + 3"),
             [s("=", Kind::Operator), s("2", Kind::Number), s("+", Kind::Operator), s("3", Kind::Number)]
         );
-        assert_eq!(parts("name = \"OSyx\""), [s("=", Kind::Operator), s("\"OSyx\"", Kind::String)]);
+        assert_eq!(parts("name = \"FerNT\""), [s("=", Kind::Operator), s("\"FerNT\"", Kind::String)]);
         assert_eq!(
             parts("for a in $@ {"),
             [s("for", Kind::Keyword), s("in", Kind::Keyword), s("$@", Kind::Variable), s("{", Kind::Operator)]

@@ -11,7 +11,7 @@ pub enum RelocationKind {
     Dir64,
     /// 32-bit absolute address (PE32 images).
     HighLow,
-    /// Any other type; loader policy decides (OSyx rejects them).
+    /// Any other type; loader policy decides (FerNT rejects them).
     Other(u8),
 }
 

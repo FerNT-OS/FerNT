@@ -390,7 +390,7 @@ fn parse_mp4(d: &[u8]) -> Result<Mp4, String> {
                 b"Opus" => "Opus",
                 b"fLaC" => "FLAC",
                 b".mp3" => "MP3",
-                _ => "a codec OSyx does not know",
+                _ => "a codec FerNT does not know",
             });
             continue;
         }
@@ -459,7 +459,7 @@ fn parse_mp4(d: &[u8]) -> Result<Mp4, String> {
         return Ok(Mp4 { asc, frames, timescale, skip, keep });
     }
     Err(match other {
-        Some(c) => format!("this MP4 file holds {c}, which OSyx cannot play yet"),
+        Some(c) => format!("this MP4 file holds {c}, which FerNT cannot play yet"),
         None => String::from("no sound track in this MP4 file"),
     })
 }

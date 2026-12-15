@@ -163,13 +163,13 @@ fn location(base: Base) -> String {
 
 /// Creates the directory and its missing parents.
 fn create_all(win: &str) -> Result<(), u32> {
-    let full = path::to_osyx(win, &kernel32::cwd_win())?;
+    let full = path::to_fernt(win, &kernel32::cwd_win())?;
     let mut at = String::new();
     for part in full.split('/').filter(|p| !p.is_empty()) {
         at.push('/');
         at.push_str(part);
         match os_sys::mkdir(&at, 0o755) {
-            Ok(()) | Err(osyx_abi::Errno::AlreadyExists) => {}
+            Ok(()) | Err(fernt_abi::Errno::AlreadyExists) => {}
             Err(e) => return Err(crate::error::errno_to_win32(e)),
         }
     }
@@ -179,7 +179,7 @@ fn create_all(win: &str) -> Result<(), u32> {
 /// Whether the folder exists as a directory.
 fn exists(win: &str) -> Result<bool, u32> {
     match kernel32::locate(win) {
-        Ok((p, true)) => Ok(os_sys::stat(&p).is_ok_and(|s| s.kind == osyx_abi::KIND_DIR)),
+        Ok((p, true)) => Ok(os_sys::stat(&p).is_ok_and(|s| s.kind == fernt_abi::KIND_DIR)),
         Ok((_, false)) | Err(3) => Ok(false), // ERROR_PATH_NOT_FOUND: a parent is missing
         Err(e) => Err(e),
     }
@@ -441,7 +441,7 @@ extern "win64" fn SetCurrentProcessExplicitAppUserModelID(id: *const u16) -> u32
 }
 
 /// The window's property store (taskbar identity and relaunch properties):
-/// values are kept but OSyx has no taskbar that groups windows by them.
+/// values are kept but FerNT has no taskbar that groups windows by them.
 extern "win64" fn SHGetPropertyStoreForWindow(hwnd: u64, riid: *const [u8; 16], out: *mut u64) -> u32 {
     crate::propsys::window_property_store(hwnd, riid, out)
 }
@@ -580,7 +580,7 @@ fn sh_get_file_info(path: *const u16, input: u32, info: *mut u8, cb: u32, flags:
     } else {
         match kernel32::locate(&win) {
             Ok((p, true)) => match os_sys::stat(&p) {
-                Ok(st) => (kernel32::attributes(&st), st.kind == osyx_abi::KIND_DIR),
+                Ok(st) => (kernel32::attributes(&st), st.kind == fernt_abi::KIND_DIR),
                 Err(_) => return 0,
             },
             _ => return 0,
@@ -878,7 +878,7 @@ extern "win64" fn SHCloneSpecialIDList(_hwnd: u64, csidl: i32, create: i32) -> u
 // SHGetStockIconInfo names an icon by SHSTOCKICONID. Locations and system
 // image list indices are those of Windows (imageres.dll, shell32.dll,
 // imagesp1.dll, mydocs.dll under System32): (icon index, DLL, system index).
-// OSyx has no such DLLs, so SHGSI_ICON draws a simple icon of the right kind
+// FerNT has no such DLLs, so SHGSI_ICON draws a simple icon of the right kind
 // (folder, document, drive or a generic one) at the size asked for.
 
 const STOCK_ICONS: [(i16, u8, i16); 181] = [
@@ -1124,10 +1124,10 @@ extern "win64" fn SHQueryUserNotificationState(out: *mut u32) -> u32 {
     S_OK
 }
 
-/// The Recent folder as an OSyx path.
+/// The Recent folder as an FerNT path.
 fn recent_dir() -> Option<String> {
     let win = location(Base::Profile("AppData\\Roaming\\Microsoft\\Windows\\Recent"));
-    path::to_osyx(&win, "C:\\").ok()
+    path::to_fernt(&win, "C:\\").ok()
 }
 
 /// A minimal Shell Link (MS-SHLLINK): header, then a LinkInfo block with the
@@ -1195,7 +1195,7 @@ extern "win64" fn SHAddToRecentDocs(flags: u32, item: u64) {
     let Some(target) = target.filter(|t| !t.is_empty()) else { return };
     let directory = kernel32::locate(&target)
         .ok()
-        .is_some_and(|(p, exists)| exists && os_sys::stat(&p).is_ok_and(|s| s.kind == osyx_abi::KIND_DIR));
+        .is_some_and(|(p, exists)| exists && os_sys::stat(&p).is_ok_and(|s| s.kind == fernt_abi::KIND_DIR));
     let name = target.trim_end_matches('\\').rsplit('\\').next().unwrap_or("");
     if name.is_empty() || os_std::fs::create_dir_all(&dir).is_err() {
         return;
@@ -1206,7 +1206,7 @@ extern "win64" fn SHAddToRecentDocs(flags: u32, item: u64) {
 extern "win64" fn SHChangeNotify(_event: i32, _flags: u32, _a: u64, _b: u64) {}
 
 extern "win64" fn SHOpenFolderAndSelectItems(folder: u64, _count: u32, _items: u64, _flags: u32) -> u32 {
-    // A PIDL from this runtime names one OSyx path; show its folder.
+    // A PIDL from this runtime names one FerNT path; show its folder.
     let Some(path) = crate::commdlg::pidl_file_path(folder) else { return E_FAIL };
     let dir = parent_dir(&path).trim_end_matches('/');
     let dir = if dir.is_empty() { "/" } else { dir };
@@ -1354,7 +1354,7 @@ const ERROR_ELEVATION_REQUIRED: u32 = 740;
 
 /// ShellExecute's "runas": `line` (a Windows program) runs with
 /// administrator rights once the user agrees. A child winrun acts as the
-/// proxy (`OSYX_ELEVATE=1`, see elevation.rs): it asks the desktop, and its
+/// proxy (`FERNT_ELEVATE=1`, see elevation.rs): it asks the desktop, and its
 /// exit code becomes the elevated program's. As on Windows the call returns
 /// only after the user answered: the proxy reports `started` or `denied` to
 /// a service named for this call.
@@ -1368,7 +1368,7 @@ fn run_as(line: &str, dir: Option<&str>) -> Result<u64, (u64, u32)> {
     let n = CALLS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     let service = format!("user.{}.winrun.elevate.{}.{n}", os_std::os::getuid().0, kernel32::pid());
     let listener = Listener::listen(&service).map_err(|_| (SE_ERR_ACCESSDENIED, ERROR_ELEVATION_REQUIRED))?;
-    let proxy = spawn_line_env(line, dir, &[("OSYX_ELEVATE", "1"), (crate::elevation::NOTIFY_ENV, &service)])
+    let proxy = spawn_line_env(line, dir, &[("FERNT_ELEVATE", "1"), (crate::elevation::NOTIFY_ENV, &service)])
         .map_err(|e| (se_error(e), e))?;
     let mut channels = Vec::new();
     let mut buf = alloc::vec![0u8; MAX_MESSAGE];
@@ -1418,7 +1418,7 @@ fn se_error(win32: u32) -> u64 {
     }
 }
 
-/// ShellExecute's "open" and "explore" on OSyx: Windows programs run under
+/// ShellExecute's "open" and "explore" on FerNT: Windows programs run under
 /// a child winrun, folders open in Files, web files and URLs in the default
 /// browser. Anything else has no registered handler, which callers like
 /// Firefox already report to the user.
@@ -1431,24 +1431,24 @@ fn shell_launch(verb: &str, file: &str, params: Option<&str>, dir: Option<&str>)
         return spawn_line(&format!("/bin/open {}", quote_win_arg(file)), None).map_err(|e| (se_error(e), e));
     }
     // SAFETY: a NUL-terminated path from the caller.
-    let Ok((osyx, true)) = kernel32::locate(file) else {
+    let Ok((fernt, true)) = kernel32::locate(file) else {
         return Err((SE_ERR_FNF, ERROR_FILE_NOT_FOUND));
     };
-    let Ok(stat) = os_sys::stat(&osyx) else { return Err((SE_ERR_FNF, ERROR_FILE_NOT_FOUND)) };
-    if stat.kind == osyx_abi::KIND_DIR {
+    let Ok(stat) = os_sys::stat(&fernt) else { return Err((SE_ERR_FNF, ERROR_FILE_NOT_FOUND)) };
+    if stat.kind == fernt_abi::KIND_DIR {
         if matches!(verb, "" | "open" | "explore") {
-            return spawn_line(&format!("/system/bin/files {}", quote_win_arg(&osyx)), None)
+            return spawn_line(&format!("/system/bin/files {}", quote_win_arg(&fernt)), None)
                 .map_err(|e| (se_error(e), e));
         }
         return Err((SE_ERR_NOASSOC, ERROR_NO_ASSOCIATION));
     }
     if verb == "explore" {
-        return spawn_line(&format!("/system/bin/files {}", quote_win_arg(parent_dir(&osyx))), None)
+        return spawn_line(&format!("/system/bin/files {}", quote_win_arg(parent_dir(&fernt))), None)
             .map_err(|e| (se_error(e), e));
     }
-    let lower = osyx.to_ascii_lowercase();
+    let lower = fernt.to_ascii_lowercase();
     if verb == "runas" && lower.ends_with(".exe") {
-        let mut line = quote_win_arg(&osyx);
+        let mut line = quote_win_arg(&fernt);
         if let Some(p) = params.map(str::trim).filter(|p| !p.is_empty()) {
             line.push(' ');
             line.push_str(p);
@@ -1459,7 +1459,7 @@ fn shell_launch(verb: &str, file: &str, params: Option<&str>, dir: Option<&str>)
         return Err((SE_ERR_NOASSOC, ERROR_NO_ASSOCIATION));
     }
     if lower.ends_with(".exe") {
-        let mut line = quote_win_arg(&osyx);
+        let mut line = quote_win_arg(&fernt);
         if let Some(p) = params.map(str::trim).filter(|p| !p.is_empty()) {
             line.push(' ');
             line.push_str(p);
@@ -1467,7 +1467,7 @@ fn shell_launch(verb: &str, file: &str, params: Option<&str>, dir: Option<&str>)
         return spawn_line(&line, dir).map_err(|e| (se_error(e), e));
     }
     if [".html", ".htm", ".xhtml"].iter().any(|e| lower.ends_with(e)) {
-        return spawn_line(&format!("/bin/open {}", quote_win_arg(&osyx)), None).map_err(|e| (se_error(e), e));
+        return spawn_line(&format!("/bin/open {}", quote_win_arg(&fernt)), None).map_err(|e| (se_error(e), e));
     }
     Err((SE_ERR_NOASSOC, ERROR_NO_ASSOCIATION))
 }
@@ -1795,7 +1795,7 @@ extern "win64" fn DragQueryFileA(drop: u64, index: u32, buf: *mut u8, count: u32
 
 // ---- application desktop toolbars -------------------------------------------------
 //
-// OSyx's taskbar is the desktop's panel along the bottom of the screen
+// FerNT's taskbar is the desktop's panel along the bottom of the screen
 // (PANEL_H in desktop.rs). Application bars register with ABM_NEW; their
 // proposed rectangles are kept clear of the taskbar and of each other.
 
@@ -1934,8 +1934,8 @@ extern "win64" fn SHOpenWithDialog(_parent: u64, info: *const u8) -> u32 {
         path::wide_to_string(ptr as *const u16)
     };
     let Some(file) = file.filter(|f| !f.is_empty()) else { return E_INVALIDARG };
-    let Ok((osyx, true)) = kernel32::locate(&file) else { return hresult(ERROR_FILE_NOT_FOUND) };
-    match spawn_line(&format!("/system/bin/files --open-with {}", quote_win_arg(&osyx)), None) {
+    let Ok((fernt, true)) = kernel32::locate(&file) else { return hresult(ERROR_FILE_NOT_FOUND) };
+    match spawn_line(&format!("/system/bin/files --open-with {}", quote_win_arg(&fernt)), None) {
         Ok(_) => S_OK,
         Err(e) => hresult(e),
     }
@@ -1945,7 +1945,7 @@ extern "win64" fn ILCreateFromPathW(path: *const u16) -> u64 {
     // SAFETY: NULL or NUL-terminated path from the caller.
     let Some(win) = (unsafe { path::wide_to_string(path) }) else { return 0 };
     match kernel32::locate(&win) {
-        Ok((osyx, true)) => crate::commdlg::allocate_pidl(&osyx),
+        Ok((fernt, true)) => crate::commdlg::allocate_pidl(&fernt),
         _ => 0,
     }
 }

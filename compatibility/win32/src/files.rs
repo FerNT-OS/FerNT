@@ -2,7 +2,7 @@
 //! zen.exe use them): CreateFile2, CopyFile2/CopyFileW, extended
 //! attribute and handle information, symbolic links.
 //!
-//! OSyx's file systems keep POSIX metadata: only the read-only attribute
+//! FerNT's file systems keep POSIX metadata: only the read-only attribute
 //! maps to something stored (the owner write bit); setting timestamps,
 //! hidden/system attributes and hard links are not supported by the
 //! kernel interface and fail with ERROR_NOT_SUPPORTED.
@@ -24,8 +24,8 @@ fn name(p: *const u16) -> Option<String> {
     unsafe { path::wide_to_string(p) }
 }
 
-/// (OSyx path, stat) of an existing Windows path.
-fn stat_of(win: &str) -> Result<(String, osyx_abi::FileStat), u32> {
+/// (FerNT path, stat) of an existing Windows path.
+fn stat_of(win: &str) -> Result<(String, fernt_abi::FileStat), u32> {
     match kernel32::locate(win)? {
         (p, true) => {
             path::note_stat(&p, "stat_of");
@@ -65,17 +65,17 @@ extern "win64" fn CreateFile2(name_w: *const u16, access: u32, share: u32, dispo
 /// Copies data and the read-only bit; `fail_if_exists` like CopyFileW.
 fn copy(from: &str, to: &str, fail_if_exists: bool) -> Result<(), u32> {
     let (src, st) = stat_of(from)?;
-    if st.kind == osyx_abi::KIND_DIR {
+    if st.kind == fernt_abi::KIND_DIR {
         return Err(ERROR_ACCESS_DENIED);
     }
-    let dst = path::to_osyx(to, &kernel32::cwd_win())?;
+    let dst = path::to_fernt(to, &kernel32::cwd_win())?;
     if fail_if_exists && os_sys::stat(&dst).is_ok() {
         return Err(ERROR_FILE_EXISTS);
     }
-    let input = os_sys::open(&src, osyx_abi::OPEN_READ, 0).map_err(errno_to_win32)?;
+    let input = os_sys::open(&src, fernt_abi::OPEN_READ, 0).map_err(errno_to_win32)?;
     let output = match os_sys::open(
         &dst,
-        osyx_abi::OPEN_WRITE | osyx_abi::OPEN_CREATE | osyx_abi::OPEN_TRUNCATE,
+        fernt_abi::OPEN_WRITE | fernt_abi::OPEN_CREATE | fernt_abi::OPEN_TRUNCATE,
         st.mode | 0o200,
     ) {
         Ok(h) => h,
@@ -148,8 +148,8 @@ const COPY_FILE_KNOWN: u32 = COPY_FILE_FAIL_IF_EXISTS
 
 /// Copies a symbolic link itself: the link's target is recreated at `to`.
 fn copy_link(from: &str, to: &str, fail_if_exists: bool) -> Option<Result<(), u32>> {
-    let src = path::to_osyx(from, &kernel32::cwd_win()).ok()?;
-    let dst = path::to_osyx(to, &kernel32::cwd_win()).ok()?;
+    let src = path::to_fernt(from, &kernel32::cwd_win()).ok()?;
+    let dst = path::to_fernt(to, &kernel32::cwd_win()).ok()?;
     let mut buf = [0u8; 4096];
     let n = os_sys::readlink(&src, &mut buf).ok()?;
     let target = core::str::from_utf8(&buf[..n]).map_err(|_| ERROR_INVALID_NAME);
@@ -216,7 +216,7 @@ extern "win64" fn CopyFileExW(
 
 /// ReplaceFile: `replacement` takes `replaced`'s name, after `replaced`
 /// is moved to `backup` when one is given. Attributes and ACLs are not
-/// merged (OSyx keeps only the read-only bit). REPLACEFILE_WRITE_THROUGH
+/// merged (FerNT keeps only the read-only bit). REPLACEFILE_WRITE_THROUGH
 /// needs nothing more: the renames below are complete when they return.
 extern "win64" fn ReplaceFileA(
     replaced: *const u8,
@@ -275,7 +275,7 @@ fn replace_file(old: String, new: String, b: Option<String>, flags: u32) -> i32 
     1
 }
 
-/// OSyx file systems have no 8.3 names: the long and the short form of an
+/// FerNT file systems have no 8.3 names: the long and the short form of an
 /// existing path are the path itself.
 fn same_name(src: *const u16, buf: *mut u16, len: u32) -> u32 {
     let Some(n) = name(src) else { return fail(ERROR_INVALID_PARAMETER, 0) };
@@ -364,13 +364,13 @@ extern "win64" fn CreateHardLinkW(new: *const u16, existing: *const u16, sa: u64
     if exists {
         return fail(ERROR_ALREADY_EXISTS, 0);
     }
-    if os_sys::lstat(&src).is_ok_and(|s| s.kind == osyx_abi::KIND_DIR) {
+    if os_sys::lstat(&src).is_ok_and(|s| s.kind == fernt_abi::KIND_DIR) {
         return fail(ERROR_ACCESS_DENIED, 0);
     }
     match os_sys::link(&src, &dst) {
         Ok(()) => 1,
-        Err(osyx_abi::Errno::NotSupported) => fail(ERROR_INVALID_FUNCTION, 0),
-        Err(osyx_abi::Errno::NotFound) => fail(ERROR_PATH_NOT_FOUND, 0),
+        Err(fernt_abi::Errno::NotSupported) => fail(ERROR_INVALID_FUNCTION, 0),
+        Err(fernt_abi::Errno::NotFound) => fail(ERROR_PATH_NOT_FOUND, 0),
         Err(e) => fail(errno_to_win32(e), 0),
     }
 }
@@ -378,20 +378,20 @@ extern "win64" fn CreateHardLinkW(new: *const u16, existing: *const u16, sa: u64
 const SYMBOLIC_LINK_FLAG_DIRECTORY: u32 = 0x1;
 const SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE: u32 = 0x2;
 
-/// The link stores its target as an OSyx path (relative targets stay
+/// The link stores its target as an FerNT path (relative targets stay
 /// relative, with '/' separators).
 extern "win64" fn CreateSymbolicLinkW(link: *const u16, target: *const u16, flags: u32) -> u8 {
     if flags & !(SYMBOLIC_LINK_FLAG_DIRECTORY | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE) != 0 {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
     let (Some(l), Some(t)) = (name(link), name(target)) else { return fail(ERROR_INVALID_PARAMETER, 0) };
-    let at = match path::to_osyx(&l, &kernel32::cwd_win()) {
+    let at = match path::to_fernt(&l, &kernel32::cwd_win()) {
         Ok(p) => p,
         Err(e) => return fail(e, 0),
     };
     let absolute = t.starts_with(['\\', '/']) || t.as_bytes().get(1) == Some(&b':');
     let to = if absolute {
-        match path::to_osyx(&t, &kernel32::cwd_win()) {
+        match path::to_fernt(&t, &kernel32::cwd_win()) {
             Ok(p) => p,
             Err(e) => return fail(e, 0),
         }
@@ -405,7 +405,7 @@ extern "win64" fn CreateSymbolicLinkW(link: *const u16, target: *const u16, flag
 }
 
 /// FINDEX_INFO_LEVELS: standard (0) and basic (1, no short names, which
-/// OSyx never has); FINDEX_SEARCH_OPS: name match (0) and the advisory
+/// FerNT never has); FINDEX_SEARCH_OPS: name match (0) and the advisory
 /// directory filter (1).
 pub(crate) extern "win64" fn FindFirstFileExW(
     pattern: *const u16,
@@ -564,7 +564,7 @@ extern "win64" fn UnlockFileEx(h: u64, reserved: u32, len_low: u32, len_high: u3
 }
 
 /// Only read-only can be stored; ARCHIVE and NORMAL carry no state here.
-fn set_attributes(p: &str, st: &osyx_abi::FileStat, attrs: u32) -> Result<(), u32> {
+fn set_attributes(p: &str, st: &fernt_abi::FileStat, attrs: u32) -> Result<(), u32> {
     if attrs & !(FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NORMAL | 0x10) != 0 {
         return Err(ERROR_NOT_SUPPORTED);
     }
@@ -589,8 +589,8 @@ extern "win64" fn SetFileTime(h: u64, _creation: *const u64, access: *const u64,
         Err(e) => return fail(e, 0),
     };
     // A NULL pointer leaves a time unchanged. A zero FILETIME means 1601,
-    // outside the i64 nanosecond range OSyx stores, so it is also left
-    // unchanged. The creation time has no field in OSyx and is accepted
+    // outside the i64 nanosecond range FerNT stores, so it is also left
+    // unchanged. The creation time has no field in FerNT and is accepted
     // without being stored.
     // SAFETY: NULL or the caller's FILETIME, 8-byte aligned or not.
     let filetime_ns = |t: *const u64| -> Result<Option<i64>, u32> {
@@ -612,8 +612,8 @@ extern "win64" fn SetFileTime(h: u64, _creation: *const u64, access: *const u64,
         Ok(t) => t,
         Err(e) => return fail(e, 0),
     };
-    let mask = if atime.is_some() { osyx_abi::futimes::ATIME } else { 0 }
-        | if mtime.is_some() { osyx_abi::futimes::MTIME } else { 0 };
+    let mask = if atime.is_some() { fernt_abi::futimes::ATIME } else { 0 }
+        | if mtime.is_some() { fernt_abi::futimes::MTIME } else { 0 };
     match os_sys::futimes(f.fd, mask, atime.unwrap_or(0), mtime.unwrap_or(0)) {
         Ok(()) => 1,
         Err(e) => fail(errno_to_win32(e), 0),
@@ -660,7 +660,7 @@ extern "win64" fn GetFileInformationByHandleEx(h: u64, class: u32, out: u64, siz
                 teb::put(out, 8, st.size);
                 teb::put(out, 16, st.nlink);
                 teb::put(out, 20, u8::from(f.delete_on_close.load(Ordering::SeqCst)));
-                teb::put(out, 21, u8::from(st.kind == osyx_abi::KIND_DIR));
+                teb::put(out, 21, u8::from(st.kind == fernt_abi::KIND_DIR));
                 teb::put(out, 22, 0u16);
             }),
             FILE_NAME_INFO => need(6).and_then(|()| {
@@ -716,7 +716,7 @@ extern "win64" fn SetFileInformationByHandle(h: u64, class: u32, data: u64, size
                 if class == FILE_END_OF_FILE_INFO || len < st.size {
                     // A mapped file may grow, not be cut into a view.
                     os_sys::ftruncate(f.fd, len).map_err(|e| {
-                        if e == osyx_abi::Errno::Busy {
+                        if e == fernt_abi::Errno::Busy {
                             ERROR_USER_MAPPED_FILE
                         } else {
                             errno_to_win32(e)
@@ -747,7 +747,7 @@ extern "win64" fn SetFileInformationByHandle(h: u64, class: u32, data: u64, size
                 if flags & POSIX != 0 {
                     // POSIX semantics: the name disappears now even if the
                     // file is still open; the inode goes with the last handle.
-                    let p = path::to_osyx(&f.path, &kernel32::cwd_win())?;
+                    let p = path::to_fernt(&f.path, &kernel32::cwd_win())?;
                     os_sys::unlink(&p).map_err(errno_to_win32)?;
                 }
                 f.delete_on_close.store(true, Ordering::SeqCst);
@@ -791,8 +791,8 @@ extern "win64" fn SetFileInformationByHandle(h: u64, class: u32, data: u64, size
                 };
                 let atime = ns(teb::get::<u64>(data, 8))?;
                 let mtime = ns(teb::get::<u64>(data, 16))?;
-                let mask = if atime.is_some() { osyx_abi::futimes::ATIME } else { 0 }
-                    | if mtime.is_some() { osyx_abi::futimes::MTIME } else { 0 };
+                let mask = if atime.is_some() { fernt_abi::futimes::ATIME } else { 0 }
+                    | if mtime.is_some() { fernt_abi::futimes::MTIME } else { 0 };
                 if mask != 0 {
                     os_sys::futimes(f.fd, mask, atime.unwrap_or(0), mtime.unwrap_or(0)).map_err(errno_to_win32)?;
                 }

@@ -158,7 +158,7 @@ pub unsafe fn enable_supervisor_protection() {
     if ebx7 & (1 << 20) != 0 {
         // The flag comes first: once CR4.SMAP is set, the copy routines
         // must already open their access windows.
-        crate::fixup::osyx_smap_on.store(1, Ordering::Release);
+        crate::fixup::fernt_smap_on.store(1, Ordering::Release);
         bits |= CR4_SMAP;
     }
     if bits != 0 {

@@ -569,7 +569,7 @@ pub fn flush_all() -> i32 {
 // ---- opening -----------------------------------------------------------------------------
 
 /// Parses an fopen mode. Ok((open flags, stream flags)); Err(true) for an
-/// invalid mode, Err(false) for a valid one OSyx does not provide.
+/// invalid mode, Err(false) for a valid one FerNT does not provide.
 fn parse_mode(mode: &[u16]) -> Result<(i32, u32), bool> {
     // `mode` carries its terminator; the mode ends there.
     let mut it = mode.iter().map(|&c| c as u32).take_while(|&c| c != 0).skip_while(|&c| c == b' ' as u32).peekable();

@@ -1,13 +1,13 @@
 // Ported from TrustOS `kernel/src/drivers/amdgpu/sdma.rs` packet builders
 // (Apache-2.0, https://github.com/nathan237/TrustOS, commit 188a87a6). See
-// README.md and OSYX-CHANGES.md. Changes for OSyx: standalone, public packet
+// README.md and FERNT-CHANGES.md. Changes for FerNT: standalone, public packet
 // constructors without the engine state or MMIO submission path.
 
 //! SDMA v5.0 (Navi 10) command packet encodings.
 //!
 //! Only packet construction is ported here. Submission needs firmware, ring
 //! memory and GPU address translation; none of that is performed by the
-//! current OSyx driver.
+//! current FerNT driver.
 
 use crate::regs;
 

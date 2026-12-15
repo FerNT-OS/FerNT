@@ -1,5 +1,5 @@
 [package]
-name = "osyx-pe"
+name = "fernt-pe"
 description = "Bounds-checked, zero-copy PE32+ (Windows x64 executable) parser"
 version.workspace = true
 edition.workspace = true

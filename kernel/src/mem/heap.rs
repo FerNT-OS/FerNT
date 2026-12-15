@@ -1,4 +1,4 @@
-//! Kernel heap: `osyx_mm::heap::Heap` on demand-mapped virtual memory.
+//! Kernel heap: `fernt_mm::heap::Heap` on demand-mapped virtual memory.
 //!
 //! The heap occupies `[HEAP_START, HEAP_START + HEAP_MAX)` (PML4 slot 384,
 //! well away from the HHDM in slot 256). It starts with `HEAP_INITIAL` bytes
@@ -9,7 +9,7 @@ use super::{alloc_frame, free_frame, PAGE_SIZE};
 use crate::sync::IrqSpinLock;
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::null_mut;
-use osyx_mm::heap::{Heap, HeapStats};
+use fernt_mm::heap::{Heap, HeapStats};
 
 pub const HEAP_START: u64 = 0xFFFF_C000_0000_0000;
 pub const HEAP_INITIAL: u64 = 4 << 20;

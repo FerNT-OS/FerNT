@@ -1,12 +1,12 @@
 /*
- * OSyx compatibility layer for OpenBSD network drivers: the kernel
- * interfaces declared in ../include/osyx_bsd.h. See that file for the
+ * FerNT compatibility layer for OpenBSD network drivers: the kernel
+ * interfaces declared in ../include/fernt_bsd.h. See that file for the
  * execution model (one big lock held by the Rust side around every call
  * into this code, polled interrupt handlers).
  *
  * SPDX-License-Identifier: MPL-2.0
  */
-#include <osyx_bsd.h>
+#include <fernt_bsd.h>
 #include <sys/queue.h>
 #include <net/if_media.h>
 #include <dev/mii/mii.h>
@@ -221,7 +221,7 @@ int vprintf(const char *fmt, va_list ap)
 	int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
 	for (int i = 0; i < n && i < (int)sizeof(tmp) - 1; i++) {
 		if (tmp[i] == '\n' || line_len == sizeof(line) - 1) {
-			osyx_bsd_log(line, line_len);
+			fernt_bsd_log(line, line_len);
 			line_len = 0;
 			if (tmp[i] == '\n')
 				continue;
@@ -247,7 +247,7 @@ void panic(const char *fmt, ...)
 	va_start(ap, fmt);
 	vsnprintf(tmp, sizeof(tmp), fmt, ap);
 	va_end(ap);
-	osyx_bsd_panic(tmp);
+	fernt_bsd_panic(tmp);
 }
 
 /* ---- memory ------------------------------------------------------------------ */
@@ -258,7 +258,7 @@ void panic(const char *fmt, ...)
 void *malloc(size_t size, int type, int flags)
 {
 	(void)type;
-	uint8_t *p = osyx_bsd_alloc(size + HDR, HDR);
+	uint8_t *p = fernt_bsd_alloc(size + HDR, HDR);
 	if (p == NULL) {
 		if (flags & M_WAITOK && !(flags & M_CANFAIL))
 			panic("malloc: out of memory (%zu bytes)", size);
@@ -283,7 +283,7 @@ void free(void *ptr, int type, size_t size)
 	if (ptr == NULL)
 		return;
 	uint8_t *p = (uint8_t *)ptr - HDR;
-	osyx_bsd_free(p, *(size_t *)p + HDR, HDR);
+	fernt_bsd_free(p, *(size_t *)p + HDR, HDR);
 }
 
 int copyout(const void *k, void *u, size_t n) { memcpy(u, k, n); return 0; }
@@ -296,14 +296,14 @@ int tick = 1000;
 volatile int ticks;
 char *hw_vendor, *hw_prod;
 
-void osyx_bsd_hda_kick(void);
-void osyx_bsd_hda_regs(uint64_t va);
+void fernt_bsd_hda_kick(void);
+void fernt_bsd_hda_regs(uint64_t va);
 
 void delay(int us)
 {
 	if (us > 0)
-		osyx_bsd_delay_us((uint64_t)us);
-	osyx_bsd_hda_kick();
+		fernt_bsd_delay_us((uint64_t)us);
+	fernt_bsd_hda_kick();
 }
 
 static struct timeout *timeouts;
@@ -319,7 +319,7 @@ void timeout_set(struct timeout *to, void (*f)(void *), void *arg)
 int timeout_add(struct timeout *to, int t)
 {
 	int was = timeout_del(to);
-	to->to_time = osyx_bsd_ticks() + (uint64_t)(t > 0 ? t : 1);
+	to->to_time = fernt_bsd_ticks() + (uint64_t)(t > 0 ? t : 1);
 	to->to_flags |= TIMEOUT_ONQUEUE;
 	to->to_next = timeouts;
 	timeouts = to;
@@ -422,9 +422,9 @@ int pci_intr_map_msix(struct pci_attach_args *pa, int v, pci_intr_handle_t *ih) 
 const char *pci_intr_string(pci_chipset_tag_t pc, pci_intr_handle_t ih) { (void)pc; (void)ih; return "polled"; }
 
 /* Runs the polled interrupt handlers and the expired timeouts. */
-void osyx_bsd_run_due(void)
+void fernt_bsd_run_due(void)
 {
-	uint64_t now = osyx_bsd_ticks();
+	uint64_t now = fernt_bsd_ticks();
 	ticks = (int)now;
 	for (int i = 0; i < MAX_INTRS; i++)
 		if (intrs[i].f)
@@ -460,7 +460,7 @@ static int task_running(const struct task *t)
 	return 0;
 }
 
-void osyx_bsd_run_tasks(void)
+void fernt_bsd_run_tasks(void)
 {
 	if (task_depth == MAX_TASK_DEPTH)
 		return;
@@ -481,10 +481,10 @@ void osyx_bsd_run_tasks(void)
 }
 
 /* Called by the BSD service thread every tick. */
-void osyx_bsd_service(void)
+void fernt_bsd_service(void)
 {
-	osyx_bsd_run_due();
-	osyx_bsd_run_tasks();
+	fernt_bsd_run_due();
+	fernt_bsd_run_tasks();
 }
 
 /* ---- autoconf ------------------------------------------------------------------------ */
@@ -557,12 +557,12 @@ int config_detach_children(struct device *dev, int flags) { (void)dev; (void)fla
 const char *pci_findvendor(uint32_t id) { (void)id; return NULL; }
 
 /* PCI id of the function being attached (read by audio_attach_mi). */
-uint32_t osyx_bsd_attaching_id;
+uint32_t fernt_bsd_attaching_id;
 
 /* Offers a PCI function to the drivers; true if one attached. */
-int osyx_bsd_pci_attach(uint32_t tag, unsigned bus, unsigned dev, unsigned fn)
+int fernt_bsd_pci_attach(uint32_t tag, unsigned bus, unsigned dev, unsigned fn)
 {
-	static struct osyx_dma_tag dmat;
+	static struct fernt_dma_tag dmat;
 	struct pci_attach_args pa;
 	memset(&pa, 0, sizeof(pa));
 	pa.pa_iot = X86_BUS_SPACE_IO;
@@ -573,8 +573,8 @@ int osyx_bsd_pci_attach(uint32_t tag, unsigned bus, unsigned dev, unsigned fn)
 	pa.pa_device = dev;
 	pa.pa_function = fn;
 	pa.pa_tag = tag;
-	pa.pa_id = osyx_bsd_pci_read(tag, PCI_ID_REG);
-	pa.pa_class = osyx_bsd_pci_read(tag, PCI_CLASS_REG);
+	pa.pa_id = fernt_bsd_pci_read(tag, PCI_ID_REG);
+	pa.pa_class = fernt_bsd_pci_read(tag, PCI_CLASS_REG);
 	pa.pa_flags = PCI_FLAGS_IO_ENABLED | PCI_FLAGS_MEM_ENABLED;
 	pa.pa_intrpin = 1;
 	struct cfdata *best = NULL;
@@ -596,29 +596,29 @@ int osyx_bsd_pci_attach(uint32_t tag, unsigned bus, unsigned dev, unsigned fn)
 	 */
 	int pm;
 	if (pci_get_capability(NULL, tag, PCI_CAP_PWRMGMT, &pm, NULL)) {
-		pcireg_t pmcsr = osyx_bsd_pci_read(tag, pm + PCI_PMCSR);
+		pcireg_t pmcsr = fernt_bsd_pci_read(tag, pm + PCI_PMCSR);
 		if (pmcsr & PCI_PMCSR_STATE_MASK) {
 			pcireg_t bars[6];
 			for (int i = 0; i < 6; i++)
-				bars[i] = osyx_bsd_pci_read(tag, PCI_MAPREG_START + 4 * i);
+				bars[i] = fernt_bsd_pci_read(tag, PCI_MAPREG_START + 4 * i);
 			printf("bsd: %02x:%02x.%d was in power state D%d, waking it\n", bus, dev, fn, (int)(pmcsr & PCI_PMCSR_STATE_MASK));
 			pci_set_powerstate(NULL, tag, PCI_PMCSR_STATE_D0);
 			for (int i = 0; i < 6; i++)
-				if (osyx_bsd_pci_read(tag, PCI_MAPREG_START + 4 * i) != bars[i])
-					osyx_bsd_pci_write(tag, PCI_MAPREG_START + 4 * i, bars[i]);
+				if (fernt_bsd_pci_read(tag, PCI_MAPREG_START + 4 * i) != bars[i])
+					fernt_bsd_pci_write(tag, PCI_MAPREG_START + 4 * i, bars[i]);
 		}
 	}
 	/* Memory/I/O decoding and bus mastering on, INTx left as it is. */
-	pcireg_t cmd = osyx_bsd_pci_read(tag, PCI_COMMAND_STATUS_REG);
-	osyx_bsd_pci_write(tag, PCI_COMMAND_STATUS_REG, cmd | PCI_COMMAND_IO_ENABLE | PCI_COMMAND_MEM_ENABLE | PCI_COMMAND_MASTER_ENABLE);
-	osyx_bsd_attaching_id = pa.pa_id;
+	pcireg_t cmd = fernt_bsd_pci_read(tag, PCI_COMMAND_STATUS_REG);
+	fernt_bsd_pci_write(tag, PCI_COMMAND_STATUS_REG, cmd | PCI_COMMAND_IO_ENABLE | PCI_COMMAND_MEM_ENABLE | PCI_COMMAND_MASTER_ENABLE);
+	fernt_bsd_attaching_id = pa.pa_id;
 	return attach_child(NULL, best, &pa) != NULL;
 }
 
 /* ---- PCI ---------------------------------------------------------------------------- */
 
-pcireg_t pci_conf_read(pci_chipset_tag_t pc, pcitag_t tag, int reg) { (void)pc; return osyx_bsd_pci_read(tag, reg); }
-void pci_conf_write(pci_chipset_tag_t pc, pcitag_t tag, int reg, pcireg_t v) { (void)pc; osyx_bsd_pci_write(tag, reg, v); }
+pcireg_t pci_conf_read(pci_chipset_tag_t pc, pcitag_t tag, int reg) { (void)pc; return fernt_bsd_pci_read(tag, reg); }
+void pci_conf_write(pci_chipset_tag_t pc, pcitag_t tag, int reg, pcireg_t v) { (void)pc; fernt_bsd_pci_write(tag, reg, v); }
 
 int pci_matchbyid(struct pci_attach_args *pa, const struct pci_matchid *ids, int n)
 {
@@ -631,7 +631,7 @@ int pci_matchbyid(struct pci_attach_args *pa, const struct pci_matchid *ids, int
 pcireg_t pci_mapreg_type(pci_chipset_tag_t pc, pcitag_t tag, int reg)
 {
 	(void)pc;
-	pcireg_t v = osyx_bsd_pci_read(tag, reg);
+	pcireg_t v = fernt_bsd_pci_read(tag, reg);
 	if (v & PCI_MAPREG_TYPE_IO)
 		return PCI_MAPREG_TYPE_IO;
 	return v & (PCI_MAPREG_TYPE_MASK | PCI_MAPREG_MEM_TYPE_MASK);
@@ -642,15 +642,15 @@ int pci_mapreg_map(struct pci_attach_args *pa, int reg, pcireg_t type, int flags
 {
 	(void)flags;
 	pcitag_t tag = pa->pa_tag;
-	pcireg_t low = osyx_bsd_pci_read(tag, reg);
+	pcireg_t low = fernt_bsd_pci_read(tag, reg);
 	/* Do not treat a different memory BAR type as the requested BAR. */
 	if (_PCI_MAPREG_TYPEBITS(low) != _PCI_MAPREG_TYPEBITS(type))
 		return EINVAL;
-	pcireg_t cmd = osyx_bsd_pci_read(tag, PCI_COMMAND_STATUS_REG);
-	osyx_bsd_pci_write(tag, PCI_COMMAND_STATUS_REG, cmd & ~(PCI_COMMAND_IO_ENABLE | PCI_COMMAND_MEM_ENABLE));
-	osyx_bsd_pci_write(tag, reg, 0xffffffff);
-	pcireg_t mask = osyx_bsd_pci_read(tag, reg);
-	osyx_bsd_pci_write(tag, reg, low);
+	pcireg_t cmd = fernt_bsd_pci_read(tag, PCI_COMMAND_STATUS_REG);
+	fernt_bsd_pci_write(tag, PCI_COMMAND_STATUS_REG, cmd & ~(PCI_COMMAND_IO_ENABLE | PCI_COMMAND_MEM_ENABLE));
+	fernt_bsd_pci_write(tag, reg, 0xffffffff);
+	pcireg_t mask = fernt_bsd_pci_read(tag, reg);
+	fernt_bsd_pci_write(tag, reg, low);
 	uint64_t base, size;
 	int io = (low & PCI_MAPREG_TYPE_IO) != 0;
 	if (io) {
@@ -659,15 +659,15 @@ int pci_mapreg_map(struct pci_attach_args *pa, int reg, pcireg_t type, int flags
 	} else {
 		uint64_t hi = 0, hmask = 0xffffffff;
 		if (PCI_MAPREG_MEM_TYPE(low) == PCI_MAPREG_MEM_TYPE_64BIT) {
-			hi = osyx_bsd_pci_read(tag, reg + 4);
-			osyx_bsd_pci_write(tag, reg + 4, 0xffffffff);
-			hmask = osyx_bsd_pci_read(tag, reg + 4);
-			osyx_bsd_pci_write(tag, reg + 4, (pcireg_t)hi);
+			hi = fernt_bsd_pci_read(tag, reg + 4);
+			fernt_bsd_pci_write(tag, reg + 4, 0xffffffff);
+			hmask = fernt_bsd_pci_read(tag, reg + 4);
+			fernt_bsd_pci_write(tag, reg + 4, (pcireg_t)hi);
 		}
 		base = (hi << 32) | (low & ~0xfu);
 		size = ~((hmask << 32) | (mask & ~0xfu)) + 1;
 	}
-	osyx_bsd_pci_write(tag, PCI_COMMAND_STATUS_REG, cmd);
+	fernt_bsd_pci_write(tag, PCI_COMMAND_STATUS_REG, cmd);
 	if ((type == PCI_MAPREG_TYPE_IO) != io || base == 0 || (mask & ~0xfu) == 0) {
 		printf("bsd: BAR 0x%x of 0x%x: value 0x%x, size mask 0x%x, base 0x%llx, wanted %s, command 0x%x: cannot map\n",
 		    reg, tag, low, mask, (unsigned long long)base, type == PCI_MAPREG_TYPE_IO ? "I/O" : "memory", cmd);
@@ -679,14 +679,14 @@ int pci_mapreg_map(struct pci_attach_args *pa, int reg, pcireg_t type, int flags
 	if (io) {
 		h = base;
 	} else {
-		h = osyx_bsd_map_mmio(base, size);
+		h = fernt_bsd_map_mmio(base, size);
 		if (h == 0) {
 			printf("bsd: BAR 0x%x of 0x%x: cannot map 0x%llx (+0x%llx)\n", reg, tag, (unsigned long long)base, (unsigned long long)size);
 			return ENOMEM;
 		}
 		/* High Definition Audio controller registers (see audio.c). */
 		if (PCI_CLASS(pa->pa_class) == PCI_CLASS_MULTIMEDIA && PCI_SUBCLASS(pa->pa_class) == PCI_SUBCLASS_MULTIMEDIA_HDAUDIO)
-			osyx_bsd_hda_regs(h);
+			fernt_bsd_hda_regs(h);
 	}
 	if (tagp) *tagp = io ? X86_BUS_SPACE_IO : X86_BUS_SPACE_MEM;
 	if (handlep) *handlep = h;
@@ -698,11 +698,11 @@ int pci_mapreg_map(struct pci_attach_args *pa, int reg, pcireg_t type, int flags
 int pci_get_capability(pci_chipset_tag_t pc, pcitag_t tag, int capid, int *offset, pcireg_t *value)
 {
 	(void)pc;
-	if (!(osyx_bsd_pci_read(tag, PCI_COMMAND_STATUS_REG) & PCI_STATUS_CAPLIST_SUPPORT))
+	if (!(fernt_bsd_pci_read(tag, PCI_COMMAND_STATUS_REG) & PCI_STATUS_CAPLIST_SUPPORT))
 		return 0;
-	int off = osyx_bsd_pci_read(tag, PCI_CAPLISTPTR_REG) & 0xfc;
+	int off = fernt_bsd_pci_read(tag, PCI_CAPLISTPTR_REG) & 0xfc;
 	for (int guard = 0; off && guard < 48; guard++) {
-		pcireg_t r = osyx_bsd_pci_read(tag, off);
+		pcireg_t r = fernt_bsd_pci_read(tag, off);
 		if ((int)(r & 0xff) == capid) {
 			if (offset) *offset = off;
 			if (value) *value = r;
@@ -718,8 +718,8 @@ int pci_set_powerstate(pci_chipset_tag_t pc, pcitag_t tag, int state)
 	int off;
 	if (!pci_get_capability(pc, tag, PCI_CAP_PWRMGMT, &off, NULL))
 		return EOPNOTSUPP;
-	pcireg_t r = osyx_bsd_pci_read(tag, off + PCI_PMCSR);
-	osyx_bsd_pci_write(tag, off + PCI_PMCSR, (r & ~PCI_PMCSR_STATE_MASK) | (pcireg_t)state);
+	pcireg_t r = fernt_bsd_pci_read(tag, off + PCI_PMCSR);
+	fernt_bsd_pci_write(tag, off + PCI_PMCSR, (r & ~PCI_PMCSR_STATE_MASK) | (pcireg_t)state);
 	if ((r & PCI_PMCSR_STATE_MASK) != (pcireg_t)state)
 		delay(10000);
 	return 0;
@@ -751,7 +751,7 @@ void bus_dmamap_destroy(bus_dma_tag_t t, bus_dmamap_t m)
 static int map_range(bus_dmamap_t m, uint64_t va, uint64_t len)
 {
 	while (len > 0) {
-		uint64_t pa = osyx_bsd_virt_to_phys(va);
+		uint64_t pa = fernt_bsd_virt_to_phys(va);
 		uint64_t chunk = PAGE_SIZE - (va & (PAGE_SIZE - 1));
 		if (chunk > len)
 			chunk = len;
@@ -817,7 +817,7 @@ void bus_dmamap_unload(bus_dma_tag_t t, bus_dmamap_t m)
 int bus_dmamem_alloc(bus_dma_tag_t t, bus_size_t size, bus_size_t align, bus_size_t boundary, bus_dma_segment_t *segs, int nsegs, int *rsegs, int flags)
 {
 	(void)t; (void)boundary; (void)nsegs; (void)flags;
-	uint64_t pa = osyx_bsd_dma_alloc(size, align > PAGE_SIZE ? align : PAGE_SIZE);
+	uint64_t pa = fernt_bsd_dma_alloc(size, align > PAGE_SIZE ? align : PAGE_SIZE);
 	if (pa == 0)
 		return ENOMEM;
 	segs[0].ds_addr = pa;
@@ -830,13 +830,13 @@ void bus_dmamem_free(bus_dma_tag_t t, bus_dma_segment_t *segs, int nsegs)
 {
 	(void)t;
 	for (int i = 0; i < nsegs; i++)
-		osyx_bsd_dma_free(segs[i].ds_addr, segs[i].ds_len);
+		fernt_bsd_dma_free(segs[i].ds_addr, segs[i].ds_len);
 }
 
 int bus_dmamem_map(bus_dma_tag_t t, bus_dma_segment_t *segs, int nsegs, size_t size, caddr_t *kvap, int flags)
 {
 	(void)t; (void)nsegs; (void)size; (void)flags;
-	*kvap = (caddr_t)osyx_bsd_phys_to_virt(segs[0].ds_addr);
+	*kvap = (caddr_t)fernt_bsd_phys_to_virt(segs[0].ds_addr);
 	return 0;
 }
 
@@ -850,14 +850,14 @@ static struct mbuf *m_alloc(size_t bufsize, int flags)
 	if (m == NULL)
 		return NULL;
 	size_t size = roundup(bufsize ? bufsize : MHLEN, PAGE_SIZE);
-	uint64_t pa = osyx_bsd_dma_alloc(size, PAGE_SIZE);
+	uint64_t pa = fernt_bsd_dma_alloc(size, PAGE_SIZE);
 	if (pa == 0) {
 		free(m, M_DEVBUF, sizeof(*m));
 		return NULL;
 	}
 	m->m_bufphys = pa;
 	m->m_bufsize = size;
-	m->m_ext.ext_buf = (caddr_t)osyx_bsd_phys_to_virt(pa);
+	m->m_ext.ext_buf = (caddr_t)fernt_bsd_phys_to_virt(pa);
 	m->m_ext.ext_size = (unsigned int)(bufsize ? bufsize : MHLEN);
 	m->m_data = m->m_ext.ext_buf;
 	m->m_flags = (unsigned short)flags;
@@ -865,7 +865,7 @@ static struct mbuf *m_alloc(size_t bufsize, int flags)
 	return m;
 }
 
-struct mbuf *osyx_bsd_m_alloc(size_t bufsize, int flags) { return m_alloc(bufsize, flags); }
+struct mbuf *fernt_bsd_m_alloc(size_t bufsize, int flags) { return m_alloc(bufsize, flags); }
 
 struct mbuf *m_gethdr(int how, int type) { (void)how; (void)type; return m_alloc(MHLEN, M_PKTHDR); }
 struct mbuf *m_get(int how, int type) { (void)how; (void)type; return m_alloc(MLEN, 0); }
@@ -879,7 +879,7 @@ struct mbuf *m_clget(struct mbuf *m, int how, unsigned int size)
 	struct mbuf *n = m_alloc(size, 0);
 	if (n == NULL)
 		return NULL;
-	osyx_bsd_dma_free(m->m_bufphys, m->m_bufsize);
+	fernt_bsd_dma_free(m->m_bufphys, m->m_bufsize);
 	m->m_bufphys = n->m_bufphys;
 	m->m_bufsize = n->m_bufsize;
 	m->m_ext = n->m_ext;
@@ -892,7 +892,7 @@ struct mbuf *m_clget(struct mbuf *m, int how, unsigned int size)
 struct mbuf *m_free(struct mbuf *m)
 {
 	struct mbuf *next = m->m_next;
-	osyx_bsd_dma_free(m->m_bufphys, m->m_bufsize);
+	fernt_bsd_dma_free(m->m_bufphys, m->m_bufsize);
 	free(m, M_DEVBUF, sizeof(*m));
 	return next;
 }
@@ -1000,7 +1000,7 @@ int m_defrag(struct mbuf *m, int how)
 	m_copydata(m, 0, total, n->m_data);
 	m_freem(m->m_next);
 	m->m_next = NULL;
-	osyx_bsd_dma_free(m->m_bufphys, m->m_bufsize);
+	fernt_bsd_dma_free(m->m_bufphys, m->m_bufsize);
 	m->m_bufphys = n->m_bufphys;
 	m->m_bufsize = n->m_bufsize;
 	m->m_ext = n->m_ext;
@@ -1115,7 +1115,7 @@ static void start(struct ifnet *ifp)
 		ifp->if_start(ifp);
 }
 
-void osyx_bsd_start(struct ifnet *ifp) { start(ifp); }
+void fernt_bsd_start(struct ifnet *ifp) { start(ifp); }
 
 void ifq_restart(struct ifqueue *q) { ifq_clr_oactive(q); start(q->ifq_if); }
 void ifq_serialize(struct ifqueue *q, struct task *t) { (void)q; t->t_func(t->t_arg); }
@@ -1127,7 +1127,7 @@ void if_attach(struct ifnet *ifp)
 	ifp->if_ifqs[0] = &ifp->if_snd;
 	if (ifp->if_snd.ifq_maxlen == 0)
 		ifp->if_snd.ifq_maxlen = 256;
-	ifp->if_osyx_handle = -1;
+	ifp->if_fernt_handle = -1;
 }
 
 void ether_ifattach(struct ifnet *ifp)
@@ -1136,11 +1136,11 @@ void ether_ifattach(struct ifnet *ifp)
 	ifp->if_type = IFT_ETHER;
 	if (ifp->if_mtu == 0)
 		ifp->if_mtu = ETHERMTU;
-	ifp->if_osyx_handle = osyx_bsd_ether_attach(ifp, ac->ac_enaddr, ifp->if_xname);
+	ifp->if_fernt_handle = fernt_bsd_ether_attach(ifp, ac->ac_enaddr, ifp->if_xname);
 }
 
 /* The wireless address is discovered by the deferred firmware preinit. */
-void osyx_bsd_mac_address(struct ifnet *ifp, uint8_t *mac)
+void fernt_bsd_mac_address(struct ifnet *ifp, uint8_t *mac)
 {
 	memcpy(mac, ((struct arpcom *)ifp)->ac_enaddr, ETHER_ADDR_LEN);
 }
@@ -1149,16 +1149,16 @@ void if_detach(struct ifnet *ifp) { ifq_purge(&ifp->if_snd); }
 void ether_ifdetach(struct ifnet *ifp) { (void)ifp; }
 void if_counters_alloc(struct ifnet *ifp) { (void)ifp; }
 
-/* Received frames go to the OSyx stack as one contiguous copy each. */
+/* Received frames go to the FerNT stack as one contiguous copy each. */
 void if_input(struct ifnet *ifp, struct mbuf_list *ml)
 {
 	static uint8_t frame[MAXMCLBYTES];
 	struct mbuf *m;
 	while ((m = ml_dequeue(ml)) != NULL) {
 		int len = m->m_flags & M_PKTHDR ? m->m_pkthdr.len : (int)m->m_len;
-		if (len > 0 && len <= (int)sizeof(frame) && ifp->if_osyx_handle >= 0) {
+		if (len > 0 && len <= (int)sizeof(frame) && ifp->if_fernt_handle >= 0) {
 			m_copydata(m, 0, len, frame);
-			osyx_bsd_ether_input(ifp->if_osyx_handle, frame, (size_t)len);
+			fernt_bsd_ether_input(ifp->if_fernt_handle, frame, (size_t)len);
 			ifp->if_ipackets++;
 		}
 		m_freem(m);
@@ -1173,8 +1173,8 @@ int ifiq_input(struct ifiqueue *iq, struct mbuf_list *ml)
 
 void if_link_state_change(struct ifnet *ifp)
 {
-	if (ifp->if_osyx_handle >= 0)
-		osyx_bsd_link_state(ifp->if_osyx_handle, LINK_STATE_IS_UP(ifp->if_link_state) && ifp->if_link_state != LINK_STATE_UNKNOWN);
+	if (ifp->if_fernt_handle >= 0)
+		fernt_bsd_link_state(ifp->if_fernt_handle, LINK_STATE_IS_UP(ifp->if_link_state) && ifp->if_link_state != LINK_STATE_UNKNOWN);
 }
 
 int ether_ioctl(struct ifnet *ifp, struct arpcom *ac, unsigned long cmd, caddr_t data)
@@ -1240,7 +1240,7 @@ int in_cksum(struct mbuf *m, int len)
 	return (int)(~sum & 0xffff);
 }
 
-/* The OSyx stack computes every checksum itself and never asks a driver
+/* The FerNT stack computes every checksum itself and never asks a driver
  * to: nothing is left to finish here. */
 void in_delayed_cksum(struct mbuf *m)
 {
@@ -1272,7 +1272,7 @@ int if_rxr_ioctl(struct if_rxrinfo *i, const char *n, unsigned int s, struct if_
 /* ---- entry points for the Rust side -------------------------------------------------------- */
 
 /* Brings an interface up (SIOCSIFFLAGS with IFF_UP), as ifconfig would. */
-int osyx_bsd_ifup(struct ifnet *ifp)
+int fernt_bsd_ifup(struct ifnet *ifp)
 {
 	struct ifreq ifr;
 	memset(&ifr, 0, sizeof(ifr));
@@ -1281,7 +1281,7 @@ int osyx_bsd_ifup(struct ifnet *ifp)
 }
 
 /* Queues one frame for transmission and kicks the driver. */
-int osyx_bsd_output(struct ifnet *ifp, const uint8_t *frame, size_t len)
+int fernt_bsd_output(struct ifnet *ifp, const uint8_t *frame, size_t len)
 {
 	if (!(ifp->if_flags & IFF_RUNNING))
 		return ENETDOWN;
@@ -1304,7 +1304,7 @@ int osyx_bsd_output(struct ifnet *ifp, const uint8_t *frame, size_t len)
 	return e;
 }
 
-int osyx_bsd_link_is_up(struct ifnet *ifp)
+int fernt_bsd_link_is_up(struct ifnet *ifp)
 {
 	return (ifp->if_flags & IFF_RUNNING) && ifp->if_link_state >= LINK_STATE_UP;
 }
@@ -1314,7 +1314,7 @@ int osyx_bsd_link_is_up(struct ifnet *ifp)
  * status bits (IFM_AVALID, IFM_ACTIVE) and in `*active` the media in use.
  * Returns 0 when the driver has no media to report.
  */
-uint64_t osyx_bsd_media(struct ifnet *ifp, uint64_t *active)
+uint64_t fernt_bsd_media(struct ifnet *ifp, uint64_t *active)
 {
 	struct ifmediareq ifmr;
 	memset(&ifmr, 0, sizeof(ifmr));
@@ -1325,7 +1325,7 @@ uint64_t osyx_bsd_media(struct ifnet *ifp, uint64_t *active)
 	return ifmr.ifm_status;
 }
 
-void osyx_bsd_counters(struct ifnet *ifp, uint64_t out[4])
+void fernt_bsd_counters(struct ifnet *ifp, uint64_t out[4])
 {
 	out[0] = ifp->if_ipackets;
 	out[1] = ifp->if_opackets;

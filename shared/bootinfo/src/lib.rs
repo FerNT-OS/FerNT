@@ -1,4 +1,4 @@
-//! OSyx boot protocol: the `repr(C)` structures handed from the UEFI
+//! FerNT boot protocol: the `repr(C)` structures handed from the UEFI
 //! bootloader to the kernel.
 //!
 //! The bootloader owns every buffer referenced from [`BootInfo`] until
@@ -21,7 +21,7 @@
 
 #![no_std]
 
-/// "OSYXBOOT" in ASCII, little endian.
+/// "FERNTBOOT" in ASCII, little endian.
 pub const BOOTINFO_MAGIC: u64 = 0x544F_4F42_5859_534F;
 /// Bumped on any layout change of the structures in this crate.
 pub const BOOTINFO_VERSION: u32 = 3;
@@ -42,7 +42,7 @@ pub enum PixelFormat {
     Rgb = 0,
     /// Byte order in memory: blue, green, red, reserved.
     Bgr = 1,
-    /// Arbitrary bit masks; not supported by the OSyx boot graphics.
+    /// Arbitrary bit masks; not supported by the FerNT boot graphics.
     Bitmask = 2,
     /// No linear framebuffer is available.
     BltOnly = 3,
@@ -150,13 +150,13 @@ pub struct BootInfo {
     /// Exclusive upper bound of the physical range covered by the HHDM.
     pub hhdm_size: u64,
     /// HHDM address of an array of `module_count` [`ModuleInfo`] describing
-    /// the files of `\EFI\OSYX\BIN\`. The table and the file contents live in
+    /// the files of `\EFI\FERNT\BIN\`. The table and the file contents live in
     /// bootloader-reclaimable memory: copy them before reclaiming.
     pub modules: u64,
     pub module_count: u64,
 }
 
-/// One boot module: a file the loader read from `\EFI\OSYX\BIN\`.
+/// One boot module: a file the loader read from `\EFI\FERNT\BIN\`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModuleInfo {

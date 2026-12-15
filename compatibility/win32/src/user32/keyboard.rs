@@ -1,4 +1,4 @@
-//! The keyboard layout: US English (00000409), the only one OSyx has.
+//! The keyboard layout: US English (00000409), the only one FerNT has.
 //! The tables were read from Windows' own US layout (MapVirtualKeyEx and
 //! ToUnicodeEx on Windows 10.0.26300) for every virtual key.
 

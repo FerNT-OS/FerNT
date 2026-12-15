@@ -18,11 +18,11 @@ use alloc::collections::{BTreeMap, VecDeque};
 use alloc::string::String;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use osyx_abi::ipc::{
+use fernt_abi::ipc::{
     MAX_BACKLOG, MAX_MESSAGE, MAX_QUEUED_BYTES, MAX_QUEUED_MESSAGES, MAX_SERVICE_NAME, WAIT_HANGUP, WAIT_READABLE,
     WAIT_WRITABLE,
 };
-use osyx_abi::Errno;
+use fernt_abi::Errno;
 
 pub struct Message {
     pub data: Vec<u8>,
@@ -77,7 +77,7 @@ impl Endpoint {
     }
 
     pub fn send(&self, data: Vec<u8>, objects: Vec<Object>) -> Result<(), Errno> {
-        if data.len() > MAX_MESSAGE || objects.len() > osyx_abi::ipc::MAX_MESSAGE_HANDLES {
+        if data.len() > MAX_MESSAGE || objects.len() > fernt_abi::ipc::MAX_MESSAGE_HANDLES {
             return Err(Errno::InvalidArgument);
         }
         {

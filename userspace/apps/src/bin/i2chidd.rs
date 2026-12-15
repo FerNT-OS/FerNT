@@ -3,7 +3,7 @@
 //!
 //! The firmware's AML runs here, in user space, like in `batteryd`: byte
 //! code this interpreter does not handle ends this process, never the
-//! system. `osyx-i2chid` evaluates `_HID`/`_CID`, `_STA`, `_CRS`, the HID
+//! system. `fernt-i2chid` evaluates `_HID`/`_CID`, `_STA`, `_CRS`, the HID
 //! over I2C `_DSM` and the controller's `SSCN`/`FMCN`; the description
 //! goes to the kernel with `firmware(I2C_HID)`, which checks it again and
 //! logs why it leaves a device alone.
@@ -18,11 +18,11 @@
 #![no_std]
 #![no_main]
 
+use fernt_abi::firmware as op;
+use fernt_battery::Hardware;
 use os_std::prelude::*;
 use os_std::time::{Duration, Instant};
 use os_std::{env, thread};
-use osyx_abi::firmware as op;
-use osyx_battery::Hardware;
 
 os_std::entry!(main);
 
@@ -100,13 +100,13 @@ fn pass() -> Option<Pass> {
     }
     let mut problems = Vec::new();
     let machine = Machine::new();
-    let mut ctx = osyx_i2chid::load(machine, &tables, &mut |problem| problems.push(String::from(problem)));
+    let mut ctx = fernt_i2chid::load(machine, &tables, &mut |problem| problems.push(String::from(problem)));
     let mut lines = Vec::new();
-    let devices = osyx_i2chid::enumerate(&mut ctx, &mut |line| lines.push(String::from(line)));
+    let devices = fernt_i2chid::enumerate(&mut ctx, &mut |line| lines.push(String::from(line)));
     if devices.is_empty() {
         return Some(Pass { devices: 0, claimed: 0, problems, lines });
     }
-    let blob = match osyx_i2c::spec::encode(&devices) {
+    let blob = match fernt_i2c::spec::encode(&devices) {
         Ok(b) => b,
         Err(e) => {
             eprintln!("i2chidd: cannot describe {} device(s) to the kernel: {e:?}", devices.len());

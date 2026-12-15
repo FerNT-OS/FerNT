@@ -9,8 +9,8 @@ use crate::sync::IrqSpinLock;
 use crate::waitq::{block_on, WaitQueue};
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
-use osyx_abi::ipc::{PIPE_CAPACITY, WAIT_HANGUP, WAIT_READABLE, WAIT_WRITABLE};
-use osyx_abi::Errno;
+use fernt_abi::ipc::{PIPE_CAPACITY, WAIT_HANGUP, WAIT_READABLE, WAIT_WRITABLE};
+use fernt_abi::Errno;
 
 struct State {
     buf: VecDeque<u8>,

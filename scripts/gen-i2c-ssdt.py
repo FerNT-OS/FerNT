@@ -116,7 +116,7 @@ def main():
     aml = b"\x10" + pkg_len(len(scope_inner)) + scope_inner
     header_len = 36
     total = header_len + len(aml)
-    header = b"SSDT" + struct.pack("<IBB", total, 2, 0) + b"OSYX  " + b"I2CHIDTP" + struct.pack("<I", 1) + b"OSYX" + struct.pack("<I", 1)
+    header = b"SSDT" + struct.pack("<IBB", total, 2, 0) + b"FERNT  " + b"I2CHIDTP" + struct.pack("<I", 1) + b"FERNT" + struct.pack("<I", 1)
     table = bytearray(header + aml)
     table[9] = (-sum(table)) & 0xFF
     with open(sys.argv[1], "wb") as f:

@@ -303,7 +303,7 @@ static void window_stores(HWND w, HWND w2) {
     PROPVARIANT v; PropVariantInit(&v);
     check_eq("unset value: S_OK",(DWORD)IPropertyStore_GetValue(a,&key_appid,&v),S_OK);
     check_eq("unset value is VT_EMPTY",v.vt,VT_EMPTY);
-    PROPVARIANT s; PropVariantInit(&s); s.vt=VT_LPWSTR; s.pwszVal=L"OSyx.Test";
+    PROPVARIANT s; PropVariantInit(&s); s.vt=VT_LPWSTR; s.pwszVal=L"FerNT.Test";
     PROPVARIANT i; PropVariantInit(&i); i.vt=VT_UI4; i.ulVal=42;
     check_eq("set string",(DWORD)IPropertyStore_SetValue(a,&key_appid,&s),S_OK);
     check_eq("set number",(DWORD)IPropertyStore_SetValue(a,&key_other,&i),S_OK);
@@ -317,7 +317,7 @@ static void window_stores(HWND w, HWND w2) {
     check_eq("second store of the window",(DWORD)SHGetPropertyStoreForWindow(w,&iid_store,(void **)&b),S_OK);
     PropVariantInit(&v);
     check_eq("stored value: S_FALSE",(DWORD)IPropertyStore_GetValue(b,&key_appid,&v),S_FALSE);
-    check("value outlives the first store",v.vt==VT_LPWSTR && v.pwszVal && wide_eq(v.pwszVal,L"OSyx.Test"));
+    check("value outlives the first store",v.vt==VT_LPWSTR && v.pwszVal && wide_eq(v.pwszVal,L"FerNT.Test"));
     PropVariantClear(&v); PropVariantInit(&v);
     IPropertyStore_GetValue(b,&key_other,&v);
     check("numbers come back as text",v.vt==VT_LPWSTR && v.pwszVal && wide_eq(v.pwszVal,L"42"));

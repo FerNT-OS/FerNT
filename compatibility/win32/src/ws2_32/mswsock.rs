@@ -75,8 +75,8 @@ impl Accept {
                 }
                 match os_sys::sock_recv(nfd, data, net::MSG_DONTWAIT) {
                     Ok((n, _)) => break n,
-                    Err(osyx_abi::Errno::WouldBlock) => {
-                        super::overlapped::wait_ready(nfd, osyx_abi::ipc::WAIT_READABLE)
+                    Err(fernt_abi::Errno::WouldBlock) => {
+                        super::overlapped::wait_ready(nfd, fernt_abi::ipc::WAIT_READABLE)
                     }
                     Err(e) => return fail(wsa(e)),
                 }
@@ -167,7 +167,7 @@ pub(crate) extern "win64" fn AcceptEx(
     if recv_len == 0 {
         match os_sys::sock_accept_flags(lfd, net::MSG_DONTWAIT) {
             Ok((nfd, peer)) => return complete(listen_s, job.finish(nfd, peer, &never), received, overlapped),
-            Err(osyx_abi::Errno::WouldBlock) => {}
+            Err(fernt_abi::Errno::WouldBlock) => {}
             Err(e) => return complete(listen_s, Err(wsa(e)), received, overlapped),
         }
     }
@@ -178,7 +178,7 @@ pub(crate) extern "win64" fn AcceptEx(
             }
             match os_sys::sock_accept_flags(lfd, net::MSG_DONTWAIT) {
                 Ok(c) => break c,
-                Err(osyx_abi::Errno::WouldBlock) => super::overlapped::wait_ready(lfd, osyx_abi::ipc::WAIT_READABLE),
+                Err(fernt_abi::Errno::WouldBlock) => super::overlapped::wait_ready(lfd, fernt_abi::ipc::WAIT_READABLE),
                 Err(e) => return Err(wsa(e)),
             }
         };

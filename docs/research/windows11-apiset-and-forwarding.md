@@ -1,7 +1,7 @@
 # Windows 11: API set schema and export forwarding (loader inputs)
 
 First, light pass of the Windows 11 research that was deferred earlier. It
-answers two questions the future OSyx PE32+ loader depends on: how
+answers two questions the future FerNT PE32+ loader depends on: how
 `api-ms-win-*` / `ext-ms-win-*` import names resolve to real DLLs, and how
 much of the Win32 surface kernel32 actually implements versus forwards.
 
@@ -10,9 +10,9 @@ into the repository). REA confirmed the identity of the schema file
 (`open_binary`: PE, x86-64, SHA-256
 `568c72f6216d83a716d6fa9bec59ae8d93e6728062d969ac362013f3910c0007`); no
 native disassembler provider is configured on this host and none was
-needed. The data was decoded with OSyx's own PE parser and a format reader
+needed. The data was decoded with FerNT's own PE parser and a format reader
 written for this purpose:
-`cargo run -p osyx-pe --example apiset-dump -- <apisetschema.dll> [dll...]`.
+`cargo run -p fernt-pe --example apiset-dump -- <apisetschema.dll> [dll...]`.
 No Microsoft code was decompiled or reproduced; what follows are facts
 about data formats and export tables.
 
@@ -46,7 +46,7 @@ Observed:
   kernel32.
 - **139** sets have no host on this edition (`ext-ms-*` extensions for
   components that are not installed); imports through them must fail
-  cleanly (or resolve to OSyx stubs that report the absence).
+  cleanly (or resolve to FerNT stubs that report the absence).
 - Most common default hosts among 285 distinct ones: kernelbase.dll 125,
   user32.dll 82, kernel32.dll 45, advapi32.dll 37, sechost.dll 25,
   gdi32full.dll 16, shcore.dll 16, kernel.appcore.dll 15, ucrtbase.dll 15
@@ -68,7 +68,7 @@ names**, so forwarder resolution has to go through the API set schema too.
 that image; this pass did not look at code, so how much work those entry
 points do themselves is unknown.
 
-## Consequences for the OSyx PE loader (design, not yet implemented)
+## Consequences for the FerNT PE loader (design, not yet implemented)
 
 1. Import and forwarder names that start with `api-` or `ext-` are API set
    contracts: strip `.dll`, lower-case, cut at the last `-`, hash with
@@ -76,7 +76,7 @@ points do themselves is unknown.
    importing module, else the default host; no host means "not present".
 2. Forwarder chains (kernel32 → kernelbase/API set → ntdll) must be
    followed with a depth limit (cycle protection).
-3. OSyx will ship its **own** schema (same lookup semantics, OSyx host DLL
+3. FerNT will ship its **own** schema (same lookup semantics, FerNT host DLL
    names) rather than reading Microsoft's file, and its own implementations
    of the contracts it supports.
 

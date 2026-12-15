@@ -235,7 +235,7 @@ pub fn monotonic_pair() -> (u64, u64) {
 }
 
 #[no_mangle]
-extern "C" fn osyx_interrupt_dispatch(f: &mut TrapFrame) {
+extern "C" fn fernt_interrupt_dispatch(f: &mut TrapFrame) {
     if f.vector == 2 && crate::smp::handle_tlb_nmi() {
         return;
     }
@@ -283,7 +283,7 @@ extern "C" fn osyx_interrupt_dispatch(f: &mut TrapFrame) {
     let supervisor_violation = f.vector == 14
         && !from_user
         && f.error_code & 1 != 0
-        && cpu::read_cr2() < osyx_abi::USER_END
+        && cpu::read_cr2() < fernt_abi::USER_END
         && ((f.error_code & 0x10 != 0 && cpu::smep_enabled()) || (f.rflags & (1 << 18) == 0 && cpu::smap_enabled()));
     // A write to a read-only shared image page: copy it for this process.
     if f.vector == 14
@@ -394,7 +394,7 @@ fn kill_process(f: &TrapFrame) -> ! {
     }
     // The exception arrived from ring 3, so we run on the thread's kernel
     // stack (TSS.RSP0) and can end the process from here.
-    crate::process::exit_current(osyx_abi::EXCEPTION_EXIT_BASE | f.vector as i32)
+    crate::process::exit_current(fernt_abi::EXCEPTION_EXIT_BASE | f.vector as i32)
 }
 
 fn fatal(f: &TrapFrame) -> ! {

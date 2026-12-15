@@ -1,3 +1,5 @@
+include!("../../build_support/channel.rs");
+
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -36,16 +38,17 @@ fn main() {
     println!("cargo:rustc-link-arg-bins=--no-dynamic-linker");
     println!("cargo:rerun-if-changed=../user.ld");
     // The shell's build watermark: git revision and date, injectable at build time.
-    let hash = std::env::var("OSYX_GIT_HASH")
+    let hash = std::env::var("FERNT_GIT_HASH")
         .ok()
         .filter(|s| !s.is_empty())
         .or_else(|| git(&["rev-parse", "--short=7", "HEAD"]))
         .unwrap_or_else(|| String::from("unknown"));
-    let date = std::env::var("OSYX_BUILD_DATE").ok().filter(|s| !s.is_empty()).unwrap_or_else(build_date);
-    println!("cargo:rustc-env=OSYX_GIT_HASH={hash}");
-    println!("cargo:rustc-env=OSYX_BUILD_DATE={date}");
+    let date = std::env::var("FERNT_BUILD_DATE").ok().filter(|s| !s.is_empty()).unwrap_or_else(build_date);
+    println!("cargo:rustc-env=FERNT_GIT_HASH={hash}");
+    println!("cargo:rustc-env=FERNT_BUILD_DATE={date}");
     println!("cargo:rerun-if-changed=../../.git/HEAD");
-    println!("cargo:rerun-if-env-changed=OSYX_GIT_HASH");
-    println!("cargo:rerun-if-env-changed=OSYX_BUILD_DATE");
+    println!("cargo:rerun-if-env-changed=FERNT_GIT_HASH");
+    println!("cargo:rerun-if-env-changed=FERNT_BUILD_DATE");
     println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+    fernt_emit_channel_metadata();
 }

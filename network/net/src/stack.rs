@@ -366,7 +366,7 @@ impl Stack {
             waiters: BTreeMap::new(),
             next_query: 1,
             dns_changed: false,
-            hostname: String::from("osyx"),
+            hostname: String::from("fernt"),
         };
         s.next_ephemeral = *EPHEMERAL.start() + (s.rand() % 16000) as u16;
         s.ifaces.push(Interface {

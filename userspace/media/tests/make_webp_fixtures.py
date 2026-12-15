@@ -31,7 +31,7 @@ def picture(w, h, seed=0, alpha=False):
     if w > 16 and h > 16:
         d.rectangle((w // 4, h // 5, w // 2, h // 2), fill=(250, 20, 30))
         d.ellipse((w // 3, h // 3, w - 4, h - 3), outline=(10, 10, 10), width=3)
-        d.text((3, 3), "OSyx WebP", fill=(255, 255, 255))
+        d.text((3, 3), "FerNT WebP", fill=(255, 255, 255))
     if alpha:
         m = Image.new("L", (w, h), 0)
         md = ImageDraw.Draw(m)

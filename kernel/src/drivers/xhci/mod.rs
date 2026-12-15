@@ -36,12 +36,12 @@ use core::fmt;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use dma::{DmaError, DmaPage, DmaRing};
-use osyx_usb::descriptor::{self, Configuration, DescriptorError, DeviceDescriptor, Interface, SetupPacket};
-use osyx_usb::xhci::context::{self, ContextLayout, EndpointContext, EndpointType, SlotContext};
-use osyx_usb::xhci::regs::{self, ext, op, portsc, rt, usbcmd, usbsts, Capabilities, SupportedProtocol};
-use osyx_usb::xhci::ring::{erst_entry, EventRing, ProducerRing, RingError, TrbMemory};
-use osyx_usb::xhci::trb::{CompletionCode, Trb, TrbType};
-use osyx_usb::Speed;
+use fernt_usb::descriptor::{self, Configuration, DescriptorError, DeviceDescriptor, Interface, SetupPacket};
+use fernt_usb::xhci::context::{self, ContextLayout, EndpointContext, EndpointType, SlotContext};
+use fernt_usb::xhci::regs::{self, ext, op, portsc, rt, usbcmd, usbsts, Capabilities, SupportedProtocol};
+use fernt_usb::xhci::ring::{erst_entry, EventRing, ProducerRing, RingError, TrbMemory};
+use fernt_usb::xhci::trb::{CompletionCode, Trb, TrbType};
+use fernt_usb::Speed;
 use storage::StorageState;
 
 const MAX_CONTROLLERS: usize = 4;
@@ -312,7 +312,7 @@ struct Hub {
 
 /// Hub class requests and port features (USB 2.0 chapter 11).
 mod hubreq {
-    use osyx_usb::descriptor::SetupPacket;
+    use fernt_usb::descriptor::SetupPacket;
     pub const PORT_RESET: u16 = 4;
     pub const PORT_POWER: u16 = 8;
     pub const C_PORT_CONNECTION: u16 = 16;
@@ -1259,7 +1259,7 @@ impl Xhci {
         let mut endpoints = Vec::new();
         for (iface, function) in functions {
             let ep = *iface.interrupt_in().expect("filtered for an interrupt IN endpoint");
-            let dci = osyx_usb::xhci::dci(ep.address);
+            let dci = fernt_usb::xhci::dci(ep.address);
             let mem = DmaRing::new(ac64)?;
             let ring = ProducerRing::new(&mem);
             let (deq, dcs) = ring.start();
@@ -1304,7 +1304,7 @@ impl Xhci {
         if let Some(iface) = storage {
             for (ep, ep_type) in [(iface.bulk_out(), EndpointType::BulkOut), (iface.bulk_in(), EndpointType::BulkIn)] {
                 let Some(ep) = ep else { continue };
-                let dci = osyx_usb::xhci::dci(ep.address);
+                let dci = fernt_usb::xhci::dci(ep.address);
                 let mem = DmaRing::new(ac64)?;
                 let ring = ProducerRing::new(&mem);
                 let (deq, dcs) = ring.start();

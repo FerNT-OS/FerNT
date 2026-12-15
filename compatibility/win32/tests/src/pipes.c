@@ -4,8 +4,8 @@
  * ERROR_MORE_DATA, cancellation and a broken pipe. */
 #include "common.h"
 
-static const WCHAR NAME[] = L"\\\\.\\pipe\\LOCAL\\osyx-wintest-pipes";
-static const WCHAR MSGNAME[] = L"\\\\.\\pipe\\osyx-wintest-messages";
+static const WCHAR NAME[] = L"\\\\.\\pipe\\LOCAL\\fernt-wintest-pipes";
+static const WCHAR MSGNAME[] = L"\\\\.\\pipe\\fernt-wintest-messages";
 
 static int is_client(void) {
     const WCHAR *c = GetCommandLineW();
@@ -160,7 +160,7 @@ void __stdcall start(void) {
     WaitForSingleObject(t, 2000);
     CloseHandle(t);
     CloseHandle(ms);
-    check("opening a pipe nobody serves", CreateFileW(L"\\\\.\\pipe\\osyx-no-such-pipe", GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL) ==
+    check("opening a pipe nobody serves", CreateFileW(L"\\\\.\\pipe\\fernt-no-such-pipe", GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL) ==
                                              INVALID_HANDLE_VALUE && GetLastError() == ERROR_FILE_NOT_FOUND);
     finish("pipes");
 }

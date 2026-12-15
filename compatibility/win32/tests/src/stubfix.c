@@ -3,7 +3,7 @@
  * section deletion, DisableThreadLibraryCalls, SetForegroundWindow,
  * BringWindowToTop, TrackPopupMenu, DeleteProcThreadAttributeList.
  * Expected results come from real Windows where it defines them; where
- * Windows would crash on a bad handle, OSyx fails with an error and the
+ * Windows would crash on a bad handle, FerNT fails with an error and the
  * test names say so. */
 #include "common.h"
 #include <shlobj.h>

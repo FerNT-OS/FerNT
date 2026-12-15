@@ -1,13 +1,13 @@
 # Network benchmark: TCP and UDP throughput and latency in QEMU.
 #
-# Boots OSyx headless with a NIC on QEMU's user-mode network and runs
+# Boots FerNT headless with a NIC on QEMU's user-mode network and runs
 # `init netbench,<tcp>,<udp>,<MiB>` against scripts/net-bench-host.py
 # (10.0.2.2 from the guest) and over loopback inside the guest. Every
 # `netbench: <name> <value> <unit>` line of the serial log becomes one
 # result; with -Runs > 1 the median of each is reported.
 #
 # Comparing builds: -Baseline <image> boots that disk image (a saved copy of
-# an earlier build/osyx.img) and the candidate in turn, run after run, so a
+# an earlier build/fernt.img) and the candidate in turn, run after run, so a
 # change in host load hits both alike, and prints both medians with the
 # gain. -Save writes the candidate's results to build/test/netbench-<label>.json
 # and -Compare prints them next to an earlier saved run.
@@ -29,7 +29,7 @@ param(
     [string]$Compare = '',
     [ValidateSet('auto', 'whpx', 'tcg')][string]$Accel = 'auto',
     [switch]$Pcap,
-    # The candidate disk image (default build/osyx.img; implies -SkipBuild).
+    # The candidate disk image (default build/fernt.img; implies -SkipBuild).
     [string]$Image = '',
     [string]$Baseline = '',
     [int]$TimeoutSec = 300
@@ -48,11 +48,11 @@ function Read-Shared([string]$Path) {
 if ($Image) { $SkipBuild = $true }
 if (-not $SkipBuild) {
     $cmdline = "init.args=tests,netbench,$tcpPort,$udpPort,$MiB$(if ($Only) { ",$Only" }) test.exit"
-    $fp = $env:OSYX_FRAME_POINTERS
-    if ($Prof) { $cmdline += " prof=$Prof"; $env:OSYX_FRAME_POINTERS = '1' }
-    try { & (Join-Path $PSScriptRoot 'build.ps1') -NoZen -Cmdline $cmdline | Out-Host } finally { $env:OSYX_FRAME_POINTERS = $fp }
+    $fp = $env:FERNT_FRAME_POINTERS
+    if ($Prof) { $cmdline += " prof=$Prof"; $env:FERNT_FRAME_POINTERS = '1' }
+    try { & (Join-Path $PSScriptRoot 'build.ps1') -NoZen -Cmdline $cmdline | Out-Host } finally { $env:FERNT_FRAME_POINTERS = $fp }
 }
-$candidate = if ($Image) { $Image } else { Join-Path $BuildDir 'osyx.img' }
+$candidate = if ($Image) { $Image } else { Join-Path $BuildDir 'fernt.img' }
 
 # Results per image: name -> samples, plus units and the order seen.
 $sets = [ordered]@{}
@@ -143,7 +143,7 @@ $rows = foreach ($name in $result.Keys) {
 $rows | Format-Table -AutoSize | Out-String -Width 250 | Write-Host
 if ($Prof) {
     $flame = Join-Path $BuildDir 'flame/netbench'
-    python (Join-Path $PSScriptRoot 'flamegraph.py') (Join-Path $testDir "netbench.$Runs.serial.log") --out $flame --title 'OSyx netbench' | Out-Host
+    python (Join-Path $PSScriptRoot 'flamegraph.py') (Join-Path $testDir "netbench.$Runs.serial.log") --out $flame --title 'FerNT netbench' | Out-Host
 }
 if ($Save) {
     $out = Join-Path $testDir "netbench-$Save.json"

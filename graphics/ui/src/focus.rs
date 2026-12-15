@@ -52,7 +52,7 @@ impl FocusChain {
 
     /// Handles Tab / Shift+Tab; returns true if focus moved.
     pub fn handle_key(&mut self, k: &crate::KeyEvent) -> bool {
-        if k.down && k.key == osyx_input::key::TAB && !k.ctrl() && !k.alt() {
+        if k.down && k.key == fernt_input::key::TAB && !k.ctrl() && !k.alt() {
             if k.shift() {
                 self.focus_prev();
             } else {

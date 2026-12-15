@@ -1,6 +1,6 @@
 // Ported from TrustOS `kernel/src/drivers/amdgpu/regs.rs` (Apache-2.0,
 // https://github.com/nathan237/TrustOS, commit 188a87a6). See README.md and
-// OSYX-CHANGES.md. Changes for OSyx: standalone module, no upstream kernel
+// FERNT-CHANGES.md. Changes for FerNT: standalone module, no upstream kernel
 // dependencies.
 //! AMD GPU Register Definitions — Navi 10 (RDNA 1) — SOC15
 //!

@@ -1,25 +1,25 @@
 //! Screen recording for PRISM: frames of the composed screen become a WebM
-//! file with VP8 video (`osyx_media::vp8::encode`, `video::webm`).
+//! file with VP8 video (`fernt_media::vp8::encode`, `video::webm`).
 //!
 //! The compositor's loop only copies the screen, at most ten times a
 //! second and only when something changed; a thread of its own encodes and
 //! writes. When the encoder falls behind, frames are dropped, not queued:
 //! each frame carries its time, so the film keeps its pace.
 
+use fernt_media::video::webm;
+use fernt_media::vp8::encode::Encoder;
 use os_std::fs::{self, File};
 use os_std::io::SeekFrom;
 use os_std::prelude::*;
 use os_std::thread;
 use os_std::time::Duration;
-use osyx_media::video::webm;
-use osyx_media::vp8::encode::Encoder;
 
 use crate::user_save;
 
 /// Where a recording is written while it is made: a folder only root can
 /// reach. The finished file is handed to the desktop user (`user_save`);
 /// root writes nothing in the user's home.
-const SPOOL: &str = "/var/cache/osyx-prism";
+const SPOOL: &str = "/var/cache/fernt-prism";
 /// Name prefix that an earlier build of this code gave to recordings
 /// waiting in the spool; such files are delivered under the plain name.
 const KEPT: &str = "kept ";

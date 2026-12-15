@@ -1,4 +1,4 @@
-/* Target F: Winsock over the OSyx network stack: WSAStartup, name
+/* Target F: Winsock over the FerNT network stack: WSAStartup, name
  * resolution, TCP echo with the host test server (10.0.2.2), a listening
  * socket on loopback, UDP, error codes, WSACleanup.
  * Usage: winsock.exe <tcp echo port> <udp echo port> */
@@ -31,7 +31,7 @@ void __stdcall start(void) {
     check_eq("negotiated version", wsa.wVersion, MAKEWORD(2, 2));
 
     struct hostent *he = gethostbyname("example.com");
-    check("gethostbyname(\"example.com\") through the OSyx resolver", he != NULL && he->h_length == 4 && he->h_addr_list[0] != NULL);
+    check("gethostbyname(\"example.com\") through the FerNT resolver", he != NULL && he->h_length == 4 && he->h_addr_list[0] != NULL);
     he = gethostbyname("no-such-host.invalid");
     check("unknown host fails", he == NULL);
     check_eq("... with WSAHOST_NOT_FOUND", WSAGetLastError(), WSAHOST_NOT_FOUND);
@@ -117,7 +117,7 @@ void __stdcall start(void) {
     check_eq("connect again on the connected socket fails", connect(s, (struct sockaddr *)&a, sizeof a), SOCKET_ERROR);
     check_eq("... with WSAEISCONN", WSAGetLastError(), WSAEISCONN);
     check_eq("recv of zero bytes returns at once", recv(s, NULL, 0, 0), 0);
-    static const char msg[] = "hello from a Winsock program on OSyx";
+    static const char msg[] = "hello from a Winsock program on FerNT";
     check_eq("send", send(s, msg, sizeof msg - 1, 0), sizeof msg - 1);
     char buf[128];
     int got = 0;

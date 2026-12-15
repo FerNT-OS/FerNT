@@ -1,6 +1,6 @@
-# Builds the OSyx Windows applications (compatibility/win32/apps/src) with
+# Builds the FerNT Windows applications (compatibility/win32/apps/src) with
 # the MSYS2 clang + lld toolchain and no C runtime into build/winapps. The
-# same .exe files run on Windows and on OSyx (under /bin/winrun);
+# same .exe files run on Windows and on FerNT (under /bin/winrun);
 # build.ps1 installs them as /opt/apps. Rebuilds only what changed.
 param([switch]$Force)
 . (Join-Path $PSScriptRoot 'common.ps1')

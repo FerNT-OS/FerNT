@@ -1,6 +1,6 @@
 # Graphical session integration test.
 #
-# Boots OSyx into the desktop (init.args=desktop) in QEMU with an xHCI
+# Boots FerNT into the desktop (init.args=desktop) in QEMU with an xHCI
 # controller, a USB keyboard and a USB mouse and no PS/2 controller, then
 # drives the session only through QMP input injection into those USB
 # devices. Every check reads evidence from the serial log written by the
@@ -148,7 +148,7 @@ try {
     if (Test-Path $stickSrc) { Remove-Item $stickSrc -Recurse -Force }
     New-Item -ItemType Directory -Force $stickSrc | Out-Null
     [IO.File]::WriteAllText((Join-Path $stickSrc 'HELLO.TXT'), "Hello from the stick`n")
-    Invoke-Checked 'stick volume' { cargo run -q -p osyx-fat --example mkfat32 -- $stickVol 64 PENDRIVE $stickSrc }
+    Invoke-Checked 'stick volume' { cargo run -q -p fernt-fat --example mkfat32 -- $stickVol 64 PENDRIVE $stickSrc }
     Invoke-Checked 'stick MBR' { python (Join-Path $PSScriptRoot 'mkusbmbr.py') $stickImg $stickVol 0c }
     $stickRel = ($stickImg.Substring($Root.Length + 1)).Replace([string][char]92, '/')
     $script:port = Get-Random -Minimum 20000 -Maximum 40000
@@ -316,7 +316,7 @@ try {
     Start-Sleep -Milliseconds 300
     TypeText 'system'; Keys @('ret')
     $sys = Window-Rect 'System Information'
-    $info = Wait-Log 'sysinfo: OSyx .* processes, \d+ mounts'
+    $info = Wait-Log 'sysinfo: FerNT .* processes, \d+ mounts'
     Record 'multiple application windows (System Information as the third)' ($null -ne $sys -and $null -ne $info) $(if ($info) { $info.Value } else { '' })
     Start-Sleep -Seconds 2
     Shot 'three-windows'
@@ -358,10 +358,10 @@ try {
     foreach ($app in @(
         @{ Search = 'task'; Title = 'Task Manager'; Shot = 'taskmgr' },
         @{ Search = 'settings'; Title = 'Settings'; Shot = 'settings' },
-        @{ Search = 'text editor'; Title = 'OSyx Text Editor'; Shot = 'textedit' },
-        @{ Search = 'disk utility'; Title = 'OSyx Disk Utility'; Shot = 'diskutil' },
-        @{ Search = 'device manager'; Title = 'OSyx Device Manager'; Shot = 'devmgr' },
-        @{ Search = 'network center'; Title = 'OSyx Network Center'; Shot = 'netcenter' }
+        @{ Search = 'text editor'; Title = 'FerNT Text Editor'; Shot = 'textedit' },
+        @{ Search = 'disk utility'; Title = 'FerNT Disk Utility'; Shot = 'diskutil' },
+        @{ Search = 'device manager'; Title = 'FerNT Device Manager'; Shot = 'devmgr' },
+        @{ Search = 'network center'; Title = 'FerNT Network Center'; Shot = 'netcenter' }
     )) {
         Keys @('meta_l'); Start-Sleep -Milliseconds 300
         TypeText $app.Search; Keys @('ret')
@@ -384,15 +384,15 @@ try {
                 Shot 'settings-network'
             }
             if ($app.Shot -eq 'textedit') {
-                TypeText 'OSyx editor save regression'
+                TypeText 'FerNT editor save regression'
                 Keys @('ctrl', 's'); Start-Sleep -Milliseconds 200
                 TypeText 'C:/home/user/Documents/editor-test.txt'; Keys @('ret')
                 Start-Sleep -Milliseconds 500
-                $saved = Wait-Log 'window \d+ title "C:[/\\]+home[/\\]+user[/\\]+Documents[/\\]+editor-test.txt - OSyx Text Editor"' 5
+                $saved = Wait-Log 'window \d+ title "C:[/\\]+home[/\\]+user[/\\]+Documents[/\\]+editor-test.txt - FerNT Text Editor"' 5
                 Record 'Text Editor saves a file through Win32 on ext4' ($null -ne $saved) ''
                 TypeText 'x'
                 Click ($window.X + $window.W - 20) ($window.Y - 17)
-                $dialog = Window-Rect 'OSyx Text Editor'
+                $dialog = Window-Rect 'FerNT Text Editor'
                 Keys @('esc')
                 Start-Sleep -Milliseconds 300
                 $originalClosed = (Log-Text) -match ('window {0} .* closed' -f $window.Id)
@@ -484,9 +484,9 @@ try {
         $sx = [int]$lastSettings.Groups[2].Value; $sy = [int]$lastSettings.Groups[3].Value
         Click ($sx + 60) ($sy + 64 + 40 + 18)
         Click ($sx + 256 + 20 + 3 * 52 + 20) ($sy + 16 + 80 + 20)
-        $acc = Wait-Log 'settings: saved /etc/osyx/accent=Red' 8
+        $acc = Wait-Log 'settings: saved /etc/fernt/accent=Red' 8
         Click ($sx + 400) ($sy + 216 + 2 * 40 + 18)
-        $wall = Wait-Log 'settings: saved /etc/osyx/wallpaper=2' 8
+        $wall = Wait-Log 'settings: saved /etc/fernt/wallpaper=2' 8
         Click ($sx + 60) ($sy + 64 + 18)
         Click ($sx + 400) ($sy + 145)
         TypeText 'testhost'

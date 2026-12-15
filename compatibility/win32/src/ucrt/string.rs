@@ -1,6 +1,6 @@
 //! Strings and character classes (string contract): the C functions, the
 //! bounds-checked `_s` forms with their invalid-parameter rules, and the
-//! C-locale ctype/case mapping (ASCII; both OSyx locales use it).
+//! C-locale ctype/case mapping (ASCII; both FerNT locales use it).
 
 use super::locale::{self, ALPHA, BLANK, CONTROL, DIGIT, HEX, LOWER, PUNCT, SPACE, UPPER};
 use super::*;

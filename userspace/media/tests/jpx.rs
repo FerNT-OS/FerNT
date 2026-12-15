@@ -3,7 +3,7 @@
 
 mod common;
 
-use osyx_media::{image, jpx};
+use fernt_media::{image, jpx};
 
 fn dir() -> String {
     format!("{}/tests/data/jpx", env!("CARGO_MANIFEST_DIR"))
@@ -228,7 +228,7 @@ fn pdf_jpxdecode() {
         let data = read(name);
         let img = jpx::decode(&data).unwrap();
         let dict = format!("/Width {} /Height {} /Filter /JPXDecode {extra}", img.w, img.h);
-        let pdf = osyx_media::pdf::Pdf::open(common::pdf_with_image(img.w, img.h, &dict, &data, &[])).unwrap();
+        let pdf = fernt_media::pdf::Pdf::open(common::pdf_with_image(img.w, img.h, &dict, &data, &[])).unwrap();
         (img, pdf.render(0, 1.0, &|_: &str| None).unwrap())
     };
     // Opaque RGB: the page shows the picture.

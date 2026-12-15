@@ -1,8 +1,8 @@
-# OSyx: detailed overview
+# FerNT: detailed overview
 
-OSyx is a new x86-64 operating system written from scratch, primarily in Rust:
+FerNT is a new x86-64 operating system written from scratch, primarily in Rust:
 its own graphical UEFI boot manager, its own kernel, and its own user-space
-standard library (OSyx Std). The long-term goal is native execution of
+standard library (FerNT Std). The long-term goal is native execution of
 unmodified Windows PE32+ applications through an independently developed NT
 compatibility layer; an initial tested subset is implemented (see
 [docs/roadmap.md](roadmap.md)).
@@ -22,14 +22,14 @@ compatibility layer; an initial tested subset is implemented (see
   `/boot`, tmpfs `/tmp` and `/run`, devfs `/dev` (null, zero, a
   ChaCha20-based `random`, console, root-only disks); a VFS with mounts,
   symbolic links, current directories, Unix permissions and per-process
-  handles. What OSyx writes is verified on the host with e2fsck, debugfs
+  handles. What FerNT writes is verified on the host with e2fsck, debugfs
   and mtools.
 - User space: static ELF64 programs loaded from the file system
   (`/bin/init` starts the system; names are searched in `/bin` and
   `/usr/bin`), `spawn` and `execve` with argv, environment and a System V
   auxiliary vector; multi-threaded ring 3 processes with wait, zombies and
   orphans, futexes and FS-base TLS, SYSCALL/SYSRET ABI v6 with pointer
-  validation, and Rust programs built on OSyx Std (`println!`, collections,
+  validation, and Rust programs built on FerNT Std (`println!`, collections,
   heap, time, args, environment variables, `process::Command` incl. `exec`,
   `thread::spawn`, `thread_local!`, `Mutex`, `Condvar`, `fs`,
   `env::current_dir`, `SystemTime`, panics): `init` runs 69 checks using
@@ -38,7 +38,7 @@ compatibility layer; an initial tested subset is implemented (see
 - Windows compatibility: `/bin/winrun` loads PE32+ programs and DLLs with
   relocations, imports, forwarding, API sets, PEB/TEB and TLS. Original
   implementations of a subset of ntdll, kernel32, user32/gdi32, Winsock,
-  SetupAPI and IP Helper run console, file, thread and GUI tests on OSyx.
+  SetupAPI and IP Helper run console, file, thread and GUI tests on FerNT.
   Four small applications (`textedit.exe`, `diskutil.exe`, `devmgr.exe`,
   `netcenter.exe`) are installed in `/opt/apps`; the launcher runs them
   through winrun. See [docs/windows-compatibility.md](windows-compatibility.md).
@@ -58,8 +58,8 @@ compatibility layer; an initial tested subset is implemented (see
 
 ```powershell
 .\scripts\check-env.ps1   # verify Rust targets, QEMU, OVMF
-.\scripts\build.ps1       # build loader, kernel, programs; GPT disk build\osyx.img (ESP + ext4 root)
-.\scripts\build.ps1 -Live # build\osyx-live.iso: compressed live system image (CD/DVD, runs in RAM)
+.\scripts\build.ps1       # build loader, kernel, programs; GPT disk build\fernt.img (ESP + ext4 root)
+.\scripts\build.ps1 -Live # build\fernt-<channel>--live.iso: compressed live system image (CD/DVD, runs in RAM)
 .\scripts\run-qemu.ps1    # boot in a QEMU window (serial log: build\serial.log)
 .\scripts\test.ps1        # host unit tests, clippy, QEMU boot/fault/user tests
 ```
@@ -73,8 +73,8 @@ partition (`-RootMiB` overrides it); QEMU runs default to 8196 MiB RAM. Use
 `-NoZen` for a small development image.
 The launcher disables speculative content-process prelaunch and limits the
 content-process pools (two general workers, one per isolated site).
-The default boot artifact is the GPT disk `build/osyx.img`. `-Live` instead
-builds `build/osyx-live.iso` (about 10 MiB): the stripped kernel and userland
+The default boot artifact is the GPT disk `build/fernt.img`. `-Live` instead
+builds `build/fernt-<channel>--live.iso` (about 10 MiB): the stripped kernel and userland
 as a zlib-compressed cpio root (`rootfs.z` boot module) in a FAT16 El Torito
 image. It is a plain optical-disc image — ISO9660 with a zeroed system area
 and no hybrid MBR — so it boots from CD/DVD or as a QEMU `-cdrom`, not from a
@@ -96,7 +96,7 @@ the launcher and choose **Add to desktop**, double-click its icon to open it,
 and drag it to move it on the grid. Positions are saved across boots; dropping
 on an occupied cell swaps the icons. **Remove shortcut** removes only the link.
 
-The Text Editor uses OSyx system file dialogs through `GetOpenFileNameW` and
+The Text Editor uses FerNT system file dialogs through `GetOpenFileNameW` and
 `GetSaveFileNameW` (Ctrl+O, Ctrl+S and Ctrl+Shift+S). The common-dialog DLL also
 exports the ANSI variants and `CommDlgExtendedError`; folder selection uses
 `SHBrowseForFolderA/W` and `SHGetPathFromIDListA/W/Ex`. These are filesystem
@@ -112,7 +112,7 @@ Kernel and userspace checks run only with `init.args=tests` (submodes such as
 For the interactive desktop, run
 `powershell -ExecutionPolicy Bypass -File scripts/run-qemu.ps1`.
 Each interactive run uses its own image under `build/run/`; builds and tests
-can replace `build/osyx.img` without invalidating a running VM's filesystem.
+can replace `build/fernt.img` without invalidating a running VM's filesystem.
 Builds in the same workspace wait for each other and use separate temporary
 root filesystem directories, so a test build cannot remove a Zen build's files.
 The session image is kept after exit. `-NoBuild` boots a private copy of the
@@ -126,18 +126,18 @@ e2fsprogs; MSYS2 provides QEMU, OVMF and mtools. Only image files under
 
 | Path | Contents |
 |---|---|
-| `boot/uefi-loader` | OSyx Boot Manager (UEFI application) |
+| `boot/uefi-loader` | FerNT Boot Manager (UEFI application) |
 | `boot/gfx` | integer-only 2D renderer, fonts, splash layers (shared with kernel) |
 | `boot/elf` | bounds-checked ELF64 validation (kernel and user policies) |
 | `boot/assets` | generated logo/font assets (`scripts/gen-assets.py`) |
 | `kernel` | the kernel; `kernel/mm` holds host-tested memory algorithms |
 | `compatibility/pe-parser`, `compatibility/pe-loader`, `compatibility/win32` | PE parser/linker and winrun; tests and Windows application sources |
-| `storage/ext4` | ext4 driver (`osyx-ext4`), e2fsprogs-made test images |
-| `storage/fat` | FAT32 driver (`osyx-fat`), `mkfat32` / `fatcheck` tools |
+| `storage/ext4` | ext4 driver (`fernt-ext4`), e2fsprogs-made test images |
+| `storage/fat` | FAT32 driver (`fernt-fat`), `mkfat32` / `fatcheck` tools |
 | `storage/vfs`, `storage/tmpfs`, `storage/part` | VFS building blocks, tmpfs, GPT (`mkdisk`) |
 | `shared/crypto` | ChaCha20 DRBG and SHA-256 for `/dev/random` |
 | `shared/bootinfo`, `shared/abi` | boot protocol and system call ABI |
-| `runtime/os-sys`, `runtime/os-std` | raw system calls, OSyx Std |
+| `runtime/os-sys`, `runtime/os-std` | raw system calls, FerNT Std |
 | `userspace/apps` | user programs `init`, `worker` (`/bin`) and `probe` (`/usr/bin`) |
 | `docs` | design and status documentation |
 
@@ -145,8 +145,8 @@ Documentation starts at [docs/architecture.md](architecture.md).
 
 ## License
 
-OSyx is licensed under the Mozilla Public License, version 2.0 (`MPL-2.0`,
-see `LICENSE`). The OSyx name, logos and original visual assets are All Rights
+FerNT is licensed under the Mozilla Public License, version 2.0 (`MPL-2.0`,
+see `LICENSE`). The FerNT name, logos and original visual assets are All Rights
 Reserved and not licensed under MPL-2.0; see `TRADEMARK.md`.
 
 Third-party parts keep their own licences: the OpenBSD and NetBSD sources

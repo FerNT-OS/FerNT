@@ -14,10 +14,10 @@ use crate::bluetooth::{self, Incoming, Outgoing};
 use crate::kprintln;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
-use osyx_usb::descriptor::{EndpointDescriptor, Interface, SetupPacket};
-use osyx_usb::xhci::context::{self, EndpointContext, EndpointType};
-use osyx_usb::xhci::ring::ProducerRing;
-use osyx_usb::xhci::trb::Trb;
+use fernt_usb::descriptor::{EndpointDescriptor, Interface, SetupPacket};
+use fernt_usb::xhci::context::{self, EndpointContext, EndpointType};
+use fernt_usb::xhci::ring::ProducerRing;
+use fernt_usb::xhci::trb::Trb;
 
 /// Interface class of a Bluetooth controller: wireless, RF, Bluetooth.
 pub(super) const CLASS: (u8, u8, u8) = (0xE0, 0x01, 0x01);
@@ -44,7 +44,7 @@ impl Pipe {
         let mem = DmaRing::new(ac64)?;
         let ring = ProducerRing::new(&mem);
         Ok(Pipe {
-            dci: osyx_usb::xhci::dci(ep.address),
+            dci: fernt_usb::xhci::dci(ep.address),
             ring,
             mem,
             buffer: DmaPage::new(ac64)?,

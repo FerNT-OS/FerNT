@@ -25,9 +25,9 @@ use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
-use osyx_gfx::{PropFont, Rect, Surface};
-use osyx_input::layout::Layout;
-use osyx_input::{key, kind, modifier, InputEvent};
+use fernt_gfx::{PropFont, Rect, Surface};
+use fernt_input::layout::Layout;
+use fernt_input::{key, kind, modifier, InputEvent};
 use prism_proto::{self as proto, window_flags, Action, Event, Request, Role};
 
 pub type ClientId = u32;
@@ -60,7 +60,7 @@ pub struct Config {
     pub max_notifications: u32,
 }
 
-/// How pointer devices are interpreted: `/etc/osyx/pointer`, set in
+/// How pointer devices are interpreted: `/etc/fernt/pointer`, set in
 /// Settings > Mouse & Touchpad. The file holds `key=value` lines: `speed`
 /// (percent, 100 = the device's own motion), `natural` (1: content follows
 /// the fingers when scrolling) and `left` (1: primary and secondary button
@@ -217,6 +217,18 @@ impl Fade {
     }
 }
 
+/// Edge-drag and keyboard snap targets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SnapZone {
+    Left,
+    Right,
+    Top,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
 struct Window {
     id: WindowId,
     client: ClientId,
@@ -235,6 +247,7 @@ struct Window {
     min_h: u32,
     maximized: bool,
     minimized: bool,
+    snap: Option<SnapZone>,
     restore: Rect,
     mapped: bool,
     fade: Option<Fade>,
@@ -307,10 +320,12 @@ impl Window {
     /// Screen rectangles of the minimize, maximize and close buttons.
     fn buttons(&self) -> [(Part, Rect); 3] {
         let f = self.frame();
-        let size = theme::BUTTON;
-        let y = f.y + ((theme::TITLE_HEIGHT - size) / 2) as i32;
+        let width = theme::BUTTON;
+        let y = f.y;
         let right = f.x + f.w as i32 - theme::BUTTON_MARGIN as i32;
-        let at = |i: i32| Rect::new(right - (i + 1) * size as i32 - i * theme::BUTTON_GAP as i32, y, size, size);
+        let at = |i: i32| {
+            Rect::new(right - (i + 1) * width as i32 - i * theme::BUTTON_GAP as i32, y, width, theme::TITLE_HEIGHT)
+        };
         [(Part::Minimize, at(2)), (Part::Maximize, at(1)), (Part::Close, at(0))]
     }
 }
@@ -338,7 +353,7 @@ impl Ghost {
 
 #[derive(Clone, Copy, Debug)]
 enum Grab {
-    Move { win: WindowId, dx: i32, dy: i32 },
+    Move { win: WindowId, dx: i32, dy: i32, moved: bool },
     Resize { win: WindowId, edges: u8, start: Rect, px: i32, py: i32 },
     Content { win: WindowId },
     Button { win: WindowId, part: Part },
@@ -424,6 +439,8 @@ pub struct Compositor {
     selecting: Option<Option<(i32, i32)>>,
     /// Ctrl+PrintScreen was pressed: start or stop recording the screen.
     record_toggle: bool,
+    /// The snap zone previewed while a title bar is dragged to the edge.
+    snap_hint: Option<(WindowId, SnapZone)>,
 }
 
 const DOUBLE_CLICK_MS: u64 = 400;
@@ -473,6 +490,7 @@ impl Compositor {
             capture_requested: None,
             selecting: None,
             record_toggle: false,
+            snap_hint: None,
             cascade: 0,
             now: 0,
             stats: Stats::default(),
@@ -631,6 +649,7 @@ impl Compositor {
         {
             if !self.windows.contains_key(&win) {
                 self.grab = None;
+                self.snap_hint = None;
             }
         }
     }
@@ -971,7 +990,7 @@ impl Compositor {
     /// The area normal windows may use: the screen minus panels at its edges.
     pub fn work_area(&self) -> Rect {
         let mut wa = self.screen;
-        for w in self.windows.values().filter(|w| w.role == Role::Panel && w.visible()) {
+        for w in self.windows.values().filter(|w| w.role == Role::Panel && w.visible() && !w.skip_taskbar) {
             let r = w.rect;
             if r.w * 2 < self.screen.w {
                 continue; // a small panel does not reserve an edge
@@ -1078,6 +1097,7 @@ impl Compositor {
             min_h: min_h.max(if decorated { 48 } else { 1 }),
             maximized: false,
             minimized: false,
+            snap: None,
             restore: rect,
             mapped: false,
             fade: None,
@@ -1150,6 +1170,7 @@ impl Compositor {
         {
             if win == id {
                 self.grab = None;
+                self.snap_hint = None;
             }
         }
         if w.role == Role::Normal {
@@ -1261,7 +1282,8 @@ impl Compositor {
         let wa = self.work_area();
         let Some(w) = self.windows.get(&id) else { return };
         let old = w.bounds();
-        let (role, maximized, resizable, client, local) = (w.role, w.maximized, w.resizable, w.client, w.local);
+        let (role, immovable, resizable, client, local) =
+            (w.role, w.maximized || w.snap.is_some(), w.resizable, w.client, w.local);
         let parent_origin = w.parent.and_then(|p| self.windows.get(&p)).map(|p| (p.rect.x, p.rect.y));
         let w = self.windows.get_mut(&id).expect("window exists");
         match role {
@@ -1273,7 +1295,7 @@ impl Compositor {
                     Rect::new(ox.saturating_add(x), oy.saturating_add(y), width.min(screen.w), height.min(screen.h));
             }
             Role::Normal => {
-                if maximized {
+                if immovable {
                     return;
                 }
                 let t = w.title_height();
@@ -1309,11 +1331,107 @@ impl Compositor {
         }
     }
 
-    /// Re-fits maximized windows after the work area changed.
+    /// Re-fits maximized and snapped windows after the work area changed.
     fn relayout_maximized(&mut self) {
-        let ids: Vec<WindowId> = self.windows.values().filter(|w| w.maximized).map(|w| w.id).collect();
-        for id in ids {
-            self.apply_maximize(id, true);
+        let ids: Vec<(WindowId, bool, Option<SnapZone>)> = self
+            .windows
+            .values()
+            .filter(|w| w.maximized || w.snap.is_some())
+            .map(|w| (w.id, w.maximized, w.snap))
+            .collect();
+        for (id, maximized, snap) in ids {
+            if maximized {
+                self.apply_maximize(id, true);
+            } else if let Some(zone) = snap {
+                self.apply_snap(id, zone);
+            }
+        }
+    }
+
+    /// The work-area rectangle previewed for a snap zone.
+    fn snap_zone_rect(&self, zone: SnapZone) -> Rect {
+        let wa = self.work_area();
+        let half_w = wa.w / 2;
+        let half_h = wa.h / 2;
+        let right_x = wa.x + half_w as i32;
+        let bottom_y = wa.y + half_h as i32;
+        match zone {
+            SnapZone::Left => Rect::new(wa.x, wa.y, half_w, wa.h),
+            SnapZone::Right => Rect::new(right_x, wa.y, wa.w - half_w, wa.h),
+            SnapZone::Top => wa,
+            SnapZone::TopLeft => Rect::new(wa.x, wa.y, half_w, half_h),
+            SnapZone::TopRight => Rect::new(right_x, wa.y, wa.w - half_w, half_h),
+            SnapZone::BottomLeft => Rect::new(wa.x, bottom_y, half_w, wa.h - half_h),
+            SnapZone::BottomRight => Rect::new(right_x, bottom_y, wa.w - half_w, wa.h - half_h),
+        }
+    }
+
+    /// Snap zone for the pointer when dragging near a screen edge.
+    fn snap_zone_at(&self, x: i32, y: i32) -> Option<SnapZone> {
+        let edge = 8;
+        let corner = 64;
+        let wa = self.work_area();
+        let (left, top, right, bottom) = (wa.x, wa.y, wa.x + wa.w as i32 - 1, wa.y + wa.h as i32 - 1);
+        let at_top = y <= top + edge && y >= top - edge;
+        let at_bottom = y >= bottom - edge && y <= bottom + edge;
+        let at_left = x <= left + edge && x >= left - edge;
+        let at_right = x >= right - edge && x <= right + edge;
+        let near_top = y <= top + corner;
+        let near_bottom = y >= bottom - corner;
+        let near_left = x <= left + corner;
+        let near_right = x >= right - corner;
+        if at_top {
+            if at_left || near_left {
+                return Some(SnapZone::TopLeft);
+            }
+            if at_right || near_right {
+                return Some(SnapZone::TopRight);
+            }
+            return Some(SnapZone::Top);
+        }
+        if at_left {
+            if near_top {
+                return Some(SnapZone::TopLeft);
+            }
+            if near_bottom {
+                return Some(SnapZone::BottomLeft);
+            }
+            return Some(SnapZone::Left);
+        }
+        if at_right {
+            if near_top {
+                return Some(SnapZone::TopRight);
+            }
+            if near_bottom {
+                return Some(SnapZone::BottomRight);
+            }
+            return Some(SnapZone::Right);
+        }
+        if at_bottom {
+            if near_left {
+                return Some(SnapZone::BottomLeft);
+            }
+            if near_right {
+                return Some(SnapZone::BottomRight);
+            }
+        }
+        None
+    }
+
+    /// Shows or hides the snap preview overlay, damaging the changed areas.
+    fn update_snap_hint(&mut self, hint: Option<(WindowId, SnapZone)>) {
+        if self.snap_hint == hint {
+            return;
+        }
+        let screen = self.screen;
+        if let Some((_, zone)) = self.snap_hint {
+            let r = self.snap_zone_rect(zone).inflate(3);
+            self.damage.add(r, screen);
+        }
+        self.snap_hint = hint;
+        if let Some((_, zone)) = hint {
+            let r = self.snap_zone_rect(zone).inflate(3);
+            self.damage.add(r, screen);
         }
     }
 
@@ -1328,14 +1446,16 @@ impl Compositor {
         let old = w.bounds();
         if on {
             w.minimized = false;
-            if !w.maximized {
+            if !w.maximized && w.snap.is_none() {
                 w.restore = w.rect;
             }
             let t = w.title_height();
             w.maximized = true;
+            w.snap = None;
             w.rect = Rect::new(wa.x, wa.y + t as i32, wa.w, wa.h.saturating_sub(t).max(1));
-        } else if w.maximized {
+        } else if w.maximized || w.snap.is_some() {
             w.maximized = false;
+            w.snap = None;
             w.rect = w.restore;
         }
         let (client, local, rw, rh, states, new) =
@@ -1346,9 +1466,39 @@ impl Compositor {
         self.send(client, Event::Configure { window: local, width: rw, height: rh, states });
     }
 
+    /// Snaps a window to a half or quadrant of the work area.
+    fn apply_snap(&mut self, id: WindowId, zone: SnapZone) {
+        if zone == SnapZone::Top {
+            self.apply_maximize(id, true);
+            return;
+        }
+        let target = self.snap_zone_rect(zone);
+        let screen = self.screen;
+        let focused = self.focus == Some(id);
+        let Some(w) = self.windows.get_mut(&id) else { return };
+        if w.role != Role::Normal {
+            return;
+        }
+        let old = w.bounds();
+        if !w.maximized && w.snap.is_none() {
+            w.restore = w.rect;
+        }
+        let t = w.title_height();
+        w.minimized = false;
+        w.maximized = false;
+        w.snap = Some(zone);
+        w.rect = Rect::new(target.x, target.y + t as i32, target.w, target.h.saturating_sub(t).max(1));
+        let (client, local, rw, rh, states, new) =
+            (w.client, w.local, w.rect.w, w.rect.h, w.states(focused), w.bounds());
+        self.damage.add(old, screen);
+        self.damage.add(new, screen);
+        self.list_dirty = true;
+        self.send(client, Event::Configure { window: local, width: rw, height: rh, states });
+    }
+
     fn window_action(&mut self, id: WindowId, action: Action) {
         let Some(w) = self.windows.get(&id) else { return };
-        let (client, local, maximized) = (w.client, w.local, w.maximized);
+        let (client, local, maximized, snapped) = (w.client, w.local, w.maximized, w.snap.is_some());
         match action {
             Action::Activate => {
                 let was_minimized = self.windows.get(&id).is_some_and(|w| w.minimized);
@@ -1428,6 +1578,16 @@ impl Compositor {
                 }
             }
             Action::ToggleMaximize => self.apply_maximize(id, !maximized),
+            Action::SnapLeft => self.apply_snap(id, SnapZone::Left),
+            Action::SnapRight => self.apply_snap(id, SnapZone::Right),
+            Action::SnapUp => self.apply_maximize(id, true),
+            Action::SnapDown => {
+                if maximized || snapped {
+                    self.apply_maximize(id, false);
+                } else {
+                    self.window_action(id, Action::Minimize);
+                }
+            }
             Action::Close => self.send(client, Event::CloseRequest { window: local }),
         }
     }
@@ -1501,7 +1661,7 @@ impl Compositor {
             kind::WHEEL if self.pointer.natural_scroll => self.pointer_wheel(-ev.value, -ev.value2),
             kind::ABSOLUTE => {
                 // A position across the whole screen: go there.
-                let max = osyx_input::ABSOLUTE_MAX as i64;
+                let max = fernt_input::ABSOLUTE_MAX as i64;
                 let to = |v: i32, size: u32| (v.clamp(0, max as i32) as i64 * (size as i64 - 1).max(0) / max) as i32;
                 let (x, y) = (to(ev.value, self.screen.w), to(ev.value2, self.screen.h));
                 self.pointer_motion(x - self.ptr_x, y - self.ptr_y);
@@ -1510,8 +1670,8 @@ impl Compositor {
             kind::WHEEL => self.pointer_wheel(ev.value, ev.value2),
             kind::KEY => self.key(ev.code, ev.value),
             kind::DEVICE
-                if ev.code == osyx_input::DEVICE_REMOVED
-                    && ev.value == osyx_input::class::MOUSE
+                if ev.code == fernt_input::DEVICE_REMOVED
+                    && ev.value == fernt_input::class::MOUSE
                     && self.buttons != 0 =>
             {
                 // A mouse vanished mid-drag: end grabs as if released.
@@ -1642,14 +1802,30 @@ impl Compositor {
             return;
         }
         match self.grab {
-            Some(Grab::Move { win, dx, dy }) => {
+            Some(Grab::Move { win, dx, dy, moved }) => {
                 let screen = self.screen;
                 let wa = self.work_area();
+                let first = !moved;
+                let (mut dx, mut dy) = (dx, dy);
+                let mut configure = None;
                 if let Some(w) = self.windows.get_mut(&win) {
+                    if first && (w.maximized || w.snap.is_some()) {
+                        let old = w.bounds();
+                        w.maximized = false;
+                        w.snap = None;
+                        w.rect = w.restore;
+                        dx = (self.ptr_x - w.rect.x).clamp(0, (w.rect.w as i32 - 1).max(0));
+                        let t = w.title_height() as i32;
+                        dy = (self.ptr_y - w.rect.y).clamp(-(t - 1).max(0), 0);
+                        let new = w.bounds();
+                        self.damage.add(old, screen);
+                        self.damage.add(new, screen);
+                        configure = Some((w.client, w.local, w.rect.w, w.rect.h, w.states(true)));
+                    }
                     let old = w.bounds();
                     let min_y = wa.y + w.title_height() as i32;
                     let nx = self.ptr_x - dx;
-                    // Keep the title bar reachable below the top panel.
+                    // Keep the title bar reachable in the work area.
                     let ny = (self.ptr_y - dy).clamp(min_y, (screen.h as i32 - 8).max(min_y));
                     if (nx, ny) != (w.rect.x, w.rect.y) {
                         w.rect.x = nx;
@@ -1659,6 +1835,16 @@ impl Compositor {
                         self.damage.add(new, screen);
                     }
                 }
+                if let Some(Grab::Move { dx: gdx, dy: gdy, moved: gmoved, .. }) = &mut self.grab {
+                    *gdx = dx;
+                    *gdy = dy;
+                    *gmoved = true;
+                }
+                if let Some((client, local, rw, rh, states)) = configure {
+                    self.send(client, Event::Configure { window: local, width: rw, height: rh, states });
+                }
+                let hint = self.snap_zone_at(self.ptr_x, self.ptr_y).map(|z| (win, z));
+                self.update_snap_hint(hint);
                 return;
             }
             Some(Grab::Resize { win, edges, start, px, py }) => {
@@ -1900,13 +2086,26 @@ impl Compositor {
                     }
                     self.update_hover();
                 }
-                Some(Grab::Move { .. }) | Some(Grab::Resize { .. }) => {
-                    if let Some(Grab::Resize { win, .. }) = self.grab {
-                        // Final configure without the RESIZING state.
-                        if let Some(w) = self.windows.get(&win) {
-                            let (c, l, rw, rh, st) = (w.client, w.local, w.rect.w, w.rect.h, w.states(true));
-                            self.send(c, Event::Configure { window: l, width: rw, height: rh, states: st });
+                Some(Grab::Move { win, .. }) => {
+                    let hint = self.snap_hint.take();
+                    if let Some((_, zone)) = hint {
+                        let screen = self.screen;
+                        let r = self.snap_zone_rect(zone).inflate(3);
+                        self.damage.add(r, screen);
+                    }
+                    self.grab = None;
+                    if let Some((hint_win, zone)) = hint {
+                        if hint_win == win {
+                            self.apply_snap(win, zone);
                         }
+                    }
+                    self.update_hover();
+                }
+                Some(Grab::Resize { win, .. }) => {
+                    // Final configure without the RESIZING state.
+                    if let Some(w) = self.windows.get(&win) {
+                        let (c, l, rw, rh, st) = (w.client, w.local, w.rect.w, w.rect.h, w.states(true));
+                        self.send(c, Event::Configure { window: l, width: rw, height: rh, states: st });
                     }
                     self.grab = None;
                     self.update_hover();
@@ -1950,7 +2149,7 @@ impl Compositor {
                 self.grab = Some(Grab::Content { win: id });
                 self.pointer_event(id, proto::pointer::BUTTON, button, true, (0, 0));
             }
-            Part::Title if button == osyx_input::button::LEFT => {
+            Part::Title if button == fernt_input::button::LEFT => {
                 let now = self.now;
                 if self.last_title_click.is_some_and(|(wid, t)| wid == id && now.saturating_sub(t) <= DOUBLE_CLICK_MS) {
                     self.last_title_click = None;
@@ -1960,12 +2159,11 @@ impl Compositor {
                     return;
                 }
                 self.last_title_click = Some((id, now));
-                if !w.maximized {
-                    self.grab = Some(Grab::Move { win: id, dx: self.ptr_x - w.rect.x, dy: self.ptr_y - w.rect.y });
-                    self.set_cursor(CursorShape::Move);
-                }
+                self.grab =
+                    Some(Grab::Move { win: id, dx: self.ptr_x - w.rect.x, dy: self.ptr_y - w.rect.y, moved: false });
+                self.set_cursor(CursorShape::Move);
             }
-            Part::Close | Part::Maximize | Part::Minimize if button == osyx_input::button::LEFT => {
+            Part::Close | Part::Maximize | Part::Minimize if button == fernt_input::button::LEFT => {
                 if part == Part::Maximize && !w.resizable {
                     return;
                 }
@@ -1973,7 +2171,7 @@ impl Compositor {
                 let f = w.frame();
                 self.damage.add(Rect::new(f.x, f.y, f.w, theme::TITLE_HEIGHT), self.screen);
             }
-            Part::Resize(edges) if button == osyx_input::button::LEFT => {
+            Part::Resize(edges) if button == fernt_input::button::LEFT => {
                 self.grab = Some(Grab::Resize { win: id, edges, start: w.rect, px: self.ptr_x, py: self.ptr_y });
             }
             _ => {}
@@ -2067,13 +2265,13 @@ impl Compositor {
     }
 
     fn key(&mut self, usage: u16, value: i32) {
-        let down = value == osyx_input::KEY_DOWN;
+        let down = value == fernt_input::KEY_DOWN;
         let mods = self.modifiers;
         // While locked, every key (shortcuts included) goes to the lock screen.
         if let Some((c, l)) = self.lock_window() {
             let state = match value {
-                osyx_input::KEY_UP => proto::key_state::UP,
-                osyx_input::KEY_REPEAT => proto::key_state::REPEAT,
+                fernt_input::KEY_UP => proto::key_state::UP,
+                fernt_input::KEY_REPEAT => proto::key_state::REPEAT,
                 _ => proto::key_state::DOWN,
             };
             let text = if state != proto::key_state::UP { self.cfg.layout.translate(usage, mods) } else { None };
@@ -2134,12 +2332,19 @@ impl Compositor {
             return;
         }
         let state = match value {
-            osyx_input::KEY_UP => proto::key_state::UP,
-            osyx_input::KEY_REPEAT => proto::key_state::REPEAT,
+            fernt_input::KEY_UP => proto::key_state::UP,
+            fernt_input::KEY_REPEAT => proto::key_state::REPEAT,
             _ => proto::key_state::DOWN,
         };
         // Alt+Space opens the shell launcher, whoever has focus.
         if usage == key::SPACE && mods & modifier::ALT != 0 {
+            if let Some((c, l)) = self.shell_panel() {
+                self.send(c, Event::Key { window: l, usage, state, modifiers: mods, text: None });
+            }
+            return;
+        }
+        // Ctrl+Shift+Esc opens Task Manager through the shell.
+        if usage == key::ESCAPE && mods & modifier::CTRL != 0 && mods & modifier::SHIFT != 0 {
             if let Some((c, l)) = self.shell_panel() {
                 self.send(c, Event::Key { window: l, usage, state, modifiers: mods, text: None });
             }
@@ -2260,6 +2465,13 @@ impl Compositor {
                 self.draw_ghost(target, g, clip, now);
             }
         }
+        if let Some((_, zone)) = self.snap_hint {
+            let r = self.snap_zone_rect(zone);
+            if !r.intersect(&clip).is_empty() {
+                draw::fill_rounded(target, r, theme::RADIUS, corner::ALL, self.palette.accent, 44, clip);
+                draw::outline_rounded(target, r, theme::RADIUS, self.palette.accent, 190, clip);
+            }
+        }
         // The outline of the area being chosen for a screenshot.
         if let Some(r) = self.selection() {
             let (right, bottom) = (r.x + r.w as i32, r.y + r.h as i32);
@@ -2299,7 +2511,7 @@ impl Compositor {
         }
         self.draw_content(target, w, opacity, clip);
         if w.decorated {
-            let (c, a) = if focused { (self.palette.accent, 80) } else { (self.palette.outline_inactive, 26) };
+            let (c, a) = if focused { (self.palette.outline_active, 160) } else { (self.palette.outline_inactive, 26) };
             draw::outline_rounded(target, frame, theme::RADIUS, c, a * opacity / 256, clip);
             if frame.w > 4 && frame.h > 4 {
                 let inner = Rect::new(frame.x + 1, frame.y + 1, frame.w - 2, frame.h - 2);
@@ -2446,18 +2658,10 @@ impl Compositor {
             };
             if pressed == Some(part) {
                 let c = if part == Part::Close { self.palette.close_hover } else { self.palette.button_pressed };
-                draw::fill_rounded(target, r, 8, corner::ALL, c, opacity, clip);
+                draw::fill_rounded(target, r, 0, corner::ALL, c, opacity, clip);
             } else if hover_alpha > 0 {
                 let c = if part == Part::Close { self.palette.close_hover } else { self.palette.button_hover };
-                draw::fill_rounded(
-                    target,
-                    r,
-                    if part == Part::Close { 12 } else { 8 },
-                    corner::ALL,
-                    c,
-                    hover_alpha * opacity / 256,
-                    clip,
-                );
+                draw::fill_rounded(target, r, 0, corner::ALL, c, hover_alpha * opacity / 256, clip);
             }
             let glyph = if part == Part::Close && (pressed == Some(part) || hover_alpha >= 128) {
                 0xFFFFFF

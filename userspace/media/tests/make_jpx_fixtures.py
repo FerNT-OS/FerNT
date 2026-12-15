@@ -27,7 +27,7 @@ def picture(w, h, mode):
     if w > 20 and h > 20:
         d.ellipse((w // 5, h // 6, w * 3 // 4, h * 5 // 6), outline=(10, 20, 160), width=5)
         d.rectangle((w // 2, h // 3, w - 7, h - 9), fill=(200, 30, 40))
-        d.text((5, 5), "OSyx JPEG 2000", fill=(0, 0, 0))
+        d.text((5, 5), "FerNT JPEG 2000", fill=(0, 0, 0))
     if mode == "RGBA":
         a = Image.linear_gradient("L").resize((w, h))
         img = img.convert("RGBA")

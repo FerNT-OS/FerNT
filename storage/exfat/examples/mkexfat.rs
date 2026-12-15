@@ -1,8 +1,8 @@
 //! Creates an exFAT volume image and copies a host directory tree into it.
 //!
-//! cargo run -p osyx-exfat --example mkexfat -- <image> <size MiB> <label> [source dir]
+//! cargo run -p fernt-exfat --example mkexfat -- <image> <size MiB> <label> [source dir]
 
-use osyx_exfat::{format, FileSystem, OpenOptions};
+use fernt_exfat::{format, FileSystem, OpenOptions};
 use std::path::Path;
 
 fn copy_tree(fs: &mut FileSystem<Vec<u8>>, src: &Path, dst: &str) -> std::io::Result<usize> {

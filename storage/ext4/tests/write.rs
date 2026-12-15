@@ -2,7 +2,7 @@
 //! independent implementation) when WSL with e2fsprogs is available, and
 //! with the driver's own consistency check.
 
-use osyx_ext4::{format, BlockDevice, Error, Ext4, FormatOptions, MountOptions, NewKind, ROOT_INO};
+use fernt_ext4::{format, BlockDevice, Error, Ext4, FormatOptions, MountOptions, NewKind, ROOT_INO};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
@@ -67,7 +67,7 @@ fn wsl_path(p: &std::path::Path) -> String {
 }
 
 fn scratch(name: &str, img: &[u8]) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("osyx-ext4-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fernt-ext4-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join(format!("{name}.img"));
     std::fs::write(&p, img).unwrap();
@@ -76,9 +76,9 @@ fn scratch(name: &str, img: &[u8]) -> PathBuf {
 
 /// e2fsck -fn must report a clean volume.
 fn e2fsck(name: &str, img: &[u8]) {
-    // OSYX_EXT4_KEEP=<dir> keeps every checked image for running e2fsck
+    // FERNT_EXT4_KEEP=<dir> keeps every checked image for running e2fsck
     // by hand where the test process cannot start WSL.
-    if let Ok(dir) = std::env::var("OSYX_EXT4_KEEP") {
+    if let Ok(dir) = std::env::var("FERNT_EXT4_KEEP") {
         std::fs::write(std::path::Path::new(&dir).join(format!("{name}.img")), img).unwrap();
     }
     if !wsl_ok() {
@@ -133,9 +133,9 @@ fn exercise(name: &str) {
     let big = pattern(1_500_000, 5);
     write_all(&mut fs, f, 0, &big);
     // Overwrite in the middle, unaligned.
-    fs.write(f, 4095, b"OSyx was here").unwrap();
+    fs.write(f, 4095, b"FerNT was here").unwrap();
     let mut want = big.clone();
-    want[4095..4095 + 13].copy_from_slice(b"OSyx was here");
+    want[4095..4095 + 14].copy_from_slice(b"FerNT was here");
     let empty = fs.create(ROOT_INO, "empty", NewKind::File, 0o644, 0, 0).unwrap();
     let sparse = fs.create(ROOT_INO, "sparse", NewKind::File, 0o644, 0, 0).unwrap();
     fs.write(sparse, 5 << 30, b"tail at 5 GiB").unwrap();
@@ -423,7 +423,7 @@ fn hashed_directories_grow_split_and_stay_valid() {
         let mut fs = rw(fixture(name));
         let many = fs.resolve("/many").unwrap();
         assert!(
-            fs.inode(many).unwrap().flags & osyx_ext4::inode::FL_INDEX != 0,
+            fs.inode(many).unwrap().flags & fernt_ext4::inode::FL_INDEX != 0,
             "{name}: fixture has an htree directory"
         );
         let count = if name == "ext4-1k" { 3000 } else { 1500 };
@@ -473,11 +473,11 @@ fn hashed_directories_grow_split_and_stay_valid() {
 fn full_directories_become_hashed() {
     let mut fs = rw(fixture("ext4-4k"));
     let d = fs.create(ROOT_INO, "grows", NewKind::Dir, 0o755, 0, 0).unwrap();
-    assert_eq!(fs.inode(d).unwrap().flags & osyx_ext4::inode::FL_INDEX, 0);
+    assert_eq!(fs.inode(d).unwrap().flags & fernt_ext4::inode::FL_INDEX, 0);
     for i in 0..700 {
         fs.create(d, &long_name(i), NewKind::File, 0o644, 0, 0).unwrap();
     }
-    assert!(fs.inode(d).unwrap().flags & osyx_ext4::inode::FL_INDEX != 0, "a full one-block directory becomes hashed");
+    assert!(fs.inode(d).unwrap().flags & fernt_ext4::inode::FL_INDEX != 0, "a full one-block directory becomes hashed");
     let sub = fs.create(d, "subdir", NewKind::Dir, 0o755, 0, 0).unwrap();
     // Moving a directory between hashed directories rewrites "..".
     fs.rename(d, "subdir", ROOT_INO, "subdir-moved").unwrap();
@@ -564,10 +564,10 @@ impl BlockDevice for PowerCut {
     fn sector_count(&self) -> u64 {
         self.img.sector_count()
     }
-    fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> osyx_ext4::Result<()> {
+    fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> fernt_ext4::Result<()> {
         self.img.read_sectors(lba, buf)
     }
-    fn write_sectors(&mut self, lba: u64, buf: &[u8]) -> osyx_ext4::Result<()> {
+    fn write_sectors(&mut self, lba: u64, buf: &[u8]) -> fernt_ext4::Result<()> {
         if self.writes_left == 0 {
             return Ok(());
         }

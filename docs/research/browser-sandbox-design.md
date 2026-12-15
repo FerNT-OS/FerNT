@@ -2,9 +2,9 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # Browser content sandbox: implementation notes
 
-Status: OSyx enforces a kernel-level sandbox for Zen content processes. The
+Status: FerNT enforces a kernel-level sandbox for Zen content processes. The
 installed `/system/bin/zen` launcher enables remote content processes, and
-winrun starts every `/opt/zen/zen.exe -contentproc` child with OSyx's
+winrun starts every `/opt/zen/zen.exe -contentproc` child with FerNT's
 deny-by-default filesystem and syscall policy before the child executes.
 Gecko's own Windows sandbox broker remains disabled (restricted tokens, job
 objects and suspended-process patching are unsupported).
@@ -13,7 +13,7 @@ objects and suspended-process patching are unsupported).
 real Zen content process has not been run under this policy on a Windows host
 with QEMU yet. Policy coverage is provisional until a real Gecko content
 process renders a page, exchanges IPC and uses the network under it. This is
-an OSyx-native sandbox, not a claim that Gecko's Windows sandbox is emulated
+an FerNT-native sandbox, not a claim that Gecko's Windows sandbox is emulated
 or that every browser process type is sandboxed.
 
 ## Policy and launcher integration
@@ -25,7 +25,7 @@ the actual `PathPolicy` resolution against it.
 - Read-only filesystem allowlist:
   `/bin/winrun` (read + execute, for the kernel loader),
   `/opt/zen`, `/Windows`, `/etc/TZ`, `/etc/hostname`,
-  `/etc/osyx/registry/machine.reg` and `/dev/random`.
+  `/etc/fernt/registry/machine.reg` and `/dev/random`.
   No rule grants write access. `/etc` is not a broad rule: user credentials,
   the Wi-Fi config, DPAPI keys and the Zen profile are outside the policy.
 - `ZEN_CONTENT_SYSCALLS` allows process-local memory and thread operations,
@@ -43,7 +43,7 @@ the actual `PathPolicy` resolution against it.
   the policy before loading `/bin/winrun` and before the first instruction.
 - The launcher keeps Gecko's own broker disabled with `MOZ_DISABLE_*_SANDBOX`
   so Gecko starts normal remote content children without trying unsupported
-  token/job patching; those children are then sandboxed by OSyx.
+  token/job patching; those children are then sandboxed by FerNT.
 
 Implemented and exercised by `scripts/sandbox-test.ps1` (also with `-Winrun`):
 policy installation at child creation, inheritance through `exec`, VFS path
@@ -88,7 +88,7 @@ describes the force-disabled state. The installed launcher uses the normal
 Windows launcher path.
 
 An experimental FAT-backed QEMU probe of the official Zen 1.23.4b package
-initially failed because the launcher requested `CREATE_SUSPENDED`. OSyx now
+initially failed because the launcher requested `CREATE_SUSPENDED`. FerNT now
 starts a held initial thread and supports resuming it from the parent. A
 subsequent probe reached a denied cross-process memory operation and then
 raised `0xc000001d` without the required CPU features. With SSE4.2 and the
@@ -108,7 +108,7 @@ is terminated and reaped. Winrun currently represents the primary-thread
 handle using the process object; full Windows thread-handle semantics and
 remote-process memory operations remain unimplemented.
 
-OSyx enforces the boundary in the kernel, independently of the Win32
+FerNT enforces the boundary in the kernel, independently of the Win32
 compatibility process. A command-line flag or environment variable alone is
 not an authority to enter or leave the sandbox.
 
@@ -143,7 +143,7 @@ without granting a file. This needs the MSVC Rust target.
 Host checks:
 
 ```sh
-cargo test --locked -p osyx-abi -p osyx-vfs
+cargo test --locked -p fernt-abi -p fernt-vfs
 ```
 
 Run `scripts/zen-test.ps1 -Installed` (or the diagnostic `sandbox` probe) on a

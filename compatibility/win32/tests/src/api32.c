@@ -291,7 +291,7 @@ void __stdcall start(void) {
     GetCurrentProcessFn current = (GetCurrentProcessFn)GetProcAddress(kernel, "GetCurrentProcess");
     check("GetProcAddress creates callable PE32 gate", current && current() == (HANDLE)-1);
     check("GetProcAddress reuses PE32 gate", current && (void *)current == GetProcAddress(kernel, "GetCurrentProcess"));
-    check("GetProcAddress reports missing export", GetProcAddress(kernel, "OSyxMissingExport") == 0 && GetLastError() == 127);
+    check("GetProcAddress reports missing export", GetProcAddress(kernel, "FerNTMissingExport") == 0 && GetLastError() == 127);
     check("FreeLibrary builtin", loaded_kernel && FreeLibrary(loaded_kernel));
     HANDLE plugin = LoadLibraryExW(L"plugin32.dll", 0, 0);
     check("LoadLibraryExW loads PE32 DLL", plugin != 0);
@@ -300,7 +300,7 @@ void __stdcall start(void) {
     check("PE32 export runs after DllMain and calls import", plugin_value && plugin_value() == 42);
     check("FreeLibrary PE32 DLL", plugin && FreeLibrary(plugin));
 
-    static const WCHAR class_name[] = L"OSyxApi32Test";
+    static const WCHAR class_name[] = L"FerNTApi32Test";
     WNDCLASS32 wc = { 3, test_wndproc, 0, 0, 0, 0, 0, (HANDLE)17, 0, class_name };
     struct { WNDCLASS32 wc; DWORD guard; } info = { { 0 }, 0xfeedbeef };
     check("RegisterClassW 32-bit layout", RegisterClassW(&wc) != 0);
@@ -709,8 +709,8 @@ void __stdcall start(void) {
         HANDLE (__stdcall *create_event_a)(void *, BOOL, BOOL, const char *) = GetProcAddress(kernel, "CreateEventA");
         HANDLE (__stdcall *open_event_a)(DWORD, BOOL, const char *) = GetProcAddress(kernel, "OpenEventA");
         HANDLE (__stdcall *create_event_ex)(void *, const WCHAR *, DWORD, DWORD) = GetProcAddress(kernel, "CreateEventExW");
-        HANDLE named = create_event_a ? create_event_a(0, 1, 0, "OSyxApi32Event") : 0;
-        HANDLE opened = open_event_a ? open_event_a(0, 0, "OSyxApi32Event") : 0;
+        HANDLE named = create_event_a ? create_event_a(0, 1, 0, "FerNTApi32Event") : 0;
+        HANDLE opened = open_event_a ? open_event_a(0, 0, "FerNTApi32Event") : 0;
         HANDLE ex_event = create_event_ex ? create_event_ex(0, 0, 3, 0x1f0003) : 0;
         check("ANSI named event opens the same object", named && opened && set_event && set_event(named) && WaitForSingleObject(opened, 0) == 0);
         check("CreateEventExW creates a signalled event", ex_event && WaitForSingleObject(ex_event, 0) == 0);
@@ -777,7 +777,7 @@ void __stdcall start(void) {
 
     HKEY key = (HKEY)0x12345678;
     DWORD disp = 0;
-    long e = RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\OSyx\\api32", 0, 0, 0, KEY_ALL_ACCESS, 0, &key, &disp);
+    long e = RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\FerNT\\api32", 0, 0, 0, KEY_ALL_ACCESS, 0, &key, &disp);
     char line[96];
     check(with_hex(line, "RegCreateKeyExW writes a 32-bit HKEY, error", (unsigned long)e),
           e == 0 && key != (HKEY)0x12345678 && key != 0);
@@ -792,7 +792,7 @@ void __stdcall start(void) {
     if (child) RegCloseKey(child);
     RegDeleteKeyW(key, L"Child");
     check("RegCloseKey", e == 0 && RegCloseKey(key) == 0);
-    RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\OSyx\\api32");
+    RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\FerNT\\api32");
 
     /* CreateProcessW: the 32-bit STARTUPINFOW (68 bytes) and
      * PROCESS_INFORMATION (16 bytes, 4-byte handles) are converted; the

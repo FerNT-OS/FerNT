@@ -2,13 +2,13 @@
 
 `openbsd/` holds unmodified OpenBSD kernel sources (ISC and BSD licensed;
 every file keeps its own copyright and permission notice; both licences
-are compatible with OSyx's MPL-2.0). The compatibility layer itself
-(`compat/`, `include/osyx_bsd.h`) is MPL-2.0. They are compiled
+are compatible with FerNT's MPL-2.0). The compatibility layer itself
+(`compat/`, `include/fernt_bsd.h`) is MPL-2.0. They are compiled
 with clang by `kernel/build.rs` and run on `compat/compat.c`, which
 implements the OpenBSD kernel interfaces they use (mbufs, bus_space,
-bus_dma, PCI, autoconf, ifnet/ifq, ifmedia, timeouts, tasks) on OSyx kernel
+bus_dma, PCI, autoconf, ifnet/ifq, ifmedia, timeouts, tasks) on FerNT kernel
 services (`kernel/src/bsd.rs`). `include/` maps each OpenBSD header that is
-not taken unchanged to `include/osyx_bsd.h`.
+not taken unchanged to `include/fernt_bsd.h`.
 
 Built in now: re(4) (RTL8111/8168/8101/8169, RTL8139C+), rl(4) (RTL8139)
 and the PHY drivers rgephy, rlphy and ukphy; iwm(4) Wi-Fi on net80211; and
@@ -28,7 +28,7 @@ cleared (RINTCNT = 1) and the interrupt handler cannot run then.
 Adding a driver: copy its OpenBSD sources (and the PHY drivers it needs)
 under `openbsd/`, list them in `BSD_SOURCES` in `kernel/build.rs`, add its
 `cfattach`/`cfdriver` to the tables in `compat.c`, and supply whatever
-kernel interface it uses that `osyx_bsd.h` lacks.
+kernel interface it uses that `fernt_bsd.h` lacks.
 
 Source: https://github.com/openbsd/src (master, 2026-10-29).
 
@@ -41,17 +41,17 @@ headers that only let the files be syntax-checked; nothing here is in
 `BSD_SOURCES` yet. Measured gap (2026-10-29), about 800 compile errors in
 four blocks:
 
-1. NetBSD kernel basics on top of `osyx_bsd.h`: `device_t`/`device_private`,
+1. NetBSD kernel basics on top of `fernt_bsd.h`: `device_t`/`device_private`,
    `aprint_*`, `bool`, `kmutex_t`/`mutex_enter`, `kmem_alloc`, `callout_*`,
    condvars, `MBUFQ_*`, sysctl stubs, proplib dictionaries (bthidev's
-   attach arguments), wscons `wskbd`/`wsmouse` mapped to the OSyx input core.
+   attach arguments), wscons `wskbd`/`wsmouse` mapped to the FerNT input core.
 2. `usbdi` (`usbd_open_pipe`, `usbd_setup_xfer`, `usbd_transfer`, ...) on
    the Rust xHCI driver: control, bulk and interrupt pipes for devices the
    Rust driver leaves unconfigured (class E0/01/01).
 3. Intel controller firmware download (8087:0025 needs `ibt-18-16-1.sfi`
    before it leaves bootloader mode), written after FreeBSD's `iwmbtfw`.
 4. Pairing and link keys (NetBSD's `bthcid`/`btpin`/`btdevctl` live in user
-   space): a small OSyx service or kernel helper answering PIN/SSP and
+   space): a small FerNT service or kernel helper answering PIN/SSP and
    creating `bthidev` devices for paired mice and keyboards.
 
 QEMU has no Bluetooth device, so blocks 2-4 can only be verified on hardware.

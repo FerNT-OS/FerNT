@@ -1,5 +1,5 @@
-//! The OSyx installation engine, shared by the graphical installer and its
-//! host tests. It writes a complete, bootable OSyx system onto a whole disk:
+//! The FerNT installation engine, shared by the graphical installer and its
+//! host tests. It writes a complete, bootable FerNT system onto a whole disk:
 //!
 //! 1. a new GPT with an EFI system partition and an ext4 root partition of
 //!    type "Linux root (x86-64)" (the kernel's default root);
@@ -9,9 +9,9 @@
 //! 4. the boot files last: an interrupted installation leaves a disk the
 //!    firmware does not boot instead of a half-written system that does.
 //!
-//! Everything goes through the existing storage crates (`osyx-part`,
-//! `osyx-fat`, `osyx-ext4`) on top of [`Disk`], so the same code runs on a
-//! raw `/dev/disks/*` node in OSyx and on a disk image in the host tests.
+//! Everything goes through the existing storage crates (`fernt-part`,
+//! `fernt-fat`, `fernt-ext4`) on top of [`Disk`], so the same code runs on a
+//! raw `/dev/disks/*` node in FerNT and on a disk image in the host tests.
 //! Nothing here decides *which* disk to use; callers must have the user's
 //! explicit confirmation before calling [`install`].
 
@@ -24,8 +24,8 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicI64, Ordering};
-use osyx_ext4::{Ext4, MountOptions, NewKind, ROOT_INO};
-use osyx_part::{Guid, NewPartition};
+use fernt_ext4::{Ext4, MountOptions, NewKind, ROOT_INO};
+use fernt_part::{Guid, NewPartition};
 
 pub const SECTOR: u64 = 512;
 const MIB: u64 = 1 << 20;
@@ -39,7 +39,7 @@ pub const MIN_DISK_MIB: u64 = DEFAULT_ESP_MIB + MIN_ROOT_MIB + 2;
 /// Uid of the desktop user (the session runs as this account).
 pub const USER_ID: u32 = 1000;
 /// The administrators group ("sudo"): the desktop user's primary group.
-/// Its members may change the system settings (`/etc/osyx`, `/etc/TZ`,
+/// Its members may change the system settings (`/etc/fernt`, `/etc/TZ`,
 /// `/etc/hostname`).
 pub const ADMIN_GID: u32 = 27;
 /// Home of the desktop user; the desktop shell and applications use it.
@@ -49,8 +49,11 @@ const PASSWORD_ROUNDS: u32 = 100_000;
 const CHUNK: usize = 256 * 1024;
 /// Maximum command-line size accepted by the UEFI loader.
 const CMDLINE_MAX: usize = 4096;
+pub const CHANNEL_ID: &str = env!("FERNT_CHANNEL_ID");
+pub const EDITION_TITLE: &str = env!("FERNT_EDITION_TITLE");
+pub const BUILD_TAG: &str = env!("FERNT_BUILD_TAG");
 const LOADER: &str = "EFI/BOOT/BOOTX64.EFI";
-const LOADER_TEMP: &str = "EFI/BOOT/OSYX.TMP";
+const LOADER_TEMP: &str = "EFI/BOOT/FERNT.TMP";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -128,45 +131,45 @@ impl<'a, D: Disk> Window<'a, D> {
     }
 }
 
-impl<D: Disk> osyx_ext4::BlockDevice for Window<'_, D> {
+impl<D: Disk> fernt_ext4::BlockDevice for Window<'_, D> {
     fn sector_count(&self) -> u64 {
         self.sectors
     }
-    fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> osyx_ext4::Result<()> {
+    fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> fernt_ext4::Result<()> {
         if !self.check(lba, buf.len()) {
-            return Err(osyx_ext4::Error::Io);
+            return Err(fernt_ext4::Error::Io);
         }
-        self.disk.read(self.first + lba, buf).map_err(|_| osyx_ext4::Error::Io)
+        self.disk.read(self.first + lba, buf).map_err(|_| fernt_ext4::Error::Io)
     }
-    fn write_sectors(&mut self, lba: u64, buf: &[u8]) -> osyx_ext4::Result<()> {
+    fn write_sectors(&mut self, lba: u64, buf: &[u8]) -> fernt_ext4::Result<()> {
         if !self.check(lba, buf.len()) {
-            return Err(osyx_ext4::Error::Io);
+            return Err(fernt_ext4::Error::Io);
         }
-        self.disk.write(self.first + lba, buf).map_err(|_| osyx_ext4::Error::Io)
+        self.disk.write(self.first + lba, buf).map_err(|_| fernt_ext4::Error::Io)
     }
-    fn flush(&mut self) -> osyx_ext4::Result<()> {
-        self.disk.flush().map_err(|_| osyx_ext4::Error::Io)
+    fn flush(&mut self) -> fernt_ext4::Result<()> {
+        self.disk.flush().map_err(|_| fernt_ext4::Error::Io)
     }
 }
 
-impl<D: Disk> osyx_fat::BlockDevice for Window<'_, D> {
+impl<D: Disk> fernt_fat::BlockDevice for Window<'_, D> {
     fn sector_count(&self) -> u64 {
         self.sectors
     }
-    fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> osyx_fat::Result<()> {
+    fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> fernt_fat::Result<()> {
         if !self.check(lba, buf.len()) {
-            return Err(osyx_fat::FsError::Io);
+            return Err(fernt_fat::FsError::Io);
         }
-        self.disk.read(self.first + lba, buf).map_err(|_| osyx_fat::FsError::Io)
+        self.disk.read(self.first + lba, buf).map_err(|_| fernt_fat::FsError::Io)
     }
-    fn write_sectors(&mut self, lba: u64, buf: &[u8]) -> osyx_fat::Result<()> {
+    fn write_sectors(&mut self, lba: u64, buf: &[u8]) -> fernt_fat::Result<()> {
         if !self.check(lba, buf.len()) {
-            return Err(osyx_fat::FsError::Io);
+            return Err(fernt_fat::FsError::Io);
         }
-        self.disk.write(self.first + lba, buf).map_err(|_| osyx_fat::FsError::Io)
+        self.disk.write(self.first + lba, buf).map_err(|_| fernt_fat::FsError::Io)
     }
-    fn flush(&mut self) -> osyx_fat::Result<()> {
-        self.disk.flush().map_err(|_| osyx_fat::FsError::Io)
+    fn flush(&mut self) -> fernt_fat::Result<()> {
+        self.disk.flush().map_err(|_| fernt_fat::FsError::Io)
     }
 }
 
@@ -229,7 +232,7 @@ pub fn plan(disk_sectors: u64, layout: Layout) -> Result<Plan> {
         )));
     }
     if root_sectors < MIN_ROOT_MIB * ALIGN {
-        return Err(Error::Invalid(format!("the disk is too small: OSyx needs at least {MIN_DISK_MIB} MiB")));
+        return Err(Error::Invalid(format!("the disk is too small: FerNT needs at least {MIN_DISK_MIB} MiB")));
     }
     Ok(Plan { disk_sectors, esp_first, esp_sectors, root_first, root_sectors })
 }
@@ -262,7 +265,7 @@ pub trait Source {
     /// Reads file `path` at `offset`; 0 at the end.
     fn read(&mut self, path: &str, offset: u64, buf: &mut [u8]) -> core::result::Result<usize, String>;
     /// The EFI system partition files: (path below the ESP root, contents).
-    /// `EFI/BOOT/BOOTX64.EFI` and `EFI/OSYX/KERNEL.ELF` are required.
+    /// `EFI/BOOT/BOOTX64.EFI` and `EFI/FERNT/KERNEL.ELF` are required.
     fn boot_files(&mut self) -> core::result::Result<Vec<(String, Vec<u8>)>, String>;
 }
 
@@ -328,12 +331,12 @@ pub fn validate(c: &Config) -> core::result::Result<(), String> {
 /// `sha256-iter$<rounds>$<salt hex>$<hash hex>`: the salted password hash
 /// stored in `/etc/shadow`.
 pub fn hash_password(password: &str, salt: &[u8; 16]) -> String {
-    let mut h = osyx_crypto::Sha256::new();
+    let mut h = fernt_crypto::Sha256::new();
     h.update(salt);
     h.update(password.as_bytes());
     let mut d = h.finish();
     for _ in 1..PASSWORD_ROUNDS {
-        let mut h = osyx_crypto::Sha256::new();
+        let mut h = fernt_crypto::Sha256::new();
         h.update(&d);
         h.update(salt);
         h.update(password.as_bytes());
@@ -398,7 +401,7 @@ fn clock() -> (i64, u32) {
 }
 
 fn guid(seed: &[u8; 32], n: u8) -> Guid {
-    let mut h = osyx_crypto::Sha256::new();
+    let mut h = fernt_crypto::Sha256::new();
     h.update(seed);
     h.update(&[n]);
     let d = h.finish();
@@ -410,15 +413,15 @@ fn guid(seed: &[u8; 32], n: u8) -> Guid {
     Guid(g)
 }
 
-fn ext4_err(what: &str, e: osyx_ext4::Error) -> Error {
+fn ext4_err(what: &str, e: fernt_ext4::Error) -> Error {
     Error::Io(format!("{what}: {e}"))
 }
 
-fn fat_err(what: &str, e: osyx_fat::FsError) -> Error {
+fn fat_err(what: &str, e: fernt_fat::FsError) -> Error {
     Error::Io(format!("{what}: {e:?}"))
 }
 
-/// Installs OSyx on the whole of `disk` following `plan`. Everything on the
+/// Installs FerNT on the whole of `disk` following `plan`. Everything on the
 /// disk is lost. The caller must have the user's explicit confirmation.
 pub fn install<D: Disk, S: Source, P: Progress>(
     disk: &mut D,
@@ -445,21 +448,21 @@ pub fn install<D: Disk, S: Source, P: Progress>(
     }
     let parts = [
         NewPartition {
-            type_guid: osyx_part::TYPE_ESP,
+            type_guid: fernt_part::TYPE_ESP,
             unique_guid: guid(&config.seed, 1),
             first_lba: plan.esp_first,
             sectors: plan.esp_sectors,
             name: "EFI system partition",
         },
         NewPartition {
-            type_guid: osyx_part::TYPE_ROOT_X86_64,
+            type_guid: fernt_part::TYPE_ROOT_X86_64,
             unique_guid: guid(&config.seed, 2),
             first_lba: plan.root_first,
             sectors: plan.root_sectors,
-            name: "OSyx",
+            name: "FerNT",
         },
     ];
-    let table = osyx_part::build(disk.sectors(), guid(&config.seed, 0), &parts)
+    let table = fernt_part::build(disk.sectors(), guid(&config.seed, 0), &parts)
         .map_err(|e| Error::Invalid(format!("partition table: {e:?}")))?;
     CLOCK.store(config.time, Ordering::Relaxed);
     // Fail before touching the disk if the boot files are missing.
@@ -482,13 +485,15 @@ pub fn install<D: Disk, S: Source, P: Progress>(
     {
         return Err(Error::Source("boot files contain a reserved loader path".into()));
     }
-    for need in ["EFI/BOOT/BOOTX64.EFI", "EFI/OSYX/KERNEL.ELF"] {
+    for need in ["EFI/BOOT/BOOTX64.EFI", "EFI/FERNT/KERNEL.ELF"] {
         if !boot.iter().any(|(p, data)| p == need && !data.is_empty()) {
             return Err(Error::Source(format!("{need} is missing or empty")));
         }
     }
     if config.cmdline.is_empty()
-        && boot.iter().any(|(path, data)| path.eq_ignore_ascii_case("EFI/OSYX/CMDLINE.TXT") && data.len() > CMDLINE_MAX)
+        && boot
+            .iter()
+            .any(|(path, data)| path.eq_ignore_ascii_case("EFI/FERNT/CMDLINE.TXT") && data.len() > CMDLINE_MAX)
     {
         return Err(Error::Source("the boot command line exceeds 4096 bytes".into()));
     }
@@ -515,15 +520,15 @@ pub fn install<D: Disk, S: Source, P: Progress>(
 
     progress.stage(Stage::FormatEsp, 0.02);
     let serial = u32::from_le_bytes(config.seed[20..24].try_into().expect("4 bytes"));
-    osyx_fat::format(&mut Window::new(disk, plan.esp_first, plan.esp_sectors), "OSYX-ESP", serial)
+    fernt_fat::format(&mut Window::new(disk, plan.esp_first, plan.esp_sectors), "FERNT-ESP", serial)
         .map_err(|e| fat_err("formatting the ESP", e))?;
     progress.log("ESP formatted as FAT32");
 
     progress.stage(Stage::FormatRoot, 0.04);
     let mut uuid = [0u8; 16];
     uuid.copy_from_slice(&guid(&config.seed, 3).0);
-    let opts = osyx_ext4::FormatOptions { label: "OSyx", uuid, time: config.time as u32 };
-    let f = osyx_ext4::format(&mut Window::new(disk, plan.root_first, plan.root_sectors), &opts)
+    let opts = fernt_ext4::FormatOptions { label: "FerNT", uuid, time: config.time as u32 };
+    let f = fernt_ext4::format(&mut Window::new(disk, plan.root_first, plan.root_sectors), &opts)
         .map_err(|e| ext4_err("formatting the root", e))?;
     progress.log(&format!(
         "root formatted as ext4: {} blocks, {} groups, {} inodes, journal {} blocks",
@@ -562,12 +567,12 @@ pub fn install<D: Disk, S: Source, P: Progress>(
     let mut expected_boot = Vec::new();
     let mut boot_hashes = Vec::new();
     {
-        let mut esp = osyx_fat::FileSystem::mount(Window::new(disk, plan.esp_first, plan.esp_sectors))
+        let mut esp = fernt_fat::FileSystem::mount(Window::new(disk, plan.esp_first, plan.esp_sectors))
             .map_err(|e| fat_err("mounting the ESP", e))?;
         let mut files = boot;
         if !config.cmdline.is_empty() {
-            files.retain(|(p, _)| !p.eq_ignore_ascii_case("EFI/OSYX/CMDLINE.TXT"));
-            files.push(("EFI/OSYX/CMDLINE.TXT".to_string(), config.cmdline.as_bytes().to_vec()));
+            files.retain(|(p, _)| !p.eq_ignore_ascii_case("EFI/FERNT/CMDLINE.TXT"));
+            files.push(("EFI/FERNT/CMDLINE.TXT".to_string(), config.cmdline.as_bytes().to_vec()));
         }
         // Keep the loader under a temporary name until verification succeeds.
         files.sort_by_key(|(p, _)| p == "EFI/BOOT/BOOTX64.EFI");
@@ -575,7 +580,7 @@ pub fn install<D: Disk, S: Source, P: Progress>(
             let written_path = if path == LOADER { LOADER_TEMP } else { path.as_str() };
             fat_write(&mut esp, written_path, data)?;
             expected_boot.push((written_path.to_string(), data.len() as u64));
-            let mut hash = osyx_crypto::Sha256::new();
+            let mut hash = fernt_crypto::Sha256::new();
             hash.update(data);
             boot_hashes.push((written_path.to_string(), hash.finish()));
             progress.log(&format!("ESP: {path} ({} bytes)", data.len()));
@@ -587,7 +592,7 @@ pub fn install<D: Disk, S: Source, P: Progress>(
     progress.stage(Stage::Verifying, 0.97);
     verify(disk, plan, config, &expected_boot)?;
     {
-        let mut esp = osyx_fat::FileSystem::mount(Window::new(disk, plan.esp_first, plan.esp_sectors))
+        let mut esp = fernt_fat::FileSystem::mount(Window::new(disk, plan.esp_first, plan.esp_sectors))
             .map_err(|e| fat_err("ESP", e))?;
         verify_boot_contents(&mut esp, &boot_hashes)?;
         esp.rename(LOADER_TEMP, LOADER).map_err(|e| fat_err("publishing the boot loader", e))?;
@@ -629,7 +634,7 @@ fn estimate<S: Source>(source: &mut S, path: &str, config: &Config) -> core::res
     Ok(sum)
 }
 
-struct Copy<'a, D: osyx_ext4::BlockDevice, S: Source, P: Progress> {
+struct Copy<'a, D: fernt_ext4::BlockDevice, S: Source, P: Progress> {
     fs: &'a mut Ext4<D>,
     source: &'a mut S,
     config: &'a Config,
@@ -639,7 +644,7 @@ struct Copy<'a, D: osyx_ext4::BlockDevice, S: Source, P: Progress> {
     buf: Vec<u8>,
 }
 
-impl<D: osyx_ext4::BlockDevice, S: Source, P: Progress> Copy<'_, D, S, P> {
+impl<D: fernt_ext4::BlockDevice, S: Source, P: Progress> Copy<'_, D, S, P> {
     fn dir(&mut self, path: &str, ino: u32) -> Result<()> {
         let mut entries = self.source.list(path).map_err(|e| Error::Source(format!("{path}: {e}")))?;
         entries.sort_by(|a, b| a.name.cmp(&b.name));
@@ -710,12 +715,12 @@ impl<D: osyx_ext4::BlockDevice, S: Source, P: Progress> Copy<'_, D, S, P> {
 }
 
 /// Creates `path` (with parents) or returns the existing inode.
-fn ensure_dir<D: osyx_ext4::BlockDevice>(fs: &mut Ext4<D>, path: &str, mode: u16, uid: u32, gid: u32) -> Result<u32> {
+fn ensure_dir<D: fernt_ext4::BlockDevice>(fs: &mut Ext4<D>, path: &str, mode: u16, uid: u32, gid: u32) -> Result<u32> {
     let mut ino = ROOT_INO;
     for part in path.split('/').filter(|p| !p.is_empty()) {
         ino = match fs.lookup(ino, part) {
             Ok(i) => i,
-            Err(osyx_ext4::Error::NotFound) => {
+            Err(fernt_ext4::Error::NotFound) => {
                 fs.create(ino, part, NewKind::Dir, mode, uid, gid).map_err(|e| ext4_err(path, e))?
             }
             Err(e) => return Err(ext4_err(path, e)),
@@ -725,7 +730,7 @@ fn ensure_dir<D: osyx_ext4::BlockDevice>(fs: &mut Ext4<D>, path: &str, mode: u16
 }
 
 /// Writes (or replaces) a whole file.
-fn put_file<D: osyx_ext4::BlockDevice>(
+fn put_file<D: fernt_ext4::BlockDevice>(
     fs: &mut Ext4<D>,
     path: &str,
     data: &[u8],
@@ -748,7 +753,7 @@ fn put_file<D: osyx_ext4::BlockDevice>(
 }
 
 /// Host name, account, first-boot settings and the installation record.
-fn configure<D: osyx_ext4::BlockDevice>(fs: &mut Ext4<D>, c: &Config) -> Result<()> {
+fn configure<D: fernt_ext4::BlockDevice>(fs: &mut Ext4<D>, c: &Config) -> Result<()> {
     put_file(fs, "/etc/hostname", format!("{}\n", c.hostname).as_bytes(), 0o664, 0, ADMIN_GID)?;
     let gecos = if c.full_name.is_empty() { c.user_name.clone() } else { c.full_name.clone() };
     let passwd = format!(
@@ -769,10 +774,10 @@ fn configure<D: osyx_ext4::BlockDevice>(fs: &mut Ext4<D>, c: &Config) -> Result<
     ensure_dir(fs, USER_HOME, 0o755, USER_ID, USER_ID)?;
     ensure_dir(fs, "/home/user/Desktop", 0o755, USER_ID, USER_ID)?;
     ensure_dir(fs, "/var/log", 0o755, 0, 0)?;
-    ensure_dir(fs, "/etc/osyx", 0o755, 0, 0)?;
+    ensure_dir(fs, "/etc/fernt", 0o755, 0, 0)?;
     put_file(
         fs,
-        "/etc/osyx/firstboot.conf",
+        "/etc/fernt/firstboot.conf",
         format!("# Tasks for the first start of the installed system.\nzen={}\n", if c.install_zen { 1 } else { 0 })
             .as_bytes(),
         0o644,
@@ -781,8 +786,12 @@ fn configure<D: osyx_ext4::BlockDevice>(fs: &mut Ext4<D>, c: &Config) -> Result<
     )?;
     put_file(
         fs,
-        "/etc/osyx/installed",
-        format!("installed={}\nhostname={}\nuser={}\n", c.time, c.hostname, c.user_name).as_bytes(),
+        "/etc/fernt/installed",
+        format!(
+            "installed={}\nhostname={}\nuser={}\nchannel={}\nedition={}\nbuild={}\n",
+            c.time, c.hostname, c.user_name, CHANNEL_ID, EDITION_TITLE, BUILD_TAG
+        )
+        .as_bytes(),
         0o644,
         0,
         0,
@@ -790,20 +799,20 @@ fn configure<D: osyx_ext4::BlockDevice>(fs: &mut Ext4<D>, c: &Config) -> Result<
     Ok(())
 }
 
-fn fat_write<D: osyx_fat::BlockDevice>(fs: &mut osyx_fat::FileSystem<D>, path: &str, data: &[u8]) -> Result<()> {
+fn fat_write<D: fernt_fat::BlockDevice>(fs: &mut fernt_fat::FileSystem<D>, path: &str, data: &[u8]) -> Result<()> {
     let mut at = String::new();
     let parts: Vec<&str> = path.split('/').collect();
     for dir in &parts[..parts.len() - 1] {
         at.push('/');
         at.push_str(dir);
         match fs.create_dir(&at) {
-            Ok(()) | Err(osyx_fat::FsError::AlreadyExists) => {}
+            Ok(()) | Err(fernt_fat::FsError::AlreadyExists) => {}
             Err(e) => return Err(fat_err(&at, e)),
         }
     }
     let full = format!("/{path}");
     let mut f = fs
-        .open(&full, osyx_fat::OpenOptions { create: true, create_new: true, truncate: false })
+        .open(&full, fernt_fat::OpenOptions { create: true, create_new: true, truncate: false })
         .map_err(|e| fat_err(&full, e))?;
     let mut done = 0;
     while done < data.len() {
@@ -816,16 +825,16 @@ fn fat_write<D: osyx_fat::BlockDevice>(fs: &mut osyx_fat::FileSystem<D>, path: &
     Ok(())
 }
 
-fn verify_boot_contents<D: osyx_fat::BlockDevice>(
-    fs: &mut osyx_fat::FileSystem<D>,
+fn verify_boot_contents<D: fernt_fat::BlockDevice>(
+    fs: &mut fernt_fat::FileSystem<D>,
     expected: &[(String, [u8; 32])],
 ) -> Result<()> {
     let mut buf = vec![0u8; 64 * 1024];
     for (path, digest) in expected {
         let mut file = fs
-            .open(&format!("/{path}"), osyx_fat::OpenOptions::default())
+            .open(&format!("/{path}"), fernt_fat::OpenOptions::default())
             .map_err(|e| Error::Verify(format!("ESP {path}: {e:?}")))?;
-        let mut hash = osyx_crypto::Sha256::new();
+        let mut hash = fernt_crypto::Sha256::new();
         let mut offset = 0u64;
         loop {
             let n = fs.read(&mut file, offset, &mut buf).map_err(|e| Error::Verify(format!("ESP {path}: {e:?}")))?;
@@ -846,24 +855,24 @@ fn verify_boot_contents<D: osyx_fat::BlockDevice>(
 /// consistency and the configuration files.
 pub fn verify<D: Disk>(disk: &mut D, plan: &Plan, config: &Config, boot: &[(String, u64)]) -> Result<()> {
     struct Reader<'a, D: Disk>(&'a mut D);
-    impl<D: Disk> osyx_part::SectorReader for Reader<'_, D> {
+    impl<D: Disk> fernt_part::SectorReader for Reader<'_, D> {
         fn sectors(&self) -> u64 {
             self.0.sectors()
         }
-        fn read(&mut self, lba: u64, buf: &mut [u8]) -> core::result::Result<(), osyx_part::GptError> {
-            self.0.read(lba, buf).map_err(|_| osyx_part::GptError::Io)
+        fn read(&mut self, lba: u64, buf: &mut [u8]) -> core::result::Result<(), fernt_part::GptError> {
+            self.0.read(lba, buf).map_err(|_| fernt_part::GptError::Io)
         }
     }
-    let table = osyx_part::parse(&mut Reader(disk)).map_err(|e| Error::Verify(format!("partition table: {e:?}")))?;
+    let table = fernt_part::parse(&mut Reader(disk)).map_err(|e| Error::Verify(format!("partition table: {e:?}")))?;
     let esp = table
         .partitions
         .iter()
-        .find(|p| p.type_guid == osyx_part::TYPE_ESP)
+        .find(|p| p.type_guid == fernt_part::TYPE_ESP)
         .ok_or_else(|| Error::Verify("no ESP".into()))?;
     let root = table
         .partitions
         .iter()
-        .find(|p| p.type_guid == osyx_part::TYPE_ROOT_X86_64)
+        .find(|p| p.type_guid == fernt_part::TYPE_ROOT_X86_64)
         .ok_or_else(|| Error::Verify("no root partition".into()))?;
     if (esp.first_lba, esp.sectors(), root.first_lba, root.sectors())
         != (plan.esp_first, plan.esp_sectors, plan.root_first, plan.root_sectors)
@@ -871,7 +880,7 @@ pub fn verify<D: Disk>(disk: &mut D, plan: &Plan, config: &Config, boot: &[(Stri
         return Err(Error::Verify("partitions differ from the plan".into()));
     }
     {
-        let mut fs = osyx_fat::FileSystem::mount(Window::new(disk, plan.esp_first, plan.esp_sectors))
+        let mut fs = fernt_fat::FileSystem::mount(Window::new(disk, plan.esp_first, plan.esp_sectors))
             .map_err(|e| fat_err("ESP", e))?;
         for (path, size) in boot {
             let m = fs.metadata(&format!("/{path}")).map_err(|e| Error::Verify(format!("ESP {path}: {e:?}")))?;
@@ -886,7 +895,7 @@ pub fn verify<D: Disk>(disk: &mut D, plan: &Plan, config: &Config, boot: &[(Stri
     )
     .map_err(|e| ext4_err("root", e))?;
     fs.check().map_err(|e| Error::Verify(format!("root consistency: {e}")))?;
-    for path in ["/etc/hostname", "/etc/passwd", "/etc/osyx/firstboot.conf", "/etc/osyx/installed"] {
+    for path in ["/etc/hostname", "/etc/passwd", "/etc/fernt/firstboot.conf", "/etc/fernt/installed"] {
         fs.resolve(path).map_err(|e| Error::Verify(format!("{path}: {e}")))?;
     }
     let host = fs.resolve("/etc/hostname").map_err(|e| ext4_err("hostname", e))?;
@@ -905,11 +914,11 @@ mod boot_tests {
     #[test]
     fn boot_write_refuses_short_name_alias() {
         let mut image = vec![0; 64 * 1024 * 1024];
-        osyx_fat::format(&mut image, "TEST", 1).unwrap();
-        let mut fs = osyx_fat::FileSystem::mount(image).unwrap();
+        fernt_fat::format(&mut image, "TEST", 1).unwrap();
+        let mut fs = fernt_fat::FileSystem::mount(image).unwrap();
         fat_write(&mut fs, "EFI/long filename.txt", b"original").unwrap();
         assert!(fat_write(&mut fs, "EFI/LONGFI~1.TXT", b"replacement").is_err());
-        let mut file = fs.open("/EFI/long filename.txt", osyx_fat::OpenOptions::default()).unwrap();
+        let mut file = fs.open("/EFI/long filename.txt", fernt_fat::OpenOptions::default()).unwrap();
         let mut data = [0; 8];
         assert_eq!(fs.read(&mut file, 0, &mut data).unwrap(), 8);
         assert_eq!(&data, b"original");
@@ -918,14 +927,14 @@ mod boot_tests {
     #[test]
     fn boot_verification_detects_same_size_corruption() {
         let mut image = vec![0; 64 * 1024 * 1024];
-        osyx_fat::format(&mut image, "TEST", 1).unwrap();
-        let mut fs = osyx_fat::FileSystem::mount(image).unwrap();
+        fernt_fat::format(&mut image, "TEST", 1).unwrap();
+        let mut fs = fernt_fat::FileSystem::mount(image).unwrap();
         fat_write(&mut fs, "EFI/test.bin", b"original").unwrap();
-        let mut hash = osyx_crypto::Sha256::new();
+        let mut hash = fernt_crypto::Sha256::new();
         hash.update(b"original");
         let expected = vec![(String::from("EFI/test.bin"), hash.finish())];
         verify_boot_contents(&mut fs, &expected).unwrap();
-        let mut file = fs.open("/EFI/test.bin", osyx_fat::OpenOptions::default()).unwrap();
+        let mut file = fs.open("/EFI/test.bin", fernt_fat::OpenOptions::default()).unwrap();
         fs.write(&mut file, 0, b"altered!").unwrap();
         assert!(matches!(verify_boot_contents(&mut fs, &expected), Err(Error::Verify(_))));
     }

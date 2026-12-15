@@ -1,4 +1,4 @@
-//! Vectored hardware exception callbacks over real resumable OSyx faults.
+//! Vectored hardware exception callbacks over real resumable FerNT faults.
 //! CONTEXT carries actual integer/control/x87/SSE state. Frame-based SEH,
 //! debugger dispatch, nested hardware exceptions and AVX state are not yet
 //! implemented; unhandled faults terminate rather than reporting success.
@@ -7,8 +7,8 @@ use crate::{error::*, kernel32::fail};
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::arch::global_asm;
 use core::sync::atomic::{AtomicU64, Ordering};
+use fernt_abi::fault::{self, Context as NativeContext};
 use os_std::sync::Mutex;
-use osyx_abi::fault::{self, Context as NativeContext};
 #[repr(C, align(16))]
 #[derive(Clone, Copy)]
 pub(crate) struct Context {
@@ -82,11 +82,11 @@ static SOFTWARE: Mutex<BTreeMap<u64, Software>> = Mutex::new(BTreeMap::new());
 global_asm!(
     r#"
 .section .text
-.global osyx_windows_raise_entry
-osyx_windows_raise_entry:
+.global fernt_windows_raise_entry
+fernt_windows_raise_entry:
     pushfq
     // 32 bytes of scratch below the Context, the 1024-byte Context itself
-    // (osyx_windows_raise_captured copies all of it), 16-byte aligned.
+    // (fernt_windows_raise_captured copies all of it), 16-byte aligned.
     sub rsp,1088
     mov [rsp+32],rax
     mov [rsp+40],rbx
@@ -119,19 +119,19 @@ osyx_windows_raise_entry:
     rep stosq
     fxsave64 [rsp+224]
     lea rcx,[rsp+32]
-    call osyx_windows_raise_captured
+    call fernt_windows_raise_captured
     ud2
-.global osyx_windows_raise_trap
-osyx_windows_raise_trap:
+.global fernt_windows_raise_trap
+fernt_windows_raise_trap:
     ud2
     ret
 "#
 );
 extern "C" {
-    fn osyx_windows_raise_trap();
+    fn fernt_windows_raise_trap();
 }
 extern "win64" {
-    #[link_name = "osyx_windows_raise_entry"]
+    #[link_name = "fernt_windows_raise_entry"]
     pub(crate) fn RaiseException(code: u32, flags: u32, count: u32, args: *const u64);
 }
 /// Faults of Windows code always go through entry: frame-based handlers
@@ -149,7 +149,7 @@ pub fn set_filter(callback: u64) -> u64 {
     FILTER.swap(callback, Ordering::SeqCst)
 }
 #[no_mangle]
-extern "win64" fn osyx_windows_raise_captured(captured: *const NativeContext) -> ! {
+extern "win64" fn fernt_windows_raise_captured(captured: *const NativeContext) -> ! {
     let context = unsafe { *captured };
     let code = context.gpr[fault::RCX] as u32;
     let flags = context.gpr[fault::RDX] as u32;
@@ -182,7 +182,7 @@ extern "win64" fn osyx_windows_raise_captured(captured: *const NativeContext) ->
     // captured at the Windows entry thunk. Continuation skips these helper
     // frames and resumes the PE caller's actual return address and stack.
     unsafe {
-        osyx_windows_raise_trap();
+        fernt_windows_raise_trap();
     }
     os_std::process::exit(0xc000000du32 as i32)
 }
@@ -357,7 +357,7 @@ extern "C" fn entry(native: *mut NativeContext) -> ! {
     }
     let mut context = windows_context(n);
     let mut record = record(n);
-    // Under OSYX_WINRUN_FAILTRACE: the first faults dispatched to the
+    // Under FERNT_WINRUN_FAILTRACE: the first faults dispatched to the
     // program's handlers, which may end the process themselves (V8's
     // handler for its generated code calls the crash reporter).
     {
@@ -421,7 +421,7 @@ extern "C" fn entry(native: *mut NativeContext) -> ! {
         os_std::eprintln!("winrun: ... winrun frames:{frames}");
         os_std::process::exit(record.code as i32);
     }
-    let software = n.vector == 6 && n.rip == osyx_windows_raise_trap as *const () as u64;
+    let software = n.vector == 6 && n.rip == fernt_windows_raise_trap as *const () as u64;
     if software {
         if let Some(s) = SOFTWARE.lock().unwrap().remove(&os_sys::gettid()) {
             *n = s.context;
@@ -580,7 +580,7 @@ extern "C" fn entry(native: *mut NativeContext) -> ! {
     if let Some(what) = delay_load_failure(&record) {
         os_std::eprintln!("winrun: delay load failed: {what}");
     }
-    // Last: under OSYX_WINRUN_FAILTRACE these are many lines.
+    // Last: under FERNT_WINRUN_FAILTRACE these are many lines.
     crate::kernel32::print_failures();
     os_std::process::exit(record.code as i32)
 }

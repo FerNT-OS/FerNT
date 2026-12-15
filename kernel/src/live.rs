@@ -1,6 +1,6 @@
 //! Live root: when `rootfs.z` is among the boot modules, its contents are
-//! the system image. The file is an "OSYXLR2" header (uncompressed size,
-//! little endian u64) followed by a Zstandard frame ("OSYXLR1": a zlib
+//! the system image. The file is an "FERNTL2" header (uncompressed size,
+//! little endian u64) followed by a Zstandard frame ("FERNTL1": a zlib
 //! stream) that decompresses to a cpio "newc" archive; [`unpack`] replays
 //! that archive into the tmpfs that
 //! serves as `/` when no root partition is used.
@@ -9,15 +9,15 @@ use crate::vfs::{self, Lookup};
 use crate::{kprintln, modules};
 use alloc::string::String;
 use alloc::vec::Vec;
-use osyx_abi::{Errno, MODE_PERMS, OPEN_CREATE, OPEN_TRUNCATE, OPEN_WRITE, ROOT_UID};
-use osyx_vfs::Cred;
+use fernt_abi::{Errno, MODE_PERMS, OPEN_CREATE, OPEN_TRUNCATE, OPEN_WRITE, ROOT_UID};
+use fernt_vfs::Cred;
 
 /// Name of the boot module carrying the compressed root (the loader
 /// lower-cases module names).
 pub const ARCHIVE: &str = "rootfs.z";
-const MAGIC: &[u8; 8] = b"OSYXLR1\0";
+const MAGIC: &[u8; 8] = b"FERNTL1\0";
 /// The same with a Zstandard frame instead of the zlib stream.
-const MAGIC_ZSTD: &[u8; 8] = b"OSYXLR2\0";
+const MAGIC_ZSTD: &[u8; 8] = b"FERNTL2\0";
 const HEADER_LEN: usize = 16;
 /// Decompression bound; a live root larger than this is rejected before
 /// any memory is committed.
@@ -47,7 +47,7 @@ pub fn present() -> bool {
 pub fn unpack() -> Result<usize, &'static str> {
     let (_, data) = modules::all().iter().find(|(name, _)| name == ARCHIVE).ok_or("no rootfs.z module")?;
     if data.len() < HEADER_LEN + 6 || (&data[..8] != MAGIC && &data[..8] != MAGIC_ZSTD) {
-        return Err("rootfs.z has no OSYXLR1/OSYXLR2 header");
+        return Err("rootfs.z has no FERNTL1/FERNTL2 header");
     }
     let declared = u64::from_le_bytes(data[8..16].try_into().map_err(|_| "truncated header")?);
     if declared == 0 || declared > MAX_ROOT {
@@ -156,7 +156,7 @@ fn make_file(cx: &Lookup, path: &str, e: &Entry<'_>) -> vfs::Result<()> {
     let mut data = e.data;
     while !data.is_empty() {
         match f.write(data)? {
-            0 => return Err(osyx_abi::Errno::NoSpace),
+            0 => return Err(fernt_abi::Errno::NoSpace),
             n => data = &data[n..],
         }
     }

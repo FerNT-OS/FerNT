@@ -3,9 +3,9 @@
 
 use crate::efi::{self, BootServices, GraphicsOutput, Status};
 use crate::fmt_buf;
-use osyx_bootinfo::{FramebufferInfo, PixelFormat};
-use osyx_gfx::splash::{self, Assets, Layout};
-use osyx_gfx::{Color, Rect, Surface};
+use fernt_bootinfo::{FramebufferInfo, PixelFormat};
+use fernt_gfx::splash::{self, Assets, Layout};
+use fernt_gfx::{Color, Rect, Surface};
 
 /// Frame period for animations, in microseconds.
 const FRAME_US: usize = 16_000;
@@ -104,8 +104,16 @@ impl Screen {
     }
 
     fn draw_static(&mut self) {
-        let right = fmt_buf!(32, "{}x{}  {}", self.width, self.height, if self.rgb { "RGB" } else { "BGR" });
-        let left = concat!("OSyx Boot Manager ", env!("CARGO_PKG_VERSION"));
+        let right = fmt_buf!(
+            48,
+            "{}x{}  {}  {}  {}",
+            self.width,
+            self.height,
+            if self.rgb { "RGB" } else { "BGR" },
+            env!("FERNT_CHANNEL_ID"),
+            env!("FERNT_BUILD_TAG")
+        );
+        let left = concat!("FerNT Boot Manager ", env!("CARGO_PKG_VERSION"), "  ", env!("FERNT_EDITION_TITLE"));
         let (l, a) = (self.layout, self.assets);
         {
             let (_, mut bg) = self.surfaces();
@@ -122,7 +130,7 @@ impl Screen {
         let (frame, _) = self.surfaces();
         // SAFETY: the GOP framebuffer holds at least stride * height pixels of
         // the mode whose dimensions the frame surface uses.
-        unsafe { osyx_gfx::present(&frame, r, fb, stride, rgb) };
+        unsafe { fernt_gfx::present(&frame, r, fb, stride, rgb) };
     }
 
     fn stall(&self, bs: &BootServices) {
@@ -195,7 +203,7 @@ impl Screen {
     pub fn marker(&mut self, slot: u32, rgb: u32) {
         let (size, gap) = (20u32, 28u32);
         let Some(x0) = self.width.checked_sub(gap * (slot + 1)) else { return };
-        let px = osyx_gfx::to_device(rgb, self.rgb);
+        let px = fernt_gfx::to_device(rgb, self.rgb);
         for y in 8..8 + size {
             for x in x0..x0 + size {
                 // SAFETY: (x, y) lies inside the visible mode, so inside the framebuffer.

@@ -1,6 +1,6 @@
 //! The PRISM window protocol, version 1.
 //!
-//! PRISM ("many surfaces, one vision") is the OSyx compositor. Clients talk
+//! PRISM ("many surfaces, one vision") is the FerNT compositor. Clients talk
 //! to it over a kernel IPC channel registered under [`SERVICE`]; every
 //! channel message is one protocol message:
 //!
@@ -181,6 +181,10 @@ pub enum Action {
     /// Ask the owner to close (it receives `CLOSE_REQUEST`).
     Close = 4,
     ToggleMaximize = 5,
+    SnapLeft = 6,
+    SnapRight = 7,
+    SnapUp = 8,
+    SnapDown = 9,
 }
 
 impl Action {
@@ -192,6 +196,10 @@ impl Action {
             3 => Action::Restore,
             4 => Action::Close,
             5 => Action::ToggleMaximize,
+            6 => Action::SnapLeft,
+            7 => Action::SnapRight,
+            8 => Action::SnapUp,
+            9 => Action::SnapDown,
             _ => return None,
         })
     }
@@ -206,7 +214,7 @@ pub mod pointer {
     pub const WHEEL: u8 = 4;
 }
 
-/// `KEY_EVENT` states (as in `osyx_input`: up, down, repeat).
+/// `KEY_EVENT` states (as in `fernt_input`: up, down, repeat).
 pub mod key_state {
     pub const UP: u8 = 0;
     pub const DOWN: u8 = 1;
@@ -254,8 +262,8 @@ pub struct ClipEntry {
 
 /// Win32 CF_UNICODETEXT, also used by native clients for shared text.
 pub const CLIP_UNICODE_TEXT: u32 = 13;
-/// Registered clipboard format for absolute OSyx file paths.
-pub const CLIP_FILES_NAME: &str = "application/x-osyx-files";
+/// Registered clipboard format for absolute FerNT file paths.
+pub const CLIP_FILES_NAME: &str = "application/x-fernt-files";
 
 /// Encode a file selection without relying on delimiters in file names.
 pub fn clipboard_files_entry(paths: &[String], cut: bool) -> Option<ClipEntry> {
@@ -438,14 +446,14 @@ pub fn clipboard_text(entries: &[ClipEntry]) -> Option<String> {
             entry.data.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).take_while(|u| *u != 0).collect();
         return Some(String::from_utf16_lossy(&units));
     }
-    // OSyx's Windows ANSI code page is UTF-8.
+    // FerNT's Windows ANSI code page is UTF-8.
     let entry = entries.iter().find(|e| e.format == 1)?;
     let end = entry.data.iter().position(|b| *b == 0).unwrap_or(entry.data.len());
     Some(String::from_utf8_lossy(&entry.data[..end]).into_owned())
 }
 
 /// Return a text format, synthesizing it from the other text format if needed.
-/// OSyx Win32 uses UTF-8 for its ANSI code page.
+/// FerNT Win32 uses UTF-8 for its ANSI code page.
 pub fn clipboard_text_format(entries: &[ClipEntry], format: u32) -> Option<Vec<u8>> {
     if let Some(entry) = entries.iter().find(|entry| entry.format == format) {
         return Some(entry.data.clone());
@@ -1254,7 +1262,7 @@ mod tests {
 
     fn sample_requests() -> Vec<Request> {
         vec![
-            Request::Hello { min_version: 1, max_version: 3, flags: hello::SHELL, name: "osyx-desktop".to_string() },
+            Request::Hello { min_version: 1, max_version: 3, flags: hello::SHELL, name: "fernt-desktop".to_string() },
             Request::CreateSurface { surface: 1 },
             Request::DestroySurface { surface: 9 },
             Request::CreateWindow {
@@ -1423,8 +1431,15 @@ mod tests {
         let mut m = w(10, 10);
         m[HEADER_LEN + 12] = 9; // role
         assert_eq!(Request::decode(&m), Err(ProtoError::BadValue));
+        for raw in 6..=9 {
+            let mut m = mk(Request::WindowAction { target: 1, action: Action::Close, global: false });
+            m[HEADER_LEN + 4] = raw;
+            assert!(
+                matches!(Request::decode(&m), Ok((Request::WindowAction { action, .. }, _)) if action as u8 == raw)
+            );
+        }
         let mut m = mk(Request::WindowAction { target: 1, action: Action::Close, global: false });
-        m[HEADER_LEN + 4] = 6;
+        m[HEADER_LEN + 4] = 10;
         assert_eq!(Request::decode(&m), Err(ProtoError::BadValue));
         let mut m = mk(Request::WindowAction { target: 1, action: Action::Close, global: false });
         m[HEADER_LEN + 5] = 2;

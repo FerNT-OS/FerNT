@@ -103,7 +103,7 @@ pub extern "system" fn start() -> ! {
         let event = CreateEventW(0, 1, 1, core::ptr::null());
         if event == 0 || SetHandleInformation(event, 1, 1) == 0 { ExitProcess(17); }
         let mut pipe_name = [0u16; 64];
-        for (i, b) in b"\\\\.\\pipe\\osyx-sandbox-test".iter().enumerate() { *pipe_name.as_mut_ptr().add(i) = *b as u16; }
+        for (i, b) in b"\\\\.\\pipe\\fernt-sandbox-test".iter().enumerate() { *pipe_name.as_mut_ptr().add(i) = *b as u16; }
         let server = CreateNamedPipeW(pipe_name.as_ptr(), 3, 0, 1, 4096, 4096, 0, 0);
         if server == u64::MAX { ExitProcess(28); }
         let client = CreateFileW(pipe_name.as_ptr(), 0xc000_0000, 0, 0, 3, 0, 0);
@@ -150,7 +150,7 @@ pub extern "system" fn start() -> ! {
         let mut remote_file = 0u64;
         if secret_file == u64::MAX || DuplicateHandle(u64::MAX, secret_file, info[0], &mut remote_file, 0, 0, 2) != 0 { ExitProcess(39); }
         let mut late_name = [0u16; 64];
-        for (i, b) in b"\\\\.\\pipe\\osyx-sandbox-late".iter().enumerate() { *late_name.as_mut_ptr().add(i) = *b as u16; }
+        for (i, b) in b"\\\\.\\pipe\\fernt-sandbox-late".iter().enumerate() { *late_name.as_mut_ptr().add(i) = *b as u16; }
         let late_server = CreateNamedPipeW(late_name.as_ptr(), 3, 0, 1, 4096, 4096, 0, 0);
         let late_client = CreateFileW(late_name.as_ptr(), 0xc000_0000, 0, 0, 3, 0, 0);
         if late_server == u64::MAX || late_client == u64::MAX { ExitProcess(41); }

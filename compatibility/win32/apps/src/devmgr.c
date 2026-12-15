@@ -1,10 +1,10 @@
-/* OSyx Device Manager (devmgr.exe): the devices present in the computer,
+/* FerNT Device Manager (devmgr.exe): the devices present in the computer,
  * grouped by class in an expandable tree, with the selected device's
  * properties (description, class, manufacturer, location, driver service,
  * hardware id). Uses the documented SetupAPI enumeration
  * (SetupDiGetClassDevs / SetupDiEnumDeviceInfo /
- * SetupDiGetDeviceRegistryProperty), so it runs on Windows and on OSyx
- * (winrun), where the devices come from the OSyx kernel (PCI functions,
+ * SetupDiGetDeviceRegistryProperty), so it runs on Windows and on FerNT
+ * (winrun), where the devices come from the FerNT kernel (PCI functions,
  * USB devices). No C runtime. */
 #include "app.h"
 #include <setupapi.h>
@@ -236,9 +236,9 @@ void __stdcall start(void) {
     wc.lpfnWndProc = wndproc;
     wc.hInstance = GetModuleHandleW(NULL);
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
-    wc.lpszClassName = L"OSyxDeviceManager";
+    wc.lpszClassName = L"FerNTDeviceManager";
     RegisterClassW(&wc);
-    HWND hwnd = CreateWindowExW(0, L"OSyxDeviceManager", L"OSyx Device Manager", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 980, 640, NULL, NULL, wc.hInstance, NULL);
+    HWND hwnd = CreateWindowExW(0, L"FerNTDeviceManager", L"FerNT Device Manager", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 980, 640, NULL, NULL, wc.hInstance, NULL);
     if (!hwnd) ExitProcess(1);
     ShowWindow(hwnd, SW_SHOW);
     UpdateWindow(hwnd);

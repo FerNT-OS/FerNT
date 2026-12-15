@@ -46,7 +46,7 @@ extern "win64" fn K32EnumProcesses(ids: *mut u32, bytes: u32, needed: *mut u32) 
     if needed.is_null() || (ids.is_null() && bytes != 0) {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
-    let mut info = alloc::vec![osyx_abi::ipc::ProcInfo::default(); 512];
+    let mut info = alloc::vec![fernt_abi::ipc::ProcInfo::default(); 512];
     let n = os_sys::proc_list(&mut info).unwrap_or(0);
     let list: Vec<u32> = core::iter::once(0).chain(info[..n].iter().map(|p| p.pid as u32)).collect();
     let fit = list.len().min(bytes as usize / 4);

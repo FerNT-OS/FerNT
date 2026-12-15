@@ -1,4 +1,4 @@
-/* PE32+ DLL fixture for the OSyx PE parser tests: named and ordinal-only
+/* PE32+ DLL fixture for the FerNT PE parser tests: named and ordinal-only
  * exports, an export forwarder (see sample_dll.def), a TLS directory with one
  * callback, absolute pointers that need DIR64 base relocations, and functions
  * with unwind data (.pdata). No C runtime. Never executed by the tests. */

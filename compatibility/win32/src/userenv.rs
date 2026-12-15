@@ -2,9 +2,9 @@
 //! group-policy critical sections. The SID of an AppContainer name is
 //! derived exactly as on Windows: S-1-15-2 followed by the first seven
 //! DWORDs of the SHA-256 of the lower-cased UTF-16LE name. Running
-//! AppContainers is not supported on OSyx (tokens.rs); profiles are made
+//! AppContainers is not supported on FerNT (tokens.rs); profiles are made
 //! (their folder) and the SIDs are the ones such a container would have.
-//! OSyx has no group-policy engine: policy never changes, so a
+//! FerNT has no group-policy engine: policy never changes, so a
 //! registered notification never fires.
 #![allow(non_snake_case)]
 use crate::{
@@ -30,7 +30,7 @@ pub fn appcontainer_sid(name: &str) -> Vec<u8> {
         .encode_utf16()
         .flat_map(|u| u.to_le_bytes())
         .collect();
-    let hash = osyx_crypto::Sha256::digest(&lower);
+    let hash = fernt_crypto::Sha256::digest(&lower);
     let mut sub = alloc::vec![2u32];
     sub.extend((0..7).map(|i| u32::from_le_bytes([hash[i * 4], hash[i * 4 + 1], hash[i * 4 + 2], hash[i * 4 + 3]])));
     sid(15, &sub)
@@ -94,7 +94,7 @@ extern "win64" fn CreateAppContainerProfile(
 }
 
 /// The system's variables (the same for every user), taken from this
-/// process, which OSyx starts with them.
+/// process, which FerNT starts with them.
 const SYSTEM_VARIABLES: [&str; 15] = [
     "ALLUSERSPROFILE",
     "CommonProgramFiles",

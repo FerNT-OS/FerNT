@@ -10,41 +10,41 @@
 //! pkg installed         what is installed, without asking the repository
 //! ```
 //!
-//! The repository is `url=` in `/etc/osyx/packages.conf`, else the system
-//! update's (`/etc/osyx/update.conf`). Its list and every package manifest
-//! must carry an Ed25519 signature of the OSyx release key or of a key in
-//! `/etc/osyx/packages.keys`; the payload is checked against the
+//! The repository is `url=` in `/etc/fernt/packages.conf`, else the system
+//! update's (`/etc/fernt/update.conf`). Its list and every package manifest
+//! must carry an Ed25519 signature of the FerNT release key or of a key in
+//! `/etc/fernt/packages.keys`; the payload is checked against the
 //! manifest's SHA-256 and every file against its own. A package's files
 //! are written next to their targets and renamed into place only when all
 //! of them were written; if a rename fails, the files of the installed
 //! version are put back. A package is installed only in the version the
 //! signed list names. A package can write only `/opt/pkg/<name>/` and
-//! its launcher entry (osyx_update::package::allowed_path). What is
-//! installed is recorded in `/var/lib/osyx/pkg/<name>.txt`.
+//! its launcher entry (fernt_update::package::allowed_path). What is
+//! installed is recorded in `/var/lib/fernt/pkg/<name>.txt`.
 //!
 //! `elevate` does not show the output of the program it starts, so what
 //! root's `pkg` did, and why it refused, is also in
-//! `/var/log/osyx-pkg.log`.
+//! `/var/log/fernt-pkg.log`.
 #![no_std]
 #![no_main]
 
+use fernt_update::package::{self, Index, Package, State};
 use os_std::io::{Read, Write};
 use os_std::prelude::*;
 use os_std::{env, fs, os, println};
-use osyx_update::package::{self, Index, Package, State};
 use sha2::{Digest, Sha256};
 
 os_std::entry!(main);
 
-const CONF: &str = "/etc/osyx/packages.conf";
-const UPDATE_CONF: &str = "/etc/osyx/update.conf";
-const KEYS: &str = "/etc/osyx/packages.keys";
-const DB: &str = "/var/lib/osyx/pkg";
-const CACHE: &str = "/var/cache/osyx/pkg";
-const LOG: &str = "/var/log/osyx-pkg.log";
-const LOCK: &str = "/var/lib/osyx/pkg/.lock";
+const CONF: &str = "/etc/fernt/packages.conf";
+const UPDATE_CONF: &str = "/etc/fernt/update.conf";
+const KEYS: &str = "/etc/fernt/packages.keys";
+const DB: &str = "/var/lib/fernt/pkg";
+const CACHE: &str = "/var/cache/fernt/pkg";
+const LOG: &str = "/var/log/fernt-pkg.log";
+const LOCK: &str = "/var/lib/fernt/pkg/.lock";
 const MANIFEST_MAX: usize = 4 << 20;
-const STAGED: &str = osyx_update::STAGED_SUFFIX;
+const STAGED: &str = fernt_update::STAGED_SUFFIX;
 /// Suffix of an installed file set aside while its replacement moves in.
 const KEPT: &str = package::KEPT_SUFFIX;
 
@@ -58,7 +58,7 @@ fn setting(text: &str, key: &str) -> Option<String> {
 fn repository() -> Result<String, String> {
     for conf in [CONF, UPDATE_CONF] {
         if let Some(url) = fs::read_to_string(conf).ok().and_then(|t| setting(&t, "url")) {
-            let url = osyx_update::update_url(&url);
+            let url = fernt_update::update_url(&url);
             // Over plain HTTP anyone on the path can answer with an older
             // signed list and keep a system from its fixes: refused.
             if !url.starts_with("https://") {
@@ -159,7 +159,7 @@ fn clear_stale(name: &str, live: &[String]) -> Result<Vec<String>, String> {
 /// A small download kept in memory.
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
     struct Buf(Vec<u8>, bool);
-    impl osyx_web::Sink for Buf {
+    impl fernt_web::Sink for Buf {
         fn start(&mut self, from: &str, length: Option<u64>) -> Result<(), String> {
             no_downgrade(self.1, from)?;
             match length {
@@ -176,7 +176,7 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
         }
     }
     let mut b = Buf(Vec::new(), url.starts_with("https://"));
-    osyx_web::get(url, &mut b).map_err(|e| format!("{url}: {e}"))?;
+    fernt_web::get(url, &mut b).map_err(|e| format!("{url}: {e}"))?;
     Ok(b.0)
 }
 
@@ -235,7 +235,7 @@ fn download_payload(url: &str, path: &str, size: u64, sha256: &[u8; 32]) -> Resu
         left: u64,
         secure: bool,
     }
-    impl osyx_web::Sink for Limited {
+    impl fernt_web::Sink for Limited {
         fn start(&mut self, from: &str, length: Option<u64>) -> Result<(), String> {
             no_downgrade(self.secure, from)?;
             match length {
@@ -254,7 +254,7 @@ fn download_payload(url: &str, path: &str, size: u64, sha256: &[u8; 32]) -> Resu
     }
     let file = fs::File::create(path).map_err(|e| format!("{path}: {e}"))?;
     let mut sink = Limited { file, hash: Sha256::new(), left: size, secure: url.starts_with("https://") };
-    let result = osyx_web::get(url, &mut sink).map_err(|e| format!("{url}: {e}")).and_then(|_| {
+    let result = fernt_web::get(url, &mut sink).map_err(|e| format!("{url}: {e}")).and_then(|_| {
         if sink.left != 0 {
             return Err(format!("the payload is {} bytes short", sink.left));
         }
@@ -342,7 +342,7 @@ fn install(url: &str, name: &str) -> Result<String, String> {
             retry_stale(old);
             return Ok(format!("{name} {} is already installed", p.version));
         }
-        if !osyx_update::newer(&p.version, &old.version) {
+        if !fernt_update::newer(&p.version, &old.version) {
             return Err(format!(
                 "{name} {} is installed and the repository has the older {}: not installed",
                 old.version, p.version

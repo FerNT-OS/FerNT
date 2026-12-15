@@ -13,7 +13,7 @@ use super::{alloc_frame, free_frame, hhdm_offset, hhdm_size, phys_to_virt, PAGE_
 use crate::arch::cpu;
 use crate::sync::IrqSpinLock;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use osyx_abi::USER_END;
+use fernt_abi::USER_END;
 
 pub const PRESENT: u64 = 1 << 0;
 pub const WRITABLE: u64 = 1 << 1;

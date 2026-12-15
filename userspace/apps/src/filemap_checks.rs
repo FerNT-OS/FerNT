@@ -4,7 +4,7 @@ use raw::Errno;
 
 pub fn run() -> i32 {
     let mut failed = 0;
-    for path in ["/tmp/filemap-kernel.bin", "/osyx-filemap-kernel.bin"] {
+    for path in ["/tmp/filemap-kernel.bin", "/fernt-filemap-kernel.bin"] {
         let result = checks(path);
         println!("filemap: {path}: {result:?}");
         failed += result.is_err() as i32;

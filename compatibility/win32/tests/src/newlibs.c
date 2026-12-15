@@ -96,7 +96,7 @@ static void hashes(void) {
     check("an unknown algorithm is STATUS_NOT_FOUND", BCryptOpenAlgorithmProvider(&x, L"NOSUCH", NULL, 0) == STATUS_NOT_FOUND_);
     check("an unknown flag is STATUS_INVALID_PARAMETER", BCryptOpenAlgorithmProvider(&x, L"SHA256", NULL, 0x80) == STATUS_INVALID_PARAMETER_);
     check("an unknown implementation is STATUS_NOT_FOUND", BCryptOpenAlgorithmProvider(&x, L"SHA256", L"Nope", 0) == STATUS_NOT_FOUND_);
-    check("AES is refused as STATUS_NOT_SUPPORTED (OSyx has no ciphers; Windows would open it)", BCryptOpenAlgorithmProvider(&x, L"AES", NULL, 0) == STATUS_NOT_SUPPORTED_);
+    check("AES is refused as STATUS_NOT_SUPPORTED (FerNT has no ciphers; Windows would open it)", BCryptOpenAlgorithmProvider(&x, L"AES", NULL, 0) == STATUS_NOT_SUPPORTED_);
     check("SHA512 is refused as STATUS_NOT_SUPPORTED (not implemented)", BCryptOpenAlgorithmProvider(&x, L"SHA512", NULL, 0) == STATUS_NOT_SUPPORTED_);
 
     /* Reusable hashes start over after FinishHash. */
@@ -550,7 +550,7 @@ static void security_and_namespace(void) {
     ULONG none = 7;
     check("an unknown package is STATUS_NO_SUCH_PACKAGE", lookup(lsa, &bad, &none) == (LONG)0xC00000FE && none == (ULONG)-1);
     check("LsaFreeReturnBuffer of memory the LSA did not allocate is STATUS_MEMORY_NOT_ALLOCATED", free_buffer(NULL) == (LONG)0xC00000A0 && free_buffer((void *)0x1234) == (LONG)0xC00000A0);
-    LSASTR process = { 8, 9, 0, "OSyxTest" };
+    LSASTR process = { 8, 9, 0, "FerNTTest" };
     HANDLE trusted = NULL;
     ULONG mode = 0;
     check("LsaRegisterLogonProcess without SeTcbPrivilege is STATUS_PRIVILEGE_NOT_HELD", register_process(&process, &trusted, &mode) == (LONG)0xC0000041);
@@ -571,7 +571,7 @@ static void security_and_namespace(void) {
     /* The object namespace: a named event shows up under \BaseNamedObjects. */
     LONG (NTAPI *open_dir)(HANDLE *, ACCESS_MASK, void *) = (void *)GetProcAddress(nt, "NtOpenDirectoryObject");
     LONG (NTAPI *query_dir)(HANDLE, void *, ULONG, BOOLEAN, BOOLEAN, ULONG *, ULONG *) = (void *)GetProcAddress(nt, "NtQueryDirectoryObject");
-    HANDLE event = CreateEventW(NULL, TRUE, FALSE, L"OSyxNamespaceProbe");
+    HANDLE event = CreateEventW(NULL, TRUE, FALSE, L"FerNTNamespaceProbe");
     struct { ULONG Length; ULONG pad; HANDLE Root; void *Name; ULONG Attributes; ULONG pad2; void *Sd, *Qos; } oa;
     LSASTR dir = { 34, 36, 0, (void *)L"\\BaseNamedObjects" };
     LSASTR root = { 2, 4, 0, (void *)L"\\" };
@@ -688,20 +688,20 @@ static void stock_icons_display_and_transactions(void) {
     HKEY key = NULL, seen = NULL;
     DWORD disposition = 0;
     HANDLE t3 = create(NULL, NULL, 0, 0, 0, 0, L"c");
-    reg_delete(HKEY_CURRENT_USER, L"Software\\OSyxTxProbe\\Inner");
-    reg_delete(HKEY_CURRENT_USER, L"Software\\OSyxTxProbe");
-    check("RegCreateKeyTransactedW creates a key", reg_create(HKEY_CURRENT_USER, L"Software\\OSyxTxProbe\\Inner", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, &disposition, t3, NULL) == 0 && key && disposition == REG_CREATED_NEW_KEY);
+    reg_delete(HKEY_CURRENT_USER, L"Software\\FerNTTxProbe\\Inner");
+    reg_delete(HKEY_CURRENT_USER, L"Software\\FerNTTxProbe");
+    check("RegCreateKeyTransactedW creates a key", reg_create(HKEY_CURRENT_USER, L"Software\\FerNTTxProbe\\Inner", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, &disposition, t3, NULL) == 0 && key && disposition == REG_CREATED_NEW_KEY);
     if (key) RegCloseKey(key);
-    check("the rollback removes the keys the transaction created", rollback(t3) && RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\OSyxTxProbe\\Inner", 0, KEY_READ, &seen) == ERROR_FILE_NOT_FOUND && RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\OSyxTxProbe", 0, KEY_READ, &seen) == ERROR_FILE_NOT_FOUND);
+    check("the rollback removes the keys the transaction created", rollback(t3) && RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\FerNTTxProbe\\Inner", 0, KEY_READ, &seen) == ERROR_FILE_NOT_FOUND && RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\FerNTTxProbe", 0, KEY_READ, &seen) == ERROR_FILE_NOT_FOUND);
     CloseHandle(t3);
-    check("a bad transaction handle for RegCreateKeyTransactedW is ERROR_INVALID_HANDLE", reg_create(HKEY_CURRENT_USER, L"Software\\OSyxTxProbe", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, &disposition, (HANDLE)0x1234, NULL) == ERROR_INVALID_HANDLE);
+    check("a bad transaction handle for RegCreateKeyTransactedW is ERROR_INVALID_HANDLE", reg_create(HKEY_CURRENT_USER, L"Software\\FerNTTxProbe", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, &disposition, (HANDLE)0x1234, NULL) == ERROR_INVALID_HANDLE);
     HANDLE t4 = create(NULL, NULL, 0, 0, 0, 0, L"d");
     key = NULL;
-    check("a committed transaction keeps its keys", reg_create(HKEY_CURRENT_USER, L"Software\\OSyxTxProbe", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, &disposition, t4, NULL) == 0 && commit(t4) && RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\OSyxTxProbe", 0, KEY_READ, &seen) == 0);
+    check("a committed transaction keeps its keys", reg_create(HKEY_CURRENT_USER, L"Software\\FerNTTxProbe", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, &disposition, t4, NULL) == 0 && commit(t4) && RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\FerNTTxProbe", 0, KEY_READ, &seen) == 0);
     if (key) RegCloseKey(key);
     if (seen) RegCloseKey(seen);
-    check("a transaction that has ended cannot create more keys", reg_create(HKEY_CURRENT_USER, L"Software\\OSyxTxProbe", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, &disposition, t4, NULL) == 6705);
-    reg_delete(HKEY_CURRENT_USER, L"Software\\OSyxTxProbe");
+    check("a transaction that has ended cannot create more keys", reg_create(HKEY_CURRENT_USER, L"Software\\FerNTTxProbe", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, &disposition, t4, NULL) == 6705);
+    reg_delete(HKEY_CURRENT_USER, L"Software\\FerNTTxProbe");
     CloseHandle(t4);
 }
 

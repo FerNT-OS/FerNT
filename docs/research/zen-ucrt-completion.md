@@ -41,7 +41,7 @@ functional browser support. The real Zen package is still tested separately.
 ## Verification
 
 The PE fixtures link the Windows UCRT import library and are executed both
-on the Windows host and in OSyx under QEMU. `crt2.c` includes 170 reference
+on the Windows host and in FerNT under QEMU. `crt2.c` includes 170 reference
 math vectors and edge cases. `crt3.c` covers scanning, control modes across
 threads, diagnostics and timezone transitions. `crt4.c` independently checks
 the 56-byte `_stat64` and 48-byte `_stat64i32` layouts, files, environment
@@ -49,11 +49,11 @@ and multibyte conversion. All three are included in the normal Win32 suite
 and their summaries are required by `scripts/win-test.ps1`.
 
 Windows host results: `crt2` 20/20, `crt3` 69/69 and `crt4` 39/39.
-The OSyx variants additionally exercise the shared UTF-8 decoder and
+The FerNT variants additionally exercise the shared UTF-8 decoder and
 cursor boundaries, which have explicitly different coverage on Windows.
 QEMU results: `crt2` 20/20, `crt3` 71/71 and `crt4` 40/40; the complete
 Win32 integration suite passed 1070 records with zero failures, including
-27/27 init checks. Clippy for `osyx-win32` passed with `-D warnings`.
+27/27 init checks. Clippy for `fernt-win32` passed with `-D warnings`.
 
 Evidence files are kept under `build/`: `crt2-native.log`,
 `crt3-native.log`, `crt4-native.log`, `codex-crt-win-test.log` and
@@ -87,10 +87,10 @@ unverified. The script's exit code 2 means blocked/unverified.
 ## Remaining limits
 
 The scanner uses the calling thread's C/C.UTF-8 locale; a non-NULL explicit
-`_locale_t` argument is not yet applied. OSyx deliberately uses its shared
+`_locale_t` argument is not yet applied. FerNT deliberately uses its shared
 UTF-8 decoder for narrow-to-wide scanning: this host's Windows UCRT instead
 sign-extends the leading byte for the tested `%ls` input `C5 BC`. Those
-UTF-8 scanning cases are therefore tested separately in OSyx.
+UTF-8 scanning cases are therefore tested separately in FerNT.
 
 `mbsrtowcs` supports an initial opaque `mbstate_t` and restarts at complete
 characters through the source cursor. A noninitial opaque state is rejected

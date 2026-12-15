@@ -14,7 +14,7 @@ fn main() -> i32 {
         eprintln!("usage: open URL|FILE.html ...");
         return 2;
     }
-    let browser = fs::read_to_string("/etc/osyx/default-browser").unwrap_or_default();
+    let browser = fs::read_to_string("/etc/fernt/default-browser").unwrap_or_default();
     let browser = browser.trim();
     if !browser.starts_with('/') {
         eprintln!("open: no default browser installed");

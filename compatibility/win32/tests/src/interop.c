@@ -1,7 +1,7 @@
 /* The rest of a browser launcher's start-up surface: COM apartments,
  * BSTRs and VARIANTs, window stations and desktops, WaitForInputIdle,
  * AppContainer SIDs, dbghelp symbols and crypt32 signed data. The same
- * PE runs on Windows; OSyx-specific checks are gated by OSYX. */
+ * PE runs on Windows; FerNT-specific checks are gated by FERNT. */
 #include "common.h"
 #include <objbase.h>
 #include <oleauto.h>
@@ -92,7 +92,7 @@ static BOOL CALLBACK count_module(PCSTR name, DWORD64 base, ULONG size, PVOID ct
 void __stdcall start(void) {
     error_info_checks();
     char marker[16];
-    int native = GetEnvironmentVariableA("OSYX", marker, sizeof marker) > 0;
+    int native = GetEnvironmentVariableA("FERNT", marker, sizeof marker) > 0;
     const WCHAR *cl = GetCommandLineW();
     for (const WCHAR *p = cl; *p; p++)
         if (p[0] == ' ' && wcs_eq(p + 1, L"child")) {
@@ -166,9 +166,9 @@ void __stdcall start(void) {
     LARGE_INTEGER zero_pos = {0};
     check("CreateStreamOnHGlobal and GetHGlobalFromStream",
           CreateStreamOnHGlobal(NULL, TRUE, &stm) == S_OK && stm &&
-          stm->lpVtbl->Write(stm, "OSyx", 4, &written) == S_OK && written == 4 &&
+          stm->lpVtbl->Write(stm, "FerNT", 4, &written) == S_OK && written == 4 &&
           stm->lpVtbl->Seek(stm, zero_pos, STREAM_SEEK_SET, NULL) == S_OK &&
-          stm->lpVtbl->Read(stm, stm_buf, 4, &read_cb) == S_OK && read_cb == 4 && mem_eq(stm_buf, "OSyx", 4) &&
+          stm->lpVtbl->Read(stm, stm_buf, 4, &read_cb) == S_OK && read_cb == 4 && mem_eq(stm_buf, "FerNT", 4) &&
           GetHGlobalFromStream(stm, &hstm) == S_OK && hstm != NULL);
     if (stm) stm->lpVtbl->Release(stm);
 
@@ -188,8 +188,8 @@ void __stdcall start(void) {
     HWINSTA alt = CreateWindowStationW(NULL, 0, WINSTA_ALL_ACCESS, NULL);
     check("CreateWindowStationW makes a named station", alt && GetUserObjectInformationW(alt, UOI_NAME, name, sizeof name, &need) && name[0] == 'S' && name[7] == '-' && name[8] == '0' && name[9] == 'x');
     check("SetProcessWindowStation", alt && SetProcessWindowStation(alt));
-    HDESK ad = CreateDesktopW(L"osyx-test", NULL, NULL, 0, GENERIC_ALL, NULL);
-    check("CreateDesktopW on it", ad && GetUserObjectInformationW(ad, UOI_NAME, name, sizeof name, &need) && wcs_eq(name, L"osyx-test"));
+    HDESK ad = CreateDesktopW(L"fernt-test", NULL, NULL, 0, GENERIC_ALL, NULL);
+    check("CreateDesktopW on it", ad && GetUserObjectInformationW(ad, UOI_NAME, name, sizeof name, &need) && wcs_eq(name, L"fernt-test"));
     check("the new desktop does not receive input", ad && GetUserObjectInformationW(ad, UOI_IO, &uf, sizeof(BOOL), &need) && !*(BOOL *)&uf);
     check("back to WinSta0", SetProcessWindowStation(ws));
     check("CloseDesktop", ad && CloseDesktop(ad));
@@ -219,9 +219,9 @@ void __stdcall start(void) {
     PSID ac = NULL, ac2 = NULL;
     LPWSTR text = NULL;
     check("DeriveAppContainerSidFromAppContainerName",
-          DeriveAppContainerSidFromAppContainerName(L"osyx.test", &ac) == S_OK && ConvertSidToStringSidW(ac, &text) &&
+          DeriveAppContainerSidFromAppContainerName(L"fernt.test", &ac) == S_OK && ConvertSidToStringSidW(ac, &text) &&
               wcs_eq(text, L"S-1-15-2-1002695779-2134444461-516762218-366317381-533294487-3848482040-3430533065"));
-    check("AppContainer names are case-insensitive", DeriveAppContainerSidFromAppContainerName(L"OSyx.Test", &ac2) == S_OK && EqualSid(ac, ac2));
+    check("AppContainer names are case-insensitive", DeriveAppContainerSidFromAppContainerName(L"FerNT.Test", &ac2) == S_OK && EqualSid(ac, ac2));
     check("an empty name is invalid", DeriveAppContainerSidFromAppContainerName(L"", &ac2) == E_INVALIDARG);
     LocalFree(text);
     FreeSid(ac);
@@ -275,13 +275,13 @@ void __stdcall start(void) {
     PCCERT_CONTEXT cert = gotci ? CertFindCertificateInStore(store, enc, 0, CERT_FIND_SUBJECT_CERT, ci, NULL) : NULL;
     check("the signer's certificate is in the store", cert != NULL);
     WCHAR cn[64];
-    check("its display name", cert && CertGetNameStringW(cert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, NULL, cn, 64) == 17 && wcs_eq(cn, L"OSyx Test Signer"));
-    check("its organization", cert && CertGetNameStringW(cert, CERT_NAME_ATTR_TYPE, 0, szOID_ORGANIZATION_NAME, cn, 64) == 5 && wcs_eq(cn, L"OSyx"));
+    check("its display name", cert && CertGetNameStringW(cert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, NULL, cn, 64) == 17 && wcs_eq(cn, L"FerNT Test Signer"));
+    check("its organization", cert && CertGetNameStringW(cert, CERT_NAME_ATTR_TYPE, 0, szOID_ORGANIZATION_NAME, cn, 64) == 5 && wcs_eq(cn, L"FerNT"));
     check("the issuer's unit", cert && CertGetNameStringW(cert, CERT_NAME_ATTR_TYPE, CERT_NAME_ISSUER_FLAG, szOID_ORGANIZATIONAL_UNIT_NAME, cn, 64) && wcs_eq(cn, L"Compatibility"));
     check("a missing attribute is empty", cert && CertGetNameStringW(cert, CERT_NAME_ATTR_TYPE, 0, szOID_LOCALITY_NAME, cn, 64) == 1 && cn[0] == 0);
     check("the context decodes the certificate", cert && cert->pCertInfo->SerialNumber.cbData == 4 && cert->pCertInfo->SerialNumber.pbData[3] == 0x12 && cert->pCertInfo->dwVersion == CERT_V3);
     char x500[128] = {0};
-    check("CertNameToStrA formats X500 subject", cert && CertNameToStrA(X509_ASN_ENCODING, &cert->pCertInfo->Subject, CERT_X500_NAME_STR, x500, sizeof x500) > 1 && str_eq(x500, "C=PL, O=OSyx, OU=Compatibility, CN=OSyx Test Signer"));
+    check("CertNameToStrA formats X500 subject", cert && CertNameToStrA(X509_ASN_ENCODING, &cert->pCertInfo->Subject, CERT_X500_NAME_STR, x500, sizeof x500) > 1 && str_eq(x500, "C=PL, O=FerNT, OU=Compatibility, CN=FerNT Test Signer"));
     check("only one certificate matches", cert && CertFindCertificateInStore(store, enc, 0, CERT_FIND_ANY, NULL, CertDuplicateCertificateContext(cert)) == NULL && GetLastError() == (DWORD)CRYPT_E_NOT_FOUND);
     CertFreeCertificateContext(cert);
     check("CertCloseStore", store && CertCloseStore(store, 0));

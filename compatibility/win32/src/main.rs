@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 v3nn7
 // SPDX-License-Identifier: MPL-2.0
-//! `winrun` — runs Windows x64 (PE32+) and 32-bit (PE32) programs on OSyx.
+//! `winrun` — runs Windows x64 (PE32+) and 32-bit (PE32) programs on FerNT.
 //!
 //! `winrun [-v] program.exe [arguments...]` loads the program and the DLLs
-//! it needs through the OSyx PE loader (`osyx-pe-loader`), with OSyx's own
+//! it needs through the FerNT PE loader (`fernt-pe-loader`), with FerNT's own
 //! implementations of ntdll, kernel32/kernelbase, user32, gdi32 and ws2_32
 //! (no Windows code), sets up the PEB, the main thread's TEB (GS), TLS and
 //! a Windows-sized stack, runs DLL initialisation and calls the entry
@@ -116,15 +116,15 @@ mod zone;
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use fernt_pe::PeFile;
 use os_std::prelude::*;
-use osyx_pe::PeFile;
 
 /// `-v`: the module summary, every thread as it starts, and the loader's
 /// diagnostics. Set once in `main` before anything else runs.
 pub(crate) static VERBOSE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-/// `OSYX_WINRUN_EVENTS=1`: timestamped input, title and present events.
+/// `FERNT_WINRUN_EVENTS=1`: timestamped input, title and present events.
 pub(crate) static EVENTS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-/// `OSYX_WINRUN_COUNT=1`: per-2 s rates of the message-loop APIs and their
+/// `FERNT_WINRUN_COUNT=1`: per-2 s rates of the message-loop APIs and their
 /// call sites (diagnostics; off in normal runs).
 pub(crate) static COUNT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
@@ -141,8 +141,8 @@ fn quote(a: &str) -> String {
     s
 }
 
-/// The working directory as an OSyx path.
-fn cwd_osyx() -> String {
+/// The working directory as an FerNT path.
+fn cwd_fernt() -> String {
     os_std::env::current_dir().map(|p| String::from(p.as_str())).unwrap_or_else(|_| String::from("/"))
 }
 
@@ -160,15 +160,16 @@ fn main() -> i32 {
     }
     let verbose = args.first().is_some_and(|a| a == "-v");
     VERBOSE.store(verbose, core::sync::atomic::Ordering::Relaxed);
-    EVENTS.store(os_std::env::var("OSYX_WINRUN_EVENTS").is_ok_and(|v| v == "1"), core::sync::atomic::Ordering::Relaxed);
-    COUNT.store(os_std::env::var("OSYX_WINRUN_COUNT").is_ok_and(|v| v == "1"), core::sync::atomic::Ordering::Relaxed);
+    EVENTS
+        .store(os_std::env::var("FERNT_WINRUN_EVENTS").is_ok_and(|v| v == "1"), core::sync::atomic::Ordering::Relaxed);
+    COUNT.store(os_std::env::var("FERNT_WINRUN_COUNT").is_ok_and(|v| v == "1"), core::sync::atomic::Ordering::Relaxed);
     if COUNT.load(core::sync::atomic::Ordering::Relaxed) {
         user32::start_counter();
     }
-    // OSYX_WINRUN_FAILTRACE=1 logs every failing Win32 call (with where in
+    // FERNT_WINRUN_FAILTRACE=1 logs every failing Win32 call (with where in
     // winrun it failed) without the rest of -v's log.
-    if (verbose && os_std::env::var("OSYX_WINRUN_TRACE").is_ok_and(|v| v == "1"))
-        || os_std::env::var("OSYX_WINRUN_FAILTRACE").is_ok_and(|v| v == "1")
+    if (verbose && os_std::env::var("FERNT_WINRUN_TRACE").is_ok_and(|v| v == "1"))
+        || os_std::env::var("FERNT_WINRUN_FAILTRACE").is_ok_and(|v| v == "1")
     {
         kernel32::TRACE.store(true, core::sync::atomic::Ordering::Relaxed);
     }
@@ -183,14 +184,14 @@ fn main() -> i32 {
     if kernel32::TRACE.load(core::sync::atomic::Ordering::Relaxed) {
         eprintln!("winrun: command line: {}", args.join(" "));
     }
-    // The program may be named with an OSyx path or a Windows path.
+    // The program may be named with an FerNT path or a Windows path.
     let cwd = os_std::env::current_dir().map(|p| path::to_windows(p.as_str())).unwrap_or_else(|_| String::from("C:\\"));
-    let osyx = if program.starts_with('/') {
+    let fernt = if program.starts_with('/') {
         program.clone()
     } else {
-        path::to_osyx(&program, &cwd).unwrap_or(program.clone())
+        path::to_fernt(&program, &cwd).unwrap_or(program.clone())
     };
-    let exe = match path::resolve(&osyx) {
+    let exe = match path::resolve(&fernt) {
         Ok((p, true)) => p,
         _ => {
             eprintln!("winrun: {program}: no such file");
@@ -199,12 +200,12 @@ fn main() -> i32 {
     };
     // A program that demands administrator rights runs through the desktop's
     // consent prompt (see elevation.rs); root and the elevated copy skip it.
-    // OSYX_ELEVATE=1 (the shell's "Run as administrator") asks for it whatever the manifest says.
+    // FERNT_ELEVATE=1 (the shell's "Run as administrator") asks for it whatever the manifest says.
     if os_std::os::getuid().0 != 0
-        && (os_std::env::var("OSYX_ELEVATE").is_ok_and(|v| v == "1")
+        && (os_std::env::var("FERNT_ELEVATE").is_ok_and(|v| v == "1")
             || os_std::fs::read(&exe).is_ok_and(|image| elevation::wanted(&image)))
     {
-        let dir = os_std::env::var("OSYX_WINRUN_CWD").unwrap_or_else(|_| cwd_osyx());
+        let dir = os_std::env::var("FERNT_WINRUN_CWD").unwrap_or_else(|_| cwd_fernt());
         return elevation::run(&exe, &dir, verbose, &args[1..]);
     }
     let win_exe = path::to_windows(&exe);
@@ -236,7 +237,7 @@ fn main() -> i32 {
             }
         }
     }
-    if let Some(i) = env.iter().position(|(k, _)| k == "OSYX_WINRUN_CWD") {
+    if let Some(i) = env.iter().position(|(k, _)| k == "FERNT_WINRUN_CWD") {
         let (_, dir) = env.remove(i);
         if let Err(e) = os_sys::chdir(&dir) {
             // A sandboxed child is confined to its read-only roots. It starts
@@ -292,9 +293,9 @@ fn main() -> i32 {
         ("ProgramFiles", "C:\\Program Files"),
         ("SystemRoot", "C:\\Windows"),
         ("windir", "C:\\Windows"),
-        ("COMPUTERNAME", "OSYX"),
+        ("COMPUTERNAME", "FERNT"),
         ("OS", "Windows_NT"),
-        ("OSYX", "1"),
+        ("FERNT", "1"),
         ("SystemDrive", "C:"),
         ("TEMP", "C:\\tmp"),
         ("TMP", "C:\\tmp"),

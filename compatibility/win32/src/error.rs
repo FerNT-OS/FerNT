@@ -1,7 +1,7 @@
 //! Windows error codes and NTSTATUS values used by the runtime, and their
-//! mapping from OSyx errors. Values are the documented public constants.
+//! mapping from FerNT errors. Values are the documented public constants.
 
-use osyx_abi::Errno;
+use fernt_abi::Errno;
 
 pub const ERROR_SUCCESS: u32 = 0;
 pub const ERROR_FILE_NOT_FOUND: u32 = 2;
@@ -112,7 +112,7 @@ pub fn status_to_win32(s: NtStatus) -> u32 {
     }
 }
 
-/// OSyx kernel error → NTSTATUS. `path` selects the file-name flavour of
+/// FerNT kernel error → NTSTATUS. `path` selects the file-name flavour of
 /// "not found".
 pub fn errno_to_status(e: Errno) -> NtStatus {
     match e {

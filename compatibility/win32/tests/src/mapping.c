@@ -62,7 +62,7 @@ void __stdcall start(void) {
     /* A file with a recognisable pattern over several granules. */
     WCHAR name[MAX_PATH];
     DWORD n = GetTempPathW(MAX_PATH, name);
-    const WCHAR *leaf = L"osyx-mapping.bin";
+    const WCHAR *leaf = L"fernt-mapping.bin";
     for (DWORD i = 0; leaf[i]; i++) name[n++] = leaf[i];
     name[n] = 0;
     HANDLE f = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
@@ -129,9 +129,9 @@ void __stdcall start(void) {
     CloseHandle(small);
 
     /* Process-local names resolve to the same section. */
-    HANDLE named = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 4096, L"osyx-mapping-test");
+    HANDLE named = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 4096, L"fernt-mapping-test");
     SetLastError(0);
-    HANDLE same = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 4096, L"osyx-mapping-test");
+    HANDLE same = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 4096, L"fernt-mapping-test");
     check("named section opened again", named && same && GetLastError() == ERROR_ALREADY_EXISTS);
     BYTE *n1 = MapViewOfFile(named, FILE_MAP_WRITE, 0, 0, 0), *n2 = MapViewOfFile(same, FILE_MAP_READ, 0, 0, 0);
     if (n1 && n2) n1[9] = 42;

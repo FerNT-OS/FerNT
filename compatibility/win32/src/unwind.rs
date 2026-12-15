@@ -475,8 +475,8 @@ extern "win64" fn RtlVirtualUnwind(
 global_asm!(
     r#"
 .section .text
-.global osyx_RtlCaptureContext
-osyx_RtlCaptureContext:
+.global fernt_RtlCaptureContext
+fernt_RtlCaptureContext:
     mov [rcx+0x78], rax
     pushfq
     pop rax
@@ -511,8 +511,8 @@ osyx_RtlCaptureContext:
     mov rax, [rcx+0x78]
     ret
 
-.global osyx_RtlCaptureStackBackTrace
-osyx_RtlCaptureStackBackTrace:
+.global fernt_RtlCaptureStackBackTrace
+fernt_RtlCaptureStackBackTrace:
     sub rsp, 1288
     mov [rsp+48+0x90], rbx
     mov [rsp+48+0xa0], rbp
@@ -528,23 +528,23 @@ osyx_RtlCaptureStackBackTrace:
     mov [rsp+48+0xf8], rax
     lea rax, [rsp+48]
     mov [rsp+32], rax
-    call osyx_backtrace
+    call fernt_backtrace
     add rsp, 1288
     ret
 "#
 );
 
 extern "win64" {
-    #[link_name = "osyx_RtlCaptureContext"]
+    #[link_name = "fernt_RtlCaptureContext"]
     fn RtlCaptureContext(ctx: u64);
-    #[link_name = "osyx_RtlCaptureStackBackTrace"]
+    #[link_name = "fernt_RtlCaptureStackBackTrace"]
     fn RtlCaptureStackBackTrace(skip: u32, count: u32, frames: *mut u64, hash: *mut u32) -> u16;
 }
 
 /// Walks the caller's stack (`ctx` holds its nonvolatile registers, RSP
 /// and return address) through PE images.
 #[no_mangle]
-extern "win64" fn osyx_backtrace(skip: u32, count: u32, frames: *mut u64, hash: *mut u32, ctx: u64) -> u16 {
+extern "win64" fn fernt_backtrace(skip: u32, count: u32, frames: *mut u64, hash: *mut u32, ctx: u64) -> u16 {
     let mut n = 0u32;
     let mut index = 0u32;
     let mut sum = 0u32;
@@ -587,7 +587,7 @@ extern "win64" fn osyx_backtrace(skip: u32, count: u32, frames: *mut u64, hash: 
     n as u16
 }
 
-/// Only the calling thread's own context can be read: OSyx cannot stop a
+/// Only the calling thread's own context can be read: FerNT cannot stop a
 /// running thread and read its registers.
 extern "win64" fn GetThreadContext(thread: u64, ctx: u64) -> i32 {
     let own = thread == objects::CURRENT_THREAD

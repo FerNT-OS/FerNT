@@ -1,7 +1,7 @@
 //! The WebP decoders against libwebp's decodings of files it wrote
 //! (`make_webp_fixtures.py`): lossy, lossless, alpha and animations.
 
-use osyx_media::image;
+use fernt_media::image;
 
 fn read(name: &str) -> Vec<u8> {
     std::fs::read(format!("{}/tests/data/webp/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()

@@ -6,9 +6,9 @@
 //! The `.aml` files are checked in beside their `.asl` sources; rebuild one
 //! with `iasl -tc <name>.asl` after changing it.
 
-use osyx_abi::battery::State;
-use osyx_battery::model::Monitor;
-use osyx_battery::{Acpi, EcPorts, Hardware};
+use fernt_abi::battery::State;
+use fernt_battery::model::Monitor;
+use fernt_battery::{Acpi, EcPorts, Hardware};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -196,7 +196,7 @@ fn thinkpad_machine() -> Machine {
     // Page 2: design capacity, design voltage, -, -, -, serial number.
     m.page_words(2, 0, &[5000, 11_520, 0, 0, 0, 4321]);
     m.page_bytes(4, b"LION");
-    m.page_bytes(5, b"OSYX CELLS\0");
+    m.page_bytes(5, b"FERNT CELLS\0");
     m.page_bytes(6, b"45N1234\0");
     m
 }
@@ -240,7 +240,7 @@ fn thinkpad_style_battery_identity() {
             id.vendor.as_str(),
             id.cycles
         ),
-        ("BAT0", "45N1234", "4321", "LION", "OSYX CELLS", Some(123))
+        ("BAT0", "45N1234", "4321", "LION", "FERNT CELLS", Some(123))
     );
     assert!(acpi.take_problems().is_empty());
 }
@@ -299,7 +299,7 @@ fn laptop_machine() -> Machine {
     let words = [4000u16, 3600, 1800, 14_800, 15_000, 2000, 54_321, (2026 - 1980) << 9 | 11 << 5 | 10];
     let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     m.set(0x22, &bytes);
-    m.set(0x40, b"OSYX-B1\0");
+    m.set(0x40, b"FERNT-B1\0");
     m.cmos(0x42, &[0x21]); // lid flag set
     m
 }
@@ -344,7 +344,7 @@ fn battery_in_a_package_of_packages_with_built_strings() {
         ),
         "{bif}"
     );
-    assert!(bif.contains("String(\"OSYX-B1\")"), "model from a 128-bit EC field: {bif}");
+    assert!(bif.contains("String(\"FERNT-B1\")"), "model from a 128-bit EC field: {bif}");
     assert!(bif.contains("String(\"54321 10/11/2026\")"), "serial and date: {bif}");
     let bst = evaluate(&mut acpi, "\\_SB.PCI0.LPCB.EC0.BAT1._BST");
     assert_eq!(bst, "Package([Integer(2), Integer(2000), Integer(1800), Integer(15000)])");
@@ -473,7 +473,7 @@ fn qemu_battery_table() {
             ids[0].vendor.as_str(),
             ids[0].cycles
         ),
-        ("OSYX-QEMU-50", "03001", "LION", "OSyx", Some(87))
+        ("FERNT-QEMU-50", "03001", "LION", "FerNT", Some(87))
     );
     assert_eq!(acpi.lid_open(), Some(true));
     assert_eq!(acpi.temperatures()[0].decicelsius / 10, 45);

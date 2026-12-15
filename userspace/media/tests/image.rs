@@ -2,7 +2,7 @@
 //! (`make_image_fixtures.py`): exact for lossless formats, within a few
 //! steps for JPEG.
 
-use osyx_media::image;
+use fernt_media::image;
 
 fn data(name: &str) -> Vec<u8> {
     std::fs::read(format!("{}/tests/data/image/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()

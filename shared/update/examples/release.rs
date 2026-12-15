@@ -1,7 +1,7 @@
-//! Release tool for OSyx system updates (runs on the build host).
+//! Release tool for FerNT system updates (runs on the build host).
 //!
-//! cargo run -p osyx-update --example release -- keygen <secret key file> <public key file>
-//! cargo run -p osyx-update --example release -- build <rootfs.tar> <version> <secret key file> <output dir>
+//! cargo run -p fernt-update --example release -- keygen <secret key file> <public key file>
+//! cargo run -p fernt-update --example release -- build <rootfs.tar> <version> <secret key file> <output dir>
 //!
 //! `keygen` makes the Ed25519 release key: the secret half (hex) must stay
 //! private and outside the repository; the public half goes to
@@ -9,17 +9,17 @@
 //!
 //! `build` reads the system tree a live build installs (a ustar archive
 //! from scripts/mkrootfs.sh ... tar), keeps the files an update may write
-//! (osyx_update::allowed_path; the installer's boot files become `esp/`),
+//! (fernt_update::allowed_path; the installer's boot files become `esp/`),
 //! and writes manifest.txt, manifest.sig and payload.bin.
 
-use osyx_update::{allowed_path, hex, parse_hex, public_from_secret, public_key, sign, Entry, Manifest};
+use fernt_update::{allowed_path, hex, parse_hex, public_from_secret, public_key, sign, Entry, Manifest};
 use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::Path;
 
 /// Where the installer's boot files sit in a live system's tree.
-const SETUP_ESP: &str = "system/share/osyx-setup/esp/";
-const SETUP_DIR: &str = "system/share/osyx-setup/";
+const SETUP_ESP: &str = "system/share/fernt-setup/esp/";
+const SETUP_DIR: &str = "system/share/fernt-setup/";
 
 fn octal(field: &[u8]) -> Result<u64, String> {
     let start = field.iter().position(|&b| b != b' ').unwrap_or(field.len());
@@ -137,7 +137,7 @@ fn build(tar: &str, version: &str, secret_path: &str, out_dir: &str) -> Result<(
         }
     }
     files.sort_by(|a, b| a.0.cmp(&b.0));
-    for needed in osyx_update::ESP_FILES {
+    for needed in fernt_update::ESP_FILES {
         if !files.iter().any(|f| f.0 == *needed) {
             return Err(format!("{tar} has no {needed} (build with build.ps1 -Live)"));
         }
@@ -162,7 +162,7 @@ fn build(tar: &str, version: &str, secret_path: &str, out_dir: &str) -> Result<(
     let text = manifest.to_text();
     Manifest::parse(&text)?;
     let sig = sign(text.as_bytes(), &secret);
-    if !osyx_update::verify(text.as_bytes(), &sig, &built_in) {
+    if !fernt_update::verify(text.as_bytes(), &sig, &built_in) {
         return Err(String::from("the new signature does not verify"));
     }
     std::fs::create_dir_all(out_dir).map_err(|e| format!("{out_dir}: {e}"))?;
@@ -170,10 +170,10 @@ fn build(tar: &str, version: &str, secret_path: &str, out_dir: &str) -> Result<(
         let p = Path::new(out_dir).join(name);
         std::fs::write(&p, bytes).map_err(|e| format!("{}: {e}", p.display()))
     };
-    w(osyx_update::PAYLOAD, &payload)?;
-    w(osyx_update::MANIFEST, text.as_bytes())?;
-    w(osyx_update::SIGNATURE, &sig)?;
-    println!("OSyx {version}: {} files, {} MiB payload, signed", manifest.files.len(), payload.len() >> 20);
+    w(fernt_update::PAYLOAD, &payload)?;
+    w(fernt_update::MANIFEST, text.as_bytes())?;
+    w(fernt_update::SIGNATURE, &sig)?;
+    println!("FerNT {version}: {} files, {} MiB payload, signed", manifest.files.len(), payload.len() >> 20);
     Ok(())
 }
 
@@ -243,7 +243,7 @@ mod tests {
     #[test]
     fn reads_generated_ustar_archive() {
         let dir = std::env::temp_dir();
-        let name = format!("osyx-ustar-test-{}", std::process::id());
+        let name = format!("fernt-ustar-test-{}", std::process::id());
         let path = dir.join(&name);
         std::fs::write(&path, b"test data").unwrap();
         let executable =

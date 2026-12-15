@@ -1,17 +1,17 @@
 //! Which colour scheme to show now: the user's choice in
-//! `/etc/osyx/theme` (`dark`, `light` or `auto`), and for `auto` the sun at
+//! `/etc/fernt/theme` (`dark`, `light` or `auto`), and for `auto` the sun at
 //! the computer's place. Shared by the applications' event loop, the
 //! desktop shell and PRISM, so that all of them change together.
 
+use fernt_ui::theme::{Scheme, SchemeChoice};
+use fernt_ui::time::{civil_from_days, days_from_civil, Tz};
 use os_std::fs;
-use osyx_ui::theme::{Scheme, SchemeChoice};
-use osyx_ui::time::{civil_from_days, days_from_civil, Tz};
 
 /// The user's choice of scheme: `dark`, `light` or `auto`.
-pub const THEME_FILE: &str = "/etc/osyx/theme";
+pub const THEME_FILE: &str = "/etc/fernt/theme";
 /// Optional `latitude longitude` in degrees (north and east positive) for
 /// the automatic scheme.
-pub const LOCATION_FILE: &str = "/etc/osyx/location";
+pub const LOCATION_FILE: &str = "/etc/fernt/location";
 
 fn unix_now() -> i64 {
     os_std::time::SystemTime::now()

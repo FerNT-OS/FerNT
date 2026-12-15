@@ -1,5 +1,5 @@
-//! ws2_32.dll: Winsock 2 over the OSyx network stack. A SOCKET is an entry
-//! in this table that owns an OSyx kernel socket (TCP or UDP, IPv4);
+//! ws2_32.dll: Winsock 2 over the FerNT network stack. A SOCKET is an entry
+//! in this table that owns an FerNT kernel socket (TCP or UDP, IPv4);
 //! blocking calls block in the kernel, names resolve through the kernel's
 //! DNS resolver, and errors are the documented WSA codes (also returned by
 //! GetLastError, as on Windows).
@@ -11,9 +11,9 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
+use fernt_abi::Errno;
 use os_std::sync::Mutex;
 use os_sys::net::{self, SockAddr};
-use osyx_abi::Errno;
 
 mod events;
 mod overlapped;
@@ -150,12 +150,12 @@ fn wsa(e: Errno) -> u32 {
 }
 
 #[track_caller]
-/// Whether Winsock calls are logged: under -v, or OSYX_WINRUN_FAILTRACE.
+/// Whether Winsock calls are logged: under -v, or FERNT_WINRUN_FAILTRACE.
 fn traced() -> bool {
     crate::VERBOSE.load(Ordering::Relaxed) || crate::kernel32::TRACE.load(Ordering::Relaxed)
 }
 
-/// Under OSYX_WINRUN_FAILTRACE (or -v): the first bytes of the first
+/// Under FERNT_WINRUN_FAILTRACE (or -v): the first bytes of the first
 /// socket transfers, as text with other bytes escaped.
 fn trace_data(what: &str, s: u64, data: &[u8]) {
     static LINES: AtomicU32 = AtomicU32::new(0);
@@ -263,7 +263,7 @@ fn socket_state(s: u64) -> Result<Sock, u32> {
     SOCKETS.lock().unwrap().get(&s).copied().ok_or(WSAENOTSOCK)
 }
 
-/// The IPv4 address an IPv6 address stands for. OSyx has only the IPv4
+/// The IPv4 address an IPv6 address stands for. FerNT has only the IPv4
 /// stack, so an AF_INET6 socket reaches what IPv4 can: ::1 is 127.0.0.1,
 /// :: is 0.0.0.0 and ::ffff:a.b.c.d is a.b.c.d (the bool: this mapped
 /// form). Any other address is beyond this host, as on a Windows machine
@@ -380,7 +380,7 @@ pub(crate) extern "win64" fn WSAStartup(version: u16, data: *mut u8) -> i32 {
             core::ptr::write_bytes(data, 0, 408);
             teb::put(data as u64, 0, if major == 1 || (major == 2 && minor <= 2) { version } else { 0x0202u16 });
             teb::put(data as u64, 2, 0x0202u16);
-            let desc = b"OSyx Winsock 2.2 (native TCP/IP stack)";
+            let desc = b"FerNT Winsock 2.2 (native TCP/IP stack)";
             core::ptr::copy_nonoverlapping(desc.as_ptr(), data.add(16), desc.len());
             let status = b"Running";
             core::ptr::copy_nonoverlapping(status.as_ptr(), data.add(273), status.len());
@@ -558,7 +558,7 @@ extern "win64" fn accept(s: u64, addr: *mut u8, len: *mut i32) -> u64 {
         if traced() {
             os_std::eprintln!("winrun: accept {s:#x}: peer {:?}:{}", peer.addr, peer.port);
         }
-        // Winsock accept inherits the listener's blocking mode. OSyx's
+        // Winsock accept inherits the listener's blocking mode. FerNT's
         // native accept creates a blocking endpoint, so apply it here.
         if listener.nonblocking {
             if let Err(e) = os_sys::sock_ctl(nfd, net::ctl::NONBLOCK, 1) {
@@ -823,7 +823,7 @@ extern "win64" fn setsockopt(s: u64, level: i32, name: i32, val: *const u8, len:
     })())
 }
 
-/// The options OSyx can report: the socket type, the pending connect error
+/// The options FerNT can report: the socket type, the pending connect error
 /// (a failed non-blocking connect is otherwise only visible on the next
 /// call) and the fixed behaviours setsockopt accepts.
 extern "win64" fn getsockopt(s: u64, level: i32, name: i32, val: *mut u8, len: *mut i32) -> i32 {
@@ -1038,10 +1038,12 @@ fn hostent(n: &str, addrs: &[[u8; 4]]) -> u64 {
 }
 
 fn host_name() -> String {
-    os_std::fs::read_to_string("/etc/hostname").map(|s| String::from(s.trim())).unwrap_or_else(|_| String::from("osyx"))
+    os_std::fs::read_to_string("/etc/hostname")
+        .map(|s| String::from(s.trim()))
+        .unwrap_or_else(|_| String::from("fernt"))
 }
 
-/// Loopback addresses name this machine, as on Windows. OSyx's resolver
+/// Loopback addresses name this machine, as on Windows. FerNT's resolver
 /// has no reverse (PTR) lookup, so any other address is not found.
 extern "win64" fn gethostbyaddr(addr: *const u8, len: i32, kind: i32) -> u64 {
     if !started() {
@@ -1062,7 +1064,7 @@ extern "win64" fn gethostbyaddr(addr: *const u8, len: i32, kind: i32) -> u64 {
     hostent(&host_name(), &[a])
 }
 
-/// The protocols of Windows' default etc\protocol that OSyx implements.
+/// The protocols of Windows' default etc\protocol that FerNT implements.
 const PROTOCOLS: [(&str, i16); 4] = [("ip", 0), ("icmp", 1), ("tcp", 6), ("udp", 17)];
 
 /// Common named services of Windows' default etc\services.
@@ -1144,7 +1146,7 @@ extern "win64" fn gethostname(buf: *mut u8, len: i32) -> i32 {
 /// ADDRINFOA (48 bytes) + sockaddr_in (sockaddr_in6) per address, one heap
 /// block each; freed by freeaddrinfo. AF_INET6 gives this host's IPv6
 /// addresses (loopback and wildcard), numeric IPv6 addresses, and IPv4
-/// addresses mapped when AI_V4MAPPED asks; OSyx resolves no IPv6 names.
+/// addresses mapped when AI_V4MAPPED asks; FerNT resolves no IPv6 names.
 pub(crate) extern "win64" fn getaddrinfo(node: *const u8, service: *const u8, hints: *const u8, res: *mut u64) -> i32 {
     if !started() {
         return WSANOTINITIALISED as i32;
@@ -1216,7 +1218,7 @@ pub(crate) extern "win64" fn getaddrinfo(node: *const u8, service: *const u8, hi
         } else if n.as_deref().is_some_and(|s| parse_ipv4(s).is_some()) || flags & AI_NUMERICHOST != 0 {
             return WSAHOST_NOT_FOUND as i32;
         } else {
-            // A name with no IPv6 address OSyx can give.
+            // A name with no IPv6 address FerNT can give.
             return WSANO_DATA as i32;
         }
     } else {
@@ -1276,7 +1278,7 @@ const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 
 /// The host and service names getnameinfo gives for a sockaddr_in or
 /// sockaddr_in6. A loopback address names this machine; other addresses
-/// have no reverse lookup in OSyx's resolver and stay numeric, unless
+/// have no reverse lookup in FerNT's resolver and stay numeric, unless
 /// NI_NAMEREQD asks for a name. The service is a known name or the
 /// decimal port.
 fn name_info(sa: *const u8, salen: i32, flags: i32) -> Result<(String, String), u32> {
@@ -1886,8 +1888,8 @@ extern "win64" fn inet_ntop(af: i32, src: *const u8, dst: *mut u8, size: usize) 
 }
 
 /// The catalog: one base provider each for TCP and UDP over IPv4, both
-/// served by OSyx's own stack. No layered (LSP) providers exist.
-const PROVIDER_ID: [u8; 16] = *b"OSyx-Winsock-TCP";
+/// served by FerNT's own stack. No layered (LSP) providers exist.
+const PROVIDER_ID: [u8; 16] = *b"FerNT-Winsock2\0\0";
 const PROTOCOL_INFO_SIZE: usize = 628;
 const PROVIDER_PATH: &str = "%SystemRoot%\\system32\\mswsock.dll";
 
@@ -1896,9 +1898,9 @@ fn protocol_info(p: u64, kind: i32, proto: i32) {
     // XP1_GUARANTEED_DELIVERY | GUARANTEED_ORDER | GRACEFUL_CLOSE for TCP;
     // XP1_CONNECTIONLESS | MESSAGE_ORIENTED | SUPPORT_BROADCAST for UDP.
     let (flags, msg_size, name) = if kind == SOCK_STREAM {
-        (0x26u32, 0u32, "OSyx TCP/IP [TCP/IP]")
+        (0x26u32, 0u32, "FerNT TCP/IP [TCP/IP]")
     } else {
-        (0x209, 65507, "OSyx TCP/IP [UDP/IP]")
+        (0x209, 65507, "FerNT TCP/IP [UDP/IP]")
     };
     // SAFETY: the caller's 628-byte WSAPROTOCOL_INFOW.
     unsafe {
@@ -1955,7 +1957,7 @@ extern "win64" fn WSCEnumProtocols(filter: *const i32, buf: *mut u8, len: *mut u
     entries.len() as i32
 }
 
-/// Whether `id` points at OSyx's provider GUID.
+/// Whether `id` points at FerNT's provider GUID.
 fn our_provider(id: *const u8) -> bool {
     // SAFETY: the caller's GUID.
     !id.is_null() && unsafe { core::slice::from_raw_parts(id, 16) } == PROVIDER_ID
@@ -1963,7 +1965,7 @@ fn our_provider(id: *const u8) -> bool {
 
 /// WSCGetProviderInfo: LSP categories are recorded only for layered
 /// providers (WSCSetProviderInfo); for a base provider Windows reports
-/// WSAEINVALIDPROVIDER, and so does OSyx, which has only base providers.
+/// WSAEINVALIDPROVIDER, and so does FerNT, which has only base providers.
 extern "win64" fn WSCGetProviderInfo(
     id: *const u8,
     _kind: i32,
@@ -2035,7 +2037,7 @@ pub(crate) extern "win64" fn select(_nfds: i32, rd: *mut u8, wr: *mut u8, ex: *m
         }
     };
     let (r, w) = (read_set(rd), read_set(wr));
-    // The exception set is always reported empty (OSyx has no OOB data), but
+    // The exception set is always reported empty (FerNT has no OOB data), but
     // an invalid handle in it is still an error, as on Windows.
     let ex_set = read_set(ex);
     for &s in &ex_set {
@@ -2050,7 +2052,7 @@ pub(crate) extern "win64" fn select(_nfds: i32, rd: *mut u8, wr: *mut u8, ex: *m
     }
     let mut items = Vec::new();
     for (&s, ev) in
-        r.iter().map(|s| (s, osyx_abi::ipc::WAIT_READABLE)).chain(w.iter().map(|s| (s, osyx_abi::ipc::WAIT_WRITABLE)))
+        r.iter().map(|s| (s, fernt_abi::ipc::WAIT_READABLE)).chain(w.iter().map(|s| (s, fernt_abi::ipc::WAIT_WRITABLE)))
     {
         match fd(s) {
             Ok((f, _)) => items.push((s, os_sys::ipc::WaitItem { handle: f, events: ev, revents: 0 })),
@@ -2111,11 +2113,11 @@ pub(crate) extern "win64" fn select(_nfds: i32, rd: *mut u8, wr: *mut u8, ex: *m
         items
             .iter()
             .zip(&raw)
-            .filter(|((_, i), r)| i.events == ev && r.revents & (ev | osyx_abi::ipc::WAIT_HANGUP) != 0)
+            .filter(|((_, i), r)| i.events == ev && r.revents & (ev | fernt_abi::ipc::WAIT_HANGUP) != 0)
             .map(|((s, _), _)| *s)
             .collect()
     };
-    let (rr, wr2) = (ready(osyx_abi::ipc::WAIT_READABLE), ready(osyx_abi::ipc::WAIT_WRITABLE));
+    let (rr, wr2) = (ready(fernt_abi::ipc::WAIT_READABLE), ready(fernt_abi::ipc::WAIT_WRITABLE));
     count += rr.len() + wr2.len();
     write_set(rd, &rr);
     write_set(wr, &wr2);

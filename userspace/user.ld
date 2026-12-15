@@ -1,4 +1,4 @@
-/* Static OSyx user programs: loaded at 4 MiB, three W^X segments. The
+/* Static FerNT user programs: loaded at 4 MiB, three W^X segments. The
    first one also maps the ELF and program headers (the kernel passes their
    address as AT_PHDR). */
 ENTRY(_start)

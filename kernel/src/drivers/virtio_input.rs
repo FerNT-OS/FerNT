@@ -4,7 +4,7 @@
 //! `virtio-tablet-pci`).
 //!
 //! A device sends Linux evdev events, eight bytes each, into buffers the
-//! driver puts on its event queue. `osyx_input::evdev` turns them into
+//! driver puts on its event queue. `fernt_input::evdev` turns them into
 //! what the input core takes; this file is the transport: the device's
 //! name and absolute ranges from its configuration space, the event queue,
 //! and one kernel thread that collects the events of every device four
@@ -18,7 +18,7 @@ use crate::pci;
 use crate::sync::IrqSpinLock;
 use alloc::string::String;
 use alloc::vec::Vec;
-use osyx_input::evdev::{self, Action, Decoder};
+use fernt_input::evdev::{self, Action, Decoder};
 
 /// The modern virtio-input PCI device id (0x1040 + device type 18); there
 /// is no transitional one.

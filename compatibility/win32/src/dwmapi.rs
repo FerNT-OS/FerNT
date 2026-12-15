@@ -10,7 +10,7 @@
 //! DwmFlush waits for its next tick. Taskbar thumbnails are accepted and
 //! never shown.
 //!
-//! OSyx has no input method editors: threads have no input context
+//! FerNT has no input method editors: threads have no input context
 //! (ImmGetContext returns NULL, as for a thread with IMM disabled) and
 //! keyboard layouts are not IMEs. There are no terminal-services sessions
 //! to switch, so a session notification is registered and never sent.
@@ -210,7 +210,7 @@ extern "win64" fn DwmInvalidateIconicBitmaps(hwnd: u64) -> u32 {
 }
 
 /// DwmDefWindowProc: DWM handles a message itself only for the caption
-/// buttons it draws in an extended frame, and OSyx's compositor draws none,
+/// buttons it draws in an extended frame, and FerNT's compositor draws none,
 /// so it never handles one: FALSE with a zero result.
 extern "win64" fn DwmDefWindowProc(_wnd: u64, _msg: u32, _wparam: u64, _lparam: i64, result: *mut i64) -> Bool {
     if !result.is_null() {
@@ -272,7 +272,7 @@ extern "win64" fn ImmAssociateContextEx(hwnd: u64, himc: u64, flags: u32) -> Boo
 /// Every remaining call takes an input context, and there never is one.
 
 // ---- imm32: input contexts -------------------------------------------------
-// OSyx has no input method editor: every window can have a default input
+// FerNT has no input method editor: every window can have a default input
 // context (closed, nothing being composed) and the keyboard layout has no IME.
 // The context keeps the state applications set on it.
 
@@ -688,7 +688,7 @@ pub fn d3dcompiler_exports() -> Vec<(&'static str, u64)> {
 
 // ---- dnsapi ------------------------------------------------------------------------------------
 //
-// Names resolve through ws2_32 (getaddrinfo). OSyx's resolver answers no
+// Names resolve through ws2_32 (getaddrinfo). FerNT's resolver answers no
 // other record types, so DnsQuery reports that the name has none.
 
 const DNS_INFO_NO_RECORDS: u32 = 9501;

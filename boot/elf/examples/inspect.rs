@@ -1,9 +1,9 @@
 //! Validates a kernel ELF with exactly the rules the boot loader applies.
 //! Exit status 0 = accepted, 1 = rejected, 2 = usage / I/O error.
 //!
-//! cargo run -p osyx-elf --example inspect -- [--user] <file.elf>
+//! cargo run -p fernt-elf --example inspect -- [--user] <file.elf>
 
-use osyx_elf::{ElfImage, PF_R, PF_W, PF_X};
+use fernt_elf::{ElfImage, PF_R, PF_W, PF_X};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

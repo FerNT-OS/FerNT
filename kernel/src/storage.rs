@@ -6,14 +6,14 @@
 //! | Mount point | File system | Source |
 //! |---|---|---|
 //! | `/` | ext4 | GPT partition of type "Linux root (x86-64)", or `root=<dev>` |
-//! | `/boot` | FAT32 | the EFI system partition OSyx started from |
+//! | `/boot` | FAT32 | the EFI system partition FerNT started from |
 //! | `/dev` | devfs | the device registry |
 //! | `/tmp` | tmpfs | RAM, mode 1777 |
 //! | `/run` | tmpfs | RAM, mode 0755 |
 //!
 //! Without a usable root partition a small tmpfs becomes `/` so the rest
 //! of the tree still works (and the log says so); the boot modules from
-//! `\EFI\OSYX\BIN` become its `/bin`. Other FAT32/ext4 volumes are mounted
+//! `\EFI\FERNT\BIN` become its `/bin`. Other FAT32/ext4 volumes are mounted
 //! below `/mnt/<device>`; removable media (USB sticks) go to
 //! `/media/<label>` instead, see `media`.
 
@@ -23,7 +23,7 @@ use crate::{kprintln, live, modules, BootData};
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use osyx_abi::{MOUNT_READ_ONLY, OPEN_CREATE, OPEN_TRUNCATE, OPEN_WRITE};
+use fernt_abi::{MOUNT_READ_ONLY, OPEN_CREATE, OPEN_TRUNCATE, OPEN_WRITE};
 
 const TMP_LIMIT: u64 = 64 << 20;
 const RUN_LIMIT: u64 = 8 << 20;
@@ -115,7 +115,7 @@ fn disk_of(partition: &str) -> &str {
     }
 }
 
-/// Mounts at `/boot` the EFI system partition OSyx started from. A machine
+/// Mounts at `/boot` the EFI system partition FerNT started from. A machine
 /// often has several (the internal disk's, the live stick's): taking the
 /// first one found would mount another system's ESP and make its disk look
 /// busy to Setup. Installed systems use the ESP on the root's disk; a live
@@ -136,7 +136,7 @@ fn mount_boot(esps: &[Arc<dyn BlockDev>], root: Option<&str>, live: bool, used: 
         if !try_mount("fat32", dev.clone(), "/boot", false) {
             continue;
         }
-        if live && vfs::stat(&cx, "/boot/EFI/OSYX/BIN/rootfs.z").is_err() {
+        if live && vfs::stat(&cx, "/boot/EFI/FERNT/BIN/rootfs.z").is_err() {
             kprintln!("storage: {name} is not the live medium's EFI partition; not mounted");
             if let Err(e) = vfs::unmount(&cx, "/boot") {
                 kprintln!("storage: cannot unmount {name} from /boot: {e:?}");
@@ -170,7 +170,7 @@ fn populate_fallback_root() {
             let mut done = 0;
             while done < data.len() {
                 match f.write(&data[done..])? {
-                    0 => return Err(osyx_abi::Errno::NoSpace),
+                    0 => return Err(fernt_abi::Errno::NoSpace),
                     n => done += n,
                 }
             }
@@ -186,10 +186,10 @@ fn populate_fallback_root() {
 pub fn mount_all(boot: &BootData) -> Summary {
     let disks = block::devices();
     let esps: Vec<Arc<dyn BlockDev>> =
-        disks.iter().filter(|d| d.partition().is_some_and(|p| p.type_guid == osyx_part::TYPE_ESP)).cloned().collect();
+        disks.iter().filter(|d| d.partition().is_some_and(|p| p.type_guid == fernt_part::TYPE_ESP)).cloned().collect();
     let wanted_root = boot.option_value("root");
     // A live boot keeps every disk untouched: the whole system comes from
-    // the compressed archive in \EFI\OSYX\BIN.
+    // the compressed archive in \EFI\FERNT\BIN.
     let root_dev = if boot.has_option("live") {
         kprintln!("storage: live boot; disk roots ignored");
         None
@@ -198,7 +198,7 @@ pub fn mount_all(boot: &BootData) -> Summary {
             Some(name) => disks.iter().find(|d| d.name() == name).cloned(),
             None => disks
                 .iter()
-                .find(|d| d.partition().is_some_and(|p| p.type_guid == osyx_part::TYPE_ROOT_X86_64))
+                .find(|d| d.partition().is_some_and(|p| p.type_guid == fernt_part::TYPE_ROOT_X86_64))
                 .cloned(),
         }
     };

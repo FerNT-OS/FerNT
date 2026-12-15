@@ -4,19 +4,38 @@
 
 #![allow(dead_code)]
 
+use fernt_ui::{Event as Ui, Fonts, Icon, Painter, Theme};
 use os_std::ipc::WaitItem;
 use os_std::prelude::*;
 use os_std::time::Duration;
 use os_std::{env, fs, os};
-use osyx_ui::{Event as Ui, Fonts, Icon, Painter, Theme};
 use prism_client::ui::Adapter;
 use prism_client::{Connection, Event, WindowSpec};
+
+pub const WATERMARK_FILE: &str = "/etc/fernt/watermark";
+
+/// The desktop watermark is shown on all channels except release builds,
+/// where it stays hidden until enabled in Settings.
+pub fn default_watermark_enabled() -> bool {
+    env!("FERNT_CHANNEL_ID") != "release"
+}
+
+pub fn watermark_enabled() -> bool {
+    match fs::read_to_string(WATERMARK_FILE) {
+        Ok(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "on" | "1" | "true" | "yes" => true,
+            "off" | "0" | "false" | "no" => false,
+            _ => default_watermark_enabled(),
+        },
+        Err(_) => default_watermark_enabled(),
+    }
+}
 
 /// What an application tells the event loop.
 pub struct Ctx {
     pub fonts: Fonts,
     pub theme: Theme,
-    pub clipboard: osyx_ui::Clipboard,
+    pub clipboard: fernt_ui::Clipboard,
     pub file_clipboard: Option<(Vec<String>, bool)>,
     pub clipboard_entries: Option<Vec<prism_client::proto::ClipEntry>>,
     /// The window has keyboard focus.
@@ -81,7 +100,7 @@ pub fn run_app(name: &str, spec: WindowSpec, app: &mut dyn App) -> i32 {
     let mut cx = Ctx {
         fonts: Fonts::load(),
         theme: configured_theme(),
-        clipboard: osyx_ui::Clipboard::default(),
+        clipboard: fernt_ui::Clipboard::default(),
         file_clipboard: None,
         clipboard_entries: None,
         focused: false,
@@ -255,7 +274,7 @@ pub mod scheme;
 
 pub fn configured_theme() -> Theme {
     let mut theme = Theme::of(scheme::current());
-    let name = fs::read_to_string("/etc/osyx/accent").unwrap_or_default();
+    let name = fs::read_to_string("/etc/fernt/accent").unwrap_or_default();
     let (r, g, b) = match name.trim() {
         "Purple" => (160, 110, 240),
         "Pink" => (236, 92, 160),
@@ -266,13 +285,13 @@ pub fn configured_theme() -> Theme {
         "Graphite" => (140, 146, 160),
         _ => (56, 189, 248),
     };
-    theme.accent = osyx_gfx::rgb(r, g, b);
-    theme.accent_hover = osyx_gfx::rgb(r.saturating_add(28), g.saturating_add(20), b.saturating_add(8));
-    theme.accent_pressed = osyx_gfx::rgb(r.saturating_sub(28), g.saturating_sub(20), b.saturating_sub(8));
-    theme.on_accent = if scheme::current() == osyx_ui::theme::Scheme::Dark {
-        osyx_gfx::rgb(11, 18, 32)
+    theme.accent = fernt_gfx::rgb(r, g, b);
+    theme.accent_hover = fernt_gfx::rgb(r.saturating_add(28), g.saturating_add(20), b.saturating_add(8));
+    theme.accent_pressed = fernt_gfx::rgb(r.saturating_sub(28), g.saturating_sub(20), b.saturating_sub(8));
+    theme.on_accent = if scheme::current() == fernt_ui::theme::Scheme::Dark {
+        fernt_gfx::rgb(11, 18, 32)
     } else {
-        osyx_gfx::rgb(255, 255, 255)
+        fernt_gfx::rgb(255, 255, 255)
     };
     theme
 }
@@ -324,7 +343,7 @@ pub fn icon_from(path: &str, index: i32) -> Option<Icon> {
 fn register_best(mut candidates: Vec<(usize, u16, &[u8])>) -> Option<Icon> {
     candidates.sort_by_key(|c| (c.0, c.1));
     for (_, _, data) in candidates {
-        if let Some(icon) = osyx_ui::icon::decode_image(data).and_then(osyx_ui::icon::register_bitmap) {
+        if let Some(icon) = fernt_ui::icon::decode_image(data).and_then(fernt_ui::icon::register_bitmap) {
             return Some(icon);
         }
     }
@@ -360,7 +379,7 @@ fn read_icon(path: &str, len: u64, index: i32) -> Option<Icon> {
         }
         return register_best(candidates);
     }
-    let pe = osyx_pe::PeFile::parse_any(&image).ok()?;
+    let pe = fernt_pe::PeFile::parse_any(&image).ok()?;
     // GRPICONDIR: reserved, type (1), count; then 14-byte entries of width,
     // height, colours, reserved, planes, bit count, size and RT_ICON id.
     let group_id = if index < 0 { u16::try_from(-(index as i64)).ok() } else { None };
@@ -529,7 +548,7 @@ fn existing_path(path: &str) -> Option<String> {
     (!found.is_empty()).then_some(found)
 }
 
-/// What the shell uses of a Shell Link (MS-SHLLINK); paths are OSyx paths.
+/// What the shell uses of a Shell Link (MS-SHLLINK); paths are FerNT paths.
 pub struct LinkData {
     pub target: String,
     pub arguments: String,
@@ -538,9 +557,9 @@ pub struct LinkData {
     pub icon: Option<(String, i32)>,
 }
 
-/// A Windows path (`C:\a\b`) as an OSyx path (`/a/b`); `None` for anything
+/// A Windows path (`C:\a\b`) as an FerNT path (`/a/b`); `None` for anything
 /// that is not on drive C.
-fn windows_to_osyx(win: &str) -> Option<String> {
+fn windows_to_fernt(win: &str) -> Option<String> {
     let bytes = win.as_bytes();
     if !matches!(bytes.first(), Some(b'C' | b'c')) || bytes.get(1) != Some(&b':') {
         return None;
@@ -615,9 +634,9 @@ pub fn read_link(data: &[u8]) -> Option<LinkData> {
     }
     let win = target.or(relative.filter(|r| r.contains(":\\")))?;
     Some(LinkData {
-        target: windows_to_osyx(&win)?,
+        target: windows_to_fernt(&win)?,
         arguments,
-        working_dir: windows_to_osyx(&working_dir).unwrap_or_default(),
+        working_dir: windows_to_fernt(&working_dir).unwrap_or_default(),
         // "C:\path\file.ico" or "C:\path\app.exe,3": the index may ride in the text.
         icon: if icon.is_empty() {
             None
@@ -626,7 +645,7 @@ pub fn read_link(data: &[u8]) -> Option<LinkData> {
                 Some((f, i)) if i.trim().parse::<i32>().is_ok() => (f, i.trim().parse().unwrap_or(0)),
                 _ => (icon.as_str(), icon_index),
             };
-            windows_to_osyx(file.trim_matches('"')).map(|f| (f, index))
+            windows_to_fernt(file.trim_matches('"')).map(|f| (f, index))
         },
     })
 }
@@ -758,11 +777,11 @@ pub fn human_duration(secs: u64) -> String {
 }
 
 /// The configured time zone (`/etc/TZ`, a POSIX TZ string), UTC otherwise.
-pub fn system_tz() -> osyx_ui::time::Tz {
+pub fn system_tz() -> fernt_ui::time::Tz {
     fs::read_to_string("/etc/TZ")
         .ok()
-        .and_then(|s| osyx_ui::time::Tz::parse(s.trim()))
-        .unwrap_or_else(osyx_ui::time::Tz::utc)
+        .and_then(|s| fernt_ui::time::Tz::parse(s.trim()))
+        .unwrap_or_else(fernt_ui::time::Tz::utc)
 }
 
 /// Seconds since the Unix epoch from the real-time clock.
@@ -822,7 +841,7 @@ pub fn save_pins(pins: &[AppEntry]) -> os_std::error::Result<()> {
 pub struct InstalledProgram {
     pub name: String,
     pub folder: String,
-    /// The uninstaller's OSyx path.
+    /// The uninstaller's FerNT path.
     pub uninstaller: String,
     pub icon: Icon,
 }

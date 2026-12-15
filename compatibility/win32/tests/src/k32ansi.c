@@ -29,9 +29,9 @@ static int block_has(const char *b, const char *want) {
 
 void __stdcall start(void) {
     /* Environment */
-    SetEnvironmentVariableA("OSYX_K32", "ansi");
+    SetEnvironmentVariableA("FERNT_K32", "ansi");
     char *env = GetEnvironmentStrings();
-    check("GetEnvironmentStrings holds OSYX_K32=ansi", env != NULL && block_has(env, "OSYX_K32=ansi"));
+    check("GetEnvironmentStrings holds FERNT_K32=ansi", env != NULL && block_has(env, "FERNT_K32=ansi"));
     check("FreeEnvironmentStringsA", FreeEnvironmentStringsA(env));
 
     /* A file written through an OVERLAPPED structure. */
@@ -112,7 +112,7 @@ void __stdcall start(void) {
     SetLastError(1234);
     check("HeapCompact reports no error", HeapCompact(GetProcessHeap(), 0) != 0 || GetLastError() == 0);
 
-    check("OpenSemaphoreA of an unknown name", OpenSemaphoreA(SEMAPHORE_ALL_ACCESS, FALSE, "osyx-no-such-semaphore") == NULL &&
+    check("OpenSemaphoreA of an unknown name", OpenSemaphoreA(SEMAPHORE_ALL_ACCESS, FALSE, "fernt-no-such-semaphore") == NULL &&
                                                    GetLastError() == ERROR_FILE_NOT_FOUND);
 
     check("SetThreadPriority(BELOW_NORMAL)", SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL));

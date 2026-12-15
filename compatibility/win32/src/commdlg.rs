@@ -1,4 +1,4 @@
-//! Classic Windows common file dialogs backed by the OSyx system picker.
+//! Classic Windows common file dialogs backed by the FerNT system picker.
 //! ANSI/UTF-16 buffers, default extensions, filters and cancellation follow
 //! OPENFILENAME. Hooks, custom templates and multi-selection fail explicitly.
 #![allow(non_snake_case)]
@@ -164,7 +164,7 @@ fn dialog(ofn: u64, wide: bool, save: bool) -> i32 {
     };
     let mut filename = filename;
     if filename.contains(['\\', '/']) || filename.as_bytes().get(1) == Some(&b':') {
-        if let Ok(p) = path::to_osyx(&filename, &kernel32::cwd_win()) {
+        if let Ok(p) = path::to_fernt(&filename, &kernel32::cwd_win()) {
             if let Some((parent, name)) = p.rsplit_once('/') {
                 directory = String::from(if parent.is_empty() { "/" } else { parent });
                 filename = String::from(name);
@@ -263,10 +263,10 @@ extern "win64" fn GetSaveFileNameA(ofn: u64) -> i32 {
     dialog(ofn, false, true)
 }
 
-// A filesystem PIDL: one SHITEMID containing an OSyx tag and UTF-8 path,
+// A filesystem PIDL: one SHITEMID containing an FerNT tag and UTF-8 path,
 // followed by the terminating zero SHITEMID. Owned by CoTaskMemFree.
 fn make_pidl(path: &str) -> u64 {
-    let size = 2 + 4 + path.len() + 1;
+    let size = 2 + 5 + path.len() + 1;
     if size > u16::MAX as usize {
         return 0;
     }
@@ -276,9 +276,9 @@ fn make_pidl(path: &str) -> u64 {
     }
     unsafe {
         teb::put(p, 0, size as u16);
-        core::ptr::copy_nonoverlapping(b"OSYX".as_ptr(), (p + 2) as *mut u8, 4);
-        core::ptr::copy_nonoverlapping(path.as_ptr(), (p + 6) as *mut u8, path.len());
-        teb::put(p, 6 + path.len(), 0u8);
+        core::ptr::copy_nonoverlapping(b"FERNT".as_ptr(), (p + 2) as *mut u8, 5);
+        core::ptr::copy_nonoverlapping(path.as_ptr(), (p + 7) as *mut u8, path.len());
+        teb::put(p, 7 + path.len(), 0u8);
         teb::put(p, size, 0u16);
     }
     p
@@ -289,13 +289,13 @@ fn pidl_path(p: u64) -> Option<String> {
         return None;
     }
     let size = unsafe { teb::get::<u16>(p, 0) } as usize;
-    if size < 8 || unsafe { core::slice::from_raw_parts((p + 2) as *const u8, 4) } != b"OSYX" {
+    if size < 9 || unsafe { core::slice::from_raw_parts((p + 2) as *const u8, 5) } != b"FERNT" {
         return None;
     }
-    unsafe { bounded(p + 6, size - 6, false) }
+    unsafe { bounded(p + 7, size - 7, false) }
 }
 
-/// The OSyx path of a PIDL this module made (shell32's SHOpenFolderAndSelectItems).
+/// The FerNT path of a PIDL this module made (shell32's SHOpenFolderAndSelectItems).
 pub(crate) fn pidl_file_path(p: u64) -> Option<String> {
     pidl_path(p)
 }
@@ -400,7 +400,7 @@ extern "win64" fn PrintDlgExW(pd: u64) -> u32 {
     if pd == 0 || unsafe { teb::get::<u32>(pd, 0) } != 136 {
         return 0x8007_0057; // E_INVALIDARG
     }
-    // PD_RETURNDEFAULT = 0x0400: OSyx has no default printer.
+    // PD_RETURNDEFAULT = 0x0400: FerNT has no default printer.
     if unsafe { teb::get::<u32>(pd, 28) } & 0x0400 != 0 {
         set_error(0x1008); // PDERR_NODEFAULTPRN
         return 0x8000_4005; // E_FAIL

@@ -20,14 +20,14 @@ Windows 11 research pass (API set schema, export forwarding) is in
 
 ## Architecture and supported surface
 
-`/bin/winrun program.exe [args...]` is a normal OSyx ring-3 program. It maps
+`/bin/winrun program.exe [args...]` is a normal FerNT ring-3 program. It maps
 validated PE images through `compatibility/pe-loader`, enforces W^X, applies
 DIR64 relocations, resolves named/ordinal imports and export forwarders,
 maps the implemented API set contracts, builds PEB/TEB and TLS state, runs
 DLL/TLS initializers, then calls the entry using the Windows x64 ABI. GS
 holds each Windows thread's TEB and is switched by the kernel. FS remains
-available to the OSyx runtime. Supported exceptions may resume through a
-registered vectored handler; unhandled faults terminate the OSyx process.
+available to the FerNT runtime. Supported exceptions may resume through a
+registered vectored handler; unhandled faults terminate the FerNT process.
 
 The built-in system DLLs take precedence over DLL files; other DLLs are
 searched beside the executable and in the current directory. Missing DLLs
@@ -41,10 +41,10 @@ and symbols produce a loader diagnostic before the entry point executes.
 | user32 / gdi32 | Top-level PRISM windows, message queues, paint/input/timers, software GDI text/brushes/pens/rectangles, MB_OK and MB_OKCANCEL dialogs |
 | ws2_32 | IPv4 TCP/UDP sockets, bind/connect/listen/accept, send/receive, basic socket options, DNS/getaddrinfo and ordinal imports |
 | setupapi | Read-only ALLCLASSES/PRESENT inventory from real kernel PCI functions and attached HID inputs; descriptions, classes, hardware IDs, locations |
-| iphlpapi | GetAdaptersInfo, GetIfTable, GetNetworkParams and synchronous ICMP echo, backed by OSyx interface counters/configuration, DNS and PingSocket |
+| iphlpapi | GetAdaptersInfo, GetIfTable, GetNetworkParams and synchronous ICMP echo, backed by FerNT interface counters/configuration, DNS and PingSocket |
 | version | GetFileVersionInfoSizeW/GetFileVersionInfoW read actual PE RT_VERSION data; VerQueryValueW returns checked fixed, string and translation values |
 | kernel32 synchronization | Shared/exclusive SRW locks, serialized InitOnceExecuteOnce with failure retry, condition variables with lock reacquisition, aligned 32-bit WaitOnAddress and wake operations |
-| kernel32 waitable timers | Manual/automatic reset, relative/absolute deadlines, periodic timers, cancellation and object waits, using OSyx clocks/futexes |
+| kernel32 waitable timers | Manual/automatic reset, relative/absolute deadlines, periodic timers, cancellation and object waits, using FerNT clocks/futexes |
 | kernel32 / psapi | K32EnumProcessModules/Ex and EnumProcessModules/Ex report actual modules of the current process with byte-capacity checks |
 | advapi32 / security-base | SID construction/copy/equality, common well-known SIDs, bounded ACL/ACE building and validation, absolute security-descriptor setters and absolute/self-relative getters; query-only process identity tokens |
 | kernel32 / ntdll exception callbacks | Vectored hardware exceptions and continue handlers, top-level filter and continuable RaiseException; real Win64 CONTEXT integer/control/x87/SSE state over native CPU fault delivery |
@@ -61,7 +61,7 @@ custom security attributes or restricted access requests fail explicitly.
 Module enumeration does not support remote processes or 32-bit module filters.
 Process tokens derive user/group SIDs from actual kernel credentials as
 S-1-22-1-uid / S-1-22-2-gid. Groups include World, Authenticated Users,
-Builtin Users and, for native uid 0, Builtin Administrators. These are OSyx
+Builtin Users and, for native uid 0, Builtin Administrators. These are FerNT
 identity mappings, not fabricated Windows accounts. Only TokenUser,
 TokenGroups, TokenOwner, TokenPrimaryGroup and TokenType queries are supported.
 Token handles enforce TOKEN_QUERY, including rights-reduced duplicates.
@@ -105,7 +105,7 @@ is still separate.
 
 `scripts/build-wintests.ps1` uses MSYS2 clang/lld and public import libraries
 to build the test executables without a C runtime. `scripts/win-test.ps1`
-boots `init.args=win,7111,7112 test.exit`, runs them on OSyx, and checks both
+boots `init.args=win,7111,7112 test.exit`, runs them on FerNT, and checks both
 their own assertions and the host TCP/UDP echo server's log:
 
 - `minimal.exe`: relocation and exit code 42.
@@ -125,7 +125,7 @@ their own assertions and the host TCP/UDP echo server's log:
   S_FALSE for a stored value, dropped with the window).
 - `dwm.exe`: dwmapi window attributes (cloaking, extended frame bounds),
   composition timing on a 60 Hz clock and DwmFlush; imm32 with no input
-  context (OSyx has no IME); wtsapi32 session notifications.
+  context (FerNT has no IME); wtsapi32 session notifications.
 - `keyboard.exe`: the US layout (00000409) through MapVirtualKeyEx and
   ToUnicodeEx, generated from Windows' own layout tables, layout queries and
   Get/SetKeyboardState.
@@ -199,8 +199,8 @@ their own assertions and the host TCP/UDP echo server's log:
   IPv6 compression, IPv4-mapped/compatible forms, brackets, scopes and
   terminators. Bitmap range operations mask whole words and run searches
   skip non-matching words; UTF conversions avoid per-call heap buffers.
-  OSyx's ANSI code page is UTF-8, so the non-ASCII multibyte expectations in
-  `ntbase.exe` are for OSyx's code page rather than a Windows-1252 host.
+  FerNT's ANSI code page is UTF-8, so the non-ASCII multibyte expectations in
+  `ntbase.exe` are for FerNT's code page rather than a Windows-1252 host.
 - `security.exe`: independently encoded SID/ACE/descriptor fields, bounds
   and error paths, self-relative offsets, token sizes/pointers, query rights
   and handle lifetimes. Also run after native setuid(1000,1000) and exec.
@@ -261,10 +261,10 @@ the shared object, so a signal in one process wakes a waiter in another.
 Gecko's Windows sandbox broker remains disabled through Mozilla's environment
 switches (restricted tokens, job objects and suspended-process patching are
 unsupported). The installed Zen launcher now enables remote content processes
-and OSyx enforces its own kernel sandbox around every `zen.exe -contentproc`
+and FerNT enforces its own kernel sandbox around every `zen.exe -contentproc`
 child: a read-only path allowlist, deny-by-default syscall filter and
 brokered IPC handles (see `research/browser-sandbox-design.md`). End-to-end
-Gecko validation under this OSyx policy is still pending in QEMU.
+Gecko validation under this FerNT policy is still pending in QEMU.
 
 A program whose manifest requests `requireAdministrator` or `highestAvailable`
 (an installer writing to `C:\Program Files`) is not started as the desktop
@@ -299,7 +299,7 @@ silent install (`/S`) completes. What makes that work:
   their background (WM_CTLCOLORDLG); child windows are clipped to their
   parents; GetWindowRect, ScreenToClient, ClientToScreen and MapWindowPoints
   use screen coordinates for child windows too.
-* `OSYX_WINRUN_IOTRACE=<text>` logs file reads and writes on paths containing
+* `FERNT_WINRUN_IOTRACE=<text>` logs file reads and writes on paths containing
   `<text>` (`1`: all) with position, size and an FNV-1a hash of the bytes.
 
 The Steam client (SteamSetup.exe and the 32-bit Steam.exe bootstrapper,
@@ -398,7 +398,7 @@ synchronization as on Windows.
 C: maps to `/`; other drive letters and UNC paths are rejected. Mounted
 filesystems are available through paths such as `C:\boot` and `C:\tmp`.
 Disk Utility currently lists C:; it does not manage partitions. Device
-Manager reports OSyx's PCI/input inventory, not all Windows PnP properties.
+Manager reports FerNT's PCI/input inventory, not all Windows PnP properties.
 Network Center supports IPv4; custom ICMP IP options fail explicitly.
 
 ## File system preparation (VFS)

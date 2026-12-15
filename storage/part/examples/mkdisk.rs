@@ -1,12 +1,12 @@
 //! Assembles a GPT disk image from partition images.
 //!
-//! cargo run -p osyx-part --example mkdisk -- <out.img> <disk MiB> <kind>:<image>[:<MiB>]...
+//! cargo run -p fernt-part --example mkdisk -- <out.img> <disk MiB> <kind>:<image>[:<MiB>]...
 //!
 //! `kind` is `esp`, `root` or `data`. Partitions start on 1 MiB boundaries;
 //! a partition is as large as its image unless a size is given. Only the
 //! output file is written.
 
-use osyx_part::{build, Guid, NewPartition, TYPE_ESP, TYPE_LINUX_DATA, TYPE_ROOT_X86_64};
+use fernt_part::{build, Guid, NewPartition, TYPE_ESP, TYPE_LINUX_DATA, TYPE_ROOT_X86_64};
 use std::io::{Seek, SeekFrom, Write};
 
 const MIB: u64 = 1 << 20;
@@ -34,8 +34,8 @@ fn main() {
         let size = size_mib.map_or(len, |m| m * MIB).max(len).div_ceil(MIB) * MIB;
         let (type_guid, name) = match kind {
             "esp" => (TYPE_ESP, "EFI system partition"),
-            "root" => (TYPE_ROOT_X86_64, "OSyx root"),
-            "data" => (TYPE_LINUX_DATA, "OSyx data"),
+            "root" => (TYPE_ROOT_X86_64, "FerNT root"),
+            "data" => (TYPE_LINUX_DATA, "FerNT data"),
             _ => panic!("unknown partition kind {kind}"),
         };
         parts.push((type_guid, name, next, size, image, len, i));
@@ -47,8 +47,8 @@ fn main() {
     }
     let unique = |i: usize| {
         let mut g = [0u8; 16];
-        g[..4].copy_from_slice(b"OSyx");
-        g[4] = i as u8 + 1;
+        g[..5].copy_from_slice(b"FerNT");
+        g[5] = i as u8 + 1;
         g[6] = 0x40; // version 4 layout bits
         g[8] = 0x80;
         Guid(g)

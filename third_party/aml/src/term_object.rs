@@ -47,7 +47,7 @@ where
                     context = new_context;
                 }
                 /*
-                 * OSyx: while a table is loaded (no method runs), an object
+                 * FerNT: while a table is loaded (no method runs), an object
                  * this interpreter cannot follow costs that object, or at
                  * worst the rest of its enclosing scope - not the rest of
                  * the table. Firmware tables are large and one unsupported
@@ -70,7 +70,7 @@ where
     }
 }
 
-/// OSyx: the stream after the object at the start of `input`, when its
+/// FerNT: the stream after the object at the start of `input`, when its
 /// length can be told without understanding it: an object that carries a
 /// `PkgLength`, or a `Name` of a constant, buffer or package.
 fn skip_object(input: &[u8]) -> Option<&[u8]> {
@@ -542,7 +542,7 @@ where
                         0x08 => RegionSpace::GeneralPurposeIo,
                         0x09 => RegionSpace::GenericSerialBus,
                         space @ 0x80..=0xff => RegionSpace::OemDefined(space),
-                        // OSyx: spaces defined after ACPI 5 (PCC, platform
+                        // FerNT: spaces defined after ACPI 5 (PCC, platform
                         // runtime, ...) are kept as regions nothing can
                         // access, so their fields still get their names.
                         byte => RegionSpace::OemDefined(byte),
@@ -636,7 +636,7 @@ where
     backed_field_element(region_handle.map(FieldBacking::Region), flags, current_offset)
 }
 
-/// OSyx: what the fields of a field list are read and written through.
+/// FerNT: what the fields of a field list are read and written through.
 #[derive(Clone, Copy)]
 pub enum FieldBacking {
     /// An operation region (`Field`).
@@ -692,7 +692,7 @@ where
     // A connect field names (or describes) an interrupt or controller the
     // fields belong to. Its resources are not interpreted.
     let connect_field = opcode(opcode::CONNECT_FIELD)
-        // OSyx: the buffer first: a name parser given a buffer opcode
+        // FerNT: the buffer first: a name parser given a buffer opcode
         // reports a malformed name instead of declining.
         .then(choice!(def_buffer().map(|_| Ok(())), name_string().map(|_| Ok(()))))
         .map(|_| Ok(0));
@@ -790,7 +790,7 @@ where
     /*
      * DefBankField := ExtOpPrefix 0x87 PkgLength NameString NameString BankValue FieldFlags FieldList
      *
-     * OSyx: the region name, then the bank register's name, then the
+     * FerNT: the region name, then the bank register's name, then the
      * `BankValue` TermArg. Each field is accessed after the bank register
      * was written with that value: see `AmlValue::BankField`.
      */
@@ -1158,7 +1158,7 @@ where
     /*
      * DefCondRefOf := ExtOpPrefix 0x12 SuperName Target => boolean
      *
-     * OSyx: with a target (`If (CondRefOf (\_OSI, Local0))`, in the `_INI`
+     * FerNT: with a target (`If (CondRefOf (\_OSI, Local0))`, in the `_INI`
      * of nearly every firmware) the target receives the object itself,
      * which is what this interpreter uses in place of a reference; an
      * object that cannot be copied (a method, a device) leaves a zero.

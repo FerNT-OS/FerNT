@@ -3,7 +3,7 @@
 //! AMD GPU identification and PCI discovery data.
 //!
 //! Ported from TrustOS's AMD bring-up driver (`kernel/src/drivers/amdgpu/`,
-//! Apache-2.0) and adapted to OSyx. See `README.md` and `OSYX-CHANGES.md`.
+//! Apache-2.0) and adapted to FerNT. See `README.md` and `FERNT-CHANGES.md`.
 //! This crate is the hardware-independent part: PCI IDs, product and family
 //! names, BAR/capability constants, the Navi 10 register map and SDMA packet
 //! layouts. `kernel/src/drivers/amdgpu.rs` supplies PCI configuration access,

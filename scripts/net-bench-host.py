@@ -1,4 +1,4 @@
-"""Host side of the OSyx network benchmark (scripts/net-bench.ps1).
+"""Host side of the FerNT network benchmark (scripts/net-bench.ps1).
 
 Listens on 127.0.0.1; QEMU's user network maps the guest's 10.0.2.2:<port>
 to it. The protocol is described in userspace/apps/src/net_bench.rs:

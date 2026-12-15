@@ -74,7 +74,8 @@ impl FileLock {
         let lock = format!("{file}.lock");
         let started = os_std::time::Instant::now();
         loop {
-            match os_sys::open(&lock, osyx_abi::OPEN_WRITE | osyx_abi::OPEN_CREATE | osyx_abi::OPEN_EXCLUSIVE, 0o600) {
+            match os_sys::open(&lock, fernt_abi::OPEN_WRITE | fernt_abi::OPEN_CREATE | fernt_abi::OPEN_EXCLUSIVE, 0o600)
+            {
                 Ok(fd) => {
                     let _ = os_sys::close(fd);
                     return FileLock(lock);

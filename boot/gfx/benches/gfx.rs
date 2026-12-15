@@ -2,7 +2,7 @@
 //! kernel console.
 
 use divan::{black_box, Bencher};
-use osyx_gfx::{rgb, Font, Image, Rect, Surface};
+use fernt_gfx::{rgb, Font, Image, Rect, Surface};
 
 fn main() {
     divan::main();
@@ -56,7 +56,14 @@ fn rounded_rect(bencher: Bencher) {
 fn draw_text_line(bencher: Bencher) {
     let font = Font::parse(MONO16).unwrap();
     with_surface(bencher, |s| {
-        font.draw(s, 10, 10, black_box("OSyx Boot Manager - starting kernel, please wait..."), rgb(255, 255, 255), 255);
+        font.draw(
+            s,
+            10,
+            10,
+            black_box("FerNT Boot Manager - starting kernel, please wait..."),
+            rgb(255, 255, 255),
+            255,
+        );
     });
 }
 

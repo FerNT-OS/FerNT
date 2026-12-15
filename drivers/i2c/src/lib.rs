@@ -1,4 +1,4 @@
-//! Hardware-independent parts of the OSyx I2C and HID-over-I2C stack.
+//! Hardware-independent parts of the FerNT I2C and HID-over-I2C stack.
 //!
 //! Laptop touchpads, touchscreens and some keyboards sit on an I2C bus and
 //! speak HID over I2C (Microsoft, "HID over I2C Protocol Specification",

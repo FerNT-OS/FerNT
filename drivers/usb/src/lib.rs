@@ -1,4 +1,4 @@
-//! Hardware-independent parts of the OSyx USB stack.
+//! Hardware-independent parts of the FerNT USB stack.
 //!
 //! Everything here is plain data manipulation that can be unit-tested on the
 //! development host: xHCI register layouts and bit fields, Transfer Request

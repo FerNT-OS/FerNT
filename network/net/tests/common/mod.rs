@@ -3,8 +3,8 @@
 
 #![allow(dead_code)]
 
-use osyx_net::stack::Stack;
-use osyx_net::wire::{Ipv4Addr, MacAddr};
+use fernt_net::stack::Stack;
+use fernt_net::wire::{Ipv4Addr, MacAddr};
 
 pub const A_IP: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
 pub const B_IP: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 2);

@@ -1,4 +1,4 @@
-//! `bcrypt.dll`: the CNG primitives OSyx can back with real code: the hash
+//! `bcrypt.dll`: the CNG primitives FerNT can back with real code: the hash
 //! functions MD5, SHA-1 and SHA-256 (plain and HMAC) and the random-number
 //! generator. Other algorithms (ciphers, SHA-384/512, key exchange,
 //! signatures) are refused with STATUS_NOT_SUPPORTED so a caller does not
@@ -53,7 +53,7 @@ impl Alg {
     }
 }
 
-/// Algorithm identifiers Windows has that OSyx does not implement: they are
+/// Algorithm identifiers Windows has that FerNT does not implement: they are
 /// "not supported" rather than "not found".
 const KNOWN_UNSUPPORTED: &[&str] = &[
     "SHA384",
@@ -106,7 +106,7 @@ fn algorithm(name: &str) -> Result<Alg, NtStatus> {
 enum State {
     Md5(Md5),
     Sha1(Sha1),
-    Sha256(osyx_crypto::Sha256),
+    Sha256(fernt_crypto::Sha256),
 }
 
 impl State {
@@ -114,7 +114,7 @@ impl State {
         match alg {
             Alg::Md5 => State::Md5(Md5::new()),
             Alg::Sha1 => State::Sha1(Sha1::new()),
-            _ => State::Sha256(osyx_crypto::Sha256::new()),
+            _ => State::Sha256(fernt_crypto::Sha256::new()),
         }
     }
 
@@ -305,7 +305,7 @@ fn property(value: &[u8], out: *mut u8, size: u32, result: *mut u32) -> NtStatus
     STATUS_SUCCESS
 }
 
-/// ObjectLength (a hash object is kept inside OSyx; the caller's buffer is
+/// ObjectLength (a hash object is kept inside FerNT; the caller's buffer is
 /// not used), HashDigestLength, HashBlockLength, AlgorithmName, IsReusable.
 extern "win64" fn BCryptGetProperty(
     handle: u64,

@@ -1,16 +1,16 @@
 //! Input as widgets see it: pointer positions in surface coordinates, keys
 //! with the character the keyboard layout produced (PRISM translates them).
 
-use osyx_input::modifier;
+use fernt_input::modifier;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyEvent {
-    /// HID usage (`osyx_input::key`).
+    /// HID usage (`fernt_input::key`).
     pub key: u16,
     /// The character the layout produced (`None` for releases and keys
     /// without text).
     pub text: Option<char>,
-    /// `osyx_input::modifier` bits.
+    /// `fernt_input::modifier` bits.
     pub mods: u32,
     pub down: bool,
     pub repeat: bool,

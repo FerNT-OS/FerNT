@@ -1,6 +1,6 @@
 # Graphics, input and the desktop
 
-PRISM — *many surfaces, one vision* — is the OSyx compositor. This document
+PRISM — *many surfaces, one vision* — is the FerNT compositor. This document
 covers the whole path from a USB device to a pixel on screen.
 
 ```
@@ -16,7 +16,7 @@ covers the whole path from a USB device to a pixel on screen.
         │  kernel channels to the "prism" service + shared memory buffers
         ▼
  desktop shell /system/bin/desktop (shell role)   AXIS Terminal   Files   System Information
-                         └── all built on prism-client + osyx-ui ──┘
+                         └── all built on prism-client + fernt-ui ──┘
 ```
 
 ## Kernel side
@@ -47,14 +47,14 @@ protocol (3 buttons, X/Y) when the descriptor is not understood. Only boot-proto
 keyboards are not yet.
 
 **Absolute pointers**: a HID pointer whose report descriptor has absolute
-X/Y is a tablet (`osyx_usb::hid::TabletLayout`): QEMU's `usb-tablet`, the
+X/Y is a tablet (`fernt_usb::hid::TabletLayout`): QEMU's `usb-tablet`, the
 pointer VirtualBox and remote consoles present, touch screens and pens (the
 tip switch is the left button). Positions reach the compositor as
 `kind::ABSOLUTE` events, 0 to `ABSOLUTE_MAX` across the screen, and PRISM
 maps them to pixels.
 
 **EHCI** (`kernel/src/drivers/ehci.rs`, layouts and their tests in
-`osyx_usb::ehci`): the USB 2.0 ports of PCs without xHCI (every Intel
+`fernt_usb::ehci`): the USB 2.0 ports of PCs without xHCI (every Intel
 chipset up to the 6 series: H61, P67, Z68, ...) and beside it. The driver
 takes the controller from the firmware at boot (USBLEGSUP handoff, SMIs
 off) before the PS/2 driver starts; one thread per controller then runs
@@ -65,14 +65,14 @@ and mice behind it get split transactions through its transaction
 translator, and the hub's status change endpoint reports plugging. HID
 setup is shared with xHCI (`drivers/usbhid.rs`). Only HID devices and hubs
 are configured; low and full-speed devices on root ports with companion
-controllers (older ICH chipsets) go to the companions, which OSyx does not
+controllers (older ICH chipsets) go to the companions, which FerNT does not
 drive. `usb.ehci=off` on the kernel command line leaves the controllers to
 the firmware and its PS/2 emulation.
 
 Low and full-speed devices behind one transaction translator share its
 bus: it runs their transactions one after the other, and a low-speed one
 takes about a micro-frame. Their interrupt endpoints therefore start in
-micro-frames 0 to 3 in turn (`osyx_usb::ehci::split_masks`), each with its
+micro-frames 0 to 3 in turn (`fernt_usb::ehci::split_masks`), each with its
 complete splits two, three and four micro-frames later; with every
 endpoint starting in micro-frame 0, the fourth and later endpoints (a
 keyboard and a gaming mouse have two or three each) can finish after the
@@ -85,11 +85,11 @@ driven; the first reports that are not understood are logged in hex.
 
 **virtio-input** (`kernel/src/drivers/virtio_input.rs`): the keyboards, mice
 and tablets of a virtual machine without USB or PS/2 hardware. The device's
-Linux evdev events are decoded by `osyx_input::evdev` (host tests); the event
+Linux evdev events are decoded by `fernt_input::evdev` (host tests); the event
 queue is polled about 250 times a second.
 
-**Pointer and keyboard settings**: PRISM reads `/etc/osyx/pointer` (`speed`
-in percent, `natural`, `left`) and `/etc/osyx/keyboard` (`us`, `pl`, `de`,
+**Pointer and keyboard settings**: PRISM reads `/etc/fernt/pointer` (`speed`
+in percent, `natural`, `left`) and `/etc/fernt/keyboard` (`us`, `pl`, `de`,
 `gb`, `fr`) when it starts and every two seconds after, so Settings applies
 them without a new session. The speed scales relative motion only, with the
 remainder carried to the next event.
@@ -115,7 +115,7 @@ The pointer goes on the device's cursor plane: `display_cursor` uploads a
 `display_cursor_move` moves it with one cursor-queue command; no screen
 pixels are drawn, copied or flushed for pointer motion. PRISM uses both when
 the backend is VirtIO-GPU and keeps its software cursor overlay on the GOP
-framebuffer (or with `OSYX_PRISM_SOFT_CURSOR=1`). Measured under QEMU with
+framebuffer (or with `FERNT_PRISM_SOFT_CURSOR=1`). Measured under QEMU with
 `-trace virtio_gpu_*`: 40 pointer moves sent 80 transfers and 80 flushes
 before, 40 cursor moves and no transfers or flushes after; opening and
 closing the launcher twice sent 200 transfers and 200 flushes before, 46 and
@@ -127,7 +127,7 @@ the monitor, its mode count and the preferred mode, and starts the scanout at
 the preferred mode; if the device cannot take it, the scanout's own size is
 used. The `display.mode=WxH` kernel option still overrides both. AMD display
 functions are identified at boot (`kernel/src/drivers/amdgpu.rs`: product and
-family from `osyx-amdgpu`, PCIe link/BARs, DCN generation for known device IDs
+family from `fernt-amdgpu`, PCIe link/BARs, DCN generation for known device IDs
 and the ATOM header in the VBIOS ROM) and NVIDIA GPUs are identified from
 nvdriver's admission table and BAR0 `PMC_BOOT` registers
 (`kernel/src/drivers/nvidia.rs`), but native GPU initialization and
@@ -180,7 +180,7 @@ window list) is granted only to the process PRISM started as the shell.
   `Window` (shared-memory buffer grown with headroom, attach/damage/commit,
   CONFIGURE and BUFFER_RELEASE handling), and an adapter to toolkit events
   with double-click detection.
-* `graphics/ui` (`osyx-ui`, host tested): themes (midnight blue/charcoal and a
+* `graphics/ui` (`fernt-ui`, host tested): themes (midnight blue/charcoal and a
   light one, blue accent), sunrise and sunset, Cantarell and Source Code Pro fonts with Polish letters, a
   clipping painter (anti-aliased rounded rectangles, discs, rings, thick
   segments), line icons, layout helpers, focus chain, and the widgets Label,
@@ -202,7 +202,7 @@ window list) is granted only to the process PRISM started as the shell.
 Text Editor edits UTF-8 text with the toolkit's multi-line `TextArea`
 (`graphics/ui/src/widget/text_area.rs`: selection, clipboard, undo and redo,
 line numbers, find). AXIS scripts are coloured by the shell's own tokenizer
-(`osyx_shell::highlight`), other source and configuration files by their
+(`fernt_shell::highlight`), other source and configuration files by their
 comments, strings and numbers. Line ends are kept as found (LF or CRLF); a
 file that is not UTF-8 opens read-only; files above 8 MiB are refused. Files
 offers it under "Open with" for text and source files. A save writes a new
@@ -217,7 +217,7 @@ contents.
 ![Text Editor with an AXIS script](screenshots/editor.jpg)
 
 The shell draws the wallpaper (`/system/share/wallpapers/default.osxi`,
-converted at build time from `graphics/assets/wallpaper/osyx-default.png` by
+converted at build time from `graphics/assets/wallpaper/fernt-default.png` by
 `scripts/png2osxi.py`; three drawn alternatives via the context menu), the
 top status bar (quick settings, drives, battery, clock from the RTC in the
 zone of `/etc/TZ`), a centered dock (launcher, pinned apps, one button per
@@ -248,7 +248,7 @@ an application says so with `Handles=mp4,mkv,video` in its `.app` file
 (extensions or the kinds `text source html image audio video pdf archive`).
 The right-click menu has "Open with" for every program that can open the
 file (the hex viewer always can) and "Always open .ext with ...", which is
-saved in `~/.config/osyx/openwith.conf` (`mp4=/opt/player`). The logic is in
+saved in `~/.config/fernt/openwith.conf` (`mp4=/opt/player`). The logic is in
 `userspace/filekit` (host-tested); the file operations in
 `userspace/desktop/src/fileops.rs`.
 
@@ -308,11 +308,11 @@ layout needs a session restart. The desktop reloads background/time zone.
 Display information is read-only. Settings retains root credentials for system configuration.
 
 Appearance also chooses the theme: Dark (`MIDNIGHT`), Light (`DAYLIGHT`) or
-Automatic, kept in `/etc/osyx/theme` as `dark`, `light` or `auto`. Automatic
-is light while the sun is up: `osyx_ui::time::sun_times` computes sunrise
+Automatic, kept in `/etc/fernt/theme` as `dark`, `light` or `auto`. Automatic
+is light while the sun is up: `fernt_ui::time::sun_times` computes sunrise
 and sunset for the day from the solar declination and the equation of time
 (within a few minutes of an almanac; polar day and night are handled). The
-place is `latitude longitude` in `/etc/osyx/location` when that file exists;
+place is `latitude longitude` in `/etc/fernt/location` when that file exists;
 otherwise the longitude is the middle of the time zone and the latitude
 50 degrees north. Every native application, the desktop shell and PRISM
 (window decorations, `prism_core::theme::Palette`) look at the choice every
@@ -331,7 +331,7 @@ the next match and Shift+Enter to the one before; Escape closes the field.
 Dragging over a page selects its text, a double click a word, Ctrl+A the
 page in view; Ctrl+C copies the selection.
 
-`osyx_media::pdf::Pdf::text` runs a page's content without painting and
+`fernt_media::pdf::Pdf::text` runs a page's content without painting and
 keeps each glyph's text and box (`pdf::text::PageText`). The text of a
 glyph comes from the font's ToUnicode map, else its glyph name, else the
 embedded font's own character map read backwards. Characters stay in the
@@ -365,7 +365,7 @@ could be a symbolic link to anywhere. A child process (`prism
 the folder and the file as the desktop user and gets the length and the data
 through a pipe, so the captures are the user's own; a file that did not
 arrive whole is removed by the child, not by root. A recording is written in
-`/var/cache/osyx-prism`, which only root can reach, and handed over when it
+`/var/cache/fernt-prism`, which only root can reach, and handed over when it
 is finished. A `~/Pictures` or `~/Videos` that an earlier version made as
 root is not the user's: the child renames it to `Pictures (old)` or
 `Videos (old)`, where its files stay readable, and makes the user's own
@@ -383,18 +383,18 @@ screen, with the pointer, at most ten times a second and only when it
 changed (once a second otherwise), and a thread of its own encodes and
 writes; frames it cannot keep up with are dropped. Each frame carries its
 time, so the film keeps its pace. The encoder
-(`osyx_media::vp8::encode`) writes key frames with 16x16 intra prediction
+(`fernt_media::vp8::encode`) writes key frames with 16x16 intra prediction
 every fifty frames and, between them, frames predicted from the same place
 in the previous one, where an unchanged macroblock costs a fraction of a
 bit. It has no motion search and no loop filter. It reconstructs each
 frame as a decoder does; the tests check that this crate's decoder shows
 exactly that picture, and libavcodec did too for a sample. Colours stay
-within a few levels of the screen. `osyx_media::video::webm` writes the
+within a few levels of the screen. `fernt_media::video::webm` writes the
 container with cues for seeking; a recording that was cut off still plays
 up to its last complete cluster.
 
 The launcher's search field also finds settings and files once two
-characters are typed (`osyx_filekit::search`). A setting ("wallpaper",
+characters are typed (`fernt_filekit::search`). A setting ("wallpaper",
 "wifi", "time zone", also by related words such as "background") opens
 Settings at its section (`settings <section>`). Files and folders are
 matched by name against a list of the home directory made when the launcher
@@ -423,5 +423,5 @@ own launcher entries. They draw through the same PRISM compositor.
   no isochronous or bulk endpoints; no USB 3 streams.
 * No IOMMU support (none is assumed); DMA buffers are kernel pages.
 * AXIS is minimal (see above); job control is not implemented. The terminal
-  keeps the last 500 commands in `~/.config/osyx/terminal_history`: Up/Down
+  keeps the last 500 commands in `~/.config/fernt/terminal_history`: Up/Down
   walk them and Ctrl+R searches backwards (Enter accepts, Esc cancels).

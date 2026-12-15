@@ -12,7 +12,7 @@ Tooling is available on the development host: clang 23.1.3 and LLD 23.1.3
 - Only with a documented reason (an established C++ interface, a library that
   is impractical to port, a measured performance need).
 - Freestanding: `-ffreestanding -fno-exceptions -fno-rtti`, no host C++
-  runtime, cross-compiled for the OSyx target (ELF, kernel or user code model
+  runtime, cross-compiled for the FerNT target (ELF, kernel or user code model
   as appropriate, no red zone in kernel code, soft-float until the kernel
   saves FPU state).
 - Boundary: `extern "C"` functions with `noexcept`, `repr(C)` / standard-layout

@@ -1,4 +1,4 @@
-use osyx_part::*;
+use fernt_part::*;
 use std::process::Command;
 
 struct Mem(Vec<u8>);
@@ -213,7 +213,7 @@ fn interoperates_with_sgdisk() {
         eprintln!("SKIPPED: sgdisk not available through WSL");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("osyx-gpt-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fernt-gpt-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let ours = dir.join("ours.img");
     let (d, _) = disk(8);

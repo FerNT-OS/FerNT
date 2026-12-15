@@ -1,9 +1,9 @@
 //! The installation engine on disk images: the result is read back with
 //! the same storage crates the kernel uses (and kept for e2fsck/fatcheck
-//! when OSYX_TEST_IMAGES names a directory).
+//! when FERNT_TEST_IMAGES names a directory).
 
-use osyx_ext4::{Ext4, MountOptions};
-use osyx_install::*;
+use fernt_ext4::{Ext4, MountOptions};
+use fernt_install::*;
 use std::collections::BTreeMap;
 
 #[test]
@@ -11,14 +11,14 @@ fn partition_window_rejects_out_of_bounds_and_unaligned_io() {
     let mut disk = vec![0u8; 4 * SECTOR as usize];
     {
         let mut window = Window::new(&mut disk, 1, 1);
-        assert!(osyx_fat::BlockDevice::write_sectors(&mut window, 0, &[1; 512]).is_ok());
-        assert!(osyx_fat::BlockDevice::write_sectors(&mut window, 0, &[2; 513]).is_err());
-        assert!(osyx_ext4::BlockDevice::write_sectors(&mut window, 1, &[3; 1]).is_err());
-        assert!(osyx_ext4::BlockDevice::read_sectors(&mut window, u64::MAX, &mut [0; 512]).is_err());
+        assert!(fernt_fat::BlockDevice::write_sectors(&mut window, 0, &[1; 512]).is_ok());
+        assert!(fernt_fat::BlockDevice::write_sectors(&mut window, 0, &[2; 513]).is_err());
+        assert!(fernt_ext4::BlockDevice::write_sectors(&mut window, 1, &[3; 1]).is_err());
+        assert!(fernt_ext4::BlockDevice::read_sectors(&mut window, u64::MAX, &mut [0; 512]).is_err());
     }
     assert!(disk[1024..].iter().all(|&b| b == 0));
     let mut invalid = Window::new(&mut disk, u64::MAX, 2);
-    assert!(osyx_fat::BlockDevice::read_sectors(&mut invalid, 1, &mut [0; 512]).is_err());
+    assert!(fernt_fat::BlockDevice::read_sectors(&mut invalid, 1, &mut [0; 512]).is_err());
 }
 
 #[test]
@@ -68,24 +68,24 @@ impl MemSource {
         for (d, mode, uid) in [
             ("/bin", 0o755, 0),
             ("/etc", 0o755, 0),
-            ("/etc/osyx", 0o755, 0),
+            ("/etc/fernt", 0o755, 0),
             ("/dev", 0o755, 0),
             ("/tmp", 0o1777, 0),
             ("/home", 0o755, 0),
             ("/home/user", 0o755, 1000),
             ("/system", 0o755, 0),
             ("/system/share", 0o755, 0),
-            ("/system/share/osyx-setup", 0o755, 0),
+            ("/system/share/fernt-setup", 0o755, 0),
         ] {
             s.dir(d, mode, uid);
         }
         s.file("/bin/init", &pattern(700_000, 1), 0o755);
         s.file("/bin/axis", &pattern(90_000, 2), 0o755);
-        s.file("/etc/hostname", b"osyx-live\n", 0o644);
-        s.file("/etc/osyx-release", b"OSyx 0.1.0\n", 0o644);
+        s.file("/etc/hostname", b"fernt-live\n", 0o644);
+        s.file("/etc/fernt-release", b"FerNT 0.1.0\n", 0o644);
         s.file("/home/user/notes.txt", b"hello", 0o644);
         s.file("/dev/should-not-copy", b"x", 0o644);
-        s.file("/system/share/osyx-setup/KERNEL.ELF", &pattern(2_000_000, 3), 0o644);
+        s.file("/system/share/fernt-setup/KERNEL.ELF", &pattern(2_000_000, 3), 0o644);
         s.entries.insert(
             "/bin/sh".into(),
             SourceEntry { name: "sh".into(), kind: Kind::Symlink("axis".into()), mode: 0o777, uid: 0, gid: 0, size: 4 },
@@ -137,8 +137,8 @@ impl Source for MemSource {
         }
         let mut files = vec![
             ("EFI/BOOT/BOOTX64.EFI".into(), pattern(150_000, 7)),
-            ("EFI/OSYX/KERNEL.ELF".into(), self.data["/system/share/osyx-setup/KERNEL.ELF"].clone()),
-            ("EFI/OSYX/CMDLINE.TXT".into(), b"live".to_vec()),
+            ("EFI/FERNT/KERNEL.ELF".into(), self.data["/system/share/fernt-setup/KERNEL.ELF"].clone()),
+            ("EFI/FERNT/CMDLINE.TXT".into(), b"live".to_vec()),
         ];
         if let Some(path) = &self.empty_boot {
             for (name, data) in &mut files {
@@ -151,7 +151,7 @@ impl Source for MemSource {
             files.push((path.clone(), vec![1]));
         }
         if self.lower_cmdline {
-            files[2].0 = "efi/osyx/cmdline.txt".into();
+            files[2].0 = "efi/fernt/cmdline.txt".into();
         }
         if self.long_cmdline {
             files[2].1 = vec![b'x'; 4097];
@@ -193,7 +193,7 @@ fn config() -> Config {
         install_zen: true,
         seed: [7; 32],
         time: 1_761_200_000,
-        skip: vec!["/system/share/osyx-setup".into()],
+        skip: vec!["/system/share/fernt-setup".into()],
         cmdline: String::new(),
     }
 }
@@ -233,7 +233,7 @@ fn invalid_plan_never_writes_disk() {
         ));
         assert_eq!(disk.writes, 0);
     }
-    for path in ["EFI/BOOT/BOOTX64.EFI", "EFI/OSYX/KERNEL.ELF"] {
+    for path in ["EFI/BOOT/BOOTX64.EFI", "EFI/FERNT/KERNEL.ELF"] {
         let mut disk = GuardDisk { writes: 0 };
         let mut source = MemSource::new();
         source.empty_boot = Some(path.into());
@@ -243,7 +243,7 @@ fn invalid_plan_never_writes_disk() {
         ));
         assert_eq!(disk.writes, 0);
     }
-    for path in ["EFI/BOOT/../BOOT/BOOTX64.EFI", "efi/osyx/kernel.elf", "/EFI/extra", "EFI\\extra", "EFI//extra"] {
+    for path in ["EFI/BOOT/../BOOT/BOOTX64.EFI", "efi/fernt/kernel.elf", "/EFI/extra", "EFI\\extra", "EFI//extra"] {
         let mut disk = GuardDisk { writes: 0 };
         let mut source = MemSource::new();
         source.extra_boot = Some(path.into());
@@ -275,7 +275,7 @@ fn invalid_plan_never_writes_disk() {
 }
 
 fn keep(name: &str, img: &[u8]) {
-    if let Ok(dir) = std::env::var("OSYX_TEST_IMAGES") {
+    if let Ok(dir) = std::env::var("FERNT_TEST_IMAGES") {
         std::fs::write(std::path::Path::new(&dir).join(name), img).unwrap();
     }
 }
@@ -327,7 +327,7 @@ fn installs_a_bootable_system_on_a_whole_disk() {
     assert!(shadow.contains(&format!("ada:{}:", hash_password("analytical", &salt))));
     let sh = fs.resolve("/etc/shadow").unwrap();
     assert_eq!(fs.stat(sh).unwrap().mode & 0o777, 0o600);
-    assert!(read_file(&mut fs, "/etc/osyx/firstboot.conf").ends_with(b"zen=1\n"));
+    assert!(read_file(&mut fs, "/etc/fernt/firstboot.conf").ends_with(b"zen=1\n"));
     let h = fs.resolve("/home/user").unwrap();
     let home = fs.stat(h).unwrap();
     assert_eq!((home.uid, home.mode & 0o777), (1000, 0o755));
@@ -335,11 +335,11 @@ fn installs_a_bootable_system_on_a_whole_disk() {
     let tmp = fs.stat(t).unwrap();
     assert_eq!(tmp.mode & 0o7777, 0o1777, "mount points keep their modes");
     assert!(fs.resolve("/dev/should-not-copy").is_err());
-    assert!(fs.resolve("/system/share/osyx-setup").is_err());
+    assert!(fs.resolve("/system/share/fernt-setup").is_err());
     drop(fs);
-    let mut esp = osyx_fat::FileSystem::mount(Window::new(&mut disk, p.esp_first, p.esp_sectors)).unwrap();
+    let mut esp = fernt_fat::FileSystem::mount(Window::new(&mut disk, p.esp_first, p.esp_sectors)).unwrap();
     assert_eq!(esp.metadata("/EFI/BOOT/BOOTX64.EFI").unwrap().size, 150_000);
-    assert_eq!(esp.metadata("/EFI/OSYX/KERNEL.ELF").unwrap().size, 2_000_000);
+    assert_eq!(esp.metadata("/EFI/FERNT/KERNEL.ELF").unwrap().size, 2_000_000);
 }
 
 #[test]
@@ -354,14 +354,14 @@ fn manual_layout_and_kernel_command_line() {
     let mut source = MemSource::new();
     source.lower_cmdline = true;
     install(&mut disk, &plan, &mut source, &c, &mut Log::default()).unwrap();
-    let mut esp = osyx_fat::FileSystem::mount(Window::new(&mut disk, plan.esp_first, plan.esp_sectors)).unwrap();
-    let mut f = esp.open("/EFI/OSYX/CMDLINE.TXT", osyx_fat::OpenOptions::default()).unwrap();
+    let mut esp = fernt_fat::FileSystem::mount(Window::new(&mut disk, plan.esp_first, plan.esp_sectors)).unwrap();
+    let mut f = esp.open("/EFI/FERNT/CMDLINE.TXT", fernt_fat::OpenOptions::default()).unwrap();
     let mut b = [0u8; 64];
     let n = esp.read(&mut f, 0, &mut b).unwrap();
     assert_eq!(&b[..n], b"init.args=desktop");
-    esp.remove_file("/EFI/OSYX/CMDLINE.TXT").unwrap();
+    esp.remove_file("/EFI/FERNT/CMDLINE.TXT").unwrap();
     esp.unmount().unwrap();
-    let expected = [("EFI/OSYX/CMDLINE.TXT".to_string(), c.cmdline.len() as u64)];
+    let expected = [("EFI/FERNT/CMDLINE.TXT".to_string(), c.cmdline.len() as u64)];
     assert!(matches!(verify(&mut disk, &plan, &c, &expected), Err(Error::Verify(_))));
 }
 
@@ -398,7 +398,7 @@ fn an_interrupted_installation_is_not_bootable() {
     src.fail_at = Some("/etc/hostname".into());
     let e = install(&mut disk, &plan, &mut src, &config(), &mut Log::default()).unwrap_err();
     assert!(matches!(e, Error::Source(_)), "{e}");
-    let mut esp = osyx_fat::FileSystem::mount(Window::new(&mut disk, plan.esp_first, plan.esp_sectors)).unwrap();
+    let mut esp = fernt_fat::FileSystem::mount(Window::new(&mut disk, plan.esp_first, plan.esp_sectors)).unwrap();
     assert!(esp.metadata("/EFI/BOOT/BOOTX64.EFI").is_err(), "no boot loader on an incomplete disk");
     // A second attempt on the same disk starts over and succeeds.
     drop(esp);
@@ -408,13 +408,13 @@ fn an_interrupted_installation_is_not_bootable() {
         install(&mut disk, &plan, &mut bad_source, &config(), &mut Log::default()),
         Err(Error::Source(_))
     ));
-    let mut esp = osyx_fat::FileSystem::mount(Window::new(&mut disk, plan.esp_first, plan.esp_sectors)).unwrap();
+    let mut esp = fernt_fat::FileSystem::mount(Window::new(&mut disk, plan.esp_first, plan.esp_sectors)).unwrap();
     assert!(esp.metadata("/EFI/BOOT/BOOTX64.EFI").is_err());
     drop(esp);
     let mut truncated = MemSource::new();
     truncated.data.get_mut("/bin/init").unwrap().truncate(1);
     assert!(matches!(install(&mut disk, &plan, &mut truncated, &config(), &mut Log::default()), Err(Error::Source(_))));
-    let mut esp = osyx_fat::FileSystem::mount(Window::new(&mut disk, plan.esp_first, plan.esp_sectors)).unwrap();
+    let mut esp = fernt_fat::FileSystem::mount(Window::new(&mut disk, plan.esp_first, plan.esp_sectors)).unwrap();
     assert!(esp.metadata("/EFI/BOOT/BOOTX64.EFI").is_err());
     drop(esp);
     struct FailLoader<'a> {
@@ -448,7 +448,7 @@ fn an_interrupted_installation_is_not_bootable() {
     let mut failing = FailLoader { disk: &mut disk, fail: true, corrupt: false };
     assert!(install(&mut failing, &plan, &mut MemSource::new(), &config(), &mut Log::default()).is_err());
     assert!(!failing.fail, "the loader write must have been interrupted");
-    let mut esp = osyx_fat::FileSystem::mount(Window::new(&mut disk, plan.esp_first, plan.esp_sectors)).unwrap();
+    let mut esp = fernt_fat::FileSystem::mount(Window::new(&mut disk, plan.esp_first, plan.esp_sectors)).unwrap();
     assert!(esp.metadata("/EFI/BOOT/BOOTX64.EFI").is_err());
     drop(esp);
     let mut corrupting = FailLoader { disk: &mut disk, fail: true, corrupt: true };
@@ -457,7 +457,7 @@ fn an_interrupted_installation_is_not_bootable() {
         Err(Error::Verify(_))
     ));
     assert!(!corrupting.fail, "the loader write must have been corrupted");
-    let mut esp = osyx_fat::FileSystem::mount(Window::new(&mut disk, plan.esp_first, plan.esp_sectors)).unwrap();
+    let mut esp = fernt_fat::FileSystem::mount(Window::new(&mut disk, plan.esp_first, plan.esp_sectors)).unwrap();
     assert!(esp.metadata("/EFI/BOOT/BOOTX64.EFI").is_err());
     drop(esp);
     install(&mut disk, &plan, &mut MemSource::new(), &config(), &mut Log::default()).unwrap();

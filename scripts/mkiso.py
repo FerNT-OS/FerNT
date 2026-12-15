@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds the OSyx live ISO: ISO9660 with an El Torito boot catalog whose
+"""Builds the FerNT live ISO: ISO9660 with an El Torito boot catalog whose
 boot image is a FAT16 volume. The ESP tree is also visible as regular ISO
 files, so UEFI-aware USB tools can extract it. A plain optical-disc image:
 the first 16 sectors are the zero-filled ISO system area, with no MBR.
@@ -23,11 +23,11 @@ MPATH_LBA = 22
 README_LBA = 23
 IMAGE_LBA = 32
 README_NAME = "README.TXT"
-README = b"""OSyx live image
+README = b"""FerNT live image
 
-This CD/DVD image boots the OSyx system entirely from RAM: the kernel is
+This CD/DVD image boots the FerNT system entirely from RAM: the kernel is
 loaded by the UEFI loader, which also passes it the compressed root file
-system (EFI\\OSYX\\BIN\\ROOTFS.Z). Nothing is written to any disk.
+system (EFI\\FERNT\\BIN\\ROOTFS.Z). Nothing is written to any disk.
 
 Requirements: x86-64 UEFI firmware, at least 512 MiB of RAM, USB keyboard
 and mouse.
@@ -72,8 +72,8 @@ def pvd(total_blocks, root_record, path_table_size):
     d[0] = 1
     d[1:6] = b"CD001"
     d[6] = 1
-    d[8:40] = b"OSYX".ljust(32)
-    d[40:72] = b"OSYXLIVE".ljust(32)
+    d[8:40] = b"FERNT".ljust(32)
+    d[40:72] = b"FERNTLIVE".ljust(32)
     d[80:88] = both32(total_blocks)
     d[120:124] = both16(1)
     d[124:128] = both16(1)
@@ -111,7 +111,7 @@ def boot_catalog(fat_sectors):
     d = bytearray(SECTOR)
     d[0] = 1
     d[1] = 0xEF
-    d[4:28] = b"OSYX LIVE".ljust(24, b"\0")
+    d[4:28] = b"FERNT LIVE".ljust(24, b"\0")
     d[30:32] = b"\x55\xaa"
     words = struct.unpack("<16H", bytes(d[0:32]))
     d[28:30] = struct.pack("<H", (-sum(words)) & 0xFFFF)

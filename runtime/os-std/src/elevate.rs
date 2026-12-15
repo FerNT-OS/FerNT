@@ -30,7 +30,7 @@ pub enum Outcome {
     Failed(String),
 }
 
-/// Asks for `program` (an absolute OSyx path) to run as root in `cwd` with
+/// Asks for `program` (an absolute FerNT path) to run as root in `cwd` with
 /// `args`, and waits until it ends. `started` is called once the user has
 /// agreed and the program is running. `verbose` passes `-v` to winrun.
 pub fn run(program: &str, cwd: &str, args: &[String], verbose: bool, mut started: impl FnMut()) -> Outcome {

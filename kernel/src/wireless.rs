@@ -1,13 +1,13 @@
 //! Wireless hardware found at boot: Wi-Fi cards on PCI and Bluetooth
-//! controllers on USB, identified by `osyx_wireless::ids`. They appear in
+//! controllers on USB, identified by `fernt_wireless::ids`. They appear in
 //! the boot log and the device list (Device Manager, quick settings) with
-//! their real names even while OSyx has no driver for them.
+//! their real names even while FerNT has no driver for them.
 
 use crate::sync::IrqSpinLock;
 use crate::{kprintln, pci};
 use alloc::string::String;
 use alloc::vec::Vec;
-use osyx_wireless::ids;
+use fernt_wireless::ids;
 
 #[derive(Clone)]
 pub struct Found {
@@ -34,7 +34,7 @@ pub fn pci_name(d: &pci::Device) -> Option<String> {
 pub fn scan_pci(devs: &[pci::Device]) {
     for d in devs {
         let Some(name) = pci_name(d) else { continue };
-        kprintln!("wifi: {} ({:04x}:{:04x}) at {}: no OSyx driver yet", name, d.vendor, d.device, d.addr);
+        kprintln!("wifi: {} ({:04x}:{:04x}) at {}: no FerNT driver yet", name, d.vendor, d.device, d.addr);
         FOUND.lock().push(Found {
             bluetooth: false,
             name,
@@ -49,7 +49,7 @@ pub fn scan_pci(devs: &[pci::Device]) {
 /// to its interfaces. True if it was one.
 pub fn usb_device(vid: u16, pid: u16, class: (u8, u8, u8), location: &str) -> bool {
     let Some(chip) = ids::bt_chip(vid, pid, class) else { return false };
-    kprintln!("bluetooth: {} ({:04x}:{:04x}) on USB {}: no OSyx driver yet", chip.name, vid, pid, location);
+    kprintln!("bluetooth: {} ({:04x}:{:04x}) on USB {}: no FerNT driver yet", chip.name, vid, pid, location);
     let mut f = FOUND.lock();
     f.retain(|x| !(x.bluetooth && x.location == location));
     f.push(Found {

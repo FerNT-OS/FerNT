@@ -59,7 +59,7 @@ static long __stdcall proc(HANDLE hwnd, DWORD msg, DWORD w, long l) {
 }
 
 void __stdcall start(void) {
-    static const WCHAR name[] = L"OSyxGui32";
+    static const WCHAR name[] = L"FerNTGui32";
     WNDCLASS32 wc = { 0, proc, 0, 0, 0, 0, 0, 0, 0, name };
     int failed = RegisterClassW(&wc) == 0;
     HANDLE parent = CreateWindowExW(0, name, L"parent", 0, 0, 0, 200, 100, 0, 0, 0, (void *)0x1234);
@@ -91,7 +91,7 @@ void __stdcall start(void) {
     SetLastError(0);
     if (UnregisterClassW(name, 0) || GetLastError() != 1412) failed++;
     SetLastError(0);
-    if (UnregisterClassW(L"OSyxNoSuchClass", 0) || GetLastError() != 1411) failed++;
+    if (UnregisterClassW(L"FerNTNoSuchClass", 0) || GetLastError() != 1411) failed++;
     SetLastError(0);
     if (SetWindowsHookExW(3, (void *)proc, 0, 0) != 0 || GetLastError() != 50) failed++;
     SetLastError(0);

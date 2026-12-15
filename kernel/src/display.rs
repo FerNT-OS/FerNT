@@ -28,10 +28,10 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
-use osyx_abi::Errno;
-use osyx_bootinfo::{FramebufferInfo, PixelFormat};
-use osyx_gfx::splash::{self, Assets, Layout};
-use osyx_gfx::{Color, Rect, Surface};
+use fernt_abi::Errno;
+use fernt_bootinfo::{FramebufferInfo, PixelFormat};
+use fernt_gfx::splash::{self, Assets, Layout};
+use fernt_gfx::{Color, Rect, Surface};
 
 /// A VirtIO-GPU scanout showing one resource.
 struct GpuOutput {
@@ -141,7 +141,7 @@ impl Display {
         let (frame, _) = self.surfaces();
         // SAFETY: `fb` maps the whole buffer (stride * height pixels); checked
         // in `init` / `init_gpu`.
-        unsafe { osyx_gfx::present(&frame, r, fb, stride, rgb) };
+        unsafe { fernt_gfx::present(&frame, r, fb, stride, rgb) };
         self.flush_rect(r)
     }
 
@@ -170,7 +170,7 @@ impl Display {
         let footer = core::mem::take(&mut self.footer);
         {
             let (_, mut bg) = self.surfaces();
-            splash::draw_background(&mut bg, &l, &a, concat!("OSyx kernel ", env!("CARGO_PKG_VERSION")), &footer);
+            splash::draw_background(&mut bg, &l, &a, concat!("FerNT kernel ", env!("CARGO_PKG_VERSION")), &footer);
         }
         self.footer = footer;
         self.frame.copy_from_slice(&self.bg);
@@ -271,9 +271,9 @@ pub fn init_gpu(gpu: Arc<VirtioGpu>, footer_right: &str, mode: Option<(u32, u32)
         None => (0, (1024, 768)),
     };
     let edid =
-        if gpu.has_edid() { gpu.edid(index).ok().filter(|e| e.len() >= osyx_display::edid::BLOCK_LEN) } else { None };
+        if gpu.has_edid() { gpu.edid(index).ok().filter(|e| e.len() >= fernt_display::edid::BLOCK_LEN) } else { None };
     let edid_len = edid.as_ref().map(|e| e.len()).unwrap_or(0);
-    let edid = match edid.as_deref().map(osyx_display::Edid::parse) {
+    let edid = match edid.as_deref().map(fernt_display::Edid::parse) {
         Some(Ok(edid)) => {
             let name = edid.name.as_deref().unwrap_or("(unnamed)");
             let (pw, ph, refresh) =
@@ -443,19 +443,19 @@ pub fn panic_screen(message: &str) {
 }
 
 /// Geometry of the display for `display_info`.
-pub fn info() -> Option<osyx_abi::ipc::DisplayInfo> {
+pub fn info() -> Option<fernt_abi::ipc::DisplayInfo> {
     let g = DISPLAY.lock();
     let d = g.as_ref()?;
-    Some(osyx_abi::ipc::DisplayInfo {
+    Some(fernt_abi::ipc::DisplayInfo {
         width: d.width,
         height: d.height,
         stride: d.stride,
-        format: if d.rgb { osyx_abi::ipc::pixel::RGBX } else { osyx_abi::ipc::pixel::BGRX },
+        format: if d.rgb { fernt_abi::ipc::pixel::RGBX } else { fernt_abi::ipc::pixel::BGRX },
         size: d.size,
         owner: d.owner,
         backend: match d.output {
-            Output::Linear { .. } => osyx_abi::ipc::BACKEND_LINEAR,
-            Output::Gpu(_) => osyx_abi::ipc::BACKEND_VIRTIO_GPU,
+            Output::Linear { .. } => fernt_abi::ipc::BACKEND_LINEAR,
+            Output::Gpu(_) => fernt_abi::ipc::BACKEND_VIRTIO_GPU,
         },
         outputs: d.outputs,
         native_width: d.native.0,
@@ -542,7 +542,7 @@ fn cursor_output(pid: u64) -> Result<(Arc<VirtioGpu>, u32), Errno> {
 /// hardware cursor with hot spot `hot`, or hides it (`None`).
 pub fn set_cursor(pid: u64, image: Option<&[u8]>, hot: (u32, u32)) -> Result<(), Errno> {
     let (gpu, scanout) = cursor_output(pid)?;
-    let n = osyx_abi::ipc::CURSOR_SIZE;
+    let n = fernt_abi::ipc::CURSOR_SIZE;
     let mut c = CURSOR.lock();
     let Some(image) = image else {
         if let Some(cur) = c.as_mut().filter(|cur| cur.shown) {

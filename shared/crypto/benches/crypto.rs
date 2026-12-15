@@ -1,7 +1,7 @@
 //! Benchmarks for the kernel RNG primitives: ChaCha20, SHA-256 and the DRBG.
 
 use divan::{black_box, Bencher};
-use osyx_crypto::{chacha20_block, Drbg, Sha256};
+use fernt_crypto::{chacha20_block, Drbg, Sha256};
 
 fn main() {
     divan::main();

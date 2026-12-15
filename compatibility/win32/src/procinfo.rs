@@ -1,9 +1,9 @@
 //! Process, thread and machine information xul.dll asks kernel32 for:
-//! the one-CPU topology OSyx schedules on, memory counters from the
+//! the one-CPU topology FerNT schedules on, memory counters from the
 //! kernel's frame accounting, error modes, session ids, power requests and
 //! restart registration, and the computer name.
 //!
-//! What OSyx does not have is reported as such: there is no battery
+//! What FerNT does not have is reported as such: there is no battery
 //! information and no Windows Error Reporting to act on a restart
 //! registration (it is kept and reported back, never used).
 #![allow(non_snake_case)]
@@ -21,21 +21,21 @@ const ERROR_BUSY: u32 = 170;
 
 /// The last process record read for each process: a handle to a process
 /// that has ended still answers with its final counters, as on Windows.
-static LAST_INFO: Mutex<BTreeMap<u64, osyx_abi::ipc::ProcInfo>> = Mutex::new(BTreeMap::new());
+static LAST_INFO: Mutex<BTreeMap<u64, fernt_abi::ipc::ProcInfo>> = Mutex::new(BTreeMap::new());
 
 /// The kernel's record of process `pid`, or the last one read once it ended.
-pub(crate) fn process_info(pid: u64) -> Result<osyx_abi::ipc::ProcInfo, u32> {
+pub(crate) fn process_info(pid: u64) -> Result<fernt_abi::ipc::ProcInfo, u32> {
     match os_sys::proc_info(pid) {
         Ok(i) => {
             LAST_INFO.lock().unwrap().insert(pid, i);
             Ok(i)
         }
-        Err(osyx_abi::Errno::NotFound) => LAST_INFO.lock().unwrap().get(&pid).copied().ok_or(ERROR_INVALID_HANDLE),
+        Err(fernt_abi::Errno::NotFound) => LAST_INFO.lock().unwrap().get(&pid).copied().ok_or(ERROR_INVALID_HANDLE),
         Err(e) => Err(errno_to_win32(e)),
     }
 }
 
-/// The session every OSyx process runs in (the interactive console).
+/// The session every FerNT process runs in (the interactive console).
 const SESSION: u32 = 1;
 
 fn is_thread(h: u64) -> bool {
@@ -157,9 +157,9 @@ pub(crate) fn tsc_hz() -> u64 {
     if known != 0 {
         return known;
     }
-    let (ns0, c0) = (os_sys::clock(osyx_abi::CLOCK_MONOTONIC).unwrap_or(0), rdtsc());
+    let (ns0, c0) = (os_sys::clock(fernt_abi::CLOCK_MONOTONIC).unwrap_or(0), rdtsc());
     os_std::thread::sleep(core::time::Duration::from_millis(5));
-    let (ns1, c1) = (os_sys::clock(osyx_abi::CLOCK_MONOTONIC).unwrap_or(0), rdtsc());
+    let (ns1, c1) = (os_sys::clock(fernt_abi::CLOCK_MONOTONIC).unwrap_or(0), rdtsc());
     let hz = (c1 - c0) as u128 * 1_000_000_000 / (ns1.saturating_sub(ns0).max(1)) as u128;
     HZ.store(hz as u64, Ordering::Relaxed);
     hz as u64
@@ -215,7 +215,7 @@ pub(crate) extern "win64" fn TerminateThread(h: u64, code: u32) -> i32 {
     let suspend = |op| os_sys::thread_suspend(tid as u64, op);
     let started = os_std::time::Instant::now();
     let mut state = [0u64; 6];
-    let gone = || os_sys::thread_times(tid as u64) == Err(osyx_abi::Errno::NotFound);
+    let gone = || os_sys::thread_times(tid as u64) == Err(fernt_abi::Errno::NotFound);
     let mut asked = false;
     let mut ended = false;
     // The program's suspensions dropped so far.
@@ -224,21 +224,21 @@ pub(crate) extern "win64" fn TerminateThread(h: u64, code: u32) -> i32 {
     // (`prev`, the count before it) go.
     let run_on = |prev: u64, dropped: &mut u64| {
         for _ in 0..=prev {
-            let _ = suspend(osyx_abi::suspend::RESUME);
+            let _ = suspend(fernt_abi::suspend::RESUME);
         }
         *dropped += prev;
     };
     loop {
-        let Ok(prev) = suspend(osyx_abi::suspend::SUSPEND) else { break };
+        let Ok(prev) = suspend(fernt_abi::suspend::SUSPEND) else { break };
         // Stopped for certain (the kernel's suspend waits a few ticks at
         // most), holding no lock and with the allocator free.
         let stopped =
-            os_sys::thread_state(tid as u64, &mut state).is_ok_and(|_| state[0] == osyx_abi::thread_state::BLOCKED);
+            os_sys::thread_state(tid as u64, &mut state).is_ok_and(|_| state[0] == fernt_abi::thread_state::BLOCKED);
         let held = os_std::sync::locks_held_by(tid as u64);
         let busy = os_std::sync::allocator_busy();
         if stopped && held == 0 && !busy {
             let nr = state[1];
-            if nr == osyx_abi::nr::FUTEX_WAIT && !asked {
+            if nr == fernt_abi::nr::FUTEX_WAIT && !asked {
                 // A kill would wake it and let it run on (see
                 // objects::TERMINATE): it is asked to end itself on waking.
                 asked = true;
@@ -259,7 +259,7 @@ pub(crate) extern "win64" fn TerminateThread(h: u64, code: u32) -> i32 {
             }
             // Waiting to take a lock (FUTEX_WAIT_OWNED): it runs on below,
             // to take and drop it first.
-            if nr != osyx_abi::nr::FUTEX_WAIT_OWNED {
+            if nr != fernt_abi::nr::FUTEX_WAIT_OWNED {
                 // Killed while suspended: the kill ends the thread instead
                 // of resuming it.
                 break;
@@ -269,9 +269,9 @@ pub(crate) extern "win64" fn TerminateThread(h: u64, code: u32) -> i32 {
             // Killed now, it would leave a lock or the heap held, and every
             // thread that needs it later would hang.
             os_std::eprintln!("winrun: TerminateThread: thread {tid} still holds {held} lock(s) (stopped: {stopped}, allocator busy: {busy}) after 2 s; not ended");
-            let _ = suspend(osyx_abi::suspend::RESUME);
+            let _ = suspend(fernt_abi::suspend::RESUME);
             for _ in 0..dropped {
-                let _ = suspend(osyx_abi::suspend::SUSPEND);
+                let _ = suspend(fernt_abi::suspend::SUSPEND);
             }
             return fail(ERROR_BUSY, 0);
         }
@@ -285,7 +285,7 @@ pub(crate) extern "win64" fn TerminateThread(h: u64, code: u32) -> i32 {
     if !ended {
         match os_sys::thread_kill(tid as u64, code as i32) {
             Ok(_) => {}
-            Err(osyx_abi::Errno::NotFound) => return fail(ERROR_INVALID_HANDLE, 0),
+            Err(fernt_abi::Errno::NotFound) => return fail(ERROR_INVALID_HANDLE, 0),
             Err(e) => return fail(errno_to_win32(e), 0),
         }
     }
@@ -305,13 +305,13 @@ pub(crate) extern "win64" fn TerminateThread(h: u64, code: u32) -> i32 {
     if let Some(t) = obj {
         t.exit_code.store(code, Ordering::SeqCst);
         let _ = os_std::thread::Builder::new().stack_size(64 << 10).spawn(move || {
-            while os_sys::thread_times(tid as u64) != Err(osyx_abi::Errno::NotFound) {
+            while os_sys::thread_times(tid as u64) != Err(fernt_abi::Errno::NotFound) {
                 os_std::thread::sleep(core::time::Duration::from_millis(10));
             }
             // Ended later than the wait above: its locks too.
             let _ = objects::recover_locks(tid as u64);
             t.final_ticks.store(ticks, Ordering::SeqCst);
-            t.exited_ns.store(os_sys::clock(osyx_abi::CLOCK_REALTIME).unwrap_or(1).max(1), Ordering::SeqCst);
+            t.exited_ns.store(os_sys::clock(fernt_abi::CLOCK_REALTIME).unwrap_or(1).max(1), Ordering::SeqCst);
             t.done.store(true, Ordering::SeqCst);
             objects::signal_all();
         });
@@ -348,7 +348,7 @@ extern "win64" fn GetThreadGroupAffinity(h: u64, out: *mut u8) -> i32 {
     1
 }
 
-/// Per thread: the stack guarantee in bytes. OSyx's stack overflow
+/// Per thread: the stack guarantee in bytes. FerNT's stack overflow
 /// handling does not reserve extra space, so the value is only reported
 /// back; requests above the stack's size fail as on Windows.
 static GUARANTEES: Mutex<BTreeMap<u64, u32>> = Mutex::new(BTreeMap::new());
@@ -391,7 +391,7 @@ extern "win64" fn WTSGetActiveConsoleSessionId() -> u32 {
     SESSION
 }
 
-/// The priority class is a scheduling hint OSyx's scheduler has no levels
+/// The priority class is a scheduling hint FerNT's scheduler has no levels
 /// for; it is kept so it reads back.
 pub(crate) static PRIORITY_CLASS: AtomicU32 = AtomicU32::new(0x20); // NORMAL_PRIORITY_CLASS
 
@@ -425,7 +425,7 @@ extern "win64" fn GetPriorityClass(h: u64) -> u32 {
     }
 }
 
-/// SetProcessInformation settings OSyx's memory manager and scheduler have
+/// SetProcessInformation settings FerNT's memory manager and scheduler have
 /// no levels for, kept so they read back: the memory priority
 /// (MEMORY_PRIORITY_INFORMATION), power throttling (version, control mask,
 /// state mask) and leap-second flags.
@@ -510,7 +510,7 @@ extern "win64" fn GetProcessInformation(h: u64, class: u32, info: *mut u8, size:
 
 static SHUTDOWN: AtomicU64 = AtomicU64::new(0x280 << 32);
 
-/// Shutdown order among processes: OSyx's shutdown does not consult it,
+/// Shutdown order among processes: FerNT's shutdown does not consult it,
 /// but the level is validated and kept.
 extern "win64" fn SetProcessShutdownParameters(level: u32, flags: u32) -> i32 {
     if !(0x100..=0x4FF).contains(&level) || flags & !1 != 0 {
@@ -555,7 +555,7 @@ const RELATION_PROCESSOR_PACKAGE: u32 = 3;
 
 /// SYSTEM_LOGICAL_PROCESSOR_INFORMATION (32 bytes each): one core, one
 /// package and one NUMA node, all holding processor 0. Caches are not
-/// reported (OSyx does not read CPUID cache leaves).
+/// reported (FerNT does not read CPUID cache leaves).
 extern "win64" fn GetLogicalProcessorInformation(buf: *mut u8, len: *mut u32) -> i32 {
     if len.is_null() {
         return fail(ERROR_INVALID_PARAMETER, 0);
@@ -617,8 +617,8 @@ extern "win64" fn GetSystemCpuSetInformation(
 /// The battery as the ACPI service publishes it (`/run/battery`): `None`
 /// when the service has not reported (the state is then unknown, not
 /// "no battery"), `Some(Status::NONE)` on a machine without one.
-pub(crate) fn battery() -> Option<osyx_abi::battery::Status> {
-    osyx_abi::battery::Status::parse(&os_std::fs::read_to_string(osyx_abi::BATTERY_STATUS_PATH).ok()?)
+pub(crate) fn battery() -> Option<fernt_abi::battery::Status> {
+    fernt_abi::battery::Status::parse(&os_std::fs::read_to_string(fernt_abi::BATTERY_STATUS_PATH).ok()?)
 }
 
 /// What SYSTEM_POWER_STATUS says for a battery state: (ACLineStatus,
@@ -629,8 +629,8 @@ pub(crate) fn battery() -> Option<osyx_abi::battery::Status> {
 /// With one, the flag is high above 66 %, low below 33 %, critical below
 /// 5 %, plus charging (8), as Windows computes it; the remaining time is
 /// known only while discharging.
-pub(crate) fn power_status(battery: Option<osyx_abi::battery::Status>) -> (u8, u8, u8, u32) {
-    use osyx_abi::battery::State;
+pub(crate) fn power_status(battery: Option<fernt_abi::battery::Status>) -> (u8, u8, u8, u32) {
+    use fernt_abi::battery::State;
     let Some(b) = battery else { return (255, 255, 255, u32::MAX) };
     if !b.present() {
         return (1, 128, 255, u32::MAX);
@@ -675,7 +675,7 @@ extern "win64" fn GetSystemPowerStatus(out: *mut u8) -> i32 {
     1
 }
 
-/// Power requests: OSyx never idles the display or the machine into sleep
+/// Power requests: FerNT never idles the display or the machine into sleep
 /// on its own, so any request is already satisfied; the handle exists for
 /// Set/Clear and CloseHandle.
 extern "win64" fn PowerCreateRequest(context: *const u8) -> u64 {
@@ -780,7 +780,7 @@ fn own_frames() -> Option<u64> {
 
 /// PROCESS_MEMORY_COUNTERS (72 bytes) or _EX (80, adds PrivateUsage): the
 /// working set and the private commit are both the process's frames
-/// (OSyx neither pages out nor shares anonymous memory); page faults and
+/// (FerNT neither pages out nor shares anonymous memory); page faults and
 /// pool usage are not counted.
 pub(crate) extern "win64" fn K32GetProcessMemoryInfo(h: u64, out: *mut u8, cb: u32) -> i32 {
     if crate::process::handle_pid(h) != Some(kernel32::pid()) {
@@ -808,7 +808,7 @@ pub(crate) extern "win64" fn K32GetProcessMemoryInfo(h: u64, out: *mut u8, cb: u
     1
 }
 
-/// PSAPI_WORKING_SET_INFORMATION lists every resident page; OSyx has no
+/// PSAPI_WORKING_SET_INFORMATION lists every resident page; FerNT has no
 /// call that enumerates them.
 /// PSAPI_WORKING_SET_BLOCK protection of a page, from the leaf's bits.
 fn working_set_protection(writable: bool, executable: bool) -> u64 {
@@ -928,7 +928,7 @@ extern "win64" fn K32GetMappedFileNameW(h: u64, addr: u64, buf: *mut u16, size: 
 }
 
 /// PERFORMANCE_INFORMATION (104 bytes) in pages: commit and physical memory
-/// from the kernel's counters (OSyx does not page, so the commit limit is
+/// from the kernel's counters (FerNT does not page, so the commit limit is
 /// physical memory and committed memory is what is in use), and the
 /// processes and threads of the process table.
 extern "win64" fn K32GetPerformanceInfo(out: *mut u8, cb: u32) -> i32 {
@@ -941,7 +941,7 @@ extern "win64" fn K32GetPerformanceInfo(out: *mut u8, cb: u32) -> i32 {
     };
     let page = s.page_size.max(4096) as u64;
     let (total, free) = (s.total_memory / page, s.free_memory.min(s.total_memory) / page);
-    let mut procs = alloc::vec![osyx_abi::ipc::ProcInfo::default(); 512];
+    let mut procs = alloc::vec![fernt_abi::ipc::ProcInfo::default(); 512];
     let n = os_sys::proc_list(&mut procs).unwrap_or(0);
     let threads: u64 = procs[..n].iter().map(|p| p.threads as u64).sum();
     // SAFETY: the caller's structure of `cb` bytes.
@@ -1076,7 +1076,9 @@ extern "win64" fn VirtualQueryEx(h: u64, addr: u64, out: *mut u8, len: usize) ->
 // ---- computer name ----------------------------------------------------------------------------
 
 fn host_name() -> String {
-    os_std::fs::read_to_string("/etc/hostname").map(|s| String::from(s.trim())).unwrap_or_else(|_| String::from("osyx"))
+    os_std::fs::read_to_string("/etc/hostname")
+        .map(|s| String::from(s.trim()))
+        .unwrap_or_else(|_| String::from("fernt"))
 }
 
 /// The NetBIOS form: upper case, at most 15 characters.

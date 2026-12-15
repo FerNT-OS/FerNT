@@ -1,7 +1,7 @@
 # Vendored from crates.io aml 0.16.4 (https://github.com/rust-osdev/acpi),
-# MIT OR Apache-2.0, by Isaac Woods and contributors. OSyx changes: the
+# MIT OR Apache-2.0, by Isaac Woods and contributors. FerNT changes: the
 # EmbeddedControl region goes to the handler, and unsupported region spaces
-# report an error instead of panicking. See OSYX-CHANGES.md.
+# report an error instead of panicking. See FERNT-CHANGES.md.
 [package]
 edition = "2018"
 name = "aml"

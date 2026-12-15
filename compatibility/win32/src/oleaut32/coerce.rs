@@ -1,5 +1,5 @@
 //! VariantChangeType(Ex): coercion of a VARIANT between the scalar types
-//! and BSTR, with the en-US formats of OSyx's one locale. The rules follow
+//! and BSTR, with the en-US formats of FerNT's one locale. The rules follow
 //! Windows: floats round to the nearest integer with ties to even, a
 //! value outside the target's range is DISP_E_OVERFLOW, text that is no
 //! number is DISP_E_TYPEMISMATCH, NULL converts to nothing but NULL,

@@ -44,7 +44,7 @@ fn eq_ci(a: &[u16], b: &[u16]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(&x, &y)| fold(x) == fold(y))
 }
 
-/// Narrow text of wide text (OSyx's ANSI code page is UTF-8).
+/// Narrow text of wide text (FerNT's ANSI code page is UTF-8).
 fn narrow(e: &[u16]) -> Vec<u8> {
     String::from_utf16_lossy(e).into_bytes()
 }
@@ -435,7 +435,7 @@ extern "win64" fn _wgetdcwd(drive: i32, buf: *mut u16, max: i32) -> *mut u16 {
         invalid_parameter();
         return core::ptr::null_mut();
     }
-    // OSyx exposes only C:. Drive 0 means the current drive.
+    // FerNT exposes only C:. Drive 0 means the current drive.
     if drive != 0 && drive != 3 {
         ptd().doserrno = 15; // ERROR_INVALID_DRIVE
         set_errno(EACCES);

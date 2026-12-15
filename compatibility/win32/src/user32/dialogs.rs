@@ -1,12 +1,12 @@
-//! System file picker, rendered with the native OSyx widgets on the same
+//! System file picker, rendered with the native FerNT widgets on the same
 //! PRISM connection as its owner. No extra process or taskbar button.
 use super::*;
 use alloc::{format, vec};
+use fernt_input::{button, key};
+use fernt_ui::layout::contains;
+use fernt_ui::widget::{Button, ButtonStyle, Column, Dialog, ListItem, ListView, TextField};
+use fernt_ui::{Align, Event as Ui, FontKind as UiFont, Fonts, Icon as UiIcon, Painter, Response, Theme};
 use os_std::fs;
-use osyx_input::{button, key};
-use osyx_ui::layout::contains;
-use osyx_ui::widget::{Button, ButtonStyle, Column, Dialog, ListItem, ListView, TextField};
-use osyx_ui::{Align, Event as Ui, FontKind as UiFont, Fonts, Icon as UiIcon, Painter, Response, Theme};
 
 pub(crate) struct FileOptions {
     pub owner: u64,
@@ -198,7 +198,7 @@ impl Picker {
                 return;
             }
             let win = if text.starts_with('/') { format!("C:{}", text.replace('/', "\\")) } else { String::from(text) };
-            match path::to_osyx(&win, &path::to_windows(&self.cwd)).and_then(|p| path::resolve(&p).map(|(p, _)| p)) {
+            match path::to_fernt(&win, &path::to_windows(&self.cwd)).and_then(|p| path::resolve(&p).map(|(p, _)| p)) {
                 Ok(p) => p,
                 Err(_) => {
                     self.status = String::from("The folder or file name is invalid.");
@@ -298,7 +298,7 @@ impl Picker {
                 match self.focus {
                     0 => {
                         let address = self.address.text().replace('/', "\\");
-                        if let Ok(p) = path::to_osyx(&address, &path::to_windows(&self.cwd))
+                        if let Ok(p) = path::to_fernt(&address, &path::to_windows(&self.cwd))
                             .and_then(|p| path::resolve(&p).map(|(p, _)| p))
                         {
                             self.navigate(&p);

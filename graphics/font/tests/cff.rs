@@ -30,7 +30,7 @@ fn cff_custom_font_rasterizes_visible_glyphs() {
 
 #[test]
 fn malformed_font_is_rejected() {
-    assert!(osyx_font::outline(b"not a font", 0, 1).is_none());
+    assert!(fernt_font::outline(b"not a font", 0, 1).is_none());
 }
 
 #[test]

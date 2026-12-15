@@ -1,5 +1,5 @@
 /* Shared executable images: children started from this program map the
-   parent's laid-out image (on OSyx: copy-on-write image sections). Writes
+   parent's laid-out image (on FerNT: copy-on-write image sections). Writes
    in any process stay private, initial values come from the file, and
    relocated pointers and code work everywhere. Two children run at once so
    both map the image while the parent still holds it. Also runs on Windows.

@@ -4,10 +4,10 @@
 mod common;
 
 use common::*;
-use osyx_net::stack::{IcmpEvent, NetError, Resolve};
-use osyx_net::tcp::State;
-use osyx_net::wire::{Endpoint, Ipv4Addr};
-use osyx_net::{dhcp, dns};
+use fernt_net::stack::{IcmpEvent, NetError, Resolve};
+use fernt_net::tcp::State;
+use fernt_net::wire::{Endpoint, Ipv4Addr};
+use fernt_net::{dhcp, dns};
 
 #[test]
 fn arp_resolves_and_ping_gets_a_reply() {
@@ -68,9 +68,9 @@ fn echo_replies_must_match_a_sent_request() {
     let s = n.a.icmp_open().unwrap();
     let ident = n.a.icmp_ident(s).unwrap();
     let inject = |n: &mut Net, from: Ipv4Addr, seq: u16| {
-        let reply = osyx_net::icmp::echo(osyx_net::icmp::ECHO_REPLY, ident, seq, b"spoof");
-        let pkt = osyx_net::ipv4::build(from, A_IP, 1, 64, 9, &reply, 1500, false).unwrap().remove(0);
-        let frame = osyx_net::ethernet::build(A_MAC, B_MAC, 0x0800, &pkt);
+        let reply = fernt_net::icmp::echo(fernt_net::icmp::ECHO_REPLY, ident, seq, b"spoof");
+        let pkt = fernt_net::ipv4::build(from, A_IP, 1, 64, 9, &reply, 1500, false).unwrap().remove(0);
+        let frame = fernt_net::ethernet::build(A_MAC, B_MAC, 0x0800, &pkt);
         n.a.receive(1, &frame);
     };
     inject(&mut n, B_IP, 42);
@@ -257,7 +257,7 @@ fn udp_datagrams_flow_and_errors_are_reported() {
     while n.b.udp_recv_from(server, &mut buf).is_ok() {
         count += 1;
     }
-    assert!(count <= osyx_net::stack::UDP_QUEUE_DATAGRAMS);
+    assert!(count <= fernt_net::stack::UDP_QUEUE_DATAGRAMS);
     n.a.close(client, false);
     n.b.close(server, false);
     assert_eq!(n.a.socket_count(), 0);
@@ -334,7 +334,7 @@ fn tcp_handshake_transfer_and_orderly_teardown() {
     assert!(n.run_until(100, |n| n.b.socket_count() == 0), "LAST-ACK finished and the socket is gone");
     n.a.close(c, false);
     assert_eq!(n.a.socket_count(), 1, "TIME-WAIT keeps the connection");
-    n.run(osyx_net::tcp::TIME_WAIT_MS + 100);
+    n.run(fernt_net::tcp::TIME_WAIT_MS + 100);
     assert_eq!(n.a.socket_count(), 0);
 }
 
@@ -399,7 +399,7 @@ fn tcp_retransmits_a_lost_syn_and_data() {
     }));
     let start = n.now;
     let (c, s) = connect(&mut n, 7000);
-    assert!(n.now - start >= osyx_net::tcp::INITIAL_RTO_MS, "the SYN was retransmitted after the RTO");
+    assert!(n.now - start >= fernt_net::tcp::INITIAL_RTO_MS, "the SYN was retransmitted after the RTO");
     let data = pattern(1000, 5);
     assert_eq!(transfer(&mut n, true, c, s, &data, 10_000), data);
     assert!(n.a.tcp_info(c).unwrap().3.retransmits >= 1);
@@ -444,7 +444,7 @@ fn tcp_flow_control_stops_and_resumes_on_a_full_window() {
     let (c, s) = connect(&mut n, 6100);
     // The receiver does not read: the sender fills the window and its own
     // buffer, and stalls.
-    let data = pattern(osyx_net::tcp::RECV_BUFFER + osyx_net::tcp::SEND_BUFFER + 100_000, 6);
+    let data = pattern(fernt_net::tcp::RECV_BUFFER + fernt_net::tcp::SEND_BUFFER + 100_000, 6);
     let mut sent = 0;
     n.run_until(5000, |n| {
         if let Ok(k) = n.a.tcp_send(c, &data[sent..]) {
@@ -459,8 +459,8 @@ fn tcp_flow_control_stops_and_resumes_on_a_full_window() {
     // Full to within one unit of the scaled window field (the sender sees
     // less as no room), never overrun. Silly window avoidance keeps the
     // sender from trickling the last bytes in one by one.
-    assert!(rx <= osyx_net::tcp::RECV_BUFFER, "the receive buffer is not overrun");
-    assert!(osyx_net::tcp::RECV_BUFFER - rx < 1 << osyx_net::tcp::WINDOW_SCALE, "the receive buffer is full: {rx}");
+    assert!(rx <= fernt_net::tcp::RECV_BUFFER, "the receive buffer is not overrun");
+    assert!(fernt_net::tcp::RECV_BUFFER - rx < 1 << fernt_net::tcp::WINDOW_SCALE, "the receive buffer is full: {rx}");
     // Reading reopens the window and the rest flows.
     let rest = transfer(&mut n, true, c, s, &data[sent..], 60_000);
     let _ = rest;
@@ -577,7 +577,7 @@ fn dhcp_configures_address_route_and_dns() {
     n.b.icmp_echo(p, Ipv4Addr::new(10, 0, 2, 15), 1, b"hi").unwrap();
     assert!(n.run_until(100, |n| matches!(n.b.icmp_recv(p), Ok(IcmpEvent::Reply { .. }))));
     // A second interface on the same subnet must not steal DHCP renewals.
-    let other = n.a.add_ethernet("eth1", osyx_net::wire::MacAddr([0x52, 0x54, 0, 0, 0, 3]), 1500);
+    let other = n.a.add_ethernet("eth1", fernt_net::wire::MacAddr([0x52, 0x54, 0, 0, 0, 3]), 1500);
     n.a.configure_static(other, Ipv4Addr::new(10, 0, 2, 16), 24, Some(server)).unwrap();
     let renew_at = n.a.dhcp_state(1).unwrap().1.unwrap().t1;
     n.a.take_tx();
@@ -692,20 +692,20 @@ fn local_names_use_link_local_multicast_and_accept_only_local_replies() {
     let frames = n.a.take_tx();
     assert_eq!(frames.len(), 1);
     assert_eq!(frames[0].0, 1);
-    let (eth, ip) = osyx_net::ethernet::parse(&frames[0].1).unwrap();
+    let (eth, ip) = fernt_net::ethernet::parse(&frames[0].1).unwrap();
     assert_eq!(eth.dst.0, [1, 0, 0x5e, 0, 0, 0xfb]);
-    let (ip, udp) = osyx_net::ipv4::parse(ip).unwrap();
+    let (ip, udp) = fernt_net::ipv4::parse(ip).unwrap();
     assert_eq!(ip.dst, Ipv4Addr::new(224, 0, 0, 251));
     assert_eq!(ip.ttl, 255);
-    let (udp, query) = osyx_net::udp::parse(ip.src, ip.dst, udp).unwrap();
+    let (udp, query) = fernt_net::udp::parse(ip.src, ip.dst, udp).unwrap();
     assert_eq!(udp.dst_port, 5353);
     assert_ne!(udp.src_port, 5353);
     assert_eq!(query[2], 0);
     let answer = dns_answer(query, &[("phone.local", B_IP.0)], false);
     let inject = |n: &mut Net, from, port| {
-        let dgram = osyx_net::udp::build(from, A_IP, port, udp.src_port, &answer);
-        let packet = osyx_net::ipv4::build(from, A_IP, 17, 255, 1, &dgram, 1500, true).unwrap().remove(0);
-        n.a.receive(1, &osyx_net::ethernet::build(A_MAC, B_MAC, 0x0800, &packet));
+        let dgram = fernt_net::udp::build(from, A_IP, port, udp.src_port, &answer);
+        let packet = fernt_net::ipv4::build(from, A_IP, 17, 255, 1, &dgram, 1500, true).unwrap().remove(0);
+        n.a.receive(1, &fernt_net::ethernet::build(A_MAC, B_MAC, 0x0800, &packet));
         n.run(1);
     };
     inject(&mut n, Ipv4Addr::new(8, 8, 8, 8), 5353);
@@ -1008,7 +1008,7 @@ fn pure_acks(frames: &[(usize, Vec<u8>)]) -> usize {
             let ihl = (f[14] & 15) as usize * 4;
             let tcp = &f[14 + ihl..];
             let total = u16::from_be_bytes([f[16], f[17]]) as usize;
-            total == ihl + (tcp[12] >> 4) as usize * 4 && tcp[13] & osyx_net::tcp::ACK != 0 && tcp[13] & 0x07 == 0
+            total == ihl + (tcp[12] >> 4) as usize * 4 && tcp[13] & fernt_net::tcp::ACK != 0 && tcp[13] & 0x07 == 0
         })
         .count()
 }
@@ -1020,7 +1020,7 @@ fn a_burst_of_segments_is_acknowledged_every_second_segment() {
     n.run(20);
     // Ten full segments (the initial window) leave A at once; each carries
     // the timestamps option, so 12 bytes less than the MSS of data.
-    let data = pattern(10 * (1460 - osyx_net::tcp::TS_OPTION_LEN), 4);
+    let data = pattern(10 * (1460 - fernt_net::tcp::TS_OPTION_LEN), 4);
     assert_eq!(n.a.tcp_send(c, &data), Ok(data.len()));
     let burst = n.a.take_tx();
     assert_eq!(burst.len(), 10);
@@ -1035,7 +1035,7 @@ fn a_burst_of_segments_is_acknowledged_every_second_segment() {
 
 #[test]
 fn the_sender_waits_for_a_full_segment_instead_of_filling_the_window_bytewise() {
-    use osyx_net::tcp::{Segment, Tcb, ACK, SYN};
+    use fernt_net::tcp::{Segment, Tcb, ACK, SYN};
     let local = Endpoint::new(A_IP, 40000);
     let remote = Endpoint::new(B_IP, 80);
     let mut t = Tcb::connect(local, remote, 1000, 1460);
@@ -1052,7 +1052,7 @@ fn the_sender_waits_for_a_full_segment_instead_of_filling_the_window_bytewise() 
         mss: Some(1460),
         ws: None,
         sack_permitted: false,
-        sack: osyx_net::tcp::SackOption::NONE,
+        sack: fernt_net::tcp::SackOption::NONE,
         ts: None,
         payload: &[],
     };
@@ -1125,7 +1125,7 @@ fn a_closed_connection_whose_peer_never_closes_is_freed() {
     n.a.close(c, false);
     assert!(n.run_until(5_000, |n| n.a.sockets().iter().any(|s| s.id == c && s.state == "FIN-WAIT-2")));
     assert!(
-        n.run_until(osyx_net::tcp::ORPHAN_FIN_WAIT_MS + 5_000, |n| n.a.sockets().iter().all(|s| s.id != c)),
+        n.run_until(fernt_net::tcp::ORPHAN_FIN_WAIT_MS + 5_000, |n| n.a.sockets().iter().all(|s| s.id != c)),
         "the orphan left FIN-WAIT-2: {:?}",
         n.a.sockets().iter().map(|s| s.state).collect::<Vec<_>>()
     );
@@ -1133,7 +1133,7 @@ fn a_closed_connection_whose_peer_never_closes_is_freed() {
 
 #[test]
 fn a_full_socket_table_gives_closed_connections_slots_to_new_sockets() {
-    use osyx_net::stack::MAX_SOCKETS;
+    use fernt_net::stack::MAX_SOCKETS;
     let mut n = Net::new();
     let l = n.b.tcp_listen(Endpoint::new(Ipv4Addr::UNSPECIFIED, 6500), 32).unwrap();
     // A few connections A closed but B never closes (FIN-WAIT-2 on A).

@@ -60,7 +60,7 @@ impl ExitStatus {
 
     /// The CPU exception vector that terminated the process, if any.
     pub fn exception(&self) -> Option<u8> {
-        let base = osyx_abi::EXCEPTION_EXIT_BASE;
+        let base = fernt_abi::EXCEPTION_EXIT_BASE;
         if self.raw & !0xFF == base {
             Some((self.raw & 0xFF) as u8)
         } else {
@@ -175,7 +175,7 @@ impl Command {
             return Err(Error::new(ErrorKind::InvalidInput, "invalid environment variable name"));
         }
         let envp = encode_args(&self.get_envs())?;
-        if argv.len() + envp.len() > osyx_abi::MAX_EXEC_ARGS {
+        if argv.len() + envp.len() > fernt_abi::MAX_EXEC_ARGS {
             return Err(Error::new(ErrorKind::InvalidInput, "arguments and environment too long"));
         }
         Ok((argv, envp))
@@ -260,7 +260,7 @@ pub fn wait_any() -> Result<(u64, ExitStatus)> {
 /// Encodes strings as a `spawn` / `execve` block (NUL-terminated strings
 /// back to back).
 pub fn encode_args<S: AsRef<str>>(args: &[S]) -> Result<Vec<u8>> {
-    if args.len() > osyx_abi::MAX_EXEC_STRINGS {
+    if args.len() > fernt_abi::MAX_EXEC_STRINGS {
         return Err(Error::new(ErrorKind::InvalidInput, "too many arguments"));
     }
     let mut block = Vec::new();
@@ -272,7 +272,7 @@ pub fn encode_args<S: AsRef<str>>(args: &[S]) -> Result<Vec<u8>> {
         block.extend_from_slice(a.as_bytes());
         block.push(0);
     }
-    if block.len() > osyx_abi::MAX_EXEC_ARGS {
+    if block.len() > fernt_abi::MAX_EXEC_ARGS {
         return Err(Error::new(ErrorKind::InvalidInput, "arguments too long"));
     }
     Ok(block)
@@ -288,39 +288,39 @@ mod tests {
         assert_eq!(encode_args::<&str>(&[]).unwrap(), b"");
         assert_eq!(encode_args(&["spin", "30"]).unwrap(), b"spin\x0030\x00");
         assert_eq!(encode_args(&["a\0b"]).unwrap_err().kind(), ErrorKind::InvalidInput);
-        let long = "x".repeat(osyx_abi::MAX_EXEC_ARGS);
+        let long = "x".repeat(fernt_abi::MAX_EXEC_ARGS);
         assert_eq!(encode_args(&[long]).unwrap_err().kind(), ErrorKind::InvalidInput);
-        let many = alloc::vec![""; osyx_abi::MAX_EXEC_STRINGS + 1];
+        let many = alloc::vec![""; fernt_abi::MAX_EXEC_STRINGS + 1];
         assert_eq!(encode_args(&many).unwrap_err().kind(), ErrorKind::InvalidInput);
     }
 
     #[test]
     fn command_environment_and_blocks() {
-        crate::env::set_var("OSYX_CMD_INHERITED", "yes");
-        crate::env::set_var("OSYX_CMD_REMOVED", "gone");
+        crate::env::set_var("FERNT_CMD_INHERITED", "yes");
+        crate::env::set_var("FERNT_CMD_REMOVED", "gone");
         let mut c = Command::new("/usr/bin/probe");
-        c.arg("x").env("OSYX_CMD_SET", "a=b").env_remove("OSYX_CMD_REMOVED");
+        c.arg("x").env("FERNT_CMD_SET", "a=b").env_remove("FERNT_CMD_REMOVED");
         let envs = c.get_envs();
-        assert!(envs.contains(&"OSYX_CMD_INHERITED=yes".to_string()));
-        assert!(envs.contains(&"OSYX_CMD_SET=a=b".to_string()));
-        assert!(!envs.iter().any(|e| e.starts_with("OSYX_CMD_REMOVED=")));
+        assert!(envs.contains(&"FERNT_CMD_INHERITED=yes".to_string()));
+        assert!(envs.contains(&"FERNT_CMD_SET=a=b".to_string()));
+        assert!(!envs.iter().any(|e| e.starts_with("FERNT_CMD_REMOVED=")));
         let (argv, envp) = c.blocks().unwrap();
         assert_eq!(argv, b"/usr/bin/probe\x00x\x00");
-        assert!(envp.ends_with(b"\x00") && envp.windows(17).any(|w| w == b"OSYX_CMD_SET=a=b\x00"));
+        assert!(envp.ends_with(b"\x00") && envp.windows(18).any(|w| w == b"FERNT_CMD_SET=a=b\x00"));
         c.arg0("probe").env_clear().env("ONLY", "1");
         assert_eq!(c.get_envs(), ["ONLY=1"]);
         assert_eq!(c.blocks().unwrap(), (b"probe\x00x\x00".to_vec(), b"ONLY=1\x00".to_vec()));
         assert_eq!(Command::new("p").env("A=B", "x").spawn().unwrap_err().kind(), ErrorKind::InvalidInput);
         assert_eq!(Command::new("p").exec().kind(), ErrorKind::Unsupported);
-        crate::env::remove_var("OSYX_CMD_INHERITED");
-        crate::env::remove_var("OSYX_CMD_REMOVED");
+        crate::env::remove_var("FERNT_CMD_INHERITED");
+        crate::env::remove_var("FERNT_CMD_REMOVED");
     }
 
     #[test]
     fn exit_status_classification() {
         assert!(ExitStatus::from_raw(0).success());
         assert_eq!(ExitStatus::from_raw(7).code(), Some(7));
-        let fault = ExitStatus::from_raw(osyx_abi::EXCEPTION_EXIT_BASE | 14);
+        let fault = ExitStatus::from_raw(fernt_abi::EXCEPTION_EXIT_BASE | 14);
         assert_eq!(fault.code(), None);
         assert_eq!(fault.exception(), Some(14));
         assert!(!fault.success());
@@ -333,7 +333,7 @@ mod tests {
         let mut c = Command::new("worker");
         c.arg("exit").args(["7", "x"]);
         assert_eq!(c.args, ["exit", "7", "x"]);
-        // The host back end cannot start OSyx programs and says so.
+        // The host back end cannot start FerNT programs and says so.
         assert_eq!(c.spawn().unwrap_err().kind(), ErrorKind::Unsupported);
         assert_eq!(wait_any().unwrap_err().kind(), ErrorKind::Unsupported);
     }

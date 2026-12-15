@@ -1,6 +1,6 @@
 [package]
 name = "prism-proto"
-description = "PRISM native window protocol: versioned binary messages between OSyx applications and the PRISM compositor"
+description = "PRISM native window protocol: versioned binary messages between FerNT applications and the PRISM compositor"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

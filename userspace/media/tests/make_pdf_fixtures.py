@@ -5,7 +5,7 @@ Needs reportlab, matplotlib, pikepdf, pypdf and pypdfium2:
     python userspace/media/tests/make_pdf_fixtures.py
 
 Every `<name>.pdf` gets `<name>.p<N>.ref.gz`: page N rendered by PDFium at
-1 pixel per point as gzip-compressed RGB rows. The tests compare the OSyx
+1 pixel per point as gzip-compressed RGB rows. The tests compare the FerNT
 renderer against them.
 """
 

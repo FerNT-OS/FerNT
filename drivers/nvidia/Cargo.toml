@@ -1,5 +1,5 @@
 [package]
-name = "osyx-nvidia"
+name = "fernt-nvidia"
 description = "NVIDIA GPU admission, product matrix and boot-register identification (portions from nvdriver, MIT)"
 version.workspace = true
 edition.workspace = true

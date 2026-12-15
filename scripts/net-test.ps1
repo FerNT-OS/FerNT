@@ -1,6 +1,6 @@
 # Network integration test.
 #
-# Boots OSyx with a virtio-net NIC on QEMU's user-mode network and runs
+# Boots FerNT with a virtio-net NIC on QEMU's user-mode network and runs
 # `init net,<tcp>,<udp>`: DHCP, ICMP echo to the gateway, DNS, UDP and TCP
 # against echo servers in an independent host process (scripts/net-host.py,
 # reached by the guest as 10.0.2.2), concurrency, refusal, loopback and
@@ -14,7 +14,7 @@ param(
     [ValidateSet('virtio', 'e1000', 'e1000e', 'rtl8139')][string]$Nic = 'virtio',
     # Guest CPUs: BSD drivers sleep while other CPUs take timer interrupts.
     [ValidateRange(1, 16)][int]$Cpus = 1,
-    # The NIC sits behind a PCIe root port and OSyx clears its BARs and the
+    # The NIC sits behind a PCIe root port and FerNT clears its BARs and the
     # port's window at boot (pci.unassign), as laptop firmware leaves a
     # Wi-Fi card: the kernel must assign them itself.
     [switch]$UnassignedBar,

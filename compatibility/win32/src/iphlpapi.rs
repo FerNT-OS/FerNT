@@ -1,4 +1,4 @@
-//! IPv4 adapter data and synchronous ICMP echo over OSyx's native stack.
+//! IPv4 adapter data and synchronous ICMP echo over FerNT's native stack.
 //! Layouts follow the Windows x64 public IP Helper structures.
 #![allow(non_snake_case)]
 use crate::{
@@ -72,10 +72,10 @@ extern "win64" fn GetAdaptersInfo(out: u64, len: *mut u32) -> u32 {
             teb::put(p, 424, u32::from(i.method == net::CONFIG_DHCP));
         }
         out_a(net::field(&i.name), (p + 12) as *mut u8, 260);
-        out_a(&format!("OSyx {}", net::field(&i.name)), (p + 272) as *mut u8, 132);
+        out_a(&format!("FerNT {}", net::field(&i.name)), (p + 272) as *mut u8, 132);
         addr_string(p + 440, i.addr, i.prefix);
         addr_string(p + 488, i.gateway, 0);
-        // OSyx does not expose DHCP server identity or lease start time.
+        // FerNT does not expose DHCP server identity or lease start time.
     }
     0
 }
@@ -122,7 +122,7 @@ extern "win64" fn GetIfTable(out: u64, len: *mut u32, ordered: i32) -> u32 {
                 },
             );
             teb::put(p, 520, i.mtu);
-            // Link speed is not provided by OSyx: leave it unknown (zero).
+            // Link speed is not provided by FerNT: leave it unknown (zero).
             if !loopback {
                 teb::put(p, 528, 6u32);
                 core::ptr::copy_nonoverlapping(i.mac.as_ptr(), (p + 532) as *mut u8, 6);
@@ -264,10 +264,10 @@ extern "win64" fn IcmpSendEcho(
 // ---- interface change notifications -----------------------------------------
 
 /// IP interface, address and route registrations: (handle, callback,
-/// context). OSyx's interfaces are fixed for the life of the boot (DHCP
+/// context). FerNT's interfaces are fixed for the life of the boot (DHCP
 /// configures the one adapter once), so a registered callback is never
 /// called. Windows sends one initial notification when the caller asks for
-/// it; OSyx does not, so a program that needs the current state has to query
+/// it; FerNT does not, so a program that needs the current state has to query
 /// it (GetAdaptersInfo/GetIfTable), not wait for the callback.
 static CHANGES: Mutex<Vec<(u64, u64, u64)>> = Mutex::new(Vec::new());
 static NEXT_CHANGE: AtomicU64 = AtomicU64::new(1);
@@ -391,7 +391,7 @@ extern "win64" fn GetAdaptersAddresses(family: u32, flags: u32, reserved: u64, o
     }
     if family == 23 {
         unsafe { *size = 0 };
-        return 232; // ERROR_NO_DATA: OSyx is IPv4-only
+        return 232; // ERROR_NO_DATA: FerNT is IPv4-only
     }
     let ifs = match list() {
         Ok(v) => v,
@@ -414,7 +414,7 @@ extern "win64" fn GetAdaptersAddresses(family: u32, flags: u32, reserved: u64, o
         }
         let loopback = i.flags & net::IFF_LOOPBACK != 0;
         let name = net::field(&i.name);
-        let desc = format!("OSyx {name}");
+        let desc = format!("FerNT {name}");
         let if_type = iface_type(i.flags);
         let up = i.flags & net::IFF_UP != 0 && (loopback || i.flags & net::IFF_LINK != 0);
         b.put32(a, 448);
@@ -616,7 +616,7 @@ extern "win64" fn GetBestInterface(dest: u32, index: *mut u32) -> u32 {
     GetBestInterfaceEx(sa.as_ptr(), index)
 }
 
-/// An interface's GUID. OSyx keeps no adapter registry, so the GUID is
+/// An interface's GUID. FerNT keeps no adapter registry, so the GUID is
 /// made from the index: {6f737978-0000-4000-8000-0000000000ii}.
 fn iface_guid(index: u8) -> [u8; 16] {
     let mut g = [0u8; 16];
@@ -721,7 +721,7 @@ extern "win64" fn GetIfEntry2(row: *mut u8) -> u32 {
         }
     }
     out_w(name, (p + 28) as *mut u16, 257);
-    out_w(&format!("OSyx {name}"), (p + 542) as *mut u16, 257);
+    out_w(&format!("FerNT {name}"), (p + 542) as *mut u16, 257);
     0
 }
 
@@ -882,7 +882,7 @@ extern "win64" fn IpRenewAddress(map: *const u8) -> u32 {
     }
 }
 
-/// NotifyAddrChange/NotifyRouteChange: OSyx's addresses and routes are
+/// NotifyAddrChange/NotifyRouteChange: FerNT's addresses and routes are
 /// fixed for the boot (see CHANGES), so a change never comes. With an
 /// OVERLAPPED the request stays pending (ERROR_IO_PENDING) until
 /// CancelIPChangeNotify; without one the call waits, as on Windows.

@@ -4,7 +4,7 @@
 //! (NSIS `CreateShortCut`): create it, set the target path, arguments,
 //! working directory, description and icon, then `IPersistFile::Save` a
 //! `.lnk` file. The file is a real Shell Link (MS-SHLLINK): the shell of
-//! OSyx reads the target back to list the program and to show its icon on
+//! FerNT reads the target back to list the program and to show its icon on
 //! the desktop.
 //!
 //! One heap block holds both interfaces: slot 0 is the `IShellLinkW` vtable
@@ -390,8 +390,8 @@ extern "win64" fn PersistFile_IsDirty(_this: u64) -> u32 {
 #[allow(non_snake_case)]
 extern "win64" fn PersistFile_Load(this: u64, file: *const u16, _mode: u32) -> u32 {
     let win = read_wide(file);
-    let Ok(osyx) = path::to_osyx(&win, &kernel32::cwd_win()) else { return HRESULT_FILE_NOT_FOUND };
-    let Ok(data) = os_std::fs::read(&osyx) else { return HRESULT_FILE_NOT_FOUND };
+    let Ok(fernt) = path::to_fernt(&win, &kernel32::cwd_win()) else { return HRESULT_FILE_NOT_FOUND };
+    let Ok(data) = os_std::fs::read(&fernt) else { return HRESULT_FILE_NOT_FOUND };
     let Some(mut link) = parse(&data) else { return E_FAIL };
     link.file = win;
     with_link(of_file(this), |l| {
@@ -408,13 +408,13 @@ extern "win64" fn PersistFile_Save(this: u64, file: *const u16, _remember: i32) 
     if win.is_empty() {
         return E_INVALIDARG;
     }
-    let Ok(osyx) = path::to_osyx(&win, &kernel32::cwd_win()) else { return E_FAIL };
-    if let Some((dir, _)) = osyx.rsplit_once('/') {
+    let Ok(fernt) = path::to_fernt(&win, &kernel32::cwd_win()) else { return E_FAIL };
+    if let Some((dir, _)) = fernt.rsplit_once('/') {
         if !dir.is_empty() && os_std::fs::create_dir_all(dir).is_err() {
             return E_FAIL;
         }
     }
-    if os_std::fs::write(&osyx, bytes).is_err() {
+    if os_std::fs::write(&fernt, bytes).is_err() {
         return E_FAIL;
     }
     with_link(object, |l| l.file = win);

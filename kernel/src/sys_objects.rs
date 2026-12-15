@@ -10,10 +10,10 @@ use crate::object::{self, Object};
 use crate::{ipc, pipe, process, sched, shm};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use osyx_abi::ipc::{
+use fernt_abi::ipc::{
     ChannelMsg, MountInfo, WaitItem, MAX_MESSAGE, MAX_MESSAGE_HANDLES, MAX_SERVICE_NAME, MAX_WAIT_ITEMS,
 };
-use osyx_abi::{Errno, HANDLE_NONE, PROT_EXEC, PROT_READ, PROT_WRITE};
+use fernt_abi::{Errno, HANDLE_NONE, PROT_EXEC, PROT_READ, PROT_WRITE};
 
 /// Reads a plain `repr(C)` value from user memory.
 fn get_user<T: Copy + Default>(addr: u64) -> Result<T, Errno> {
@@ -100,11 +100,11 @@ fn spawn_stdio_impl(args: u64, stdio: u64, suspended: bool) -> Result<u64, Errno
 }
 
 pub fn spawn_restricted(args: u64, policy: u64) -> Result<u64, Errno> {
-    use osyx_abi::sandbox::{
+    use fernt_abi::sandbox::{
         PathRule, SpawnPolicy, SyscallPolicy, MAX_PATH_RULES, MAX_SPAWN_CHANNELS, MAX_SYSCALL_RULES, PATH_EXEC,
         PATH_READ, PATH_WRITE, SPAWN_SUSPENDED,
     };
-    use osyx_vfs::{sandbox::PathPolicy, Access};
+    use fernt_vfs::{sandbox::PathPolicy, Access};
     if process::current_path_restricted() {
         return Err(Errno::PermissionDenied);
     }
@@ -141,7 +141,7 @@ pub fn spawn_restricted(args: u64, policy: u64) -> Result<u64, Errno> {
         let offset = i.checked_mul(core::mem::size_of::<PathRule>() as u64).ok_or(Errno::InvalidArgument)?;
         let rule: PathRule = get_user(p.paths.checked_add(offset).ok_or(Errno::Fault)?)?;
         if rule.path_len == 0
-            || rule.path_len > osyx_abi::MAX_PATH as u64
+            || rule.path_len > fernt_abi::MAX_PATH as u64
             || rule.access == 0
             || rule.access & !(PATH_READ | PATH_WRITE | PATH_EXEC) != 0
         {
@@ -181,7 +181,7 @@ pub fn spawn_restricted(args: u64, policy: u64) -> Result<u64, Errno> {
 /// Reads standard input (handle 0) when it was redirected.
 pub fn read_stdio(handle: u64, buf: u64, len: u64) -> Result<u64, Errno> {
     let o = process::get_object(handle)?;
-    let len = len.min(osyx_abi::MAX_READ as u64).min(osyx_abi::ipc::PIPE_CAPACITY as u64) as usize;
+    let len = len.min(fernt_abi::MAX_READ as u64).min(fernt_abi::ipc::PIPE_CAPACITY as u64) as usize;
     if !user_range_ok(buf, len as u64) {
         return Err(Errno::Fault);
     }
@@ -454,7 +454,7 @@ pub fn filemap_map(handle: u64, offset: u64, len: u64, writable: u64) -> Result<
 fn image_key(file: u64, addr: u64, len: u64) -> Result<crate::image::Key, Errno> {
     let Object::File(file) = process::get_object(file)? else { return Err(Errno::BadHandle) };
     let st = file.lock().stat()?;
-    if st.kind != osyx_abi::KIND_FILE || len == 0 || !addr.is_multiple_of(crate::mem::PAGE_SIZE) {
+    if st.kind != fernt_abi::KIND_FILE || len == 0 || !addr.is_multiple_of(crate::mem::PAGE_SIZE) {
         return Err(Errno::InvalidArgument);
     }
     let (cred, _) = process::current_identity();
@@ -551,7 +551,7 @@ pub fn display_flush(x: u64, y: u64, w: u64, h: u64) -> Result<u64, Errno> {
 /// Up to `MAX_FLUSH_RECTS` rectangles of `[x, y, w, h]` (u32 each).
 pub fn display_flush_rects(rects: u64, count: u64) -> Result<u64, Errno> {
     let count = count as usize;
-    if count > osyx_abi::ipc::MAX_FLUSH_RECTS {
+    if count > fernt_abi::ipc::MAX_FLUSH_RECTS {
         return Err(Errno::InvalidArgument);
     }
     let mut raw = alloc::vec![0u8; count * 16];
@@ -571,7 +571,7 @@ pub fn display_flush_rects(rects: u64, count: u64) -> Result<u64, Errno> {
 
 /// A `CURSOR_SIZE` x `CURSOR_SIZE` ARGB image at `image` (0 hides the cursor).
 pub fn display_cursor(image: u64, hot_x: u64, hot_y: u64) -> Result<u64, Errno> {
-    let n = osyx_abi::ipc::CURSOR_SIZE as u64;
+    let n = fernt_abi::ipc::CURSOR_SIZE as u64;
     if hot_x >= n || hot_y >= n {
         return Err(Errno::InvalidArgument);
     }
@@ -634,7 +634,7 @@ pub fn proc_list(buf: u64, len: u64) -> Result<u64, Errno> {
 }
 
 pub fn device_list(buf: u64, len: u64) -> Result<u64, Errno> {
-    use osyx_abi::ipc::{fill_field, DeviceInfo};
+    use fernt_abi::ipc::{fill_field, DeviceInfo};
     let mut list = Vec::new();
     for d in crate::pci::enumerate() {
         let mut info = DeviceInfo::default();
@@ -672,8 +672,8 @@ pub fn device_list(buf: u64, len: u64) -> Result<u64, Errno> {
     for (id, name, class, _) in crate::input::devices() {
         let mut info = DeviceInfo::default();
         fill_field(&mut info.description, &name);
-        fill_field(&mut info.class, if class == osyx_input::class::KEYBOARD { "Keyboard" } else { "Mouse" });
-        fill_field(&mut info.hardware_id, &alloc::format!("OSYX\\INPUT_{id}"));
+        fill_field(&mut info.class, if class == fernt_input::class::KEYBOARD { "Keyboard" } else { "Mouse" });
+        fill_field(&mut info.hardware_id, &alloc::format!("FERNT\\INPUT_{id}"));
         fill_field(&mut info.location, &alloc::format!("/dev/input/event{id}"));
         list.push(info);
     }
@@ -685,9 +685,9 @@ pub fn mount_list(buf: u64, len: u64) -> Result<u64, Errno> {
         .iter()
         .map(|m| {
             let mut info = MountInfo { dev: m.id, flags: m.flags, ..Default::default() };
-            osyx_abi::ipc::fill_field(&mut info.path, &m.path);
-            osyx_abi::ipc::fill_field(&mut info.source, &m.source);
-            osyx_abi::ipc::fill_field(&mut info.fstype, m.fs.fs_type());
+            fernt_abi::ipc::fill_field(&mut info.path, &m.path);
+            fernt_abi::ipc::fill_field(&mut info.source, &m.source);
+            fernt_abi::ipc::fill_field(&mut info.fstype, m.fs.fs_type());
             info
         })
         .collect();
@@ -707,8 +707,8 @@ pub fn power(cmd: u64) -> Result<u64, Errno> {
         return Err(Errno::PermissionDenied);
     }
     match cmd {
-        osyx_abi::ipc::POWER_OFF | osyx_abi::ipc::POWER_REBOOT => {
-            crate::power::request(cmd == osyx_abi::ipc::POWER_REBOOT)
+        fernt_abi::ipc::POWER_OFF | fernt_abi::ipc::POWER_REBOOT => {
+            crate::power::request(cmd == fernt_abi::ipc::POWER_REBOOT)
         }
         _ => Err(Errno::InvalidArgument),
     }

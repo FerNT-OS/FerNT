@@ -1,4 +1,4 @@
-//! VFS adapter for the FAT32 driver (`osyx-fat`).
+//! VFS adapter for the FAT32 driver (`fernt-fat`).
 //!
 //! FAT has no inode numbers, so the adapter assigns them: each node is
 //! known by its path on the volume (with the case stored on disk), and the
@@ -17,10 +17,10 @@ use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use osyx_abi::{Errno, FileStat, KIND_DIR, KIND_FILE};
-use osyx_fat::{FileRef, FileSystem, FsError, OpenOptions};
-use osyx_vfs::path::validate_name;
-use osyx_vfs::{Cred, DirEntry, FsUsage, NewNode};
+use fernt_abi::{Errno, FileStat, KIND_DIR, KIND_FILE};
+use fernt_fat::{FileRef, FileSystem, FsError, OpenOptions};
+use fernt_vfs::path::validate_name;
+use fernt_vfs::{Cred, DirEntry, FsUsage, NewNode};
 
 /// The FAT driver's fixed timestamp (1980-01-01 00:00:00 UTC).
 const FAT_EPOCH_NS: i64 = 315_532_800 * 1_000_000_000;
@@ -68,7 +68,7 @@ pub struct FatVolume {
 }
 
 fn join(dir: &str, name: &str) -> String {
-    osyx_vfs::path::join(dir, name)
+    fernt_vfs::path::join(dir, name)
 }
 
 impl State {
@@ -77,7 +77,7 @@ impl State {
     }
 
     fn ino_for(&mut self, path: &str) -> u64 {
-        let key = osyx_vfs::path::fold_case(path);
+        let key = fernt_vfs::path::fold_case(path);
         if let Some(&i) = self.by_path.get(&key) {
             return i;
         }
@@ -89,7 +89,7 @@ impl State {
     }
 
     fn forget(&mut self, path: &str) {
-        if let Some(i) = self.by_path.remove(&osyx_vfs::path::fold_case(path)) {
+        if let Some(i) = self.by_path.remove(&fernt_vfs::path::fold_case(path)) {
             self.paths.remove(&i);
             self.files.remove(&i);
         }
@@ -101,8 +101,8 @@ impl State {
         if list.iter().any(|e| e.name == name) {
             return Ok(name.to_string());
         }
-        let lower = osyx_vfs::path::fold_case(name);
-        list.into_iter().map(|e| e.name).find(|n| osyx_vfs::path::fold_case(n) == lower).ok_or(Errno::NotFound)
+        let lower = fernt_vfs::path::fold_case(name);
+        list.into_iter().map(|e| e.name).find(|n| fernt_vfs::path::fold_case(n) == lower).ok_or(Errno::NotFound)
     }
 
     fn file(&mut self, ino: u64) -> Result<&mut FileRef> {
@@ -148,7 +148,7 @@ impl FatVolume {
     }
 
     /// Full consistency check of the volume (FAT chains, sizes, free count).
-    pub fn check(&self) -> core::result::Result<osyx_fat::CheckReport, FsError> {
+    pub fn check(&self) -> core::result::Result<fernt_fat::CheckReport, FsError> {
         let mut s = self.state.lock();
         s.flush().map_err(|_| FsError::Io)?;
         s.fs.check()
@@ -169,10 +169,10 @@ impl FatVolume {
     }
 }
 
-fn stat_of(ino: u64, md: &osyx_fat::Metadata, cluster: u64, owner: (u32, u32)) -> FileStat {
+fn stat_of(ino: u64, md: &fernt_fat::Metadata, cluster: u64, owner: (u32, u32)) -> FileStat {
     let (kind, mode) = if md.is_dir {
         (KIND_DIR, 0o755)
-    } else if md.attributes & osyx_fat::ATTR_READ_ONLY != 0 {
+    } else if md.attributes & fernt_fat::ATTR_READ_ONLY != 0 {
         (KIND_FILE, 0o444)
     } else {
         (KIND_FILE, 0o644)
@@ -333,8 +333,8 @@ impl Filesystem for FatVolume {
             let sp = s.path(sdir)?;
             let from = join(&sp, &s.actual_name(&sp, sname)?);
             let to = join(&s.path(ddir)?, dname);
-            let from_key = osyx_vfs::path::fold_case(&from);
-            let to_key = osyx_vfs::path::fold_case(&to);
+            let from_key = fernt_vfs::path::fold_case(&from);
+            let to_key = fernt_vfs::path::fold_case(&to);
             if from_key != to_key {
                 if let Some(&victim) = s.by_path.get(&to_key) {
                     if s.is_open(victim) {
@@ -351,13 +351,13 @@ impl Filesystem for FatVolume {
             let moved: Vec<(u64, String)> = s
                 .paths
                 .iter()
-                .filter(|(_, p)| osyx_vfs::path::is_within(p, &from))
+                .filter(|(_, p)| fernt_vfs::path::is_within(p, &from))
                 .map(|(&i, p)| (i, p.clone()))
                 .collect();
             for (i, old) in moved {
                 let new = alloc::format!("{}{}", to, &old[from.len()..]);
-                s.by_path.remove(&osyx_vfs::path::fold_case(&old));
-                s.by_path.insert(osyx_vfs::path::fold_case(&new), i);
+                s.by_path.remove(&fernt_vfs::path::fold_case(&old));
+                s.by_path.insert(fernt_vfs::path::fold_case(&new), i);
                 s.paths.insert(i, new);
                 s.files.remove(&i);
             }

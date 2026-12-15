@@ -13,7 +13,7 @@
 //!   `MAX_SYMLINKS`); `..` returns to the previous directory on the walk,
 //!   so it crosses mount points correctly and never climbs above `/`.
 //! * Every directory searched needs execute permission, and the usual
-//!   read/write checks apply to the final node (see `osyx_vfs::perm`).
+//!   read/write checks apply to the final node (see `fernt_vfs::perm`).
 //! * An [`OpenFile`] keeps its [`Mount`] alive; a volume with open files
 //!   cannot be unmounted (`Busy`). Drivers are told about open nodes, so a
 //!   file that is removed while open keeps its data until the last close
@@ -43,11 +43,11 @@ use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
-use osyx_abi::*;
-use osyx_vfs::path::{self, split_last, validate, validate_name};
-use osyx_vfs::perm::{self, may};
-use osyx_vfs::sandbox::PathPolicy;
-use osyx_vfs::{Access, Cred, DirEntry, FsUsage, MountTable, NewNode};
+use fernt_abi::*;
+use fernt_vfs::path::{self, split_last, validate, validate_name};
+use fernt_vfs::perm::{self, may};
+use fernt_vfs::sandbox::PathPolicy;
+use fernt_vfs::{Access, Cred, DirEntry, FsUsage, MountTable, NewNode};
 
 pub type Result<T> = core::result::Result<T, Errno>;
 
@@ -1056,7 +1056,7 @@ impl OpenFile {
     /// True when [`read`](Self::read) can be served from the page cache: an
     /// open regular file, not a device.
     pub fn cache_readable(&self) -> bool {
-        self.read && self.device.is_none() && self.kind == osyx_abi::KIND_FILE
+        self.read && self.device.is_none() && self.kind == fernt_abi::KIND_FILE
     }
 
     /// Current offset, without moving it.

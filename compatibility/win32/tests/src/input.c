@@ -69,9 +69,9 @@ static void displays(void) {
 }
 
 static void registrations(HWND w) {
-    UINT a=RegisterClipboardFormatW(L"OSyx Test Format"), b=RegisterClipboardFormatW(L"osyx test format");
+    UINT a=RegisterClipboardFormatW(L"FerNT Test Format"), b=RegisterClipboardFormatW(L"fernt test format");
     check("clipboard format atom",a>=0xC000 && a==b);
-    check("formats and window messages share atoms",RegisterWindowMessageW(L"OSyx Test Format")==a);
+    check("formats and window messages share atoms",RegisterWindowMessageW(L"FerNT Test Format")==a);
     check("register a touch window",RegisterTouchWindow(w,0));
     RAWINPUTDEVICE rid={1,2,0,w};
     SetLastError(0);
@@ -116,7 +116,7 @@ static void icons_and_clipboard(HWND w) {
     const WCHAR *wide=(const WCHAR *)GetClipboardData(CF_UNICODETEXT);
     check("ANSI to unicode clipboard",wide && wide[0]=='h' && wide[1]=='i' && wide[2]==0);
     check("close clipboard after conversion",CloseClipboard());
-    UINT f=RegisterClipboardFormatW(L"OSyx Named Format"); WCHAR name[64]={0};
+    UINT f=RegisterClipboardFormatW(L"FerNT Named Format"); WCHAR name[64]={0};
     int n=GetClipboardFormatNameW(f,name,64);
     check("format name",n==17 && name[0]=='O' && name[16]=='t' && name[17]==0);
     check("format name is truncated",GetClipboardFormatNameW(f,name,5)==4 && name[4]==0);

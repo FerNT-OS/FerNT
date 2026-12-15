@@ -100,8 +100,8 @@ impl Writer {
         out.resize(out.len() + seek_len - 2, 0);
         let mut info = Vec::new();
         uint(&mut info, 0x2A_D7B1, 1_000_000); // TimecodeScale: milliseconds
-        element(&mut info, 0x4D80, b"OSyx"); // MuxingApp
-        element(&mut info, 0x5741, b"OSyx screen recorder"); // WritingApp
+        element(&mut info, 0x4D80, b"FerNT"); // MuxingApp
+        element(&mut info, 0x5741, b"FerNT screen recorder"); // WritingApp
         id(&mut info, 0x4489); // Duration
         size(&mut info, 8);
         let duration_in_info = info.len();
@@ -277,11 +277,11 @@ mod tests {
     }
 
     /// For checking against another decoder by hand: with
-    /// `OSYX_WEBM_OUT=file.webm` set, writes a larger recording there.
+    /// `FERNT_WEBM_OUT=file.webm` set, writes a larger recording there.
     #[test]
     fn writes_a_sample_for_other_players() {
         extern crate std;
-        let Ok(path) = std::env::var("OSYX_WEBM_OUT") else { return };
+        let Ok(path) = std::env::var("FERNT_WEBM_OUT") else { return };
         let (w, h) = (322, 246);
         let mut enc = Encoder::new(w, h, 20).unwrap();
         let (mut writer, mut file) = Writer::start(w as u32, h as u32);

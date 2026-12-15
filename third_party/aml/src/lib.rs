@@ -95,11 +95,11 @@ struct MethodContext {
     /// If we're currently invoking a control method, this stores the arguments that were passed to
     /// it. It's `None` if we aren't invoking a method.
     args: Args,
-    /// OSyx: where each argument came from; see [`ArgSource`].
+    /// FerNT: where each argument came from; see [`ArgSource`].
     sources: [ArgSource; 7],
 }
 
-/// OSyx: a package passed to a method is the caller's object, not a copy:
+/// FerNT: a package passed to a method is the caller's object, not a copy:
 /// `Arg1 [2] = x` in the callee fills the package the caller named (how
 /// every firmware fills its `_BIF` and `_BST` packages). The interpreter
 /// keeps packages by value, so it remembers where an argument came from
@@ -131,7 +131,7 @@ impl MethodContext {
     }
 }
 
-/// OSyx: something in a table that could not be parsed while it was loaded.
+/// FerNT: something in a table that could not be parsed while it was loaded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadError {
     pub error: AmlError,
@@ -148,11 +148,11 @@ pub struct AmlContext {
 
     pub namespace: Namespace,
     method_context: Option<MethodContext>,
-    /// OSyx: what could not be parsed while tables were loaded; see
+    /// FerNT: what could not be parsed while tables were loaded; see
     /// [`AmlContext::take_load_errors`].
     load_errors: Vec<LoadError>,
     load_errors_dropped: usize,
-    /// OSyx: nested method invocations in progress.
+    /// FerNT: nested method invocations in progress.
     method_depth: u32,
 
     /*
@@ -210,7 +210,7 @@ impl AmlContext {
         }
     }
 
-    /// OSyx: records an object skipped while a table was loaded (the first
+    /// FerNT: records an object skipped while a table was loaded (the first
     /// 32 are kept, the rest counted).
     pub(crate) fn note_load_error(&mut self, error: AmlError, object_only: bool) {
         if self.load_errors.len() < 32 {
@@ -220,7 +220,7 @@ impl AmlContext {
         }
     }
 
-    /// OSyx: what the tables loaded so far contained that this interpreter
+    /// FerNT: what the tables loaded so far contained that this interpreter
     /// could not parse, and how many more such objects there were. The
     /// objects around them are in the namespace.
     pub fn take_load_errors(&mut self) -> (Vec<LoadError>, usize) {
@@ -232,7 +232,7 @@ impl AmlContext {
         self.invoke_method_from(path, args, [ArgSource::default(); 7])
     }
 
-    /// OSyx: nested calls allowed before a method is taken for runaway
+    /// FerNT: nested calls allowed before a method is taken for runaway
     /// recursion (ACPICA allows 255; firmware stays far below this).
     const MAX_METHOD_DEPTH: u32 = 64;
 
@@ -261,7 +261,7 @@ impl AmlContext {
                 /*
                  * Create a namespace level to store local objects created by the invocation.
                  *
-                 * OSyx: a method that calls itself (or was left half-way by
+                 * FerNT: a method that calls itself (or was left half-way by
                  * an earlier failure) already has that level: its objects
                  * are set aside for the duration of this call.
                  */
@@ -311,7 +311,7 @@ impl AmlContext {
                 /*
                  * Restore the old state.
                  *
-                 * OSyx: packages the callee filled through its arguments
+                 * FerNT: packages the callee filled through its arguments
                  * go back to the caller's locals and arguments they came
                  * from (named objects were written as the stores happened).
                  */
@@ -348,7 +348,7 @@ impl AmlContext {
              * returned (e.g. a `_STA` object simply being an `AmlValue::Integer`, instead of a method that just
              * returns an integer).
              *
-             * OSyx: a field is read: the caller wants its value, now.
+             * FerNT: a field is read: the caller wants its value, now.
              */
             value => value.resolved(self),
         }
@@ -363,7 +363,7 @@ impl AmlContext {
          * If `\_SB._INI` exists, we unconditionally execute it at the beginning of device initialization.
          */
         /*
-         * OSyx: an `_INI` or `_STA` this interpreter cannot run is that
+         * FerNT: an `_INI` or `_STA` this interpreter cannot run is that
          * device's loss; the walk goes on (the embedded controller and the
          * battery are usually initialised long after the first PCI bridge).
          * The first failure is returned once every device had its turn.
@@ -452,7 +452,7 @@ impl AmlContext {
         }
     }
 
-    /// OSyx: the object a target names, by value. Unlike `read_target` an
+    /// FerNT: the object a target names, by value. Unlike `read_target` an
     /// element of a buffer or a string is an object too (an integer).
     pub(crate) fn target_value(&self, target: &Target) -> Result<AmlValue, AmlError> {
         match target {
@@ -498,7 +498,7 @@ impl AmlContext {
     /// required, this also performs required implicit conversions, otherwise stores are semantically equivalent to
     /// a `CopyObject`.
     pub(crate) fn store(&mut self, target: Target, value: AmlValue) -> Result<AmlValue, AmlError> {
-        // OSyx: what is stored is a value, never a field object, and never
+        // FerNT: what is stored is a value, never a field object, and never
         // shares its buffer with where it came from.
         let value = value.resolved(self)?.detached();
         match target {
@@ -517,7 +517,7 @@ impl AmlContext {
                         Ok(value)
                     }
                     /*
-                     * OSyx: a named buffer keeps its storage (buffer fields
+                     * FerNT: a named buffer keeps its storage (buffer fields
                      * created on it stay attached) and its length; the new
                      * contents are truncated or zero-extended. An empty
                      * buffer takes the length of what is stored.
@@ -593,7 +593,7 @@ impl AmlContext {
 
             Target::Index(object, position) => {
                 /*
-                 * OSyx: an element of a package, or a byte of a buffer or
+                 * FerNT: an element of a package, or a byte of a buffer or
                  * string, in a named object, a local or an argument - or
                  * in an element of one of those (`Index (DerefOf (Index
                  * (PKG, 1)), 2)`).
@@ -688,7 +688,7 @@ impl AmlContext {
         }
     }
 
-    /// OSyx: where the package a method is about to receive comes from.
+    /// FerNT: where the package a method is about to receive comes from.
     /// `first` is the first byte of the argument's encoding, `consumed` its
     /// length, and `name` the argument when it is nothing but a name.
     pub(crate) fn arg_source(&self, first: u8, consumed: usize, name: Option<&AmlName>, value: &AmlValue) -> ArgSource {
@@ -798,7 +798,7 @@ impl AmlContext {
                 }
             }
 
-            // OSyx: embedded controller registers, little-endian bytes.
+            // FerNT: embedded controller registers, little-endian bytes.
             RegionSpace::EmbeddedControl => {
                 if length == 0 || length > 64 || length % 8 != 0 {
                     return Err(AmlError::FieldInvalidAccessSize);
@@ -811,7 +811,7 @@ impl AmlContext {
                 Ok(value)
             }
 
-            // OSyx: an error the caller can handle instead of a panic.
+            // FerNT: an error the caller can handle instead of a panic.
             _ => Err(AmlError::FieldInvalidAccessSize),
         }
     }
@@ -903,7 +903,7 @@ impl AmlContext {
                 }
             }
 
-            // OSyx: embedded controller registers, little-endian bytes.
+            // FerNT: embedded controller registers, little-endian bytes.
             RegionSpace::EmbeddedControl => {
                 if length == 0 || length > 64 || length % 8 != 0 {
                     return Err(AmlError::FieldInvalidAccessSize);
@@ -915,17 +915,17 @@ impl AmlContext {
                 Ok(())
             }
 
-            // OSyx: an error the caller can handle instead of a panic.
+            // FerNT: an error the caller can handle instead of a panic.
             _ => Err(AmlError::FieldInvalidAccessSize),
         }
     }
 
-    /// OSyx: `DefSleep`, for firmware that waits for hardware between steps.
+    /// FerNT: `DefSleep`, for firmware that waits for hardware between steps.
     pub(crate) fn sleep_ms(&self, ms: u32) {
         self.handler.sleep_ms(ms);
     }
 
-    /// OSyx: `DefStall`.
+    /// FerNT: `DefStall`.
     pub(crate) fn stall_us(&self, us: u32) {
         self.handler.stall_us(us);
     }
@@ -1053,20 +1053,20 @@ pub trait Handler: Send + Sync {
     fn write_pci_u16(&self, segment: u16, bus: u8, device: u8, function: u8, offset: u16, value: u16);
     fn write_pci_u32(&self, segment: u16, bus: u8, device: u8, function: u8, offset: u16, value: u32);
 
-    /// OSyx: reads register `offset` of the embedded controller (an
+    /// FerNT: reads register `offset` of the embedded controller (an
     /// `EmbeddedControl` operation region). Without one, reads return 0.
     fn read_ec_u8(&self, _offset: u8) -> u8 {
         0
     }
 
-    /// OSyx: writes register `offset` of the embedded controller.
+    /// FerNT: writes register `offset` of the embedded controller.
     fn write_ec_u8(&self, _offset: u8, _value: u8) {}
 
-    /// OSyx: suspends the firmware's execution for `ms` milliseconds
+    /// FerNT: suspends the firmware's execution for `ms` milliseconds
     /// (`DefSleep`). Firmware uses it between embedded-controller writes.
     fn sleep_ms(&self, _ms: u32) {}
 
-    /// OSyx: delays for `us` microseconds (`DefStall`). The default sleeps
+    /// FerNT: delays for `us` microseconds (`DefStall`). The default sleeps
     /// for the rounded-up number of milliseconds instead of spinning.
     fn stall_us(&self, us: u32) {
         if us > 0 {
@@ -1074,13 +1074,13 @@ pub trait Handler: Send + Sync {
         }
     }
 
-    /// OSyx: a monotonic count of 100 ns units (`DefTimer`). Firmware
+    /// FerNT: a monotonic count of 100 ns units (`DefTimer`). Firmware
     /// measures its own time-outs with it; the default never advances.
     fn timer_100ns(&self) -> u64 {
         0
     }
 
-    /// OSyx: the default logs: firmware saying `Fatal` must not end the
+    /// FerNT: the default logs: firmware saying `Fatal` must not end the
     /// process that interprets it (upstream panicked).
     fn handle_fatal_error(&self, fatal_type: u8, fatal_code: u32, fatal_arg: u64) {
         error!("AML Fatal: type {:#x}, code {:#x}, argument {:#x}", fatal_type, fatal_code, fatal_arg);
@@ -1095,7 +1095,7 @@ pub enum AmlError {
      */
     UnexpectedEndOfStream,
     UnexpectedByte(u8),
-    /// OSyx: an object referred to after the method that created it returned.
+    /// FerNT: an object referred to after the method that created it returned.
     HandleDoesNotExist,
     /// Produced when the stream evaluates to something other than nothing or an error.
     MalformedStream,

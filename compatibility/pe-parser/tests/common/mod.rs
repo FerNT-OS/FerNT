@@ -2,7 +2,7 @@
 //! inputs, and `walk`, which exercises every accessor of the parser.
 #![allow(dead_code)]
 
-use osyx_pe::{dir, PeFile};
+use fernt_pe::{dir, PeFile};
 
 pub const IMAGE_BASE: u64 = 0x1_4000_0000;
 pub const TEXT_RVA: u32 = 0x1000;
@@ -125,8 +125,8 @@ pub fn walk(pe: &PeFile) -> usize {
         }
     }
     if let Ok(Some(resource)) = pe.resource(16, None, None) {
-        let _ = osyx_pe::version_value(resource, "\\");
-        let _ = osyx_pe::version_value(resource, "\\StringFileInfo\\040904b0\\CompanyName");
+        let _ = fernt_pe::version_value(resource, "\\");
+        let _ = fernt_pe::version_value(resource, "\\StringFileInfo\\040904b0\\CompanyName");
     }
     for s in pe.sections() {
         n += s.name().len();

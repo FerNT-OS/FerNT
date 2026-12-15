@@ -1,4 +1,4 @@
-//! The OSyx TCP/IP stack.
+//! The FerNT TCP/IP stack.
 //!
 //! Protocol modules are pure functions over byte slices plus small state
 //! machines (`arp::Cache`, `tcp::Tcb`, `dhcp::Client`, `dns::Cache`), and

@@ -42,7 +42,7 @@ pub(crate) fn computer_name() -> String {
 fn computer() -> String {
     let name = os_std::fs::read_to_string("/etc/hostname")
         .map(|s| String::from(s.trim()))
-        .unwrap_or_else(|_| String::from("osyx"));
+        .unwrap_or_else(|_| String::from("fernt"));
     name.to_uppercase().chars().take(15).collect()
 }
 
@@ -270,12 +270,12 @@ fn secret_matches(secret: &str, password: &str) -> bool {
     if rounds == 0 {
         return false;
     }
-    let mut h = osyx_crypto::Sha256::new();
+    let mut h = fernt_crypto::Sha256::new();
     h.update(&salt);
     h.update(password.as_bytes());
     let mut d = h.finish();
     for _ in 1..rounds {
-        let mut h = osyx_crypto::Sha256::new();
+        let mut h = fernt_crypto::Sha256::new();
         h.update(&d);
         h.update(&salt);
         h.update(password.as_bytes());
@@ -412,7 +412,7 @@ extern "win64" fn QueryServiceStatus(_h: u64, _status: *mut u8) -> i32 {
     fail(ERROR_INVALID_HANDLE, 0)
 }
 
-/// The other service calls take a service handle. OSyx's service database
+/// The other service calls take a service handle. FerNT's service database
 /// is empty (OpenServiceW finds no service), so none exists and each call
 /// fails as Windows fails for a handle that is not a service:
 /// ERROR_INVALID_HANDLE.

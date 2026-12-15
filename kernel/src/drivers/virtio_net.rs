@@ -29,7 +29,7 @@ use crate::pci;
 use crate::sync::IrqSpinLock;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
-use osyx_net::wire::MacAddr;
+use fernt_net::wire::MacAddr;
 
 /// Transitional and modern virtio-net PCI device ids.
 pub const DEVICE_IDS: [u16; 2] = [0x1000, 0x1041];

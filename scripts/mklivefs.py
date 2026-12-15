@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Packs a staged OSyx root tree into the live root boot module.
+"""Packs a staged FerNT root tree into the live root boot module.
 
-Format: b"OSYXLR2\\0" + u64le(uncompressed size) + Zstandard frame of the
+Format: b"FERNTL2\\0" + u64le(uncompressed size) + Zstandard frame of the
 cpio newc archive (`zstd -19`, needs the zstd command), or with --zlib the
-older b"OSYXLR1\\0" + u64le + zlib stream. The kernel (kernel/src/live.rs)
+older b"FERNTL1\\0" + u64le + zlib stream. The kernel (kernel/src/live.rs)
 reads either and replays the archive into the tmpfs root. Run inside WSL as
 root, on an ext4 tree, so ownership and modes are the ones chown/chmod left
 in the tree.
@@ -106,9 +106,9 @@ def main():
     root, out = args
     archive, count, skipped = pack(root)
     if use_zlib:
-        magic, kind, blob = b"OSYXLR1\0", "zlib", zlib.compress(archive, 9)
+        magic, kind, blob = b"FERNTL1\0", "zlib", zlib.compress(archive, 9)
     else:
-        magic, kind, blob = b"OSYXLR2\0", "zstd", zstd(archive)
+        magic, kind, blob = b"FERNTL2\0", "zstd", zstd(archive)
     with open(out, "wb") as f:
         f.write(magic)
         f.write(struct.pack("<Q", len(archive)))

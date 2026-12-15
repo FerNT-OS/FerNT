@@ -10,12 +10,12 @@
 //!   files concatenated in manifest order).
 //!
 //! ```text
-//! osyx-packages 1
+//! fernt-packages 1
 //! package <name> <version> <description>
 //! ```
 //!
 //! ```text
-//! osyx-package 1
+//! fernt-package 1
 //! name hello
 //! version 1.0.0
 //! description Says hello
@@ -34,14 +34,14 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-pub const MAGIC: &str = "osyx-package 1";
-pub const INDEX_MAGIC: &str = "osyx-packages 1";
+pub const MAGIC: &str = "fernt-package 1";
+pub const INDEX_MAGIC: &str = "fernt-packages 1";
 pub const INDEX: &str = "packages.txt";
 pub const INDEX_SIGNATURE: &str = "packages.sig";
 /// Where a package's own files go, with its name appended.
 pub const PREFIX: &str = "opt/pkg/";
 /// Suffix of an installed file set aside while its replacement moves in.
-pub const KEPT_SUFFIX: &str = ".osyx-old";
+pub const KEPT_SUFFIX: &str = ".fernt-old";
 /// Where launcher entries live.
 pub const APPLICATIONS: &str = "system/share/applications/";
 
@@ -118,7 +118,7 @@ impl Package {
     pub fn parse(text: &str) -> Result<Package, String> {
         let mut lines = text.lines();
         if lines.next() != Some(MAGIC) {
-            return Err(String::from("not an OSyx package manifest"));
+            return Err(String::from("not an FerNT package manifest"));
         }
         let (mut name, mut version, mut description, mut payload) = (None, None, None, None);
         let mut files: Vec<Entry> = Vec::new();
@@ -201,7 +201,7 @@ impl Index {
     pub fn parse(text: &str) -> Result<Index, String> {
         let mut lines = text.lines();
         if lines.next() != Some(INDEX_MAGIC) {
-            return Err(String::from("not an OSyx package list"));
+            return Err(String::from("not an FerNT package list"));
         }
         let mut packages: Vec<Listing> = Vec::new();
         for (n, line) in lines.enumerate() {
@@ -254,7 +254,7 @@ pub fn state(installed: Option<&str>, available: &str) -> State {
 }
 
 /// The keys a signature may be made with: the built-in release key and
-/// the keys in `extra` (`/etc/osyx/packages.keys`: one key in hex per
+/// the keys in `extra` (`/etc/fernt/packages.keys`: one key in hex per
 /// line, `#` starts a comment). Lines that are not keys are ignored.
 pub fn trusted_keys(extra: &str) -> Vec<[u8; 32]> {
     let mut keys: Vec<[u8; 32]> = crate::public_key().into_iter().collect();
@@ -306,7 +306,7 @@ mod tests {
         let p = hello();
         assert_eq!(Package::parse(&p.to_text()).unwrap(), p);
         assert!(Package::parse(&p.to_text().replace(" 30\n", " 31\n")).is_err(), "sizes must add up");
-        assert!(Package::parse("osyx-update 1\nversion 1\n").is_err(), "an update is not a package");
+        assert!(Package::parse("fernt-update 1\nversion 1\n").is_err(), "an update is not a package");
         assert!(Package::parse(&p.to_text().replace("version 1.2.0", "version 1.x")).is_err());
         assert!(Package::parse(&p.to_text().replace("description Says", "description Says\u{7}")).is_err());
         let twice = format!("{}name other\n", p.to_text());
@@ -332,11 +332,11 @@ mod tests {
             "opt/pkg/hello-2/x",
             "opt/pkg/hello/../other/x",
             "/opt/pkg/hello/x",
-            "opt/pkg/hello/x.osyx-new",
-            "opt/pkg/hello/x.osyx-old",
+            "opt/pkg/hello/x.fernt-new",
+            "opt/pkg/hello/x.fernt-old",
             "system/share/applications/pkg-other.app",
             "system/share/applications/10-terminal.app",
-            "esp/EFI/OSYX/KERNEL.ELF",
+            "esp/EFI/FERNT/KERNEL.ELF",
             "opt\\pkg\\hello\\x",
         ] {
             assert!(!allowed_path("hello", bad), "{bad}");
@@ -372,9 +372,9 @@ mod tests {
         assert_eq!(index.find("notes").unwrap().version, "0.10.0");
         assert!(index.find("absent").is_none());
         assert!(Index::parse(&format!("{}package hello 2.0 again\n", index.to_text())).is_err(), "a name twice");
-        assert!(Index::parse("osyx-packages 1\npackage hello\n").is_err());
-        assert!(Index::parse("osyx-package 1\n").is_err());
-        assert_eq!(Index::parse("osyx-packages 1\n").unwrap(), Index::default());
+        assert!(Index::parse("fernt-packages 1\npackage hello\n").is_err());
+        assert!(Index::parse("fernt-package 1\n").is_err());
+        assert_eq!(Index::parse("fernt-packages 1\n").unwrap(), Index::default());
         assert_eq!(state(None, "1.0"), State::NotInstalled);
         assert_eq!(state(Some("0.9.0"), "0.10.0"), State::Upgradable);
         assert_eq!(state(Some("1.0"), "1.0.0"), State::Current);

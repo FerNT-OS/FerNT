@@ -1,4 +1,4 @@
-# OSyx changes to the TrustOS AMD GPU material
+# FerNT changes to the TrustOS AMD GPU material
 
 Source: <https://github.com/nathan237/TrustOS>, commit
 `188a87a60c2bbb1c9957d02dd565d21658564daf`, Apache-2.0.
@@ -18,6 +18,6 @@ Files:
   reads/writes, firmware loading, DCN and SDMA initialization were not
   brought over.
 
-The kernel glue in `kernel/src/drivers/amdgpu.rs` was adapted to OSyx's `pci`
-and `mem::map_mmio` APIs and keeps OSyx's existing VBIOS/VFCT discovery. It
+The kernel glue in `kernel/src/drivers/amdgpu.rs` was adapted to FerNT's `pci`
+and `mem::map_mmio` APIs and keeps FerNT's existing VBIOS/VFCT discovery. It
 does not yet program AMD hardware.

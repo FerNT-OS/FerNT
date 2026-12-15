@@ -44,7 +44,7 @@ pub trait BlockDev: Send + Sync {
     fn write_blocks(&self, lba: u64, buf: &[u8]) -> Result<(), BlockError>;
     fn flush(&self) -> Result<(), BlockError>;
     /// The GPT entry, if this device is a partition.
-    fn partition(&self) -> Option<&osyx_part::Partition> {
+    fn partition(&self) -> Option<&fernt_part::Partition> {
         None
     }
     /// True for media that can be unplugged (USB sticks): the storage
@@ -220,7 +220,7 @@ pub struct Partition {
     parent: Arc<dyn BlockDev>,
     start: u64,
     sectors: u64,
-    pub info: osyx_part::Partition,
+    pub info: fernt_part::Partition,
 }
 
 impl BlockDev for Partition {
@@ -264,7 +264,7 @@ impl BlockDev for Partition {
         self.parent.flush()
     }
 
-    fn partition(&self) -> Option<&osyx_part::Partition> {
+    fn partition(&self) -> Option<&fernt_part::Partition> {
         Some(&self.info)
     }
 
@@ -291,12 +291,12 @@ impl BlockDev for Partition {
 
 struct Reader<'a>(&'a dyn BlockDev);
 
-impl osyx_part::SectorReader for Reader<'_> {
+impl fernt_part::SectorReader for Reader<'_> {
     fn sectors(&self) -> u64 {
         self.0.sector_count()
     }
-    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), osyx_part::GptError> {
-        read(self.0, lba, buf).map_err(|_| osyx_part::GptError::Io)
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), fernt_part::GptError> {
+        read(self.0, lba, buf).map_err(|_| fernt_part::GptError::Io)
     }
 }
 
@@ -313,7 +313,7 @@ pub fn partition_name(disk: &str, number: u32) -> String {
 /// Reads the GPT of one whole disk and registers its partitions.
 fn scan_disk(disk: &Arc<dyn BlockDev>) -> usize {
     let mut found = 0;
-    match osyx_part::parse(&mut Reader(&**disk)) {
+    match fernt_part::parse(&mut Reader(&**disk)) {
         Ok(t) => {
             if t.used_backup {
                 kprintln!("gpt {}: primary table damaged, using the backup", disk.name());
@@ -333,8 +333,8 @@ fn scan_disk(disk: &Arc<dyn BlockDev>) -> usize {
         }
         // MBR tables are read on removable disks only: a fixed disk with one
         // (another system's) keeps being left alone.
-        Err(osyx_part::GptError::NotGpt) if disk.removable() => found += scan_mbr(disk),
-        Err(osyx_part::GptError::NotGpt) => {}
+        Err(fernt_part::GptError::NotGpt) if disk.removable() => found += scan_mbr(disk),
+        Err(fernt_part::GptError::NotGpt) => {}
         Err(e) => kprintln!("gpt {}: unusable partition table: {:?}", disk.name(), e),
     }
     found
@@ -345,12 +345,12 @@ fn scan_disk(disk: &Arc<dyn BlockDev>) -> usize {
 /// volume (the sector holds no file system boot record) have any.
 fn scan_mbr(disk: &Arc<dyn BlockDev>) -> usize {
     let mut found = 0;
-    if let Ok(entries) = osyx_part::parse_mbr(&mut Reader(&**disk)) {
+    if let Ok(entries) = fernt_part::parse_mbr(&mut Reader(&**disk)) {
         for e in entries {
-            let info = osyx_part::Partition {
+            let info = fernt_part::Partition {
                 number: e.number,
-                type_guid: osyx_part::Guid::default(),
-                unique_guid: osyx_part::Guid::default(),
+                type_guid: fernt_part::Guid::default(),
+                unique_guid: fernt_part::Guid::default(),
                 first_lba: e.first_lba,
                 last_lba: e.first_lba + e.sectors - 1,
                 attributes: 0,
@@ -408,48 +408,48 @@ fn scan_thread(arg: u64, _: u64) {
 /// Adapter that lets a file system driver use a registered disk.
 pub struct Disk(pub Arc<dyn BlockDev>);
 
-impl osyx_fat::BlockDevice for Disk {
+impl fernt_fat::BlockDevice for Disk {
     fn sector_count(&self) -> u64 {
         self.0.sector_count()
     }
 
-    fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> osyx_fat::Result<()> {
-        read(&*self.0, lba, buf).map_err(|_| osyx_fat::FsError::Io)
+    fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> fernt_fat::Result<()> {
+        read(&*self.0, lba, buf).map_err(|_| fernt_fat::FsError::Io)
     }
 
-    fn write_sectors(&mut self, lba: u64, buf: &[u8]) -> osyx_fat::Result<()> {
-        write(&*self.0, lba, buf).map_err(|_| osyx_fat::FsError::Io)
+    fn write_sectors(&mut self, lba: u64, buf: &[u8]) -> fernt_fat::Result<()> {
+        write(&*self.0, lba, buf).map_err(|_| fernt_fat::FsError::Io)
     }
 
-    fn flush(&mut self) -> osyx_fat::Result<()> {
-        self.0.flush().map_err(|_| osyx_fat::FsError::Io)
+    fn flush(&mut self) -> fernt_fat::Result<()> {
+        self.0.flush().map_err(|_| fernt_fat::FsError::Io)
     }
 }
 
-impl osyx_exfat::BlockDevice for Disk {
+impl fernt_exfat::BlockDevice for Disk {
     fn sector_count(&self) -> u64 {
         self.0.sector_count()
     }
 
-    fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> osyx_exfat::Result<()> {
-        read(&*self.0, lba, buf).map_err(|_| osyx_exfat::FsError::Io)
+    fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> fernt_exfat::Result<()> {
+        read(&*self.0, lba, buf).map_err(|_| fernt_exfat::FsError::Io)
     }
 
-    fn write_sectors(&mut self, lba: u64, buf: &[u8]) -> osyx_exfat::Result<()> {
-        write(&*self.0, lba, buf).map_err(|_| osyx_exfat::FsError::Io)
+    fn write_sectors(&mut self, lba: u64, buf: &[u8]) -> fernt_exfat::Result<()> {
+        write(&*self.0, lba, buf).map_err(|_| fernt_exfat::FsError::Io)
     }
 
-    fn flush(&mut self) -> osyx_exfat::Result<()> {
-        self.0.flush().map_err(|_| osyx_exfat::FsError::Io)
+    fn flush(&mut self) -> fernt_exfat::Result<()> {
+        self.0.flush().map_err(|_| fernt_exfat::FsError::Io)
     }
 }
 
-impl osyx_ext4::BlockDevice for Disk {
+impl fernt_ext4::BlockDevice for Disk {
     fn sector_count(&self) -> u64 {
         self.0.sector_count()
     }
 
-    fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> osyx_ext4::Result<()> {
+    fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> fernt_ext4::Result<()> {
         read(&*self.0, lba, buf).map_err(|e| {
             // Which request failed, and why: ext4 sees only "I/O error".
             crate::kprintln!(
@@ -457,22 +457,22 @@ impl osyx_ext4::BlockDevice for Disk {
                 buf.len() / SECTOR_SIZE,
                 self.0.sector_count()
             );
-            osyx_ext4::Error::Io
+            fernt_ext4::Error::Io
         })
     }
 
-    fn write_sectors(&mut self, lba: u64, buf: &[u8]) -> osyx_ext4::Result<()> {
+    fn write_sectors(&mut self, lba: u64, buf: &[u8]) -> fernt_ext4::Result<()> {
         write(&*self.0, lba, buf).map_err(|e| {
             crate::kprintln!(
                 "ext4: write of {} sectors at LBA {lba} (device has {}) failed: {e:?}",
                 buf.len() / SECTOR_SIZE,
                 self.0.sector_count()
             );
-            osyx_ext4::Error::Io
+            fernt_ext4::Error::Io
         })
     }
 
-    fn flush(&mut self) -> osyx_ext4::Result<()> {
-        self.0.flush().map_err(|_| osyx_ext4::Error::Io)
+    fn flush(&mut self) -> fernt_ext4::Result<()> {
+        self.0.flush().map_err(|_| fernt_ext4::Error::Io)
     }
 }

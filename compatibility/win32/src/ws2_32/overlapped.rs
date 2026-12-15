@@ -118,7 +118,7 @@ pub(super) fn finish(s: u64, o: u64, bytes: usize, error: u32) {
 /// `finish` with the (port, key) the operation was issued under: a socket
 /// closed meanwhile still gets the packet for its aborted operation.
 fn finish_to(port: Option<(u64, u64)>, o: u64, bytes: usize, error: u32) {
-    // Under OSYX_WINRUN_FAILTRACE (or -v): the first completions, to follow
+    // Under FERNT_WINRUN_FAILTRACE (or -v): the first completions, to follow
     // a program's socket traffic.
     static TRACED: AtomicU32 = AtomicU32::new(0);
     if traced() && TRACED.fetch_add(1, Ordering::Relaxed) < 400 {
@@ -229,7 +229,7 @@ pub(super) fn receive(
             match os_sys::sock_recv(fd, &mut data, fl | net::MSG_DONTWAIT) {
                 Err(Errno::WouldBlock) => {
                     let mut item =
-                        [os_sys::ipc::WaitItem { handle: fd, events: osyx_abi::ipc::WAIT_READABLE, revents: 0 }];
+                        [os_sys::ipc::WaitItem { handle: fd, events: fernt_abi::ipc::WAIT_READABLE, revents: 0 }];
                     // A bounded wait, so a socket closed meanwhile is noticed.
                     let _ = os_sys::wait_handles(&mut item, 200_000_000);
                 }
@@ -311,7 +311,7 @@ pub(super) fn send(s: u64, fd: u64, data: Vec<u8>, to: Option<SockAddr>, o: *mut
                 Ok(n) => done += n,
                 Err(Errno::WouldBlock) => {
                     let mut item =
-                        [os_sys::ipc::WaitItem { handle: fd, events: osyx_abi::ipc::WAIT_WRITABLE, revents: 0 }];
+                        [os_sys::ipc::WaitItem { handle: fd, events: fernt_abi::ipc::WAIT_WRITABLE, revents: 0 }];
                     let _ = os_sys::wait_handles(&mut item, 200_000_000);
                 }
                 Err(e) => break wsa(e),

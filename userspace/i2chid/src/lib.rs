@@ -29,10 +29,10 @@ use alloc::vec;
 use alloc::vec::Vec;
 use aml::value::Args;
 use aml::{AmlContext, AmlName, AmlValue, DebugVerbosity, LevelType};
-use osyx_battery::hw::{Firmware, Hardware, Stats};
-use osyx_i2c::acpi::{self, parse_resources, Resources, DESIGNWARE_IDS};
-use osyx_i2c::designware::{SclTiming, Timing};
-use osyx_i2c::spec::{ControllerSpec, DeviceSpec, Interrupt, Location};
+use fernt_battery::hw::{Firmware, Hardware, Stats};
+use fernt_i2c::acpi::{self, parse_resources, Resources, DESIGNWARE_IDS};
+use fernt_i2c::designware::{SclTiming, Timing};
+use fernt_i2c::spec::{ControllerSpec, DeviceSpec, Interrupt, Location};
 
 /// Loads the tables (whole tables, header included) into a new interpreter
 /// and runs the `_INI` methods. Tables that fail to parse are logged and

@@ -1,4 +1,4 @@
-//! The OSyx input core: one stream of raw input events from every device.
+//! The FerNT input core: one stream of raw input events from every device.
 //!
 //! Device drivers (the USB HID keyboard and mouse drivers) [`register`] a
 //! device and report key changes, motion, buttons and wheel steps. The core
@@ -8,7 +8,7 @@
 //! (held keys and buttons are released, a `DEVICE_REMOVED` event follows).
 //!
 //! Events go to two kinds of bounded queues, both readable as character
-//! devices (whole 32-byte `osyx_input::InputEvent` records; a read blocks
+//! devices (whole 32-byte `fernt_input::InputEvent` records; a read blocks
 //! until at least one event is there):
 //! * `/dev/input/event<N>`: one device's events (root only), removed with
 //!   the device;
@@ -29,15 +29,15 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use osyx_abi::ipc::{WAIT_HANGUP, WAIT_READABLE};
-use osyx_abi::Errno;
-use osyx_input::repeat::{RepeatConfig, Repeater};
-use osyx_input::{kind, InputEvent, ModifierState};
+use fernt_abi::ipc::{WAIT_HANGUP, WAIT_READABLE};
+use fernt_abi::Errno;
+use fernt_input::repeat::{RepeatConfig, Repeater};
+use fernt_input::{kind, InputEvent, ModifierState};
 
 const DEVICE_QUEUE: usize = 256;
 const SEAT_QUEUE: usize = 1024;
 
-pub use osyx_input::class;
+pub use fernt_input::class;
 
 /// A bounded event queue behind a character device.
 pub struct EventQueue {
@@ -274,7 +274,7 @@ pub fn register(name: &str, class: i32) -> u32 {
         time_ns: now_ns(),
         device: id,
         kind: kind::DEVICE,
-        code: osyx_input::DEVICE_ADDED,
+        code: fernt_input::DEVICE_ADDED,
         value: class,
         modifiers: mods,
         ..Default::default()
@@ -326,7 +326,7 @@ pub fn unregister(id: u32) {
         time_ns: now_ns(),
         device: id,
         kind: kind::DEVICE,
-        code: osyx_input::DEVICE_REMOVED,
+        code: fernt_input::DEVICE_REMOVED,
         value: dev.class,
         modifiers: mods,
         ..Default::default()
@@ -389,7 +389,7 @@ pub fn key(id: u32, usage: u16, down: bool) {
     } else {
         c.repeater.release(id, usage);
     }
-    let value = if down { osyx_input::KEY_DOWN } else { osyx_input::KEY_UP };
+    let value = if down { fernt_input::KEY_DOWN } else { fernt_input::KEY_UP };
     emit(id, InputEvent { kind: kind::KEY, code: usage, value, ..Default::default() }, c);
     drop(g);
     REPEAT_GEN.fetch_add(1, Ordering::Relaxed);
@@ -407,11 +407,11 @@ pub fn motion(id: u32, dx: i32, dy: i32) {
 }
 
 /// An absolute position: `x` and `y` from 0 to
-/// `osyx_input::ABSOLUTE_MAX` across the screen (tablets, touch screens,
+/// `fernt_input::ABSOLUTE_MAX` across the screen (tablets, touch screens,
 /// the pointers of virtual machines). A position equal to the device's
 /// last one is not repeated.
 pub fn absolute(id: u32, x: i32, y: i32) {
-    let (x, y) = (x.clamp(0, osyx_input::ABSOLUTE_MAX), y.clamp(0, osyx_input::ABSOLUTE_MAX));
+    let (x, y) = (x.clamp(0, fernt_input::ABSOLUTE_MAX), y.clamp(0, fernt_input::ABSOLUTE_MAX));
     let mut g = CORE.lock();
     let Some(c) = g.as_mut() else { return };
     let Some(d) = c.devices.get_mut(&id) else { return };
@@ -480,7 +480,7 @@ fn repeat_thread(_: u64, _: u64) {
             if let Some((dev, usage)) = c.repeater.poll(interrupts::uptime_ms()) {
                 emit(
                     dev,
-                    InputEvent { kind: kind::KEY, code: usage, value: osyx_input::KEY_REPEAT, ..Default::default() },
+                    InputEvent { kind: kind::KEY, code: usage, value: fernt_input::KEY_REPEAT, ..Default::default() },
                     c,
                 );
             }

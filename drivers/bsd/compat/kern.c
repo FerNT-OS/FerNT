@@ -1,19 +1,19 @@
 /*
- * OSyx compatibility layer, part 2: the kernel interfaces net80211 and
+ * FerNT compatibility layer, part 2: the kernel interfaces net80211 and
  * iwm(4) need beyond the Ethernet drivers (sleeping, firmware, deferred
  * attach, time, randomness, more mbuf and queue operations).
  *
  * SPDX-License-Identifier: MPL-2.0
  */
-#include <osyx_bsd.h>
+#include <fernt_bsd.h>
 
 /* compat.c */
-struct mbuf *osyx_bsd_m_alloc(size_t bufsize, int flags);
-void osyx_bsd_run_due(void);
-void osyx_bsd_run_tasks(void);
-void osyx_bsd_start(struct ifnet *);
+struct mbuf *fernt_bsd_m_alloc(size_t bufsize, int flags);
+void fernt_bsd_run_due(void);
+void fernt_bsd_run_tasks(void);
+void fernt_bsd_start(struct ifnet *);
 /* kernel/src/bsd.rs */
-void osyx_bsd_yield(void);
+void fernt_bsd_yield(void);
 
 int cold;
 const uint8_t etheranyaddr[ETHER_ADDR_LEN];
@@ -34,8 +34,8 @@ int timingsafe_bcmp(const void *a, const void *b, size_t n)
 	return d != 0;
 }
 
-void arc4random_buf(void *buf, size_t n) { osyx_bsd_random(buf, n); }
-uint32_t arc4random(void) { uint32_t v; osyx_bsd_random(&v, sizeof(v)); return v; }
+void arc4random_buf(void *buf, size_t n) { fernt_bsd_random(buf, n); }
+uint32_t arc4random(void) { uint32_t v; fernt_bsd_random(&v, sizeof(v)); return v; }
 
 uint32_t arc4random_uniform(uint32_t bound)
 {
@@ -72,11 +72,11 @@ uint32_t ether_crc32_be_update(uint32_t crc, const uint8_t *buf, size_t len)
 
 /* ---- time: one tick is one millisecond ---- */
 
-uint64_t nsecuptime(void) { return osyx_bsd_ticks() * 1000000ULL; }
+uint64_t nsecuptime(void) { return fernt_bsd_ticks() * 1000000ULL; }
 
 void microuptime(struct timeval *tv)
 {
-	uint64_t ms = osyx_bsd_ticks();
+	uint64_t ms = fernt_bsd_ticks();
 	tv->tv_sec = (time_t)(ms / 1000);
 	tv->tv_usec = (long)(ms % 1000) * 1000;
 }
@@ -86,12 +86,12 @@ void getmicrotime(struct timeval *tv) { microuptime(tv); }
 
 void nanouptime(struct timespec *ts)
 {
-	uint64_t ms = osyx_bsd_ticks();
+	uint64_t ms = fernt_bsd_ticks();
 	ts->tv_sec = (time_t)(ms / 1000);
 	ts->tv_nsec = (long)(ms % 1000) * 1000000;
 }
 void getnanouptime(struct timespec *ts) { nanouptime(ts); }
-time_t getuptime(void) { return (time_t)(osyx_bsd_ticks() / 1000); }
+time_t getuptime(void) { return (time_t)(fernt_bsd_ticks() / 1000); }
 time_t gettime(void) { return getuptime(); }
 
 int ratecheck(struct timeval *last, const struct timeval *interval)
@@ -166,21 +166,21 @@ int tsleep_nsec(const volatile void *ident, int pri, const char *msg, uint64_t n
 {
 	(void)pri; (void)msg;
 	uint64_t ms = nsecs == INFSLP ? 10000 : (nsecs + 999999) / 1000000;
-	uint64_t start = osyx_bsd_ticks();
+	uint64_t start = fernt_bsd_ticks();
 	uint64_t deadline = start + (ms ? ms : 1);
 	take_wakeup(ident);
 	for (;;) {
-		osyx_bsd_run_due();
-		osyx_bsd_run_tasks();
+		fernt_bsd_run_due();
+		fernt_bsd_run_tasks();
 		if (take_wakeup(ident))
 			return 0;
-		uint64_t now = osyx_bsd_ticks();
+		uint64_t now = fernt_bsd_ticks();
 		if (now >= deadline)
 			return EWOULDBLOCK;
 		if (now == start)
 			delay(20);
 		else
-			osyx_bsd_yield();
+			fernt_bsd_yield();
 	}
 }
 
@@ -201,14 +201,14 @@ int kthread_create(void (*f)(void *), void *arg, struct proc **p, const char *na
 
 /* ---- firmware and deferred attach ---- */
 
-int64_t osyx_bsd_file_size(const char *path);
-int64_t osyx_bsd_file_read(const char *path, uint8_t *buf, size_t len);
+int64_t fernt_bsd_file_size(const char *path);
+int64_t fernt_bsd_file_read(const char *path, uint8_t *buf, size_t len);
 
 int loadfirmware(const char *name, uint8_t **bufp, size_t *lenp)
 {
 	char path[128];
 	snprintf(path, sizeof(path), "/etc/firmware/%s", name);
-	int64_t size = osyx_bsd_file_size(path);
+	int64_t size = fernt_bsd_file_size(path);
 	if (size <= 0) {
 		printf("loadfirmware: %s not found\n", path);
 		return ENOENT;
@@ -216,7 +216,7 @@ int loadfirmware(const char *name, uint8_t **bufp, size_t *lenp)
 	uint8_t *buf = malloc((size_t)size, M_DEVBUF, M_NOWAIT);
 	if (buf == NULL)
 		return ENOMEM;
-	if (osyx_bsd_file_read(path, buf, (size_t)size) != size) {
+	if (fernt_bsd_file_read(path, buf, (size_t)size) != size) {
 		free(buf, M_DEVBUF, (size_t)size);
 		return EIO;
 	}
@@ -245,7 +245,7 @@ void config_mountroot(struct device *dev, void (*f)(struct device *))
 }
 
 /* Called once the root file system (with /etc/firmware) is mounted. */
-void osyx_bsd_mountroot(void)
+void fernt_bsd_mountroot(void)
 {
 	mounted = 1;
 	for (int i = 0; i < MAX_MOUNTROOT; i++) {
@@ -289,7 +289,7 @@ struct mbuf *m_copym(struct mbuf *m, int off, int len, int how)
 		len = total - off;
 	if (len < 0)
 		return NULL;
-	struct mbuf *n = osyx_bsd_m_alloc((size_t)(len ? len : 1), m->m_flags & M_PKTHDR);
+	struct mbuf *n = fernt_bsd_m_alloc((size_t)(len ? len : 1), m->m_flags & M_PKTHDR);
 	if (n == NULL)
 		return NULL;
 	m_copydata(m, off, len, n->m_data);
@@ -304,7 +304,7 @@ struct mbuf *m_copym(struct mbuf *m, int off, int len, int how)
 struct mbuf *m_dup_pkt(struct mbuf *m, unsigned int adj, int how)
 {
 	(void)how;
-	struct mbuf *n = osyx_bsd_m_alloc((size_t)m->m_pkthdr.len + adj, M_PKTHDR);
+	struct mbuf *n = fernt_bsd_m_alloc((size_t)m->m_pkthdr.len + adj, M_PKTHDR);
 	if (n == NULL)
 		return NULL;
 	n->m_data += adj;
@@ -323,7 +323,7 @@ struct mbuf *m_split(struct mbuf *m, int len, int how)
 		total += x->m_len;
 	if (len > total)
 		return NULL;
-	struct mbuf *tail = osyx_bsd_m_alloc((size_t)(total - len ? total - len : 1), m->m_flags & M_PKTHDR);
+	struct mbuf *tail = fernt_bsd_m_alloc((size_t)(total - len ? total - len : 1), m->m_flags & M_PKTHDR);
 	if (tail == NULL)
 		return NULL;
 	m_copydata(m, len, total - len, tail->m_data);
@@ -386,7 +386,7 @@ void mq_delist(struct mbuf_queue *mq, struct mbuf_list *ml)
 
 /* ---- more interface operations ---- */
 
-void if_start(struct ifnet *ifp) { osyx_bsd_start(ifp); }
+void if_start(struct ifnet *ifp) { fernt_bsd_start(ifp); }
 void if_addgroup(struct ifnet *ifp, const char *g) { (void)ifp; (void)g; }
 void if_deactivate(struct ifnet *ifp) { (void)ifp; }
 
@@ -400,7 +400,7 @@ int if_enqueue(struct ifnet *ifp, struct mbuf *m)
 {
 	int e = ifq_enqueue(&ifp->if_snd, m);
 	if (e == 0)
-		osyx_bsd_start(ifp);
+		fernt_bsd_start(ifp);
 	return e;
 }
 

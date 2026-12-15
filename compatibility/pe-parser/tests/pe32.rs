@@ -1,6 +1,6 @@
 //! A minimal 32-bit PE32 image: `parse` keeps refusing it, `parse_any`
 //! accepts it and widens its fields.
-use osyx_pe::{PeError, PeFile};
+use fernt_pe::{PeError, PeFile};
 
 fn put16(b: &mut [u8], at: usize, v: u16) {
     b[at..at + 2].copy_from_slice(&v.to_le_bytes());

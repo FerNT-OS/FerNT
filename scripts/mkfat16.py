@@ -186,7 +186,7 @@ def build(root, size_mib=None):
     assign(tree)
 
     root_entries = bytearray()
-    root_entries += dirent(short_name("OSYXLIVE"), ATTR_VOLUME, 0, 0)
+    root_entries += dirent(short_name("FERNTLIVE"), ATTR_VOLUME, 0, 0)
     root_entries += table(tree, 0)
     root_at = (RESERVED + NUM_FATS * fatsz) * SECTOR
     image[root_at:root_at + len(root_entries)] = root_entries
@@ -222,7 +222,7 @@ def build(root, size_mib=None):
     boot[36] = 0x80
     boot[38] = 0x29
     struct.pack_into("<I", boot, 39, 0x4F535958)
-    boot[43:54] = b"OSYXLIVE   "
+    boot[43:54] = b"FERNTLIVE   "
     boot[54:62] = b"FAT16   "
     boot[62:64] = b"\xfa\xf4"  # cli; hlt: the volume is never booted as a floppy
     boot[510:512] = b"\x55\xaa"

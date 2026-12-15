@@ -7,7 +7,7 @@
 //! that runs when the thread ends.
 //!
 //! The compiler's own `#[thread_local]` / ELF TLS is not available to stable
-//! `no_std` code, so OSyx Std implements TLS itself on top of the FS base.
+//! `no_std` code, so FerNT Std implements TLS itself on top of the FS base.
 
 use crate::sys;
 use alloc::boxed::Box;
@@ -50,7 +50,7 @@ pub(crate) unsafe fn free_unused_tcb(tcb: *mut Tcb) {
     drop(Box::from_raw(tcb));
 }
 
-/// Installs the main thread's TCB (called once by the OSyx start-up code).
+/// Installs the main thread's TCB (called once by the FerNT start-up code).
 #[cfg_attr(not(target_os = "none"), allow(dead_code))]
 pub(crate) fn init_main_thread() {
     let tcb = new_tcb(Some(String::from("main")));
@@ -73,7 +73,7 @@ pub(crate) fn init_current_tid() {
 }
 
 /// The current thread's TCB. On the host back end a TCB is created on first
-/// use for threads not started by OSyx Std (such as the test harness).
+/// use for threads not started by FerNT Std (such as the test harness).
 pub(crate) fn current() -> *mut Tcb {
     let p = sys::tcb();
     if p != 0 {

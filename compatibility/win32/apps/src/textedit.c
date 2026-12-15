@@ -1,9 +1,9 @@
-/* OSyx Text Editor (textedit.exe): a plain-text editor for UTF-8 files.
+/* FerNT Text Editor (textedit.exe): a plain-text editor for UTF-8 files.
  * A Win32 program without a C runtime, drawn with GDI: a tool bar with
  * New/Open/Save and a path field, line numbers, a blinking caret, keyboard
  * editing (arrows, Home/End, PgUp/PgDn, Backspace/Delete, Enter, Tab),
  * mouse positioning, wheel scrolling and a status bar. Runs on Windows
- * and on OSyx (winrun). Usage: textedit.exe [file] */
+ * and on FerNT (winrun). Usage: textedit.exe [file] */
 #include "app.h"
 #include <commdlg.h>
 
@@ -72,7 +72,7 @@ static void update_title(void) {
     t[0] = 0;
     if (modified) wcat(t, L"• ", MAX_PATH + 64);
     wcat(t, path[0] ? path : L"Untitled", MAX_PATH + 64);
-    wcat(t, L" - OSyx Text Editor", MAX_PATH + 64);
+    wcat(t, L" - FerNT Text Editor", MAX_PATH + 64);
     SetWindowTextW(main_wnd, t);
 }
 
@@ -479,7 +479,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_CLOSE:
-        if (modified && MessageBoxW(hwnd, L"The document has unsaved changes. Close anyway?", L"OSyx Text Editor", MB_OKCANCEL | MB_ICONWARNING) != IDOK) return 0;
+        if (modified && MessageBoxW(hwnd, L"The document has unsaved changes. Close anyway?", L"FerNT Text Editor", MB_OKCANCEL | MB_ICONWARNING) != IDOK) return 0;
         DestroyWindow(hwnd);
         return 0;
     case WM_DESTROY:
@@ -494,10 +494,10 @@ void __stdcall start(void) {
     wc.lpfnWndProc = wndproc;
     wc.hInstance = GetModuleHandleW(NULL);
     wc.hCursor = LoadCursorW(NULL, IDC_IBEAM);
-    wc.lpszClassName = L"OSyxTextEditor";
+    wc.lpszClassName = L"FerNTTextEditor";
     RegisterClassW(&wc);
     clear_doc();
-    HWND hwnd = CreateWindowExW(0, L"OSyxTextEditor", L"OSyx Text Editor", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 900, 620, NULL, NULL, wc.hInstance, NULL);
+    HWND hwnd = CreateWindowExW(0, L"FerNTTextEditor", L"FerNT Text Editor", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 900, 620, NULL, NULL, wc.hInstance, NULL);
     if (!hwnd) ExitProcess(1);
     WCHAR arg[MAX_PATH];
     if (first_arg(arg, MAX_PATH)) {

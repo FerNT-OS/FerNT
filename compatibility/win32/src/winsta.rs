@@ -1,10 +1,10 @@
 //! Window stations, desktops and WaitForInputIdle.
 //!
-//! OSyx has one interactive session: the window station "WinSta0" with the
+//! FerNT has one interactive session: the window station "WinSta0" with the
 //! desktop "Default", where every window of this process appears (in its
 //! PRISM session). Other window stations and desktops can be created,
 //! named, queried, secured (objsec.rs) and made the process's window
-//! station, but they are not separate display surfaces: OSyx cannot hide
+//! station, but they are not separate display surfaces: FerNT cannot hide
 //! a desktop's windows from the user, so no thread is ever switched to
 //! one (SetThreadDesktop is not provided) and CreateProcess does not start
 //! programs on them. Names are per process, like other object names.
@@ -213,7 +213,7 @@ extern "win64" fn SetThreadDesktop(h: u64) -> i32 {
 }
 
 /// A handle to the desktop that receives input: the default desktop of the
-/// interactive window station (OSyx has one). `flags` may only be
+/// interactive window station (FerNT has one). `flags` may only be
 /// DF_ALLOWOTHERACCOUNTHOOK (1).
 extern "win64" fn OpenInputDesktop(flags: u32, _inherit: i32, _access: u32) -> u64 {
     if flags & !1 != 0 {
@@ -313,7 +313,7 @@ extern "win64" fn GetUserObjectInformationW(h: u64, index: u32, out: *mut u8, si
         UOI_FLAGS => [0u32, 0, flags].iter().flat_map(|v| v.to_le_bytes()).collect(), // fInherit, fReserved, dwFlags
         UOI_NAME => wide(&name),
         UOI_TYPE => wide(kind),
-        // OSyx tokens have no logon SID, so no object is tied to one.
+        // FerNT tokens have no logon SID, so no object is tied to one.
         UOI_USER_SID => Vec::new(),
         UOI_HEAPSIZE if desktop => HEAP_KB.to_le_bytes().to_vec(),
         UOI_IO => (io as u32).to_le_bytes().to_vec(),
@@ -332,7 +332,7 @@ fn marker(pid: u64, what: &str) -> String {
 }
 
 fn touch(p: &str) {
-    if let Ok(fd) = os_sys::open(p, osyx_abi::OPEN_WRITE | osyx_abi::OPEN_CREATE, 0o644) {
+    if let Ok(fd) = os_sys::open(p, fernt_abi::OPEN_WRITE | fernt_abi::OPEN_CREATE, 0o644) {
         let _ = os_sys::close(fd);
     }
 }

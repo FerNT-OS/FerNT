@@ -1,5 +1,5 @@
 #!/bin/bash
-# Prints the version the next OSyx release should carry.
+# Prints the version the next FerNT release should carry.
 #
 # The highest vX.Y.Z tag defines the line: the next release is that patch
 # plus one. VERSION only overrides the line: when it names a newer

@@ -1,7 +1,7 @@
-# osyx-nvidia
+# fernt-nvidia
 
 NVIDIA GPU product/admission matrix and `PMC_BOOT_0`/`PMC_BOOT_42` architecture
-decoding for OSyx.
+decoding for FerNT.
 
 Source: nvdriver (`nv-rs-core`), <https://github.com/nvdriver/nvdriver>, commit
 `ac1dd0bbb00263890f507cda1f340e8ddedc342b`, licensed MIT, copyright (c) 2026
@@ -15,4 +15,4 @@ policy gates, and the boot-ID / architecture decoder
 BAR0, reads the three boot registers and identifies the GPU. It does not load
 GSP firmware, program host MMU/FIFO engines or change display output.
 
-Changes for OSyx are listed in `OSYX-CHANGES.md`.
+Changes for FerNT are listed in `FERNT-CHANGES.md`.

@@ -1,5 +1,5 @@
 /* Target E: a small Win32 GUI program. Registers a class, creates a
- * window (a PRISM window on OSyx), paints text and a filled rectangle
+ * window (a PRISM window on FerNT), paints text and a filled rectangle
  * with GDI in WM_PAINT, uses a timer, invalidates itself, handles a
  * resize, and closes itself through WM_CLOSE -> DestroyWindow ->
  * PostQuitMessage. Every step is printed so the test can follow it. */
@@ -35,7 +35,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         DeleteObject(blue);
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, RGB(255, 255, 255));
-        static const char title[] = "Hello from Win32 on OSyx";
+        static const char title[] = "Hello from Win32 on FerNT";
         TextOutA(dc, 20, 26, title, sizeof title - 1);
         SetTextColor(dc, RGB(20, 20, 20));
         static const char line[] = "GDI text and rectangles drawn into a PRISM surface";
@@ -101,10 +101,10 @@ void __stdcall start(void) {
     WNDCLASSA wc = {0};
     wc.lpfnWndProc = wndproc;
     wc.hInstance = GetModuleHandleA(NULL);
-    wc.lpszClassName = "OSyxWin32Test";
+    wc.lpszClassName = "FerNTWin32Test";
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     check("RegisterClassA", RegisterClassA(&wc) != 0);
-    main_window = CreateWindowExA(0, "OSyxWin32Test", "Win32 on OSyx", WS_OVERLAPPEDWINDOW, 120, 90, 480, 260, NULL, NULL, wc.hInstance, NULL);
+    main_window = CreateWindowExA(0, "FerNTWin32Test", "Win32 on FerNT", WS_OVERLAPPEDWINDOW, 120, 90, 480, 260, NULL, NULL, wc.hInstance, NULL);
     check("CreateWindowExA", main_window != NULL && created);
     RECT before, after, outer;
     GetClientRect(main_window, &before);
@@ -121,14 +121,14 @@ void __stdcall start(void) {
         SetLastError(0);
         check("GetTopWindow(bogus) fails with ERROR_INVALID_WINDOW_HANDLE", GetTopWindow((HWND)0x1234) == NULL && GetLastError() == ERROR_INVALID_WINDOW_HANDLE);
         SetLastError(0);
-        check("UnregisterClassA of a class with windows fails with ERROR_CLASS_HAS_WINDOWS", !UnregisterClassA("OSyxWin32Test", wc.hInstance) && GetLastError() == ERROR_CLASS_HAS_WINDOWS);
+        check("UnregisterClassA of a class with windows fails with ERROR_CLASS_HAS_WINDOWS", !UnregisterClassA("FerNTWin32Test", wc.hInstance) && GetLastError() == ERROR_CLASS_HAS_WINDOWS);
         SetLastError(0);
-        check("UnregisterClassA of an unknown class fails with ERROR_CLASS_DOES_NOT_EXIST", !UnregisterClassA("OSyxNoSuchClass", wc.hInstance) && GetLastError() == ERROR_CLASS_DOES_NOT_EXIST);
+        check("UnregisterClassA of an unknown class fails with ERROR_CLASS_DOES_NOT_EXIST", !UnregisterClassA("FerNTNoSuchClass", wc.hInstance) && GetLastError() == ERROR_CLASS_DOES_NOT_EXIST);
         WNDCLASSA temp = wc;
-        temp.lpszClassName = "OSyxTempClass";
-        BOOL again = RegisterClassA(&temp) && UnregisterClassA("OSyxTempClass", wc.hInstance) && !UnregisterClassA("OSyxTempClass", wc.hInstance) && RegisterClassA(&temp);
+        temp.lpszClassName = "FerNTTempClass";
+        BOOL again = RegisterClassA(&temp) && UnregisterClassA("FerNTTempClass", wc.hInstance) && !UnregisterClassA("FerNTTempClass", wc.hInstance) && RegisterClassA(&temp);
         check("a class without windows can be unregistered and registered again", again);
-        UnregisterClassA("OSyxTempClass", wc.hInstance);
+        UnregisterClassA("FerNTTempClass", wc.hInstance);
         SetLastError(0);
         check("SetWindowsHookExW is refused with ERROR_NOT_SUPPORTED", SetWindowsHookExW(WH_GETMESSAGE, (HOOKPROC)wndproc, NULL, GetCurrentThreadId()) == NULL && GetLastError() == ERROR_NOT_SUPPORTED);
         SetLastError(0);

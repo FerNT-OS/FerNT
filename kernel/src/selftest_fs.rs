@@ -11,8 +11,8 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
-use osyx_abi::*;
-use osyx_vfs::Cred;
+use fernt_abi::*;
+use fernt_vfs::Cred;
 
 type TestResult = Result<(), String>;
 
@@ -478,17 +478,17 @@ pub fn ext4_root() -> TestResult {
         return Ok(());
     };
     let cx = root();
-    let release = format!("OSyx {}\n", include_str!("../../VERSION").trim());
-    ensure!(read_file(&cx, "/etc/osyx-release") == Ok(release.into_bytes()), "/etc/osyx-release");
-    let st = vfs::stat(&cx, "/osyx-seed/secret").map_err(|x| e("stat secret", x))?;
+    let release = format!("FerNT {}\n", include_str!("../../VERSION").trim());
+    ensure!(read_file(&cx, "/etc/fernt-release") == Ok(release.into_bytes()), "/etc/fernt-release");
+    let st = vfs::stat(&cx, "/fernt-seed/secret").map_err(|x| e("stat secret", x))?;
     ensure!((st.mode, st.uid, st.kind) == (0o600, 0, KIND_FILE), "ext4 ownership and mode {st:?}");
     ensure!(
-        vfs::open(&user(1000), "/osyx-seed/secret", OPEN_READ, 0).err() == Some(Errno::PermissionDenied),
+        vfs::open(&user(1000), "/fernt-seed/secret", OPEN_READ, 0).err() == Some(Errno::PermissionDenied),
         "ext4 permissions"
     );
     ensure!(vfs::stat(&cx, "/home/user").map(|s| s.uid) == Ok(1000), "home directory owner");
-    ensure!(vfs::readlink(&cx, "/osyx-seed/link").as_deref() == Ok("hello.txt"), "ext4 symlink");
-    ensure!(vfs::stat(&cx, "/osyx-seed/sparse.bin").map(|s| s.size) == Ok((5 << 30) + 3), "large sparse file");
+    ensure!(vfs::readlink(&cx, "/fernt-seed/link").as_deref() == Ok("hello.txt"), "ext4 symlink");
+    ensure!(vfs::stat(&cx, "/fernt-seed/sparse.bin").map(|s| s.size) == Ok((5 << 30) + 3), "large sparse file");
     let d = "/kselftest-ext4";
     remove_tree(d);
     vfs::mkdir(&cx, d, 0o755).map_err(|x| e("mkdir", x))?;
@@ -588,7 +588,7 @@ pub fn concurrent() -> TestResult {
 
 /// Checks path rules on opens without claiming a complete sandbox.
 pub fn restricted_opens() -> TestResult {
-    use osyx_vfs::{sandbox::PathPolicy, Access};
+    use fernt_vfs::{sandbox::PathPolicy, Access};
     let root = root();
     let dir = "/tmp/kst-sandbox";
     remove_tree(dir);
@@ -690,8 +690,8 @@ pub fn restricted_opens() -> TestResult {
 /// Exercise kernel-installed restrictions in a real process and its child.
 pub fn restricted_process() -> TestResult {
     use crate::{exec::ExecRequest, process};
-    use osyx_abi::{nr, sandbox::SyscallPolicy};
-    use osyx_vfs::{sandbox::PathPolicy, Access};
+    use fernt_abi::{nr, sandbox::SyscallPolicy};
+    use fernt_vfs::{sandbox::PathPolicy, Access};
     let req = ExecRequest::new("/bin/worker", &["worker", "sandbox"], &[]).map_err(|err| e("request", err))?;
     let denied_paths = Arc::new(PathPolicy::default());
     let allowed: Vec<u64> = (0..256).filter(|n| *n != nr::CPU_INFO).collect();
@@ -760,7 +760,7 @@ pub fn restricted_winrun() -> TestResult {
         secret.write(b"private").map_err(|err| e("write secret", err))?;
         drop(secret);
         let req =
-            ExecRequest::new("/bin/winrun", &["winrun", "/opt/zen/zen.exe"], &["OSYX_EXPERIMENTAL_CONTENT_SANDBOX=1"])
+            ExecRequest::new("/bin/winrun", &["winrun", "/opt/zen/zen.exe"], &["FERNT_EXPERIMENTAL_CONTENT_SANDBOX=1"])
                 .map_err(|err| e("request", err))?;
         let pid = process::spawn(process::KERNEL_PID, &req).map_err(|err| format!("winrun spawn: {err}"))?;
         let (_, status) = process::wait(process::KERNEL_PID, pid).map_err(|err| e("winrun wait", err))?;
@@ -821,7 +821,7 @@ pub fn program_loader() -> TestResult {
         let r = process::spawn(process::KERNEL_PID, &req);
         ensure!(matches!(r, Err(ExecError::BadImage(_))), "non-ELF file spawned: {:?}", r.map_err(|e| e.errno()));
         ensure!(
-            ExecError::BadImage(osyx_elf::ElfError::BadMagic).errno() == Errno::BadExecutable,
+            ExecError::BadImage(fernt_elf::ElfError::BadMagic).errno() == Errno::BadExecutable,
             "errno of a bad image"
         );
         // Scripts: the first line names the interpreter.

@@ -1,4 +1,4 @@
-//! The OSyx UI toolkit.
+//! The FerNT UI toolkit.
 //!
 //! Widgets draw into any [`Surface`] (in practice a PRISM shared-memory
 //! buffer) through a [`Painter`] that carries the clip rectangle, the
@@ -30,8 +30,8 @@ mod tests;
 
 pub use clipboard::Clipboard;
 pub use event::{ClickCounter, Event, KeyEvent, Response};
+pub use fernt_gfx::{rgb, Color, Rect, Surface};
 pub use focus::FocusChain;
 pub use icon::Icon;
-pub use osyx_gfx::{rgb, Color, Rect, Surface};
 pub use paint::{Align, FontKind, Fonts, Painter};
 pub use theme::Theme;

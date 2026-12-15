@@ -1,18 +1,18 @@
 /* winmm multimedia timers: timeGetTime follows the monotonic clock, and
  * timeBeginPeriod/timeEndPeriod accept exactly the periods timeGetDevCaps
- * reports (on OSyx the 1 ms kernel tick; a finer request is refused).
+ * reports (on FerNT the 1 ms kernel tick; a finer request is refused).
  * The same PE runs on Windows. */
 #include "common.h"
 #include <mmsystem.h>
 
 void __stdcall start(void) {
     char marker[8];
-    int native = GetEnvironmentVariableA("OSYX", marker, sizeof marker) > 0;
+    int native = GetEnvironmentVariableA("FERNT", marker, sizeof marker) > 0;
 
     TIMECAPS caps = {0, 0};
     check("timeGetDevCaps", timeGetDevCaps(&caps, sizeof caps) == TIMERR_NOERROR && caps.wPeriodMin >= 1 && caps.wPeriodMax >= caps.wPeriodMin);
     check("timeGetDevCaps without a buffer", timeGetDevCaps(NULL, sizeof caps) != TIMERR_NOERROR);
-    if (native) check_eq("OSyx period minimum is the kernel tick", caps.wPeriodMin, 1);
+    if (native) check_eq("FerNT period minimum is the kernel tick", caps.wPeriodMin, 1);
 
     DWORD t1 = timeGetTime(), tick = GetTickCount();
     check("timeGetTime agrees with GetTickCount", (DWORD)(t1 - tick) < 100 || (DWORD)(tick - t1) < 100);

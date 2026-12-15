@@ -1,10 +1,10 @@
 /*
- * A secondary table (SSDT) written for the OSyx battery tests: the kinds
+ * A secondary table (SSDT) written for the FerNT battery tests: the kinds
  * of objects firmware defines at table level, around a second AC adapter
  * it adds to the embedded controller of laptop.asl. Loading it must lose
  * nothing. Compile with: iasl ssdt.asl
  */
-DefinitionBlock ("", "SSDT", 2, "OSYX  ", "EXTRAS  ", 0x00000001)
+DefinitionBlock ("", "SSDT", 2, "FERNT ", "EXTRAS  ", 0x00000001)
 {
     External (\_SB.PCI0.LPCB.EC0, DeviceObj)
     External (\_SB.PCI0.LPCB.EC0.ACAP, MethodObj)

@@ -1,4 +1,4 @@
-//! VFS adapter for the ext4 driver (`osyx-ext4`): one sleeping mutex per
+//! VFS adapter for the ext4 driver (`fernt-ext4`): one sleeping mutex per
 //! volume. Ownership and permission bits come from the inodes.
 
 use super::{Filesystem, Result};
@@ -7,10 +7,10 @@ use crate::sync::KMutex;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use osyx_abi::*;
-use osyx_ext4::inode::{S_IFBLK, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
-use osyx_ext4::{dir as ft, Error, Ext4, MountOptions, NewKind};
-use osyx_vfs::{Cred, DirEntry, FsUsage, NewNode};
+use fernt_abi::*;
+use fernt_ext4::inode::{S_IFBLK, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
+use fernt_ext4::{dir as ft, Error, Ext4, MountOptions, NewKind};
+use fernt_vfs::{Cred, DirEntry, FsUsage, NewNode};
 
 pub fn errno(e: Error) -> Errno {
     match e {
@@ -116,7 +116,7 @@ impl Filesystem for Ext4Volume {
     }
 
     fn root(&self) -> u64 {
-        osyx_ext4::ROOT_INO as u64
+        fernt_ext4::ROOT_INO as u64
     }
 
     fn label(&self) -> String {

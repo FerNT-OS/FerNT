@@ -4,7 +4,7 @@
 
 mod common;
 
-use osyx_pe::{dir, ExportTarget, ImportEntry, PeFile, RelocationKind, DLLCHAR_DYNAMIC_BASE, DLLCHAR_NX_COMPAT};
+use fernt_pe::{dir, ExportTarget, ImportEntry, PeFile, RelocationKind, DLLCHAR_DYNAMIC_BASE, DLLCHAR_NX_COMPAT};
 
 static HELLO: &[u8] = include_bytes!("fixtures/hello.exe");
 static SAMPLE: &[u8] = include_bytes!("fixtures/sample.dll");

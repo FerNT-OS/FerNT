@@ -1,6 +1,6 @@
 mod common;
 use common::{Builder, RDATA_RVA};
-use osyx_pe::{dir, ImportEntry};
+use fernt_pe::{dir, ImportEntry};
 fn image() -> Builder {
     let mut b = Builder::new();
     b.dir(dir::DELAY_IMPORT, RDATA_RVA + 0xb00, 64);

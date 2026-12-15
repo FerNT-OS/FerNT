@@ -4,7 +4,7 @@
 /// register still holds its value.
 ///
 /// The programs are compiled soft-float, so no compiler-generated code (in
-/// `work` or OSyx Std) touches XMM registers; any change would come from the
+/// `work` or FerNT Std) touches XMM registers; any change would come from the
 /// kernel failing to save and restore this thread's state while other
 /// threads that use XMM run in between.
 pub fn preserved_across(seed: u64, work: impl FnOnce()) -> bool {

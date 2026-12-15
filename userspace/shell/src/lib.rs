@@ -1,4 +1,4 @@
-//! Command-line parsing for AXIS, the OSyx shell.
+//! Command-line parsing for AXIS, the FerNT shell.
 //!
 //! Splits a line into pipeline [`Stage`]s and finds the redirections of each
 //! stage. Quoting, `$` expansion and word splitting stay with the shell: the
@@ -159,8 +159,8 @@ mod tests {
 
     #[test]
     fn plain_commands_have_no_redirections() {
-        let s = one("ls -l /osyx-seed");
-        assert_eq!(s.command, "ls -l /osyx-seed");
+        let s = one("ls -l /fernt-seed");
+        assert_eq!(s.command, "ls -l /fernt-seed");
         assert_eq!(s.stdin, None);
         assert_eq!(s.stdout, None);
     }
@@ -180,10 +180,10 @@ mod tests {
 
     #[test]
     fn operators_need_no_spaces() {
-        let stages = parse("cat</osyx-seed/a|cat>/tmp/out").unwrap();
+        let stages = parse("cat</fernt-seed/a|cat>/tmp/out").unwrap();
         assert_eq!(stages.len(), 2);
         assert_eq!(stages[0].command, "cat");
-        assert_eq!(stages[0].stdin.as_deref(), Some("/osyx-seed/a"));
+        assert_eq!(stages[0].stdin.as_deref(), Some("/fernt-seed/a"));
         assert_eq!(stages[1].command, "cat");
         assert_eq!(stages[1].stdout, Some(Redirect { path: String::from("/tmp/out"), append: false }));
     }

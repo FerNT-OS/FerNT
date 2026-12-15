@@ -198,12 +198,12 @@ void __stdcall start(void) {
     DWORD r = SearchPathW(NULL, leaf, NULL, MAX_PATH, found, &part);
     check("SearchPathW finds the program", r > 0 && r < MAX_PATH && part && wstr_eq(part, leaf));
     SetLastError(0);
-    check("SearchPathW missing file", SearchPathW(NULL, L"no-such-osyx.dll", NULL, MAX_PATH, found, NULL) == 0 && GetLastError() == ERROR_FILE_NOT_FOUND);
+    check("SearchPathW missing file", SearchPathW(NULL, L"no-such-fernt.dll", NULL, MAX_PATH, found, NULL) == 0 && GetLastError() == ERROR_FILE_NOT_FOUND);
 
     /* FormatMessage. */
     char msg[256];
-    /* Windows answers in its installed UI language; OSyx has English text. */
-    char marker[8]; int native = GetEnvironmentVariableA("OSYX", marker, sizeof marker) > 0;
+    /* Windows answers in its installed UI language; FerNT has English text. */
+    char marker[8]; int native = GetEnvironmentVariableA("FERNT", marker, sizeof marker) > 0;
     DWORD fm = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, ERROR_FILE_NOT_FOUND, 0, msg, sizeof msg, NULL);
     check("FormatMessageA system text", fm > 10 && msg[fm - 2] == '\r' && msg[fm - 1] == '\n' && (!native || mem_eq(msg, "The system cannot find the file specified.", 42)));
     DWORD_PTR args[] = {(DWORD_PTR)"zen", 42};
@@ -212,7 +212,7 @@ void __stdcall start(void) {
 
     /* Registry round trip under HKCU, cleaned up afterwards. */
     HKEY key; DWORD disp = 0;
-    LSTATUS s = RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\OSyxRuntimeTest\\Sub", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, &disp);
+    LSTATUS s = RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\FerNTRuntimeTest\\Sub", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, &disp);
     check_eq("RegCreateKeyExW status", s, ERROR_SUCCESS);
     check("RegCreateKeyExW creates", disp == REG_CREATED_NEW_KEY);
     DWORD dw = 0x1234, type = 0, size = sizeof dw;
@@ -220,13 +220,13 @@ void __stdcall start(void) {
     check("RegSetValueExW string", RegSetValueExW(key, L"Name", 0, REG_SZ, (BYTE *)L"Zen", 8) == ERROR_SUCCESS);
     check("RegSetValueExW expand string", RegSetValueExW(key, L"Dir", 0, REG_EXPAND_SZ, (BYTE *)L"%OS%\\x", 14) == ERROR_SUCCESS);
     RegCloseKey(key);
-    check("RegOpenKeyExW existing", RegOpenKeyExW(HKEY_CURRENT_USER, L"software\\osyxruntimetest\\SUB", 0, KEY_READ, &key) == ERROR_SUCCESS);
+    check("RegOpenKeyExW existing", RegOpenKeyExW(HKEY_CURRENT_USER, L"software\\ferntruntimetest\\SUB", 0, KEY_READ, &key) == ERROR_SUCCESS);
     dw = 0;
     check("RegQueryValueExW DWORD", RegQueryValueExW(key, L"count", NULL, &type, (BYTE *)&dw, &size) == ERROR_SUCCESS && type == REG_DWORD && dw == 0x1234);
     WCHAR text[32]; size = 2;
     check("RegQueryValueExW too small", RegQueryValueExW(key, L"Name", NULL, &type, (BYTE *)text, &size) == ERROR_MORE_DATA && size == 8);
     size = sizeof text;
-    check("RegGetValueW string", RegGetValueW(HKEY_CURRENT_USER, L"Software\\OSyxRuntimeTest\\Sub", L"Name", RRF_RT_REG_SZ, &type, text, &size) == ERROR_SUCCESS && wstr_eq(text, L"Zen"));
+    check("RegGetValueW string", RegGetValueW(HKEY_CURRENT_USER, L"Software\\FerNTRuntimeTest\\Sub", L"Name", RRF_RT_REG_SZ, &type, text, &size) == ERROR_SUCCESS && wstr_eq(text, L"Zen"));
     size = sizeof text;
     check("RegGetValueW expands", RegGetValueW(key, NULL, L"Dir", RRF_RT_REG_SZ, &type, text, &size) == ERROR_SUCCESS && type == REG_SZ && wstr_eq(text, L"Windows_NT\\x"));
     size = sizeof text;
@@ -234,9 +234,9 @@ void __stdcall start(void) {
     check("missing value", RegQueryValueExW(key, L"Nope", NULL, NULL, NULL, NULL) == ERROR_FILE_NOT_FOUND);
     check("read-only handle cannot write", RegSetValueExW(key, L"X", 0, REG_DWORD, (BYTE *)&dw, 4) == ERROR_ACCESS_DENIED);
     RegCloseKey(key);
-    check("missing key", RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\OSyxRuntimeTest\\None", 0, KEY_READ, &key) == ERROR_FILE_NOT_FOUND);
-    check("key with subkeys is not deleted", RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\OSyxRuntimeTest") != ERROR_SUCCESS);
-    check("delete subkey", RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\OSyxRuntimeTest\\Sub") == ERROR_SUCCESS);
-    check("delete parent", RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\OSyxRuntimeTest") == ERROR_SUCCESS);
+    check("missing key", RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\FerNTRuntimeTest\\None", 0, KEY_READ, &key) == ERROR_FILE_NOT_FOUND);
+    check("key with subkeys is not deleted", RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\FerNTRuntimeTest") != ERROR_SUCCESS);
+    check("delete subkey", RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\FerNTRuntimeTest\\Sub") == ERROR_SUCCESS);
+    check("delete parent", RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\FerNTRuntimeTest") == ERROR_SUCCESS);
     finish("runtime");
 }

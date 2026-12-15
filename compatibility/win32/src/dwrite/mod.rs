@@ -161,7 +161,7 @@ extern "win64" fn release<T>(this: u64) -> u32 {
 }
 
 /// A method this implementation does not provide.
-/// -v or OSYX_WINRUN_FAILTRACE: interfaces and methods programs miss.
+/// -v or FERNT_WINRUN_FAILTRACE: interfaces and methods programs miss.
 fn traced() -> bool {
     crate::VERBOSE.load(Ordering::Relaxed) || crate::kernel32::TRACE.load(Ordering::Relaxed)
 }
@@ -226,7 +226,7 @@ struct FaceData {
 }
 
 fn read_local(win: &str) -> Option<(Arc<Vec<u8>>, u64)> {
-    let p = path::to_osyx(win, &crate::kernel32::cwd_win()).ok()?;
+    let p = path::to_fernt(win, &crate::kernel32::cwd_win()).ok()?;
     let bytes = os_std::fs::read(&p).ok()?;
     // FILETIME: 100 ns units since 1601.
     let mtime = os_sys::stat(&p).map(|s| (s.mtime_ns / 100) as u64 + 116_444_736_000_000_000).unwrap_or(0);
@@ -260,7 +260,7 @@ fn system() -> Arc<System> {
 
 fn scan() -> System {
     let mut files = Vec::new();
-    let dir = path::to_osyx(FONTS_DIR, "C:\\").unwrap_or_default();
+    let dir = path::to_fernt(FONTS_DIR, "C:\\").unwrap_or_default();
     let mut names: Vec<String> =
         os_std::fs::read_dir(&dir).map(|it| it.map(|e| String::from(e.file_name())).collect()).unwrap_or_default();
     names.sort();

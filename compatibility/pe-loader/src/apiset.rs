@@ -20,7 +20,7 @@
 //!
 //! The parser works on any v6 namespace (the contract count and the hosts
 //! come from the data, never from constants); [`SchemaBuilder`] writes one,
-//! which is how OSyx ships its own schema for the contracts it implements.
+//! which is how FerNT ships its own schema for the contracts it implements.
 
 use alloc::string::String;
 use alloc::vec::Vec;

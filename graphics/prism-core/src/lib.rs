@@ -15,6 +15,7 @@
 
 extern crate alloc;
 
+pub mod channel;
 pub mod compositor;
 pub mod damage;
 pub mod draw;

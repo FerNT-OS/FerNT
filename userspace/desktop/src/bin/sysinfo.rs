@@ -1,5 +1,5 @@
 //! System Information (`/system/bin/sysinfo`): live facts about the running
-//! system, all read from the kernel and the file systems: OSyx and kernel
+//! system, all read from the kernel and the file systems: FerNT and kernel
 //! version, CPU (CPUID), memory, uptime, display, input devices, mounted
 //! file systems with their usage, and the process list. Refreshed every
 //! second.
@@ -11,14 +11,14 @@
 mod common;
 
 use common::{become_user, human_duration, human_size, run_app, system_tz, unix_now, App, Ctx};
+use fernt_gfx::Rect;
+use fernt_ui::layout::{inset, split_left, split_top};
+use fernt_ui::time::Tz;
+use fernt_ui::widget::{Column, ListItem, ListView, Panel, ScrollView};
+use fernt_ui::{Align, Event as Ui, FontKind, Icon, Painter};
 use os_std::prelude::*;
 use os_std::time::Instant;
 use os_std::{fs, os, system};
-use osyx_gfx::Rect;
-use osyx_ui::layout::{inset, split_left, split_top};
-use osyx_ui::time::Tz;
-use osyx_ui::widget::{Column, ListItem, ListView, Panel, ScrollView};
-use osyx_ui::{Align, Event as Ui, FontKind, Icon, Painter};
 use prism_client::WindowSpec;
 
 os_std::entry!(main);
@@ -132,9 +132,9 @@ fn gather(procs: &mut Vec<ListItem>) -> Info {
         .unwrap_or_default();
     inputs.sort();
     Info {
-        release: fs::read_to_string("/etc/osyx-release")
+        release: fs::read_to_string("/etc/fernt-release")
             .map(|s| String::from(s.trim()))
-            .unwrap_or_else(|_| String::from("OSyx")),
+            .unwrap_or_else(|_| String::from("FerNT")),
         kernel: si.as_ref().map_or(String::from("?"), |i| String::from(os::kernel_version(i))),
         abi: si.as_ref().map_or(0, |i| i.abi_version),
         cpu: cpu_brand(),
@@ -164,8 +164,10 @@ fn main() -> i32 {
     let info = gather(&mut items);
     procs.set_items(items);
     println!(
-        "sysinfo: {} | kernel {} | {} | {} processes, {} mounts",
+        "sysinfo: {} | {} ({}) | kernel {} | {} | {} processes, {} mounts",
         info.release,
+        env!("FERNT_EDITION_TITLE"),
+        env!("FERNT_CHANNEL_ID"),
         info.kernel,
         info.cpu,
         info.procs,
@@ -285,9 +287,16 @@ impl App for SysInfo {
         let i = &self.info;
         p.fill(Rect::new(0, 0, w, h), t.window);
         let full = inset(Rect::new(0, 0, w, h), 16);
-        p.text(FontKind::Display, full.x + 2, full.y - 4, "OSyx", t.text);
-        let dw = p.fonts.measure(FontKind::Display, "OSyx") as i32;
-        let sub = format!("{}  ·  kernel {}  ·  ABI {}  ·  x86_64", i.release, i.kernel, i.abi);
+        p.text(FontKind::Display, full.x + 2, full.y - 4, "FerNT", t.text);
+        let dw = p.fonts.measure(FontKind::Display, "FerNT") as i32;
+        let sub = format!(
+            "{}  ·  {} ({})  ·  kernel {}  ·  ABI {}  ·  x86_64",
+            i.release,
+            env!("FERNT_EDITION_TITLE"),
+            env!("FERNT_CHANNEL_ID"),
+            i.kernel,
+            i.abi
+        );
         p.text(FontKind::Ui, full.x + dw + 18, full.y + 14, &sub, t.text_dim);
         let now = self.tz.local(unix_now());
         let clock = format!("{} {}", now.iso(), now.zone);
@@ -302,6 +311,7 @@ impl App for SysInfo {
             r,
             &[
                 ("Host", i.hostname.clone()),
+                ("Build", String::from(env!("FERNT_BUILD_TAG"))),
                 ("Architecture", String::from("x86_64 (long mode, ring 3 user space)")),
                 ("Processor", i.cpu.clone()),
                 ("Uptime", human_duration(i.uptime_s)),

@@ -1,4 +1,4 @@
-//! Building blocks of the OSyx virtual file system that do not depend on
+//! Building blocks of the FerNT virtual file system that do not depend on
 //! the kernel: path handling, permission checks, the mount table and the
 //! types file system drivers exchange with the VFS.
 //!
@@ -14,8 +14,8 @@ pub mod path;
 pub mod perm;
 pub mod sandbox;
 
+pub use fernt_abi::{Errno, FileStat};
 pub use mounts::MountTable;
-pub use osyx_abi::{Errno, FileStat};
 pub use perm::{Access, Cred};
 
 use alloc::string::String;
@@ -25,7 +25,7 @@ use alloc::string::String;
 pub struct DirEntry {
     pub name: String,
     pub ino: u64,
-    /// `osyx_abi::KIND_*`.
+    /// `fernt_abi::KIND_*`.
     pub kind: u32,
 }
 
@@ -40,9 +40,9 @@ pub enum NewNode<'a> {
 impl NewNode<'_> {
     pub fn kind(&self) -> u32 {
         match self {
-            NewNode::File => osyx_abi::KIND_FILE,
-            NewNode::Dir => osyx_abi::KIND_DIR,
-            NewNode::Symlink(_) => osyx_abi::KIND_SYMLINK,
+            NewNode::File => fernt_abi::KIND_FILE,
+            NewNode::Dir => fernt_abi::KIND_DIR,
+            NewNode::Symlink(_) => fernt_abi::KIND_SYMLINK,
         }
     }
 }

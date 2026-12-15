@@ -1,4 +1,4 @@
-//! OSyx system updates: what a release publishes and how a system checks it.
+//! FerNT system updates: what a release publishes and how a system checks it.
 //!
 //! A release is three files next to each other (GitHub Releases):
 //!
@@ -12,7 +12,7 @@
 //! Manifest text:
 //!
 //! ```text
-//! osyx-update 1
+//! fernt-update 1
 //! version 0.2.0
 //! payload <sha256> <size>
 //! file <sha256> <size> <mode, octal> <path>
@@ -34,18 +34,18 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
-pub const MAGIC: &str = "osyx-update 1";
+pub const MAGIC: &str = "fernt-update 1";
 pub const MANIFEST: &str = "manifest.txt";
 pub const SIGNATURE: &str = "manifest.sig";
 pub const PAYLOAD: &str = "payload.bin";
 /// Suffix used for files staged beside update targets.
-pub const STAGED_SUFFIX: &str = ".osyx-new";
+pub const STAGED_SUFFIX: &str = ".fernt-new";
 
 /// Preserve custom update servers while following the repository transfer.
 pub fn update_url(url: &str) -> &str {
     let url = url.trim_end_matches('/');
-    if url == "https://github.com/v3nn7/OSyx/releases/latest/download" {
-        "https://github.com/OSyxSoftware/OSyx/releases/latest/download"
+    if url == "https://github.com/v3nn7/FerNT/releases/latest/download" {
+        "https://github.com/FerNTSoftware/FerNT/releases/latest/download"
     } else {
         url
     }
@@ -59,7 +59,7 @@ pub const PUBLIC_KEY_HEX: &str = include_str!("../release.pub");
 /// Manifest paths below this go to the EFI system partition.
 pub const ESP_PREFIX: &str = "esp/";
 /// The boot files an update may replace on the EFI system partition.
-pub const ESP_FILES: &[&str] = &["esp/EFI/OSYX/KERNEL.ELF", "esp/EFI/BOOT/BOOTX64.EFI"];
+pub const ESP_FILES: &[&str] = &["esp/EFI/FERNT/KERNEL.ELF", "esp/EFI/BOOT/BOOTX64.EFI"];
 /// Parts of the root file system that belong to the system.
 pub const SYSTEM_DIRS: &[&str] = &["bin/", "usr/", "system/", "Windows/", "opt/apps/", "etc/firmware/"];
 
@@ -124,7 +124,7 @@ pub fn newer(candidate: &str, current: &str) -> bool {
     false
 }
 
-/// The version in `/etc/osyx-release` ("OSyx 0.1.0").
+/// The version in `/etc/fernt-release` ("FerNT 0.1.0").
 pub fn release_version(text: &str) -> Option<&str> {
     text.split_whitespace().last()
 }
@@ -142,7 +142,7 @@ impl Manifest {
     pub fn parse(text: &str) -> Result<Manifest, String> {
         let mut lines = text.lines();
         if lines.next() != Some(MAGIC) {
-            return Err(String::from("not an OSyx update manifest"));
+            return Err(String::from("not an FerNT update manifest"));
         }
         let mut version = None;
         let mut payload = None;
@@ -254,14 +254,14 @@ mod tests {
             version: "0.2.0".to_string(),
             payload_size: 30,
             payload_sha256: [1; 32],
-            files: vec![entry("bin/init", 10), entry("esp/EFI/OSYX/KERNEL.ELF", 20)],
+            files: vec![entry("bin/init", 10), entry("esp/EFI/FERNT/KERNEL.ELF", 20)],
         };
         assert_eq!(Manifest::parse(&m.to_text()).unwrap(), m);
         let short = m.to_text().replace(" 30\n", " 31\n");
         assert!(Manifest::parse(&short).is_err(), "sizes must add up");
         let evil = m.to_text().replace("bin/init", "etc/shadow");
         assert!(Manifest::parse(&evil).is_err());
-        assert!(Manifest::parse("osyx-update 2\nversion 1\n").is_err());
+        assert!(Manifest::parse("fernt-update 2\nversion 1\n").is_err());
     }
 
     #[test]
@@ -278,7 +278,7 @@ mod tests {
     #[test]
     fn manifest_rejects_staging_path_collisions_in_either_order() {
         for files in
-            [vec![entry("bin/a", 1), entry("bin/a.osyx-new", 1)], vec![entry("bin/a.osyx-new", 1), entry("bin/a", 1)]]
+            [vec![entry("bin/a", 1), entry("bin/a.fernt-new", 1)], vec![entry("bin/a.fernt-new", 1), entry("bin/a", 1)]]
         {
             let manifest = Manifest { version: "1.0".to_string(), payload_size: 2, payload_sha256: [0; 32], files };
             assert!(Manifest::parse(&manifest.to_text()).is_err());
@@ -287,7 +287,7 @@ mod tests {
             version: "1.0".to_string(),
             payload_size: 2,
             payload_sha256: [0; 32],
-            files: vec![entry("bin/a", 1), entry("bin/b.osyx-new", 1)],
+            files: vec![entry("bin/a", 1), entry("bin/b.fernt-new", 1)],
         };
         assert!(Manifest::parse(&manifest.to_text()).is_ok());
     }
@@ -322,7 +322,7 @@ mod tests {
             "bin/",
             "bin",
             "home/user/a",
-            "esp/EFI/OSYX/CMDLINE.TXT",
+            "esp/EFI/FERNT/CMDLINE.TXT",
             "opt/zen/zen.exe",
             "bin\\x",
         ] {
@@ -339,7 +339,7 @@ mod tests {
         assert!(!newer("0.1", "0.1.0"));
         assert!(!newer("0.1.0", "0.2.0"));
         assert!(!newer("x", "0.1.0"));
-        assert_eq!(release_version("OSyx 0.1.0\n"), Some("0.1.0"));
+        assert_eq!(release_version("FerNT 0.1.0\n"), Some("0.1.0"));
     }
 }
 
@@ -347,8 +347,8 @@ mod tests {
 mod update_url_tests {
     #[test]
     fn migrates_only_the_old_official_url() {
-        let new = "https://github.com/OSyxSoftware/OSyx/releases/latest/download";
-        assert_eq!(super::update_url("https://github.com/v3nn7/OSyx/releases/latest/download/"), new);
+        let new = "https://github.com/FerNTSoftware/FerNT/releases/latest/download";
+        assert_eq!(super::update_url("https://github.com/v3nn7/FerNT/releases/latest/download/"), new);
         assert_eq!(super::update_url(new), new);
         assert_eq!(super::update_url("https://example.org/releases/"), "https://example.org/releases");
     }

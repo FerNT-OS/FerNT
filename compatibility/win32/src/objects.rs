@@ -1,5 +1,5 @@
 //! The per-process Windows handle table and the objects behind handles:
-//! files (OSyx kernel file handles with Windows sharing and delete-on-close
+//! files (FerNT kernel file handles with Windows sharing and delete-on-close
 //! rules on top), console streams, threads, events, mutexes and sections.
 //!
 //! Handle values are multiples of 4 from 0x100, like Windows'; the pseudo
@@ -107,9 +107,9 @@ pub fn delete_blocked(key: (u64, u64)) -> bool {
 pub const PIPE_DEV: u64 = u64::MAX;
 
 pub struct FileObj {
-    /// OSyx kernel file handle.
+    /// FerNT kernel file handle.
     pub fd: u64,
-    /// Canonical OSyx path (for delete-on-close and names).
+    /// Canonical FerNT path (for delete-on-close and names).
     pub path: String,
     pub access: (bool, bool, bool),
     pub key: (u64, u64),
@@ -246,7 +246,7 @@ impl EventObj {
         self.word().store(on as u32, Ordering::SeqCst);
         if on {
             self.last_set_by.store(os_sys::gettid(), Ordering::Relaxed);
-            self.last_set_at.store(os_sys::clock(osyx_abi::CLOCK_MONOTONIC).unwrap_or(0), Ordering::Relaxed);
+            self.last_set_at.store(os_sys::clock(fernt_abi::CLOCK_MONOTONIC).unwrap_or(0), Ordering::Relaxed);
             if self.is_shared() {
                 os_sys::futex_wake(self.word().as_ptr(), u32::MAX);
             }
@@ -469,7 +469,7 @@ pub struct SemaphoreObj {
     pub max: i32,
 }
 
-/// A section (file mapping): page-file memory as an OSyx shared memory
+/// A section (file mapping): page-file memory as an FerNT shared memory
 /// object (`shm`), or the file it maps (`shm` 0); see mapping.rs.
 pub struct SectionObj {
     pub shm: u64,
@@ -828,13 +828,13 @@ pub fn exit_if_terminated() {
 
 /// The futex wait of a Windows thread's blocking call: a thread that
 /// TerminateThread ends while it sleeps here ends on waking.
-pub fn futex_sleep(word: *const u32, expected: u32, ns: u64) -> Result<(), osyx_abi::Errno> {
+pub fn futex_sleep(word: *const u32, expected: u32, ns: u64) -> Result<(), fernt_abi::Errno> {
     let r = os_sys::futex_wait(word, expected, ns);
     exit_if_terminated();
     r
 }
 
-/// How many `signal_all` calls have run (`OSYX_WINRUN_COUNT` diagnostics).
+/// How many `signal_all` calls have run (`FERNT_WINRUN_COUNT` diagnostics).
 pub static SIGNALS: AtomicU64 = AtomicU64::new(0);
 
 /// Wakes every waiter to re-check its objects.
@@ -859,7 +859,7 @@ pub fn wait_for_change(seq: u32, timeout: Duration) -> bool {
     let ns = timeout.as_nanos().max(1) as u64;
     let r = futex_sleep(SEQ.as_ptr(), seq, ns);
     WAITERS.fetch_sub(1, Ordering::SeqCst);
-    matches!(r, Err(osyx_abi::Errno::WouldBlock))
+    matches!(r, Err(fernt_abi::Errno::WouldBlock))
 }
 
 pub const WAIT_OBJECT_0: u32 = 0;
@@ -1015,7 +1015,7 @@ pub fn wait(handles: &[u64], all: bool, timeout_ms: u32) -> Result<u32, u32> {
 /// How often a wait that includes a shared event looks at it again.
 const SHARED_POLL_NS: u64 = 2_000_000;
 
-/// An existing named event or mutex (names are per process here: OSyx
+/// An existing named event or mutex (names are per process here: FerNT
 /// has no cross-process Win32 object namespace).
 /// The first open object that satisfies `f`.
 pub fn find(f: impl Fn(&Object) -> bool) -> Option<Object> {

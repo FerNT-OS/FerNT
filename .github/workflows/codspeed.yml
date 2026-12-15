@@ -20,7 +20,7 @@ jobs:
     # requests from forks get no OIDC token there, so their uploads fail with
     # 401 and the analysis run has no data. Skip both instead of failing.
     if: >-
-      github.repository == 'OSyxSoftware/OSyx' &&
+      github.repository == 'FerNTSoftware/FerNT' &&
       (github.event_name != 'pull_request' ||
        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest

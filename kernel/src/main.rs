@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 v3nn7
 // SPDX-License-Identifier: MPL-2.0
-//! OSyx kernel entry point and early initialisation.
+//! FerNT kernel entry point and early initialisation.
 //!
 //! Init order matters:
 //!  1. serial and the early framebuffer log (diagnostics), BootInfo
@@ -72,10 +72,13 @@ mod wireless;
 use alloc::vec::Vec;
 use arch::cpu;
 use core::fmt::Write as _;
-use osyx_bootinfo::{BootInfo, MemoryDescriptor, MemoryKind};
+use fernt_bootinfo::{BootInfo, MemoryDescriptor, MemoryKind};
 use sync::BootCell;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const CHANNEL_ID: &str = env!("FERNT_CHANNEL_ID");
+pub const EDITION_TITLE: &str = env!("FERNT_EDITION_TITLE");
+pub const BUILD_TAG: &str = env!("FERNT_BUILD_TAG");
 const MAX_MEMORY_REGIONS: usize = 512;
 const MAX_CMDLINE: usize = 4096;
 
@@ -124,7 +127,7 @@ pub fn boot_option_value(key: &str) -> Option<&'static str> {
 /// BootInfo in RDI, interrupts disabled and a 128 KiB stack.
 ///
 /// # Safety
-/// Only the OSyx boot loader may call this, as described in `osyx_bootinfo`.
+/// Only the FerNT boot loader may call this, as described in `fernt_bootinfo`.
 #[no_mangle]
 #[link_section = ".text.entry"]
 pub unsafe extern "C" fn _start(info: *const BootInfo) -> ! {
@@ -157,14 +160,22 @@ pub unsafe extern "C" fn _start(info: *const BootInfo) -> ! {
     unsafe { arch::idt::init() };
     mark(6);
     kprintln!("kernel entry reached");
-    kprintln!("OSyx kernel {} (x86_64) starting", VERSION);
+    kprintln!("FerNT kernel {} (x86_64) starting", VERSION);
+    #[cfg(any(fernt_channel_full_diagnostics, fernt_channel_crash_dumps))]
+    kprintln!("channel: {} ({})", EDITION_TITLE, BUILD_TAG);
     if let Err(e) = raw.validate() {
         kprintln!("FATAL: invalid BootInfo: {:?}", e);
         cpu::halt_forever();
     }
     // SAFETY: the header is valid, so the map and command line pointers come
-    // from the OSyx loader and point into its (still intact) BootInfo region.
+    // from the FerNT loader and point into its (still intact) BootInfo region.
     let boot = unsafe { BOOT.init(copy_boot_data(&raw)) };
+    #[cfg(fernt_channel_full_diagnostics)]
+    {
+        assert!(boot.cmdline().len() <= MAX_CMDLINE);
+        assert!(boot.memory_map().len() <= MAX_MEMORY_REGIONS);
+        kprintln!("diagnostics: full channel logging and runtime assertions enabled");
+    }
     smp::init_diagnostics();
     kprintln!(
         "boot loader {}.{}.{}, command line: {:?}",
@@ -206,7 +217,7 @@ pub unsafe extern "C" fn _start(info: *const BootInfo) -> ! {
     if let Some((cols, rows)) = earlycon::geometry() {
         kprintln!("console: early framebuffer log, {} x {} characters", cols, rows);
     }
-    acpi::init(if raw.flags & osyx_bootinfo::FLAG_ACPI != 0 { raw.acpi_rsdp } else { 0 });
+    acpi::init(if raw.flags & fernt_bootinfo::FLAG_ACPI != 0 { raw.acpi_rsdp } else { 0 });
     // SAFETY: IDT is loaded, interrupts still disabled.
     unsafe { arch::pic::init() };
     // The local APIC receives device MSIs and provides the tick timer.
@@ -238,7 +249,7 @@ pub unsafe extern "C" fn _start(info: *const BootInfo) -> ! {
     // USB comes up in its own threads: input devices and USB disks appear
     // asynchronously. Boot waits (bounded) only so a root filesystem on a
     // USB disk is found before the partition scan.
-    input::init(boot.has_option("input.log"));
+    input::init(boot.has_option("input.log") || cfg!(fernt_channel_full_diagnostics));
     let usb_controllers = drivers::xhci::probe(&pci_devices);
     kprintln!("usb: {} xHCI controller(s)", usb_controllers);
     if usb_controllers > 0 {
@@ -313,7 +324,7 @@ pub unsafe extern "C" fn _start(info: *const BootInfo) -> ! {
         "display: {}",
         match (has_display, earlycon::active()) {
             (true, true) => "status screen ready; the boot log stays until a process takes the display (log.screen)",
-            (true, false) if display::info().is_some_and(|d| d.backend == osyx_abi::ipc::BACKEND_VIRTIO_GPU) =>
+            (true, false) if display::info().is_some_and(|d| d.backend == fernt_abi::ipc::BACKEND_VIRTIO_GPU) =>
                 "status screen active on virtio-gpu",
             (true, false) => "status screen active on the GOP framebuffer",
             (false, true) => "status screen unavailable; the boot log stays",
@@ -321,7 +332,7 @@ pub unsafe extern "C" fn _start(info: *const BootInfo) -> ! {
         }
     );
     let summary = if testing {
-        display::status("Running self-tests", osyx_gfx::splash::TEXT, &[]);
+        display::status("Running self-tests", fernt_gfx::splash::TEXT, &[]);
         selftest::run(boot)
     } else {
         kprintln!("normal boot: tests disabled (enable with init.args=tests)");
@@ -341,7 +352,7 @@ pub unsafe extern "C" fn _start(info: *const BootInfo) -> ! {
         let _ = write!(line1, "{} MiB free", free >> 8);
     }
     let mut ok = summary.failed == 0;
-    display::status("Starting init", osyx_gfx::splash::TEXT, &[line1.as_str()]);
+    display::status("Starting init", fernt_gfx::splash::TEXT, &[line1.as_str()]);
 
     let mut line2 = Line::new();
     let init_name = boot.option_value("init").unwrap_or("init");
@@ -350,8 +361,8 @@ pub unsafe extern "C" fn _start(info: *const BootInfo) -> ! {
     exec::clear();
     filecache::clear();
     log_subsystems();
-    let color = if ok { osyx_gfx::splash::OK } else { osyx_gfx::splash::ERROR };
-    let title = if ok { "OSyx kernel is running" } else { "OSyx: a check failed" };
+    let color = if ok { fernt_gfx::splash::OK } else { fernt_gfx::splash::ERROR };
+    let title = if ok { "FerNT kernel is running" } else { "FerNT: a check failed" };
     display::status(title, color, &[line1.as_str(), line2.as_str()]);
 
     if let Some(kind) = boot.option_value("test.fault").filter(|_| testing) {
@@ -376,7 +387,7 @@ pub unsafe extern "C" fn _start(info: *const BootInfo) -> ! {
 }
 
 /// Environment of the init program.
-const INIT_ENV: [&str; 3] = ["PATH=/bin:/usr/bin", "HOME=/", "TERM=osyx"];
+const INIT_ENV: [&str; 3] = ["PATH=/bin:/usr/bin", "HOME=/", "TERM=fernt"];
 
 /// Runs the init program (`init=<name or path>`, searched in /bin and
 /// /usr/bin like any program) with `init.args=a,b,c` and checks its exit
@@ -397,8 +408,8 @@ fn run_init(boot: &BootData, name: &str, summary: &mut Line) -> bool {
         }
     };
     let spawned = process::spawn(process::KERNEL_PID, &req);
-    if let Err(process::ExecError::Load(osyx_abi::Errno::NotFound)) = spawned {
-        kprintln!("no init program {:?} in {}", name, osyx_abi::PROGRAM_PATH.join(" or "));
+    if let Err(process::ExecError::Load(fernt_abi::Errno::NotFound)) = spawned {
+        kprintln!("no init program {:?} in {}", name, fernt_abi::PROGRAM_PATH.join(" or "));
         let _ = write!(summary, "No init program (/bin/{})", name);
         return true;
     }
@@ -490,9 +501,9 @@ fn idle(line1: Line, line2: Line, ok: bool) -> ! {
             let mut up = Line::new();
             let _ = write!(up, "Uptime {} s", t / hz);
             let (title, color) = if ok {
-                ("OSyx kernel is running", osyx_gfx::splash::OK)
+                ("FerNT kernel is running", fernt_gfx::splash::OK)
             } else {
-                ("OSyx: a check failed", osyx_gfx::splash::ERROR)
+                ("FerNT: a check failed", fernt_gfx::splash::ERROR)
             };
             display::status(title, color, &[line1.as_str(), line2.as_str(), up.as_str()]);
         }
@@ -602,6 +613,10 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     // SAFETY: we never return to whoever may hold the serial lock.
     unsafe { serial::SERIAL.force_unlock() };
     kprintln!("KERNEL PANIC: {}", info);
+    #[cfg(any(fernt_channel_full_diagnostics, fernt_channel_crash_dumps))]
+    kprintln!("crash-dump: kernel channel={} tag={} info={}", CHANNEL_ID, BUILD_TAG, info);
+    #[cfg(fernt_channel_full_diagnostics)]
+    kprintln!("crash-dump: kernel assertion diagnostics enabled");
     let mut msg = Line::new();
     let _ = write!(msg, "{}", info.message());
     display::panic_screen(msg.as_str());

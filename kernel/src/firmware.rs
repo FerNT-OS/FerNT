@@ -11,8 +11,8 @@
 use crate::sync::IrqSpinLock;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
-use osyx_abi::{firmware as op, Errno};
-use osyx_bootinfo::{MemoryDescriptor, MemoryKind};
+use fernt_abi::{firmware as op, Errno};
+use fernt_bootinfo::{MemoryDescriptor, MemoryKind};
 
 /// Physical ranges [start, end) of RAM the kernel owns.
 static KERNEL_RAM: IrqSpinLock<Vec<(u64, u64)>> = IrqSpinLock::new(Vec::new());
@@ -49,10 +49,10 @@ pub fn overlaps_kernel_ram(start: u64, len: u64) -> bool {
     KERNEL_RAM.lock().iter().any(|&(s, e)| start < e && end > s)
 }
 
-/// `buf`, `len`: an encoded `osyx_i2c::spec` description (at most
+/// `buf`, `len`: an encoded `fernt_i2c::spec` description (at most
 /// `spec::MAX_BYTES`); returns the number of devices the kernel claimed.
 fn i2c_hid(buf: u64, len: u64) -> Result<u64, Errno> {
-    if len == 0 || len > osyx_i2c::spec::MAX_BYTES as u64 {
+    if len == 0 || len > fernt_i2c::spec::MAX_BYTES as u64 {
         return Err(Errno::InvalidArgument);
     }
     let mut bytes = alloc::vec![0u8; len as usize];
@@ -64,7 +64,7 @@ fn width_ok(width: u64) -> bool {
     matches!(width, 1 | 2 | 4 | 8)
 }
 
-/// `firmware(op, a, b, c, d)`; see `osyx_abi::firmware`.
+/// `firmware(op, a, b, c, d)`; see `fernt_abi::firmware`.
 pub fn syscall(code: u64, a: u64, b: u64, c: u64, d: u64) -> Result<u64, Errno> {
     if !crate::process::current_identity().0.is_root() {
         return Err(Errno::PermissionDenied);

@@ -25,12 +25,12 @@ const PI_2: Dd = Dd { hi: core::f64::consts::FRAC_PI_2, lo: 6.123_233_995_736_76
 static LIBM_CALLS: [core::sync::atomic::AtomicU64; 22] = [const { core::sync::atomic::AtomicU64::new(0) }; 22];
 static LIBM_TRACE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
-/// Opt-in (`OSYX_LIBM_TRACE=1`): the per-call counters stay cheap and silent
+/// Opt-in (`FERNT_LIBM_TRACE=1`): the per-call counters stay cheap and silent
 /// in normal runs.
 fn libm_trace() -> bool {
     match LIBM_TRACE.load(core::sync::atomic::Ordering::Relaxed) {
         0 => {
-            let on = os_std::env::var("OSYX_LIBM_TRACE").is_ok_and(|v| v == "1");
+            let on = os_std::env::var("FERNT_LIBM_TRACE").is_ok_and(|v| v == "1");
             LIBM_TRACE.store(if on { 2 } else { 1 }, core::sync::atomic::Ordering::Relaxed);
             on
         }

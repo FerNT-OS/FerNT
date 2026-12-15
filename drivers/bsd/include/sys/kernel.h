@@ -1,2 +1,2 @@
-/* OpenBSD <sys/kernel.h>: provided by the OSyx compatibility layer. */
-#include <osyx_bsd.h>
+/* OpenBSD <sys/kernel.h>: provided by the FerNT compatibility layer. */
+#include <fernt_bsd.h>

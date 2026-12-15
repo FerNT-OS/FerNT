@@ -22,9 +22,9 @@ use os_std::thread;
 use os_std::time::{Duration, Instant};
 
 const STICK: &str = "/media/PENDRIVE";
-const NOTE: &str = "written to the stick by OSyx\n";
+const NOTE: &str = "written to the stick by FerNT\n";
 
-use osyx_abi::media::{self, Disk, DiskState};
+use fernt_abi::media::{self, Disk, DiskState};
 
 fn status() -> Vec<Disk> {
     media::parse(&fs::read_to_string(media::STATUS_PATH).unwrap_or_default())
@@ -74,11 +74,11 @@ pub fn run() -> i32 {
     }
     let disk = status().into_iter().find(|d| mounted_at(d, STICK)).map(|d| d.name).unwrap_or_default();
     check("read HELLO.TXT", fs::read_to_string(format!("{STICK}/HELLO.TXT")).is_ok_and(|s| s.starts_with("Hello")));
-    let wrote = fs::write(format!("{STICK}/OSYX.TXT"), NOTE).is_ok();
-    check("write OSYX.TXT", wrote);
+    let wrote = fs::write(format!("{STICK}/FERNT.TXT"), NOTE).is_ok();
+    check("write FERNT.TXT", wrote);
     check(
         "files on the stick belong to the desktop user",
-        fs::metadata(format!("{STICK}/OSYX.TXT"))
+        fs::metadata(format!("{STICK}/FERNT.TXT"))
             .is_ok_and(|m| m.uid() == media::OWNER_UID && m.gid() == media::OWNER_GID),
     );
     let statfs_ok = os_std::os::statfs(STICK).is_ok_and(|s| s.total_blocks > 0);
@@ -91,7 +91,7 @@ pub fn run() -> i32 {
     check("volume still mounted after the refusal", status().iter().any(|d| mounted_at(d, STICK)));
     check(
         "file still readable after the refusal",
-        fs::read_to_string(format!("{STICK}/OSYX.TXT")).as_deref() == Ok(NOTE),
+        fs::read_to_string(format!("{STICK}/FERNT.TXT")).as_deref() == Ok(NOTE),
     );
     drop(held);
     check("eject after closing the file", eject(&disk).is_ok());
@@ -107,12 +107,12 @@ pub fn run() -> i32 {
     check("old disk entry removed after the unplug", !status().iter().any(|d| d.name == disk));
     check(
         "file written before the eject survived",
-        fs::read_to_string(format!("{STICK}/OSYX.TXT")).as_deref() == Ok(NOTE),
+        fs::read_to_string(format!("{STICK}/FERNT.TXT")).as_deref() == Ok(NOTE),
     );
     let disk2 = status().into_iter().find(|d| mounted_at(d, STICK)).map(|d| d.name).unwrap_or_default();
 
     // 4. Pulled out while a file is open.
-    let mut open = OpenOptions::new().read(true).write(true).open(format!("{STICK}/OSYX.TXT"));
+    let mut open = OpenOptions::new().read(true).write(true).open(format!("{STICK}/FERNT.TXT"));
     check("open file before the yank", open.is_ok());
     println!("MEDIA_READY_YANK {disk2}");
     let gone = wait_for("volume removal after yank", 60, || !status().iter().any(|d| d.name == disk2));

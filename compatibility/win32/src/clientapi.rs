@@ -441,7 +441,7 @@ extern "win64" fn CreateJobObjectA(sa: u64, name: *const u8) -> u64 {
 
 // ---- debugging -------------------------------------------------------------------------
 
-/// DebugActiveProcess: OSyx has no debugging interface (no debug events,
+/// DebugActiveProcess: FerNT has no debugging interface (no debug events,
 /// no way to stop another process's threads), so no process can be
 /// attached: ERROR_NOT_SUPPORTED. The program's own handle still has to
 /// name a process (ERROR_INVALID_PARAMETER otherwise, as on Windows).
@@ -798,7 +798,7 @@ static EXECUTION_STATE: os_std::sync::Mutex<alloc::collections::BTreeMap<u64, u3
 /// SetThreadExecutionState: ES_SYSTEM_REQUIRED (1), ES_DISPLAY_REQUIRED
 /// (2), ES_AWAYMODE_REQUIRED (0x40), kept while ES_CONTINUOUS (0x80000000)
 /// is set; returns the thread's previous state (0 for invalid flags).
-/// OSyx does not suspend or blank the screen on idle, so the requests are
+/// FerNT does not suspend or blank the screen on idle, so the requests are
 /// already met.
 extern "win64" fn SetThreadExecutionState(flags: u32) -> u32 {
     const ES_CONTINUOUS: u32 = 0x8000_0000;

@@ -1,5 +1,5 @@
 //! Text Editor (`/system/bin/edit [file]`): a plain-text and source editor
-//! on the OSyx toolkit.
+//! on the FerNT toolkit.
 //!
 //! * Opens and saves UTF-8 files (line ends are kept as found: LF or CRLF);
 //!   a file that is not UTF-8 is shown read-only.
@@ -18,14 +18,14 @@
 mod common;
 
 use common::{become_user, run_app, App, Ctx};
+use fernt_gfx::Rect;
+use fernt_input::key;
+use fernt_shell::highlight::{self, Kind};
+use fernt_ui::layout::{split_bottom, split_top};
+use fernt_ui::widget::{Button, ButtonStyle, Dialog, Style, TextArea};
+use fernt_ui::{Align, Event as Ui, FontKind, Painter, Response};
 use os_std::prelude::*;
 use os_std::{env, fs};
-use osyx_gfx::Rect;
-use osyx_input::key;
-use osyx_shell::highlight::{self, Kind};
-use osyx_ui::layout::{split_bottom, split_top};
-use osyx_ui::widget::{Button, ButtonStyle, Dialog, Style, TextArea};
-use osyx_ui::{Align, Event as Ui, FontKind, Painter, Response};
 use prism_client::WindowSpec;
 
 os_std::entry!(main);
@@ -134,7 +134,7 @@ fn write_whole(path: &str, data: &[u8], in_place: bool, known: Option<Access>) -
         let nanos = os_std::time::SystemTime::now()
             .duration_since(os_std::time::SystemTime::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos() as u64);
-        let tmp = format!("{target}.{pid:x}-{:x}.osyx-saving", nanos.wrapping_add(u64::from(attempt)));
+        let tmp = format!("{target}.{pid:x}-{:x}.fernt-saving", nanos.wrapping_add(u64::from(attempt)));
         match fs::File::options().write(true).create_new(true).mode(mode).open(&tmp) {
             Ok(f) => {
                 made = Some((f, tmp));

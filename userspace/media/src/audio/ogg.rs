@@ -1,5 +1,5 @@
 //! Ogg (RFC 3533): pages with their CRC, packets split over segments and
-//! pages, and the logical stream of the first codec OSyx can play (Vorbis
+//! pages, and the logical stream of the first codec FerNT can play (Vorbis
 //! or Opus).
 
 use super::opus::oggopus::OggOpusDecoder;
@@ -177,7 +177,7 @@ impl Packets {
     }
 }
 
-/// The first stream in `data` with a codec OSyx decodes.
+/// The first stream in `data` with a codec FerNT decodes.
 pub fn open(data: Vec<u8>) -> Result<Box<dyn Decoder>, String> {
     let crc = crc_table();
     let mut p = 0;
@@ -203,7 +203,7 @@ pub fn open(data: Vec<u8>) -> Result<Box<dyn Decoder>, String> {
         p = pg.body + pg.len;
     }
     Err(match other {
-        Some(c) => alloc::format!("this Ogg file holds {c}, which OSyx cannot play yet"),
+        Some(c) => alloc::format!("this Ogg file holds {c}, which FerNT cannot play yet"),
         None => String::from("no Vorbis or Opus stream in this Ogg file"),
     })
 }

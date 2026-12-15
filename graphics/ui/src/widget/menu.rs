@@ -4,8 +4,8 @@ use crate::layout::contains;
 use crate::paint::{Align, FontKind, Fonts, Painter};
 use alloc::string::String;
 use alloc::vec::Vec;
-use osyx_gfx::Rect;
-use osyx_input::{button, key};
+use fernt_gfx::Rect;
+use fernt_input::{button, key};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MenuItem {

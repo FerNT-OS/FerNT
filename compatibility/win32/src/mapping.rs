@@ -1,7 +1,7 @@
 //! File mappings: `CreateFileMapping`/`MapViewOfFile` and the views behind
 //! `NtMapViewOfSection`.
 //!
-//! Page-file sections are OSyx shared memory objects; their views alias
+//! Page-file sections are FerNT shared memory objects; their views alias
 //! the same pages. File sections use kernel frames shared by volume/inode,
 //! including independent sections and inherited handles in other processes.
 //! Copy-on-write and executable views use private snapshots. Large immutable
@@ -145,7 +145,7 @@ fn create_section(file: Option<u64>, protect: u32, size: u64, name: Option<Strin
                 }
                 // Large immutable resources keep the existing snapshot path.
                 // Writable mappings require the coherent kernel backing.
-                Err(osyx_abi::Errno::NotSupported) if !write => {
+                Err(fernt_abi::Errno::NotSupported) if !write => {
                     SectionObj { shm: 0, file_mapping: false, size, writable: false, executable, file: Some(f), name }
                 }
                 Err(e) => return Err(errno_to_status(e)),
@@ -165,8 +165,8 @@ fn create_section(file: Option<u64>, protect: u32, size: u64, name: Option<Strin
 /// Reads `len` bytes at `offset` of `fd` into `dst` without moving the
 /// file pointer other handles share. Bytes past the end stay zero.
 fn read_at(fd: u64, offset: u64, dst: u64, len: usize) -> Result<(), NtStatus> {
-    let saved = os_sys::seek(fd, 0, osyx_abi::SEEK_CUR).map_err(errno_to_status)?;
-    let mut result = os_sys::seek(fd, offset as i64, osyx_abi::SEEK_SET).map(|_| ());
+    let saved = os_sys::seek(fd, 0, fernt_abi::SEEK_CUR).map_err(errno_to_status)?;
+    let mut result = os_sys::seek(fd, offset as i64, fernt_abi::SEEK_SET).map(|_| ());
     let mut done = 0;
     while result.is_ok() && done < len {
         match os_sys::read_raw(fd, (dst as usize) + done, len - done) {
@@ -175,7 +175,7 @@ fn read_at(fd: u64, offset: u64, dst: u64, len: usize) -> Result<(), NtStatus> {
             Err(e) => result = Err(e),
         }
     }
-    let restored = os_sys::seek(fd, saved as i64, osyx_abi::SEEK_SET);
+    let restored = os_sys::seek(fd, saved as i64, fernt_abi::SEEK_SET);
     result.and(restored.map(|_| ())).map_err(errno_to_status)
 }
 
@@ -378,7 +378,7 @@ pub fn unmap(addr: u64) -> Result<(), NtStatus> {
     unsafe { os_sys::unmap(base as *mut u8, (v.size as usize).next_multiple_of(PAGE)) }.map_err(errno_to_status)
 }
 
-/// The OSyx path of the file mapped at `addr`, for a view of a file.
+/// The FerNT path of the file mapped at `addr`, for a view of a file.
 pub fn view_path(addr: u64) -> Option<String> {
     let views = VIEWS.lock().unwrap();
     let (&base, v) = views.range(..=addr).next_back()?;
@@ -481,7 +481,7 @@ extern "win64" fn MapViewOfFile(section: u64, access: u32, high: u32, low: u32, 
     }
 }
 
-/// Views go where OSyx places them; a requested base address is not
+/// Views go where FerNT places them; a requested base address is not
 /// available (ERROR_INVALID_ADDRESS, as when Windows cannot use it).
 extern "win64" fn MapViewOfFileEx(section: u64, access: u32, high: u32, low: u32, len: usize, base: u64) -> u64 {
     if base != 0 {

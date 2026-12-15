@@ -4,12 +4,12 @@
 //! evaluates the firmware's own methods: `_STA`, `_BIF`/`_BIX` and `_BST` of
 //! every battery device (`PNP0C0A`), `_PSR` of the AC adapter (`ACPI0003`).
 //! Their fields usually live in the embedded controller, which is driven
-//! through its two I/O ports. The `osyx-battery` crate does the work (units,
+//! through its two I/O ports. The `fernt-battery` crate does the work (units,
 //! several batteries, time estimates, EC time-outs); this program supplies
 //! the machine and the schedule.
 //!
 //! Every five seconds (two while the firmware misbehaves) the state goes to
-//! `osyx_abi::BATTERY_STATUS_PATH` in the format of `osyx_abi::battery`;
+//! `fernt_abi::BATTERY_STATUS_PATH` in the format of `fernt_abi::battery`;
 //! what each battery says about itself goes to `BATTERY_INFO_PATH`, the
 //! thermal zones' temperatures (`_TMP`) to `THERMAL_STATUS_PATH` and the lid
 //! switch (`_LID`) to `LID_STATUS_PATH`. A
@@ -30,12 +30,12 @@
 #![no_std]
 #![no_main]
 
+use fernt_abi::battery::Status;
+use fernt_abi::firmware as op;
+use fernt_battery::{Acpi, EcPorts, Hardware, Monitor};
 use os_std::prelude::*;
 use os_std::time::{Duration, Instant};
 use os_std::{fs, thread};
-use osyx_abi::battery::Status;
-use osyx_abi::firmware as op;
-use osyx_battery::{Acpi, EcPorts, Hardware, Monitor};
 
 os_std::entry!(main);
 
@@ -112,7 +112,7 @@ fn write_status(text: &str, last: &mut String) {
     println!("batteryd: {}", text.trim_end().replace('\n', " | "));
     let tmp = "/run/battery.tmp";
     if fs::write(tmp, text).is_ok() {
-        let _ = fs::rename(tmp, osyx_abi::BATTERY_STATUS_PATH);
+        let _ = fs::rename(tmp, fernt_abi::BATTERY_STATUS_PATH);
     }
     *last = String::from(text);
 }
@@ -134,7 +134,7 @@ impl Extras {
             let _ = write!(
                 info,
                 "{}",
-                osyx_abi::battery::Info {
+                fernt_abi::battery::Info {
                     device: id.device,
                     model: id.model,
                     serial: id.serial,
@@ -145,17 +145,17 @@ impl Extras {
             );
         }
         if !info.is_empty() || !self.info.is_empty() {
-            publish(osyx_abi::BATTERY_INFO_PATH, &info, &mut self.info, true);
+            publish(fernt_abi::BATTERY_INFO_PATH, &info, &mut self.info, true);
         }
         let mut thermal = String::new();
         for t in acpi.temperatures() {
-            let _ = write!(thermal, "{}", osyx_abi::battery::ThermalLine(&t.zone, t.decicelsius));
+            let _ = write!(thermal, "{}", fernt_abi::battery::ThermalLine(&t.zone, t.decicelsius));
         }
         if !thermal.is_empty() || !self.thermal.is_empty() {
-            publish(osyx_abi::THERMAL_STATUS_PATH, &thermal, &mut self.thermal, false);
+            publish(fernt_abi::THERMAL_STATUS_PATH, &thermal, &mut self.thermal, false);
         }
         if let Some(open) = acpi.lid_open() {
-            publish(osyx_abi::LID_STATUS_PATH, if open { "open\n" } else { "closed\n" }, &mut self.lid, true);
+            publish(fernt_abi::LID_STATUS_PATH, if open { "open\n" } else { "closed\n" }, &mut self.lid, true);
         }
         for problem in acpi.take_problems() {
             eprintln!("batteryd: firmware method failed: {problem}");

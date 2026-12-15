@@ -25,8 +25,8 @@ global_asm!(
     .section .text
     .code32
     .balign 16
-    .global osyx_x86_RtlCaptureContext
-osyx_x86_RtlCaptureContext:
+    .global fernt_x86_RtlCaptureContext
+fernt_x86_RtlCaptureContext:
     push ebx
     mov ebx, [esp+8]
     mov [ebx+0xB0], eax
@@ -65,8 +65,8 @@ osyx_x86_RtlCaptureContext:
 
     // USHORT RtlCaptureStackBackTrace(ULONG skip, ULONG count, PVOID *frames, PULONG hash)
     .balign 16
-    .global osyx_x86_RtlCaptureStackBackTrace
-osyx_x86_RtlCaptureStackBackTrace:
+    .global fernt_x86_RtlCaptureStackBackTrace
+fernt_x86_RtlCaptureStackBackTrace:
     push ebp
     mov ebp, esp
     push ebx
@@ -124,15 +124,15 @@ osyx_x86_RtlCaptureStackBackTrace:
 );
 
 extern "C" {
-    fn osyx_x86_RtlCaptureContext();
-    fn osyx_x86_RtlCaptureStackBackTrace();
+    fn fernt_x86_RtlCaptureContext();
+    fn fernt_x86_RtlCaptureStackBackTrace();
 }
 
 /// The 32-bit routine that implements `symbol`, if it is one of these.
 pub(super) fn routine(symbol: &str) -> Option<u32> {
     let f = match symbol {
-        "RtlCaptureContext" => osyx_x86_RtlCaptureContext as *const () as usize,
-        "RtlCaptureStackBackTrace" => osyx_x86_RtlCaptureStackBackTrace as *const () as usize,
+        "RtlCaptureContext" => fernt_x86_RtlCaptureContext as *const () as usize,
+        "RtlCaptureStackBackTrace" => fernt_x86_RtlCaptureStackBackTrace as *const () as usize,
         _ => return None,
     };
     assert!(f < 1usize << 32, "wow64: 32-bit routine is not below 4 GiB");
