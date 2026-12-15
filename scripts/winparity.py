@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""OSyx Win Parity Check.
+"""FerNT Win Parity Check.
 
-Measures how much of the Windows API OSyx's Win32 layer (compatibility/win32)
+Measures how much of the Windows API FerNT's Win32 layer (compatibility/win32)
 implements, against a fixed reference dataset of real Windows DLL export
 tables, and how much of that is backed by executed tests.
 
@@ -11,7 +11,7 @@ Sources of evidence (nothing is invented; every number says where it is from):
                Windows installation by `winparity.py reference` and committed in
                compatibility/win32/parity/reference (x64 from System32, x86 from
                SysWOW64). The Windows build is recorded in MANIFEST.json.
-* osyx       - the built-in DLL export tables, found by reading the Rust sources
+* fernt       - the built-in DLL export tables, found by reading the Rust sources
                of compatibility/win32/src (loader.rs `builtins()` and the
                `exports()` functions). Optionally cross-checked against the
                compiled tables (`WIN_EXPORT` lines of `winrun --capabilities`).
@@ -453,10 +453,10 @@ def classify(fn: RustFn, index: dict, seen=None):
 
 
 # --------------------------------------------------------------------------
-# OSyx export discovery
+# FerNT export discovery
 # --------------------------------------------------------------------------
 
-class Osyx:
+class FerNT:
     """The built-in DLLs of compatibility/win32, as found in its sources."""
 
     def __init__(self, root: str):
@@ -858,10 +858,10 @@ def export_class(dll, name, fn):
     return fn.cls, fn.reason
 
 
-def analyse_dll(arch, dll, ref, osyx: Osyx, ev):
+def analyse_dll(arch, dll, ref, fernt: FerNT, ev):
     """Counts and name lists for one DLL of one architecture."""
     names = ref["exports"]
-    table = osyx.dlls.get(dll)
+    table = fernt.dlls.get(dll)
     cls_names = {c: [] for c in CLASSES}
     reasons = {}
     nobridge, wow_aware = [], 0
@@ -871,14 +871,14 @@ def analyse_dll(arch, dll, ref, osyx: Osyx, ev):
         if n not in table:
             cls_names["missing"].append(n)
             continue
-        fn = osyx.pick(table[n])
+        fn = fernt.pick(table[n])
         if fn is None:
             cls_names["unknown"].append(n)
             reasons[n] = "no `extern \"win64\" fn %s` found" % table[n]
             continue
         c, reason = export_class(dll, n, fn)
         if arch == "x86":
-            if n not in osyx.sigs and n not in osyx.overrides:
+            if n not in fernt.sigs and n not in fernt.overrides:
                 nobridge.append(n)
                 cls_names["missing"].append(n)
                 reasons[n] = "implemented for x64 (%s) but no WoW64 bridge signature" % c
@@ -894,9 +894,9 @@ def analyse_dll(arch, dll, ref, osyx: Osyx, ev):
         "reference_exports": total, "ordinal_only_reference": len(ref["ordinal_only"]),
         "counts": counts, "coverage_pct": pct(full + part, total), "strict_pct": pct(full, total),
         "unknown_pct": pct(counts["unknown"], total),
-        "osyx_only": sorted(n for n in (table or {}) if n not in set(names))[:200],
-        "osyx_only_count": sum(1 for n in (table or {}) if n not in set(names)),
-        "osyx_ordinals": osyx.ordinals.get(dll, []),
+        "fernt_only": sorted(n for n in (table or {}) if n not in set(names))[:200],
+        "fernt_only_count": sum(1 for n in (table or {}) if n not in set(names)),
+        "fernt_ordinals": fernt.ordinals.get(dll, []),
         "reference_file": {"version": ref.get("file_version"), "sha256": ref.get("sha256")},
     }
     if arch == "x86":
@@ -919,13 +919,13 @@ def analyse_dll(arch, dll, ref, osyx: Osyx, ev):
 
 def analyse(root, ref_dir, log_path, runtime_log, profiles_path, only_dlls):
     ref, manifest = load_reference(ref_dir)
-    osyx = Osyx(root)
+    fernt = FerNT(root)
     allow = {}
     ap = os.path.join(root, WIN32, "parity", "allowlist.json")
     if os.path.isfile(ap):
         with open(ap, encoding="utf-8") as f:
             allow = json.load(f).get("entries", {})
-    osyx.classify_all(allow)
+    fernt.classify_all(allow)
     ev, tests, unmapped = None, None, []
     if log_path and os.path.isfile(log_path):
         tests = parse_test_log(log_path, expected_exits(root))
@@ -950,9 +950,9 @@ def analyse(root, ref_dir, log_path, runtime_log, profiles_path, only_dlls):
         for dll in sorted(ref[arch]):
             if only_dlls and dll not in only_dlls:
                 continue
-            if dll not in osyx.dlls:
+            if dll not in fernt.dlls:
                 continue
-            dlls[dll] = analyse_dll(arch, dll, ref[arch][dll], osyx, ev)
+            dlls[dll] = analyse_dll(arch, dll, ref[arch][dll], fernt, ev)
         tot = sum(d["reference_exports"] for d in dlls.values())
         agg = Counter()
         for d in dlls.values():
@@ -967,17 +967,17 @@ def analyse(root, ref_dir, log_path, runtime_log, profiles_path, only_dlls):
             o["behaviour_pct"] = None
         arch_out[arch] = o
     report["arch"] = arch_out
-    report["osyx_dlls"] = {d: len(t) for d, t in osyx.dlls.items()}
-    report["dlls_without_reference"] = sorted(d for d in osyx.dlls if d not in ref["x64"])
-    report["allowlisted"] = osyx.allowlisted
+    report["fernt_dlls"] = {d: len(t) for d, t in fernt.dlls.items()}
+    report["dlls_without_reference"] = sorted(d for d in fernt.dlls if d not in ref["x64"])
+    report["allowlisted"] = fernt.allowlisted
     report["fake_success"] = [{"name": n, "file": os.path.relpath(f.file, root).replace(os.sep, "/"), "class": f.cls, "reason": f.reason}
-                              for n, lst in sorted(osyx.fns.items()) for f in lst[:1] if f.cls in STUBS]
+                              for n, lst in sorted(fernt.fns.items()) for f in lst[:1] if f.cls in STUBS]
     report["tests"] = None if tests is None else {"log": tests["log"], "programs": tests["programs"], "checks_ok": tests["checks_ok"],
                                                   "checks_fail": tests["checks_fail"], "programs_without_source": unmapped}
     if runtime_log and os.path.isfile(runtime_log):
-        report["runtime_export_check"] = osyx.runtime_check(runtime_log)
-    report["profiles"] = analyse_profiles(root, profiles_path, osyx, ref) if profiles_path and os.path.isfile(profiles_path) else None
-    return report, osyx
+        report["runtime_export_check"] = fernt.runtime_check(runtime_log)
+    report["profiles"] = analyse_profiles(root, profiles_path, fernt, ref) if profiles_path and os.path.isfile(profiles_path) else None
+    return report, fernt
 
 
 def git_state(root):
@@ -994,13 +994,13 @@ def git_state(root):
 # Application profiles (Steam, Zen)
 # --------------------------------------------------------------------------
 
-def analyse_profiles(root, path, osyx: Osyx, ref):
+def analyse_profiles(root, path, fernt: FerNT, ref):
     with open(path, encoding="utf-8") as f:
         cfg = json.load(f)
     flat = {}   # name -> [(dll, cls, reason)]
-    for dll, table in osyx.dlls.items():
+    for dll, table in fernt.dlls.items():
         for n, impl in table.items():
-            fn = osyx.pick(impl)
+            fn = fernt.pick(impl)
             cls, reason = export_class(dll, n, fn)
             flat.setdefault(n, []).append((dll, cls, reason))
     out = OrderedDict()
@@ -1029,17 +1029,17 @@ def analyse_profiles(root, path, osyx: Osyx, ref):
             if dll in local:
                 st, why = "app_local", "shipped with the application"
             elif n.startswith("#"):
-                tbl = osyx.ordinals.get(dll)
+                tbl = fernt.ordinals.get(dll)
                 ordn = int(n[1:])
                 st, why = ("implemented", "ordinal export") if tbl and ordn in tbl else ("missing", "ordinal %s not exported" % n)
-            elif dll in osyx.dlls or dll.startswith("api-ms-win-") or dll.startswith("ext-ms-win-"):
-                hits = [h for h in flat.get(n, []) if dll in osyx.dlls and h[0] == dll] or flat.get(n, [])
+            elif dll in fernt.dlls or dll.startswith("api-ms-win-") or dll.startswith("ext-ms-win-"):
+                hits = [h for h in flat.get(n, []) if dll in fernt.dlls and h[0] == dll] or flat.get(n, [])
                 if hits:
                     st, why = hits[0][1], hits[0][2]
-                    if arch == "x86" and n not in osyx.sigs and n not in osyx.overrides and st in REAL + ("unknown",):
+                    if arch == "x86" and n not in fernt.sigs and n not in fernt.overrides and st in REAL + ("unknown",):
                         st, why = "no_wow64_bridge", "exported for x64 but no WoW64 signature"
                 else:
-                    st, why = "missing", "not exported by any OSyx built-in DLL"
+                    st, why = "missing", "not exported by any FerNT built-in DLL"
             else:
                 st, why = "external_dll", "not a built-in DLL: must be shipped with the app or present on the system image"
             rows.append({"dll": dll, "name": n, "arch": arch, "delay": delay, "status": st, "reason": why, "users": sorted(users)})
@@ -1140,12 +1140,12 @@ def terminal(report, cmp, top=15, color=None):
     color = sys.stdout.isatty() if color is None else color
     c = (lambda code, s: "\x1b[%sm%s\x1b[0m" % (code, s)) if color else (lambda code, s: s)
     L = []
-    L.append("OSyx Win Parity Check")
+    L.append("FerNT Win Parity Check")
     L.append("━" * 28)
     ref = report["reference"]
     L.append("Reference: Windows %s (export tables of %d DLLs)" % (ref["windows_version"] or "?", ref["dlls"]))
     g = report["git"]
-    L.append("OSyx: %s%s" % ((g["commit"] or "?")[:10], " (dirty)" if g["dirty"] else ""))
+    L.append("FerNT: %s%s" % ((g["commit"] or "?")[:10], " (dirty)" if g["dirty"] else ""))
     L.append("")
     for arch, label in (("x64", "x64"), ("x86", "x86 / WoW64")):
         a = report["arch"][arch]
@@ -1239,9 +1239,9 @@ def html_report(report, cmp):
 
     ref = report["reference"]
     h = ["<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>",
-         "<title>OSyx Win Parity</title><style>%s</style></head><body><main>" % CSS,
-         "<h1>OSyx Win Parity Check</h1>",
-         "<p class=mut>Reference: Windows %s, export tables of %d DLLs (x64 System32, x86 SysWOW64). OSyx %s%s. Generated %s.</p>" % (
+         "<title>FerNT Win Parity</title><style>%s</style></head><body><main>" % CSS,
+         "<h1>FerNT Win Parity Check</h1>",
+         "<p class=mut>Reference: Windows %s, export tables of %d DLLs (x64 System32, x86 SysWOW64). FerNT %s%s. Generated %s.</p>" % (
              e(str(ref["windows_version"] or "?")), ref["dlls"], e((report["git"]["commit"] or "?")[:10]), " (dirty)" if report["git"]["dirty"] else "", e(report["generated"]))]
     h.append("<div class=cards>")
     for arch, label in (("x64", "x64"), ("x86", "x86 / WoW64")):
@@ -1320,8 +1320,8 @@ def write_reports(report, cmp, out_dir, formats):
 
 def cmd_reference(a):
     root = os.path.abspath(a.root)
-    osyx = Osyx(root)
-    dlls = sorted(set(osyx.dlls) | set(a.extra or []))
+    fernt = FerNT(root)
+    dlls = sorted(set(fernt.dlls) | set(a.extra or []))
     windir = a.windir or os.environ.get("SystemRoot") or r"C:\Windows"
     if not os.path.isdir(os.path.join(windir, "SysWOW64")):
         raise SystemExit("%s has no SysWOW64: the reference needs a 64-bit Windows installation" % windir)
@@ -1367,7 +1367,7 @@ def main(argv=None):
     r.add_argument("--windir")
     r.add_argument("--out")
     r.add_argument("--extra", nargs="*", help="further DLLs to include")
-    s = sub.add_parser("scan", parents=[common], help="analyse OSyx against the reference (default)")
+    s = sub.add_parser("scan", parents=[common], help="analyse FerNT against the reference (default)")
     s.add_argument("--reference", default=DEFAULT_REFERENCE)
     s.add_argument("--profiles", default=DEFAULT_PROFILES)
     s.add_argument("--tests-log", help="win-test serial log (default build/test/win.serial.log; 'none' to skip)")

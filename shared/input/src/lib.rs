@@ -1,4 +1,4 @@
-//! OSyx input events.
+//! FerNT input events.
 //!
 //! The kernel input core turns device reports (USB HID today) into a single
 //! stream of [`InputEvent`]s, readable from `/dev/input/event<N>` (one

@@ -21,8 +21,8 @@ use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use osyx_abi::{Errno, FileStat, KIND_DIR, KIND_FILE, KIND_SYMLINK, MODE_PERMS};
-use osyx_vfs::{path::validate_name, Cred, DirEntry, FsUsage, NewNode};
+use fernt_abi::{Errno, FileStat, KIND_DIR, KIND_FILE, KIND_SYMLINK, MODE_PERMS};
+use fernt_vfs::{path::validate_name, Cred, DirEntry, FsUsage, NewNode};
 
 pub const PAGE: usize = 4096;
 /// Memory charged for every node (bookkeeping estimate).
@@ -307,7 +307,7 @@ impl TmpFs {
         }
         let extra = match what {
             NewNode::Symlink(t) => {
-                if t.is_empty() || t.len() > osyx_abi::MAX_PATH {
+                if t.is_empty() || t.len() > fernt_abi::MAX_PATH {
                     return Err(Errno::InvalidArgument);
                 }
                 t.len() as u64

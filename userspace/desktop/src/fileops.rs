@@ -1,12 +1,12 @@
 //! File operations of Files that touch many files: copy trees, pack into a
 //! tar archive, unpack tar, zip and 7z archives. Pure archive formats are in
-//! `osyx_filekit`; this is the part that talks to the file system.
+//! `fernt_filekit`; this is the part that talks to the file system.
 
+use fernt_filekit::tar::{self, EntryKind};
+use fernt_filekit::{classify, zip, Kind};
 use os_std::fs;
 use os_std::io::{Read, Write};
 use os_std::prelude::*;
-use osyx_filekit::tar::{self, EntryKind};
-use osyx_filekit::{classify, zip, Kind};
 
 /// Archives larger than this are not unpacked from memory (tar, zip).
 const ARCHIVE_LIMIT: u64 = 256 << 20;
@@ -129,14 +129,14 @@ fn read_limited(path: &str) -> Result<Vec<u8>, String> {
 
 struct SevenSource(fs::File, u64);
 
-impl osyx_7z::Source for SevenSource {
+impl fernt_7z::Source for SevenSource {
     fn size(&self) -> u64 {
         self.1
     }
-    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> osyx_7z::Result<usize> {
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> fernt_7z::Result<usize> {
         use os_std::io::{Seek, SeekFrom};
-        self.0.seek(SeekFrom::Start(offset)).map_err(|_| osyx_7z::Error::Io)?;
-        self.0.read(buf).map_err(|_| osyx_7z::Error::Io)
+        self.0.seek(SeekFrom::Start(offset)).map_err(|_| fernt_7z::Error::Io)?;
+        self.0.read(buf).map_err(|_| fernt_7z::Error::Io)
     }
 }
 
@@ -146,32 +146,32 @@ struct SevenSink {
     count: usize,
 }
 
-impl osyx_7z::Sink for SevenSink {
-    fn dir(&mut self, path: &str) -> osyx_7z::Result<()> {
+impl fernt_7z::Sink for SevenSink {
+    fn dir(&mut self, path: &str) -> fernt_7z::Result<()> {
         if !tar::safe_path(path) {
-            return Err(osyx_7z::Error::Sink);
+            return Err(fernt_7z::Error::Sink);
         }
-        fs::create_dir_all(join(&self.dest, path)).map_err(|_| osyx_7z::Error::Sink)
+        fs::create_dir_all(join(&self.dest, path)).map_err(|_| fernt_7z::Error::Sink)
     }
-    fn file_start(&mut self, path: &str, _size: u64) -> osyx_7z::Result<()> {
+    fn file_start(&mut self, path: &str, _size: u64) -> fernt_7z::Result<()> {
         if !tar::safe_path(path) {
-            return Err(osyx_7z::Error::Sink);
+            return Err(fernt_7z::Error::Sink);
         }
         let target = join(&self.dest, path);
         if let Some((parent, _)) = target.rsplit_once('/') {
-            fs::create_dir_all(parent).map_err(|_| osyx_7z::Error::Sink)?;
+            fs::create_dir_all(parent).map_err(|_| fernt_7z::Error::Sink)?;
         }
-        self.file = Some(fs::File::create(&target).map_err(|_| osyx_7z::Error::Sink)?);
+        self.file = Some(fs::File::create(&target).map_err(|_| fernt_7z::Error::Sink)?);
         self.count += 1;
         Ok(())
     }
-    fn file_data(&mut self, data: &[u8]) -> osyx_7z::Result<()> {
+    fn file_data(&mut self, data: &[u8]) -> fernt_7z::Result<()> {
         match &mut self.file {
-            Some(f) => f.write_all(data).map_err(|_| osyx_7z::Error::Sink),
+            Some(f) => f.write_all(data).map_err(|_| fernt_7z::Error::Sink),
             None => Ok(()),
         }
     }
-    fn file_end(&mut self) -> osyx_7z::Result<()> {
+    fn file_end(&mut self) -> fernt_7z::Result<()> {
         self.file = None;
         Ok(())
     }
@@ -182,21 +182,21 @@ impl osyx_7z::Sink for SevenSink {
 /// (absolute paths, `..`) stop the extraction.
 pub fn extract(path: &str, dest: &str) -> Result<usize, String> {
     let name = path.rsplit('/').next().unwrap_or(path);
-    let osyx_filekit::Kind::Archive(kind) = classify(name) else { return Err(format!("{name} is not an archive")) };
+    let fernt_filekit::Kind::Archive(kind) = classify(name) else { return Err(format!("{name} is not an archive")) };
     fs::create_dir(dest).map_err(|e| format!("{dest}: {e}"))?;
     let result = (|| -> Result<usize, String> {
         match kind {
-            osyx_filekit::kind::ArchiveKind::Gz => {
-                let (data, stored) = osyx_filekit::gzip::decompress(&read_limited(path)?, DECOMPRESSED_LIMIT)?;
+            fernt_filekit::kind::ArchiveKind::Gz => {
+                let (data, stored) = fernt_filekit::gzip::decompress(&read_limited(path)?, DECOMPRESSED_LIMIT)?;
                 let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
                 let file = stored.filter(|n| tar::safe_path(n)).unwrap_or_else(|| String::from(stem));
                 write_file(dest, &file, &data, 0o644)?;
                 Ok(1)
             }
-            osyx_filekit::kind::ArchiveKind::Tar | osyx_filekit::kind::ArchiveKind::TarGz => {
+            fernt_filekit::kind::ArchiveKind::Tar | fernt_filekit::kind::ArchiveKind::TarGz => {
                 let raw = read_limited(path)?;
-                let data = if kind == osyx_filekit::kind::ArchiveKind::TarGz {
-                    osyx_filekit::gzip::decompress(&raw, DECOMPRESSED_LIMIT)?.0
+                let data = if kind == fernt_filekit::kind::ArchiveKind::TarGz {
+                    fernt_filekit::gzip::decompress(&raw, DECOMPRESSED_LIMIT)?.0
                 } else {
                     raw
                 };
@@ -218,7 +218,7 @@ pub fn extract(path: &str, dest: &str) -> Result<usize, String> {
                 }
                 Ok(n)
             }
-            osyx_filekit::kind::ArchiveKind::Zip => {
+            fernt_filekit::kind::ArchiveKind::Zip => {
                 let data = read_limited(path)?;
                 let entries = zip::list(&data)?;
                 let mut n = 0;
@@ -235,13 +235,13 @@ pub fn extract(path: &str, dest: &str) -> Result<usize, String> {
                 }
                 Ok(n)
             }
-            osyx_filekit::kind::ArchiveKind::SevenZ => {
+            fernt_filekit::kind::ArchiveKind::SevenZ => {
                 let file = fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
                 let len = file.metadata().map_err(|e| format!("{path}: {e}"))?.len();
                 let mut src = SevenSource(file, len);
-                let base = osyx_7z::find(&mut src, 8 << 20).map_err(|e| format!("{name}: {e}"))?;
+                let base = fernt_7z::find(&mut src, 8 << 20).map_err(|e| format!("{name}: {e}"))?;
                 let mut sink = SevenSink { dest: String::from(dest), file: None, count: 0 };
-                osyx_7z::extract(src, base, &mut sink).map_err(|e| format!("{name}: {e}"))?;
+                fernt_7z::extract(src, base, &mut sink).map_err(|e| format!("{name}: {e}"))?;
                 Ok(sink.count)
             }
         }

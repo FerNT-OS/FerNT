@@ -13,7 +13,7 @@
 use core::arch::asm;
 use core::mem::size_of;
 use core::ptr::addr_of;
-use osyx_abi::wow64;
+use fernt_abi::wow64;
 
 pub const KERNEL_CS: u16 = 0x08;
 pub const KERNEL_DS: u16 = 0x10;

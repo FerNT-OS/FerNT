@@ -45,7 +45,7 @@ pub(crate) fn own_code() -> (u64, u64) {
 
 /// A system call a blocked thread is in, in words.
 fn syscall_text(nr: u64, arg0: u64, arg3: u64) -> String {
-    use osyx_abi::nr;
+    use fernt_abi::nr;
     match nr {
         nr::FUTEX_WAIT_OWNED => {
             let what = if crate::loader::is_loader_lock(arg0) { " (the loader lock)" } else { "" };
@@ -77,7 +77,7 @@ static LAST: Mutex<BTreeMap<u64, (&'static str, u64, u64)>> = Mutex::new(BTreeMa
 static WATCHDOG: AtomicBool = AtomicBool::new(false);
 
 fn now_ns() -> u64 {
-    os_sys::clock(osyx_abi::CLOCK_MONOTONIC).unwrap_or(0)
+    os_sys::clock(fernt_abi::CLOCK_MONOTONIC).unwrap_or(0)
 }
 
 /// Ends the wait it was made for when dropped.
@@ -149,11 +149,11 @@ fn describe(w: &Wait) -> String {
 }
 
 fn watchdog() {
-    // OSYX_WINRUN_REPORT_EVERY=<seconds>: a full report that often even
+    // FERNT_WINRUN_REPORT_EVERY=<seconds>: a full report that often even
     // when nothing stalls (every thread's system call and stack), for a
     // process that is idle in untracked waits.
     // An interval too long to count in nanoseconds is ignored.
-    let every_ns = os_std::env::var("OSYX_WINRUN_REPORT_EVERY")
+    let every_ns = os_std::env::var("FERNT_WINRUN_REPORT_EVERY")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|&s| s > 0)
@@ -240,7 +240,7 @@ fn watchdog() {
                 let list: Vec<String> = own.iter().map(|v| format!("{v:#x}")).collect();
                 os_std::eprintln!("winrun:     winrun frames: {}", list.join(" "));
             }
-            (words[1] == osyx_abi::nr::FUTEX_WAIT_OWNED && words[5] != 0).then_some(words[5])
+            (words[1] == fernt_abi::nr::FUTEX_WAIT_OWNED && words[5] != 0).then_some(words[5])
         };
         let mut owners: Vec<u64> = Vec::new();
         for (i, &(tid, _)) in threads.iter().enumerate() {

@@ -3,14 +3,14 @@
 //! NVIDIA GPU identification via nvdriver's hardware tables and boot registers.
 //!
 //! Portions of the admission/product matrix, boot-register reader trait and
-//! boot-ID decoder are in the host-tested `osyx-nvidia` crate (MIT, from
-//! nvdriver; see `drivers/nvidia/README.md`). This module uses OSyx's PCI
+//! boot-ID decoder are in the host-tested `fernt-nvidia` crate (MIT, from
+//! nvdriver; see `drivers/nvidia/README.md`). This module uses FerNT's PCI
 //! config access to wake and map the 4 KiB BAR0 register window, reads
 //! `PMC_BOOT_0`, `PMC_BOOT_1` and `PMC_BOOT_42` and logs the architecture and
 //! GSP capability.
 //!
 //! Official `linux-firmware` blobs named by the architecture manifest are
-//! read from the VFS, validated with `osyx-gpu-firmware` and copied into
+//! read from the VFS, validated with `fernt-gpu-firmware` and copied into
 //! contiguous DMA buffers when present. Falcon/GSP/CE hardware bring-up is not
 //! enabled yet: the firmware GOP framebuffer stays in use and the CPU path
 //! remains active.
@@ -21,9 +21,9 @@ use crate::kprintln;
 use crate::pci::{self, Bar};
 use alloc::format;
 use alloc::string::String;
-use osyx_gpu_firmware::nvidia as fw_nvidia;
-use osyx_gpu_firmware::Error as FirmwareParseError;
-use osyx_nvidia::{BootRegisters, IdentifyError, RegisterReader};
+use fernt_gpu_firmware::nvidia as fw_nvidia;
+use fernt_gpu_firmware::Error as FirmwareParseError;
+use fernt_nvidia::{BootRegisters, IdentifyError, RegisterReader};
 
 /// Read-only view of the mapped BAR0 register window.
 struct MmioReader {
@@ -50,13 +50,13 @@ impl RegisterReader for MmioReader {
 pub fn probe(devices: &[pci::Device]) -> u32 {
     let mut found = 0;
     for dev in devices {
-        if dev.class != osyx_nvidia::DISPLAY_CLASS {
+        if dev.class != fernt_nvidia::DISPLAY_CLASS {
             continue;
         }
         let subvendor = dev.addr.read16(0x2C);
         let subdevice = dev.addr.read16(0x2E);
-        if !osyx_nvidia::pci_admitted(dev.class, dev.subclass as u32, dev.vendor, dev.device, subvendor, subdevice) {
-            if dev.vendor == osyx_nvidia::NVIDIA_VENDOR {
+        if !fernt_nvidia::pci_admitted(dev.class, dev.subclass as u32, dev.vendor, dev.device, subvendor, subdevice) {
+            if dev.vendor == fernt_nvidia::NVIDIA_VENDOR {
                 kprintln!(
                     "nvidia: {:04x}:{:04x} at {} subsystem {:04x}:{:04x} not admitted by the 580.178.04 PCI gate",
                     dev.vendor,
@@ -69,7 +69,7 @@ pub fn probe(devices: &[pci::Device]) -> u32 {
             continue;
         }
         found += 1;
-        match osyx_nvidia::product(dev.device, subvendor, subdevice) {
+        match fernt_nvidia::product(dev.device, subvendor, subdevice) {
             Some(product) => kprintln!(
                 "nvidia: {:04x}:{:04x} at {} subsystem {:04x}:{:04x}: {} ({:?})",
                 dev.vendor,
@@ -100,7 +100,7 @@ fn probe_registers(dev: &pci::Device) {
         return;
     }
     let original_command = dev.command();
-    if let Some(cap) = dev.find_capability(osyx_nvidia::POWER_MGMT_CAPABILITY_ID) {
+    if let Some(cap) = dev.find_capability(fernt_nvidia::POWER_MGMT_CAPABILITY_ID) {
         let pmcsr = dev.addr.read16(cap + 4);
         if pmcsr & 3 != 0 {
             dev.addr.write16(cap + 4, pmcsr & !3);
@@ -121,7 +121,7 @@ fn probe_registers(dev: &pci::Device) {
         kprintln!("nvidia: {}: BAR0 unassigned or smaller than 4 KiB (base {:#x}, size {:#x})", dev.addr, base, size);
         return;
     }
-    if let Some(cap) = dev.find_capability(osyx_nvidia::PCI_EXPRESS_CAPABILITY_ID) {
+    if let Some(cap) = dev.find_capability(fernt_nvidia::PCI_EXPRESS_CAPABILITY_ID) {
         let link = dev.addr.read16(cap + 0x12);
         let max = dev.addr.read16(cap + 0x0C);
         kprintln!(
@@ -147,7 +147,7 @@ fn probe_registers(dev: &pci::Device) {
         }
     };
     let mut reader = MmioReader { base: virt, len };
-    let boot = osyx_nvidia::read_boot_registers(&mut reader);
+    let boot = fernt_nvidia::read_boot_registers(&mut reader);
     dev.addr.write16(0x04, original_command);
     let boot: BootRegisters = match boot {
         Ok(boot) => boot,
@@ -163,7 +163,7 @@ fn probe_registers(dev: &pci::Device) {
         boot.boot1,
         boot.boot42
     );
-    match osyx_nvidia::identify(boot) {
+    match fernt_nvidia::identify(boot) {
         Ok(id) => {
             kprintln!(
                 "nvidia: {}: {} (arch {:#05x}.{:#x}, chip {:#05x}), MMU {:?}, GSP {} (default {}); identification only, no GPU init or modesetting",
@@ -193,8 +193,8 @@ fn probe_registers(dev: &pci::Device) {
     }
 }
 
-fn load_firmware(dev: &pci::Device, identification: &osyx_nvidia::Identification) {
-    let files = osyx_nvidia::firmware_files(identification);
+fn load_firmware(dev: &pci::Device, identification: &fernt_nvidia::Identification) {
+    let files = fernt_nvidia::firmware_files(identification);
     if files.is_empty() {
         kprintln!("nvidia: {}: no firmware manifest for this architecture (pre-GSP bring-up not implemented); GOP fallback active", dev.addr);
         return;
@@ -232,7 +232,7 @@ fn load_firmware(dev: &pci::Device, identification: &osyx_nvidia::Identification
             Err(error) => kprintln!("nvidia: firmware {}: {}", spec.path, error.describe()),
         }
     }
-    let choice = gpu_support::runtime_select(loaded > 0, Err(osyx_gpu::CopyError::Unsupported));
+    let choice = gpu_support::runtime_select(loaded > 0, Err(fernt_gpu::CopyError::Unsupported));
     let reason = choice.reason.map(|r| r.as_str()).unwrap_or("ready");
     let first = first_missing.unwrap_or("-");
     kprintln!(
@@ -245,7 +245,7 @@ fn load_firmware(dev: &pci::Device, identification: &osyx_nvidia::Identification
     );
 }
 
-fn describe_firmware(kind: osyx_nvidia::FirmwareKind, bytes: &[u8]) -> Result<String, FirmwareParseError> {
+fn describe_firmware(kind: fernt_nvidia::FirmwareKind, bytes: &[u8]) -> Result<String, FirmwareParseError> {
     if bytes.is_empty() {
         return Err(FirmwareParseError::Truncated);
     }
@@ -257,7 +257,7 @@ fn describe_firmware(kind: osyx_nvidia::FirmwareKind, bytes: &[u8]) -> Result<St
         }
         return Ok(format!("ELF64 container, {} bytes", bytes.len()));
     }
-    if starts_nvfw || matches!(kind, osyx_nvidia::FirmwareKind::Gsp | osyx_nvidia::FirmwareKind::AcrUcode) {
+    if starts_nvfw || matches!(kind, fernt_nvidia::FirmwareKind::Gsp | fernt_nvidia::FirmwareKind::AcrUcode) {
         let parsed = fw_nvidia::FwBinHeaderV1::parse(bytes)?;
         return Ok(format!(
             "fw_bin_header_v1 ver {} bin_size {} header {} data {} data_size {}",

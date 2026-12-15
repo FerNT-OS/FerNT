@@ -1,7 +1,7 @@
-//! Windows time-zone and calendar-time calls over the OSyx system zone
+//! Windows time-zone and calendar-time calls over the FerNT system zone
 //! (`tz::system`, a POSIX rule from /etc/TZ). TIME_ZONE_INFORMATION is the
 //! same rule in Windows form: biases in minutes west of UTC and transition
-//! dates as "day d of week w of month m" SYSTEMTIMEs. OSyx has no Windows
+//! dates as "day d of week w of month m" SYSTEMTIMEs. FerNT has no Windows
 //! time-zone database, so the names are the zone's abbreviations (the
 //! dynamic key name is the standard abbreviation too) and every year uses
 //! the same rule.
@@ -26,7 +26,7 @@ struct Tzi {
 
 /// A POSIX rule as the SYSTEMTIME of a transition: year 0, the month, the
 /// weekday and its week (5 = last), the local time of day.
-fn rule_date(r: &osyx_ui::time::Rule) -> [u16; 8] {
+fn rule_date(r: &fernt_ui::time::Rule) -> [u16; 8] {
     let t = r.time.rem_euclid(86_400);
     [0, r.month as u16, r.day as u16, r.week as u16, (t / 3600) as u16, (t / 60 % 60) as u16, (t % 60) as u16, 0]
 }
@@ -123,9 +123,9 @@ fn month_days(y: i64, m: u32) -> u32 {
 
 /// Local seconds since 1970 at which transition `d` happens in `year`.
 fn transition(d: &[u16; 8], year: i64) -> i64 {
-    let r = osyx_ui::time::Rule { month: d[1] as u32, week: d[3] as u32, day: d[2] as u32, time: 0 };
-    let first = osyx_ui::time::days_from_civil(year, r.month, 1);
-    let first_wd = osyx_ui::time::weekday(first);
+    let r = fernt_ui::time::Rule { month: d[1] as u32, week: d[3] as u32, day: d[2] as u32, time: 0 };
+    let first = fernt_ui::time::days_from_civil(year, r.month, 1);
+    let first_wd = fernt_ui::time::weekday(first);
     let mut day = (r.day + 7 - first_wd) % 7 + 1 + 7 * (r.week.max(1) - 1);
     let dim = month_days(year, r.month);
     while day > dim {
@@ -141,7 +141,7 @@ fn in_daylight(t: &Tzi, utc: i64) -> bool {
     }
     let std_off = -(t.bias as i64 + t.std_bias as i64) * 60;
     let dst_off = -(t.bias as i64 + t.dst_bias as i64) * 60;
-    let (year, _, _) = osyx_ui::time::civil_from_days((utc + std_off).div_euclid(86_400));
+    let (year, _, _) = fernt_ui::time::civil_from_days((utc + std_off).div_euclid(86_400));
     // The start is given in standard local time, the end in daylight time.
     let s = transition(&t.dst_date, year) - std_off;
     let e = transition(&t.std_date, year) - dst_off;

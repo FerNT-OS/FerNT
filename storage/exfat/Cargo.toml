@@ -1,5 +1,5 @@
 [package]
-name = "osyx-exfat"
+name = "fernt-exfat"
 description = "exFAT file system driver (read/write, mkfs, consistency check)"
 version.workspace = true
 edition.workspace = true

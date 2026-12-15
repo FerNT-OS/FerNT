@@ -6,6 +6,6 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-osyx-gfx = { path = "../../boot/gfx" }
-osyx-input = { path = "../../shared/input" }
+fernt-gfx = { path = "../../boot/gfx" }
+fernt-input = { path = "../../shared/input" }
 prism-proto = { path = "../prism-proto" }

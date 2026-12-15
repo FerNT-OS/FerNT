@@ -1,4 +1,4 @@
-//! Allocation-free 2D rendering used by the OSyx bootloader and kernel.
+//! Allocation-free 2D rendering used by the FerNT bootloader and kernel.
 //!
 //! All drawing happens on a [`Surface`] of canonical `0x00RRGGBB` pixels. The
 //! crate deliberately uses integer / fixed-point arithmetic only: the UEFI and

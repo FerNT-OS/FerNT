@@ -8,7 +8,7 @@
 //! an error instead of silently corrupting the state.
 
 use crate::{align_down, align_up, PAGE_SIZE};
-use osyx_bootinfo::{MemoryDescriptor, MemoryKind};
+use fernt_bootinfo::{MemoryDescriptor, MemoryKind};
 
 /// Frames below 1 MiB are never handed out: they hold legacy BIOS/firmware
 /// structures and will host SMP trampolines.

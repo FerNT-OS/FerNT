@@ -1,14 +1,14 @@
 /*
- * OSyx compatibility layer for OpenBSD network drivers.
+ * FerNT compatibility layer for OpenBSD network drivers.
  *
  * The OpenBSD kernel interfaces the drivers in ../openbsd use (types,
  * mbufs, bus_space/bus_dma, PCI, autoconf, ifnet/ifq, timeouts, tasks),
- * implemented on top of OSyx kernel services (osyx_bsd_* functions in
+ * implemented on top of FerNT kernel services (fernt_bsd_* functions in
  * kernel/src/bsd.rs). Every header such a driver includes that is not
  * taken unchanged from OpenBSD (sys/queue.h, pcireg.h, pcidevs.h,
  * if_media.h, mii headers) maps to this file.
  *
- * Execution model: all driver code runs under one OSyx mutex (the "big
+ * Execution model: all driver code runs under one FerNT mutex (the "big
  * BSD lock"), from the attach path, the network thread and the BSD
  * service thread, so spl*, mutexes and the kernel lock are no-ops.
  * Interrupt handlers are polled by the service thread every tick.
@@ -16,8 +16,8 @@
  *
  * SPDX-License-Identifier: MPL-2.0
  */
-#ifndef OSYX_BSD_H
-#define OSYX_BSD_H
+#ifndef FERNT_BSD_H
+#define FERNT_BSD_H
 
 #include <stddef.h>
 #include <stdint.h>
@@ -124,26 +124,26 @@ struct proc;
 
 /* ---- services implemented in kernel/src/bsd.rs ------------------------------ */
 
-void *osyx_bsd_alloc(size_t size, size_t align);
-void osyx_bsd_free(void *p, size_t size, size_t align);
+void *fernt_bsd_alloc(size_t size, size_t align);
+void fernt_bsd_free(void *p, size_t size, size_t align);
 /* Physically contiguous, zeroed, below 4 GiB; returns the physical address or 0. */
-uint64_t osyx_bsd_dma_alloc(size_t size, size_t align);
-void osyx_bsd_dma_free(uint64_t pa, size_t size);
-uint64_t osyx_bsd_phys_to_virt(uint64_t pa);
-uint64_t osyx_bsd_virt_to_phys(uint64_t va);
-void osyx_bsd_log(const char *s, size_t len);
-void osyx_bsd_delay_us(uint64_t us);
-uint64_t osyx_bsd_ticks(void);
-__dead void osyx_bsd_panic(const char *msg);
-uint32_t osyx_bsd_pci_read(uint32_t tag, int reg);
-void osyx_bsd_pci_write(uint32_t tag, int reg, uint32_t v);
+uint64_t fernt_bsd_dma_alloc(size_t size, size_t align);
+void fernt_bsd_dma_free(uint64_t pa, size_t size);
+uint64_t fernt_bsd_phys_to_virt(uint64_t pa);
+uint64_t fernt_bsd_virt_to_phys(uint64_t va);
+void fernt_bsd_log(const char *s, size_t len);
+void fernt_bsd_delay_us(uint64_t us);
+uint64_t fernt_bsd_ticks(void);
+__dead void fernt_bsd_panic(const char *msg);
+uint32_t fernt_bsd_pci_read(uint32_t tag, int reg);
+void fernt_bsd_pci_write(uint32_t tag, int reg, uint32_t v);
 /* Maps a memory BAR; returns its kernel virtual address or 0. */
-uint64_t osyx_bsd_map_mmio(uint64_t pa, uint64_t size);
-void osyx_bsd_random(void *buf, size_t len);
+uint64_t fernt_bsd_map_mmio(uint64_t pa, uint64_t size);
+void fernt_bsd_random(void *buf, size_t len);
 /* Network stack side of an attached interface. */
-int osyx_bsd_ether_attach(void *ifp, const uint8_t *mac, const char *name);
-void osyx_bsd_ether_input(int handle, const uint8_t *frame, size_t len);
-void osyx_bsd_link_state(int handle, int up);
+int fernt_bsd_ether_attach(void *ifp, const uint8_t *mac, const char *name);
+void fernt_bsd_ether_input(int handle, const uint8_t *frame, size_t len);
+void fernt_bsd_link_state(int handle, int up);
 
 /* ---- libc-ish ---------------------------------------------------------------- */
 
@@ -402,7 +402,7 @@ static inline void bus_space_read_raw_region_4(bus_space_tag_t t, bus_space_hand
 }
 static inline void bus_space_unmap(bus_space_tag_t t, bus_space_handle_t h, bus_size_t s) { (void)t; (void)h; (void)s; }
 
-typedef struct osyx_dma_tag { int dt_dummy; } *bus_dma_tag_t;
+typedef struct fernt_dma_tag { int dt_dummy; } *bus_dma_tag_t;
 typedef struct {
 	bus_addr_t ds_addr;
 	bus_size_t ds_len;
@@ -562,7 +562,7 @@ void mq_delist(struct mbuf_queue *, struct mbuf_list *);
 #define mq_set_maxlen(mq, l) ((mq)->mq_maxlen = (l))
 #define MINCLSIZE (MHLEN + 1)
 #define M_COPYALL 1000000000
-/* Packet tags: none are ever attached in OSyx. */
+/* Packet tags: none are ever attached in FerNT. */
 struct m_tag { uint16_t m_tag_id; uint16_t m_tag_len; struct m_tag *m_tag_next; };
 #define PACKET_TAG_DLT 0x0100
 #define m_tag_find(m, t, p) ((struct m_tag *)NULL)
@@ -686,7 +686,7 @@ struct ip {
 } __packed;
 int in_cksum(struct mbuf *, int);
 void in_delayed_cksum(struct mbuf *);
-/* Firmware strings from SMBIOS (not read by OSyx). */
+/* Firmware strings from SMBIOS (not read by FerNT). */
 extern char *hw_vendor, *hw_prod;
 
 #define IFF_UP 0x1
@@ -806,8 +806,8 @@ struct ifnet {
 	int (*if_wol)(struct ifnet *, int);
 	int (*if_output)(struct ifnet *, struct mbuf *, struct sockaddr *, struct rtentry *);
 	uint8_t if_priority;
-	/* OSyx */
-	int if_osyx_handle;
+	/* FerNT */
+	int if_fernt_handle;
 };
 #define if_mtu if_data.ifi_mtu
 #define if_type if_data.ifi_type
@@ -889,7 +889,7 @@ struct arpcom {
 };
 int ether_addmulti(struct ifreq *, struct arpcom *);
 int ether_delmulti(struct ifreq *, struct arpcom *);
-/* OSyx keeps no multicast list in the driver: the filter accepts all groups. */
+/* FerNT keeps no multicast list in the driver: the filter accepts all groups. */
 #define ETHER_FIRST_MULTI(step, ac, enm) do { (step).e_enm = NULL; (enm) = NULL; (void)(ac); } while (0)
 #define ETHER_NEXT_MULTI(step, enm) do { (enm) = NULL; } while (0)
 
@@ -1075,7 +1075,7 @@ void wakeup_one(const volatile void *);
 #define INFSLP UINT64_MAX
 #define USEC_TO_NSEC(u) ((uint64_t)(u) * 1000ULL)
 
-/* firmware(9): files under /etc/firmware on the OSyx root. */
+/* firmware(9): files under /etc/firmware on the FerNT root. */
 int loadfirmware(const char *, uint8_t **, size_t *);
 /* Deferred until the root file system is mounted (firmware lives there). */
 void config_mountroot(struct device *, void (*)(struct device *));
@@ -1085,4 +1085,4 @@ int kthread_create(void (*)(void *), void *, struct proc **, const char *);
 /* kstat placeholders (NKSTAT is 0) */
 struct kstat;
 
-#endif /* OSYX_BSD_H */
+#endif /* FERNT_BSD_H */

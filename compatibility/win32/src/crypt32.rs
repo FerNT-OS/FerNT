@@ -6,7 +6,7 @@
 //! names. CertGetCertificateChain builds and verifies chains against the
 //! Mozilla root store (rustls-webpki); WinVerifyTrust's Authenticode
 //! checks are not here. Stores are in-memory collections of the certificates read;
-//! OSyx has no Windows system certificate stores, so system stores start
+//! FerNT has no Windows system certificate stores, so system stores start
 //! empty and live for the process (extra.rs). Also CryptBinaryToString.
 #![allow(non_snake_case)]
 use crate::{
@@ -23,14 +23,14 @@ pub(crate) use encode::{der, der_oid, der_uint};
 
 /// rustls-rustcrypto (whose signature verifiers the chain checks use) is
 /// built against getrandom; its randomness is the kernel's CSPRNG.
-fn osyx_random(buf: &mut [u8]) -> Result<(), getrandom::Error> {
+fn fernt_random(buf: &mut [u8]) -> Result<(), getrandom::Error> {
     if crate::ucrt::entropy(buf) {
         Ok(())
     } else {
         Err(getrandom::Error::UNSUPPORTED)
     }
 }
-getrandom::register_custom_getrandom!(osyx_random);
+getrandom::register_custom_getrandom!(fernt_random);
 
 const ERROR_MORE_DATA: u32 = 234;
 const CRYPT_E_ASN1_BADTAG: u32 = 0x8009_310b;
@@ -414,7 +414,7 @@ fn parse_signed(der: &[u8]) -> Result<Signed, u32> {
 
 /// The PKCS#7 signature in a PE image's certificate table.
 fn embedded_signature(file: &[u8]) -> Result<Vec<u8>, u32> {
-    let pe = osyx_pe::PeFile::parse(file).map_err(|_| CRYPT_E_NO_MATCH)?;
+    let pe = fernt_pe::PeFile::parse(file).map_err(|_| CRYPT_E_NO_MATCH)?;
     let d = pe.directory(4); // IMAGE_DIRECTORY_ENTRY_SECURITY: a file offset
     if !d.is_present() {
         return Err(CRYPT_E_NO_MATCH);
@@ -668,7 +668,7 @@ extern "win64" fn CryptQueryObject(
             let Some(name) = (unsafe { path::wide_to_string(object as *const u16) }) else {
                 return fail(ERROR_INVALID_PARAMETER, 0);
             };
-            let p = match path::to_osyx(&name, &kernel32::cwd_win()) {
+            let p = match path::to_fernt(&name, &kernel32::cwd_win()) {
                 Ok(p) => p,
                 Err(e) => return fail(e, 0),
             };
@@ -1297,7 +1297,7 @@ extern "win64" fn CertGetEnhancedKeyUsage(ctx: u64, flags: u32, usage: *mut u8, 
     let Ok(cert) = parse_cert(&der) else {
         return fail(ASN1, 0);
     };
-    // CERT_FIND_PROP_ONLY_ENHKEY_USAGE_FLAG = 2: OSyx stores no extended cert properties.
+    // CERT_FIND_PROP_ONLY_ENHKEY_USAGE_FLAG = 2: FerNT stores no extended cert properties.
     if flags == 2 {
         unsafe { *pcb_usage = 16 };
         return fail(CRYPT_E_NOT_FOUND, 0);
@@ -1575,7 +1575,7 @@ fn build_chain(end: &[u8], extra: &[Vec<u8>], time: u64, usage: &Usage) -> (Vec<
 
 /// CertGetCertificateChain: builds the chain of `ctx` through the
 /// certificates of `store` to a root of the Mozilla root store (the one
-/// OSyx's own HTTPS uses), checking signatures, validity at `time`,
+/// FerNT's own HTTPS uses), checking signatures, validity at `time`,
 /// basic and name constraints and the requested usage. Revocation is not
 /// checked: when the caller asks for it, the chain reports its status as
 /// unknown and offline, as Windows does without a network. The chain

@@ -3,8 +3,8 @@
 //! UDP (segmenting, copies, checksums and ACKs without a device).
 
 use divan::{black_box, Bencher};
-use osyx_net::wire::{checksum, transport_checksum};
-use osyx_net::{ipv4, tcp, Endpoint, Ipv4Addr};
+use fernt_net::wire::{checksum, transport_checksum};
+use fernt_net::{ipv4, tcp, Endpoint, Ipv4Addr};
 
 fn main() {
     divan::main();
@@ -81,8 +81,8 @@ fn parse_endpoint() -> Option<Endpoint> {
 }
 
 /// A stack with a loopback connection: (stack, client, server).
-fn loopback_pair() -> (osyx_net::stack::Stack, u32, u32) {
-    let mut s = osyx_net::stack::Stack::new(7);
+fn loopback_pair() -> (fernt_net::stack::Stack, u32, u32) {
+    let mut s = fernt_net::stack::Stack::new(7);
     let l = s.tcp_listen(Endpoint::new(Ipv4Addr::LOOPBACK, 80), 4).unwrap();
     let c = s.tcp_connect(None, Endpoint::new(Ipv4Addr::LOOPBACK, 80)).unwrap();
     let (a, _) = s.tcp_accept(l).unwrap();
@@ -129,7 +129,7 @@ fn stack_loopback_tcp_round_trip(bencher: Bencher) {
 /// A 1400-byte datagram to ourselves and back out of the socket.
 #[divan::bench]
 fn stack_loopback_udp_datagram(bencher: Bencher) {
-    let mut s = osyx_net::stack::Stack::new(7);
+    let mut s = fernt_net::stack::Stack::new(7);
     let rx = s.udp_bind(Endpoint::new(Ipv4Addr::LOOPBACK, 5000)).unwrap();
     let tx = s.udp_bind(Endpoint::new(Ipv4Addr::LOOPBACK, 0)).unwrap();
     let data = payload(1400);

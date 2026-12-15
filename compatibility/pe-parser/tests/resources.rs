@@ -1,6 +1,6 @@
 mod common;
 use common::{Builder, RDATA_RVA};
-use osyx_pe::{dir, version_value};
+use fernt_pe::{dir, version_value};
 
 fn image() -> Builder {
     let mut b = Builder::new();

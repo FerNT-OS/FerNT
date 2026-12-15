@@ -30,7 +30,7 @@ as a static ELF at `0xFFFF_FFFF_8000_0000` with three W^X segments
    while retaining another CPU's identity. User threads execute in parallel.
 9. Framebuffer status screen, self-tests when `init.args=tests`, `/bin/init` from the root file
    system spawned (`init=` picks another program, `init.args=a,b` adds
-   arguments; environment `PATH=/bin:/usr/bin HOME=/ TERM=osyx`) and waited
+   arguments; environment `PATH=/bin:/usr/bin HOME=/ TERM=fernt`) and waited
    for, then `kmain` animates the status screen (sleeping between frames). With
    `test.exit` every volume is unmounted cleanly before QEMU is stopped
    (`test.power-cut` skips that to simulate a power loss).
@@ -38,7 +38,7 @@ as a static ELF at `0xFFFF_FFFF_8000_0000` with three W^X segments
 ## Interrupts and exceptions
 
 - `arch/idt.rs`: 16-byte stubs per vector push a uniform `TrapFrame`.
-- Kernel-mode #PF/#GP at an instruction listed in the `.osyx_fixup` table
+- Kernel-mode #PF/#GP at an instruction listed in the `.fernt_fixup` table
   resume at its recovery address (`fixup.rs`); this backs `probe_*` and
   `copy_from_user`/`copy_to_user`.
 - Supervisor protection: with SMEP (`CR4` bit 20) the kernel cannot execute
@@ -74,7 +74,7 @@ The panic path may force-unlock SERIAL and only try-locks the display.
 
 - Threads: 64 KiB kernel stack each (the boot thread keeps the loader's
   stack), saved RSP, 512-byte FXSAVE area, state Ready/Running/Blocked/Dead.
-- `osyx_switch` saves callee-saved registers and RFLAGS and switches stacks;
+- `fernt_switch` saves callee-saved registers and RFLAGS and switches stacks;
   new threads start in a trampoline that calls `entry(a, b)`.
 - Round robin with a 10 ms time slice (ten ticks of the 1 kHz local APIC timer). The timer
   handler wakes sleepers and, when the slice is used up and another thread is
@@ -138,7 +138,7 @@ The panic path may force-unlock SERIAL and only try-locks the display.
 `exec.rs` finds and reads programs; `process.rs` maps them.
 
 - **Lookup**: a name without `/` is tried as `/bin/<name>`, then
-  `/usr/bin/<name>` (`osyx_abi::PROGRAM_PATH`); a path with `/` is resolved
+  `/usr/bin/<name>` (`fernt_abi::PROGRAM_PATH`); a path with `/` is resolved
   from the caller's current directory. `vfs::open_exec` requires a regular
   file with execute permission for the caller (root: any `x` bit), not read
   permission. Missing everywhere → `NotFound`; found only without
@@ -148,13 +148,13 @@ The panic path may force-unlock SERIAL and only try-locks the display.
   (debug information is never read). Anything that does not look like a
   sane header table is read whole, so the parser reports precisely what is
   wrong.
-- **Validation** (`osyx-elf`, user policy): ELF64, x86-64, `ET_EXEC`, no
+- **Validation** (`fernt-elf`, user policy): ELF64, x86-64, `ET_EXEC`, no
   `PT_INTERP`/`PT_DYNAMIC`, page-aligned, non-overlapping W^X segments in
   `[64 KiB, 0x1000_0000_0000)` (below the anonymous-memory area), entry in
   an executable segment. Failures are `BadExecutable` and logged.
 - **Mapping** into a fresh address space: segments page by page (file
   bytes, then zeros), 512 KiB stack, then the start-up data built by
-  `osyx_abi::startup` (argv, envp, auxv with `AT_PHDR`, `AT_ENTRY`,
+  `fernt_abi::startup` (argv, envp, auxv with `AT_PHDR`, `AT_ENTRY`,
   `AT_RANDOM`, `AT_EXECFN`, …; see [syscall-abi.md](syscall-abi.md)).
 - **`execve`**: refused with `Busy` if the process has other threads. The
   new image is complete before anything changes; then, with interrupts off,
@@ -173,7 +173,7 @@ The panic path may force-unlock SERIAL and only try-locks the display.
   interpreter may be a script itself, four levels deep; a longer chain
   fails with `Loop`, a malformed line with `BadExecutable`. The process
   keeps the script's name. `/bin/axis` runs AXIS scripts this way.
-- **Boot modules** (`\EFI\OSYX\BIN`) are only used when there is no usable
+- **Boot modules** (`\EFI\FERNT\BIN`) are only used when there is no usable
   root partition: they are installed into `/bin` of the fallback tmpfs
   root.
 - Disk requests are polled: the virtio queue spins briefly before it starts

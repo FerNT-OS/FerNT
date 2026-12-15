@@ -1,6 +1,6 @@
 [package]
-name = "osyx-font"
-description = "Shared font outline support for OSyx"
+name = "fernt-font"
+description = "Shared font outline support for FerNT"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

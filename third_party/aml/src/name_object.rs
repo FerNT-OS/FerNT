@@ -18,7 +18,7 @@ pub enum Target {
     Debug,
     Arg(ArgNum),
     Local(LocalNum),
-    /// OSyx: element `.1` of the package or buffer that `.0` names
+    /// FerNT: element `.1` of the package or buffer that `.0` names
     /// (`Store(x, Index(PKG, 2))`, how firmware fills the `_BST` package).
     Index(alloc::boxed::Box<Target>, usize),
 }
@@ -52,14 +52,14 @@ where
         choice!(
             debug_obj().map(|()| Ok(Target::Debug)),
             index_target(),
-            // OSyx: `DerefOf (Index (...))` names the element itself.
+            // FerNT: `DerefOf (Index (...))` names the element itself.
             crate::opcode::opcode(crate::opcode::DEF_DEREF_OF_OP).then(index_target()).map(|((), target)| Ok(target)),
             simple_name()
         ),
     )
 }
 
-/// OSyx: `DefIndex` in a target position, as `Index(Object, Position, Null)`.
+/// FerNT: `DefIndex` in a target position, as `Index(Object, Position, Null)`.
 /// The object is a name, a local or an argument, or an element of one:
 /// `Index (DerefOf (Index (PKG, 1)), 2)` is how firmware fills a package
 /// kept inside another package.
@@ -81,7 +81,7 @@ where
     }
 }
 
-/// OSyx: what an `Index` in a target position indexes.
+/// FerNT: what an `Index` in a target position indexes.
 fn index_object<'a, 'c>() -> impl Parser<'a, 'c, Target>
 where
     'c: 'a,

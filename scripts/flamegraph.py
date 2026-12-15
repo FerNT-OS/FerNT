@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Flame graphs and a report from an OSyx kernel-profiler log.
+"""Flame graphs and a report from an FerNT kernel-profiler log.
 
 Input: a serial log of a boot with `prof=<seconds>` (scripts/zen-test.ps1 -Prof,
 kernel/src/prof.rs). Output, in the given directory:
@@ -45,7 +45,7 @@ def shorten(name, limit=80):
     m = re.match(r'<(.*) as (.*)>::(\w+)$', name)
     if m and not name.startswith('<<'):
         name = '%s::%s' % (m.group(1), m.group(3))
-    name = name.replace('core::ptr::drop_glue::', 'drop ').replace('osyx_kernel::', '').replace('alloc::', '').replace('core::', '')
+    name = name.replace('core::ptr::drop_glue::', 'drop ').replace('fernt_kernel::', '').replace('alloc::', '').replace('core::', '')
     while len(name) > limit:
         n = re.sub(r'<[^<>]*>', '<>', name, count=1)
         if n == name:
@@ -224,11 +224,11 @@ def write_folded(path, flat):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('log')
-    ap.add_argument('--kernel', default='build/esp/EFI/OSYX/KERNEL.ELF')
+    ap.add_argument('--kernel', default='build/esp/EFI/FERNT/KERNEL.ELF')
     ap.add_argument('--winrun', default='target/user/x86_64-unknown-none/release/winrun')
     ap.add_argument('--abi', default='shared/abi/src/lib.rs')
     ap.add_argument('--out', default='build/flame')
-    ap.add_argument('--title', default='OSyx')
+    ap.add_argument('--title', default='FerNT')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     lines = open(a.log, encoding='utf8', errors='replace').read().splitlines()

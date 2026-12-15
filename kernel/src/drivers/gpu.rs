@@ -4,14 +4,14 @@
 //!
 //! Vendor probes read official signed `.bin` blobs from the VFS (initramfs
 //! roots `/lib/firmware`, `/etc/firmware` and `/usr/lib/firmware`), validate
-//! their vendor headers with `osyx-gpu-firmware`, and copy accepted images
+//! their vendor headers with `fernt-gpu-firmware`, and copy accepted images
 //! into physically contiguous, 4 KiB-aligned DMA buffers. The buffers are
 //! retained for the lifetime of the detected GPU.
 //!
 //! Hardware engine bring-up (AMD PSP/SDMA and NVIDIA Falcon/GSP/CE) is not
 //! enabled yet; both probe paths keep the UEFI GOP framebuffer and software
 //! composition active and log the copy-engine fallback reason. The
-//! [`osyx_gpu::GpuCopyEngine`] trait is the seam for a verified engine later.
+//! [`fernt_gpu::GpuCopyEngine`] trait is the seam for a verified engine later.
 
 use crate::arch::timer;
 use crate::mem::{alloc_frames_contiguous, free_frame, phys_to_virt, PAGE_SIZE};
@@ -20,12 +20,12 @@ use crate::sync::KMutex;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use osyx_gpu::{CopyError, EngineSelection, GpuRuntime, UnavailableReason};
+use fernt_gpu::{CopyError, EngineSelection, GpuRuntime, UnavailableReason};
 
 /// Upper bound on one firmware image loaded through the VFS.
 pub const FIRMWARE_MAX_BYTES: usize = 64 * 1024 * 1024;
 
-/// Firmware roots searched in order. OSyx images currently use `/etc/firmware`
+/// Firmware roots searched in order. FerNT images currently use `/etc/firmware`
 /// for device blobs; `/lib/firmware` matches initramfs/linux-firmware layouts.
 const FIRMWARE_ROOTS: [&str; 3] = ["/lib/firmware/", "/etc/firmware/", "/usr/lib/firmware/"];
 
@@ -179,7 +179,7 @@ fn read_resolved(cx: &crate::vfs::Lookup, path: &str, declared: u64) -> Result<V
     if declared > FIRMWARE_MAX_BYTES as u64 {
         return Err(FirmwareError::TooLarge);
     }
-    use osyx_abi::OPEN_READ;
+    use fernt_abi::OPEN_READ;
     let mut file = crate::vfs::open(cx, path, OPEN_READ, 0).map_err(|_| FirmwareError::Io)?;
     let capacity = usize::try_from(declared).map_err(|_| FirmwareError::TooLarge)?;
     let mut out = Vec::with_capacity(capacity);

@@ -1,5 +1,5 @@
 //! Small system libraries: `secur32.dll` (with SSPI in sspi.rs), `shfolder.dll`, `winspool.drv`,
-//! `uiautomationcore.dll` and `oleacc.dll`. Each does what OSyx can really
+//! `uiautomationcore.dll` and `oleacc.dll`. Each does what FerNT can really
 //! do (user names, folder paths, an empty printer list, "no UI Automation
 //! client") and fails with the documented error for the rest.
 #![allow(non_snake_case)]
@@ -271,7 +271,7 @@ extern "win64" fn LsaLogonUser(
         core::ptr::write_unaligned(block as *mut u32, MSV1_0_INTERACTIVE_PROFILE);
         core::ptr::write_unaligned(
             (block + 8) as *mut i64,
-            crate::kernel32::filetime(os_sys::clock(osyx_abi::CLOCK_REALTIME).unwrap_or(0) as i64) as i64,
+            crate::kernel32::filetime(os_sys::clock(fernt_abi::CLOCK_REALTIME).unwrap_or(0) as i64) as i64,
         );
         *profile = block;
         *profile_len = MSV1_0_INTERACTIVE_PROFILE_SIZE as u32;
@@ -333,7 +333,7 @@ pub fn shfolder_exports() -> Vec<(&'static str, u64)> {
 const ERROR_INVALID_PRINTER_NAME: u32 = 1801;
 const ERROR_INVALID_LEVEL: u32 = 124;
 
-/// OSyx has no printers: no name can be opened.
+/// FerNT has no printers: no name can be opened.
 extern "win64" fn OpenPrinterW(_name: *const u16, handle: *mut u64, _defaults: u64) -> i32 {
     if handle.is_null() {
         return fail(ERROR_INVALID_PARAMETER, 0);
@@ -527,7 +527,7 @@ extern "win64" fn UiaGetReservedMixedAttributeValue(out: *mut u64) -> u32 {
 
 const E_INVALIDARG_UIA: u32 = 0x8007_0057;
 
-/// No UI Automation client exists in OSyx, so nobody is listening.
+/// No UI Automation client exists in FerNT, so nobody is listening.
 extern "win64" fn UiaClientsAreListening() -> i32 {
     0
 }

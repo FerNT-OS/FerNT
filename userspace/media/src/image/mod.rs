@@ -68,7 +68,7 @@ pub fn decode(data: &[u8]) -> Result<Picture, String> {
         jpeg2000(data)
     } else {
         Err(String::from(
-            "not a picture OSyx can show (PNG, JPEG, GIF, BMP, ICO, TIFF, JBIG2, JPEG 2000 and WebP are supported)",
+            "not a picture FerNT can show (PNG, JPEG, GIF, BMP, ICO, TIFF, JBIG2, JPEG 2000 and WebP are supported)",
         ))
     }
 }

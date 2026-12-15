@@ -15,8 +15,8 @@
 use crate::mem::{alloc_frame, free_frame, phys_to_virt, PAGE_SIZE};
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, Ordering};
-use osyx_usb::xhci::ring::TrbMemory;
-use osyx_usb::xhci::trb::Trb;
+use fernt_usb::xhci::ring::TrbMemory;
+use fernt_usb::xhci::trb::Trb;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DmaError {

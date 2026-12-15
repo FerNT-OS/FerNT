@@ -1,6 +1,6 @@
-//! The Windows registry as persistent hives on the OSyx file system:
-//! HKEY_LOCAL_MACHINE in /etc/osyx/registry/machine.reg and
-//! HKEY_CURRENT_USER in $HOME/.osyx-registry/user.reg (each written whole
+//! The Windows registry as persistent hives on the FerNT file system:
+//! HKEY_LOCAL_MACHINE in /etc/fernt/registry/machine.reg and
+//! HKEY_CURRENT_USER in $HOME/.fernt-registry/user.reg (each written whole
 //! to a temporary file and renamed over the old one). HKEY_CLASSES_ROOT is
 //! HKLM\Software\Classes. Volatile keys live in memory only. Writing a
 //! hive the user cannot write fails with that file system error. Other
@@ -131,10 +131,10 @@ fn changed(r: &mut Registry, hive: Hive, path: &str, kind: u32) {
 
 fn hive_file(h: Hive) -> (String, String) {
     match h {
-        Hive::Machine => (String::from("/etc/osyx/registry"), String::from("/etc/osyx/registry/machine.reg")),
+        Hive::Machine => (String::from("/etc/fernt/registry"), String::from("/etc/fernt/registry/machine.reg")),
         Hive::User => {
             let home = os_std::env::var("HOME").unwrap_or_else(|_| String::from("/home/user"));
-            let dir = format!("{}/.osyx-registry", home.trim_end_matches('/'));
+            let dir = format!("{}/.fernt-registry", home.trim_end_matches('/'));
             let file = format!("{dir}/user.reg");
             (dir, file)
         }
@@ -202,13 +202,13 @@ fn save(h: Hive, d: &HiveData) -> Result<(), u32> {
         os_sys::mkdir(&dir, 0o755).map_err(errno_to_win32)?;
     }
     let tmp = format!("{file}.{}.tmp", crate::kernel32::pid());
-    let fd = os_sys::open(&tmp, osyx_abi::OPEN_WRITE | osyx_abi::OPEN_CREATE | osyx_abi::OPEN_TRUNCATE, 0o644)
+    let fd = os_sys::open(&tmp, fernt_abi::OPEN_WRITE | fernt_abi::OPEN_CREATE | fernt_abi::OPEN_TRUNCATE, 0o644)
         .map_err(errno_to_win32)?;
     let mut done = 0;
     let mut result = Ok(());
     while done < text.len() {
         // The kernel refuses a write larger than MAX_WRITE.
-        match os_sys::write_raw(fd, text.as_ptr() as usize + done, (text.len() - done).min(osyx_abi::MAX_WRITE)) {
+        match os_sys::write_raw(fd, text.as_ptr() as usize + done, (text.len() - done).min(fernt_abi::MAX_WRITE)) {
             Ok(n) if n > 0 => done += n,
             Ok(_) => break,
             Err(e) => {
@@ -287,7 +287,7 @@ fn link_destination(hive: Hive, target: &str) -> (Hive, String) {
         if let Some(_rest) = lower.strip_prefix(name) {
             let orig = t[name.len()..].trim_start_matches('\\');
             if h == Hive::User {
-                // Skip the SID: OSyx keeps one user hive per account.
+                // Skip the SID: FerNT keeps one user hive per account.
                 return (Hive::User, orig.split_once('\\').map_or(String::new(), |(_, p)| String::from(p)));
             }
             return (Hive::Machine, String::from(orig));

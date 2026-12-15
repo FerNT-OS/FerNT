@@ -1,11 +1,11 @@
 /*
- * Wi-Fi control for OSyx on top of OpenBSD net80211: joining a network
+ * Wi-Fi control for FerNT on top of OpenBSD net80211: joining a network
  * (through the same ioctls ifconfig(8) uses: nwid, wpaprotos, wpakey) and
  * a text status with the scan results for user space.
  *
  * SPDX-License-Identifier: MPL-2.0
  */
-#include <osyx_bsd.h>
+#include <fernt_bsd.h>
 #include <sys/queue.h>
 #include <sys/tree.h>
 #include <net/if_media.h>
@@ -18,7 +18,7 @@
 #include <net80211/ieee80211_ioctl.h>
 
 /* True for interfaces that net80211 attached. */
-int osyx_bsd_is_wireless(struct ifnet *ifp)
+int fernt_bsd_is_wireless(struct ifnet *ifp)
 {
 	return ifp->if_output == ieee80211_output;
 }
@@ -55,7 +55,7 @@ static void pbkdf2_sha1(const char *pass, const uint8_t *salt, size_t salt_len, 
  * Joins `ssid`; with a passphrase (8..63 characters) as WPA2/WPA-Personal,
  * without one as an open network. Returns 0 or an errno.
  */
-int osyx_bsd_wifi_join(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_len, const char *pass)
+int fernt_bsd_wifi_join(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_len, const char *pass)
 {
 	struct ifreq ifr;
 	struct ieee80211_nwid nwid;
@@ -153,7 +153,7 @@ static void put_essid(char *buf, size_t cap, size_t *len, const uint8_t *essid, 
  * yes|no" for the current association, then one "net\tSSID\tRSSI\tCHANNEL\tSECURITY" line
  * per network seen in scans. Returns the length written.
  */
-size_t osyx_bsd_wifi_status(struct ifnet *ifp, char *buf, size_t cap)
+size_t fernt_bsd_wifi_status(struct ifnet *ifp, char *buf, size_t cap)
 {
 	struct ieee80211com *ic = (struct ieee80211com *)ifp;
 	struct ieee80211_node *ni;

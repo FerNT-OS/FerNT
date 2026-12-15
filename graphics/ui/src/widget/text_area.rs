@@ -16,8 +16,8 @@ use crate::widget::Scroll;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use osyx_gfx::{Color, Rect};
-use osyx_input::{button, key};
+use fernt_gfx::{Color, Rect};
+use fernt_input::{button, key};
 
 pub const TAB_WIDTH: usize = 4;
 /// Edits kept for undo.

@@ -113,7 +113,7 @@ fn sent(actions: &[Action]) -> Vec<u8> {
 
 #[test]
 fn four_way_and_group_handshake() {
-    let pmk = pmk_from_passphrase("correct horse battery", b"OSyxNet");
+    let pmk = pmk_from_passphrase("correct horse battery", b"FerNTNet");
     let (aa, spa) = ([0x02, 0, 0, 0, 0, 1], [0x02, 0, 0, 0, 0, 2]);
     let mut ap = Ap { pmk, aa, spa, anonce: [0x11; 32], ptk: None, replay: 0 };
     let mut sta = Supplicant::new(pmk, aa, spa, rsn_ie_psk(suite::CCMP), [0x22; 32]);

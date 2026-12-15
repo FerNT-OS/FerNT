@@ -1,7 +1,7 @@
-//! Publishing tool for OSyx packages (runs on the build host).
+//! Publishing tool for FerNT packages (runs on the build host).
 //!
-//! cargo run -p osyx-update --example package -- build <name> <version> <description> <tree> <secret key file> <repository dir>
-//! cargo run -p osyx-update --example package -- index <secret key file> <repository dir>
+//! cargo run -p fernt-update --example package -- build <name> <version> <description> <tree> <secret key file> <repository dir>
+//! cargo run -p fernt-update --example package -- index <secret key file> <repository dir>
 //!
 //! `build` reads `<tree>`, which holds the package's files where they go
 //! on the system (`opt/pkg/<name>/...` and, for a launcher entry,
@@ -14,11 +14,11 @@
 //! `packages.txt` and signs it (`packages.sig`).
 //!
 //! The key is an Ed25519 secret key in hex, as `release keygen` makes it.
-//! Systems accept the OSyx release key and the public keys their
-//! administrator put in `/etc/osyx/packages.keys`.
+//! Systems accept the FerNT release key and the public keys their
+//! administrator put in `/etc/fernt/packages.keys`.
 
-use osyx_update::package::{self, Index, Listing, Package};
-use osyx_update::{hex, parse_hex, public_from_secret, sign, Entry};
+use fernt_update::package::{self, Index, Listing, Package};
+use fernt_update::{hex, parse_hex, public_from_secret, sign, Entry};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
@@ -125,7 +125,7 @@ fn index(secret_path: &str, dir: &str) -> Result<(), String> {
         // payload must be there and match the manifest.
         let [_, signature, bin] = package::file_names(&name);
         let sig = std::fs::read(Path::new(dir).join(&signature)).map_err(|e| format!("{dir}/{signature}: {e}"))?;
-        if !osyx_update::verify(text.as_bytes(), &sig, &public) {
+        if !fernt_update::verify(text.as_bytes(), &sig, &public) {
             return Err(format!("{dir}/{signature} does not sign the manifest with this key"));
         }
         let payload = std::fs::read(Path::new(dir).join(&bin)).map_err(|e| format!("{dir}/{bin}: {e}"))?;

@@ -4,7 +4,7 @@
 #include "common.h"
 
 void __stdcall start(void) {
-    put("Hello from a Windows PE32+ program on OSyx\r\n");
+    put("Hello from a Windows PE32+ program on FerNT\r\n");
     HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
     check("GetStdHandle(STD_OUTPUT_HANDLE) is valid", out != NULL && out != INVALID_HANDLE_VALUE);
     DWORD w = 0;
@@ -48,6 +48,6 @@ void __stdcall start(void) {
     check("PIN contradicts UNCHANGED_REFCOUNT",
           !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, NULL, &from) && GetLastError() == ERROR_INVALID_PARAMETER);
     char env[64];
-    check("GetEnvironmentVariableA(\"OSYX\")", GetEnvironmentVariableA("OSYX", env, sizeof env) == 1 && env[0] == '1');
+    check("GetEnvironmentVariableA(\"FERNT\")", GetEnvironmentVariableA("FERNT", env, sizeof env) == 1 && env[0] == '1');
     finish("hello");
 }

@@ -12,11 +12,11 @@ $vm = $null
 $oldFlags = $env:RUSTFLAGS
 Push-Location $Root
 try {
-    Invoke-Checked 'kernel build' { cargo build -p osyx-kernel --target x86_64-unknown-none --release } | Out-Null
+    Invoke-Checked 'kernel build' { cargo build -p fernt-kernel --target x86_64-unknown-none --release } | Out-Null
     $env:RUSTFLAGS = '-C relocation-model=static -C code-model=small --cfg polyval_force_soft --cfg poly1305_force_soft --cfg aes_force_soft --cfg chacha20_force_soft --cfg curve25519_dalek_backend="serial"'
-    Invoke-Checked 'worker build' { cargo build -p osyx-apps --bin worker --target x86_64-unknown-none --target-dir target/user --release } | Out-Null
+    Invoke-Checked 'worker build' { cargo build -p fernt-apps --bin worker --target x86_64-unknown-none --target-dir target/user --release } | Out-Null
     if ($Winrun) {
-        Invoke-Checked 'winrun build' { cargo build -p osyx-win32 --target x86_64-unknown-none --target-dir target/user --release } | Out-Null
+        Invoke-Checked 'winrun build' { cargo build -p fernt-win32 --target x86_64-unknown-none --target-dir target/user --release } | Out-Null
         $linker = Join-Path (rustc --print sysroot) 'lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe'
         if (-not (Test-Path $linker)) { throw 'Windows MSVC Rust target with rust-lld is required for -Winrun' }
         Invoke-Checked 'PE fixture build' { rustc compatibility/win32/tests/src/sandbox_smoke.rs --target x86_64-pc-windows-msvc -C panic=abort -C opt-level=2 -C "linker=$linker" -C link-arg=/entry:start -C link-arg=/subsystem:console -C link-arg=/nodefaultlib -o build/sandbox-smoke.exe } | Out-Null
@@ -27,15 +27,15 @@ try {
     $stage = Join-Path $BuildDir $name
     New-Item -ItemType Directory -Path $stage | Out-Null
     Copy-Item -LiteralPath $baseEsp -Destination $stage -Recurse
-    Copy-Item -LiteralPath 'target/x86_64-unknown-none/release/osyx-kernel' -Destination (Join-Path $stage 'EFI/OSYX/KERNEL.ELF') -Force
-    Copy-Item -LiteralPath 'target/user/x86_64-unknown-none/release/worker' -Destination (Join-Path $stage 'EFI/OSYX/BIN/worker') -Force
+    Copy-Item -LiteralPath 'target/x86_64-unknown-none/release/fernt-kernel' -Destination (Join-Path $stage 'EFI/FERNT/KERNEL.ELF') -Force
+    Copy-Item -LiteralPath 'target/user/x86_64-unknown-none/release/worker' -Destination (Join-Path $stage 'EFI/FERNT/BIN/worker') -Force
     $cmdline = 'test.exit boot.fast init.args=tests'
     if ($Winrun) {
-        Copy-Item -LiteralPath 'target/user/x86_64-unknown-none/release/winrun' -Destination (Join-Path $stage 'EFI/OSYX/BIN/winrun') -Force
-        Copy-Item -LiteralPath 'build/sandbox-smoke.exe' -Destination (Join-Path $stage 'EFI/OSYX/BIN/sandboxpe') -Force
+        Copy-Item -LiteralPath 'target/user/x86_64-unknown-none/release/winrun' -Destination (Join-Path $stage 'EFI/FERNT/BIN/winrun') -Force
+        Copy-Item -LiteralPath 'build/sandbox-smoke.exe' -Destination (Join-Path $stage 'EFI/FERNT/BIN/sandboxpe') -Force
         $cmdline += ' test.sandboxwin'
     }
-    Set-Content -LiteralPath (Join-Path $stage 'EFI/OSYX/CMDLINE.TXT') -Value $cmdline -NoNewline
+    Set-Content -LiteralPath (Join-Path $stage 'EFI/FERNT/CMDLINE.TXT') -Value $cmdline -NoNewline
     $log = Join-Path $BuildDir "$name.serial.log"
     $args = Get-QemuArgs -SerialLog $log -Headless -NoDisk -NoNet -NoUsb -Accel tcg
     # QEMU parses a Windows drive-letter colon as a FAT option separator.

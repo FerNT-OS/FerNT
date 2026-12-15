@@ -5,7 +5,7 @@
 //! ```ignore
 //! use os_std::net::{TcpStream, UdpSocket};
 //! let mut stream = TcpStream::connect("10.0.2.2:8080")?;
-//! stream.write_all(b"Hello from OSyx!")?;
+//! stream.write_all(b"Hello from FerNT!")?;
 //! let socket = UdpSocket::bind("0.0.0.0:9000")?;
 //! ```
 //!

@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 v3nn7
 // SPDX-License-Identifier: MPL-2.0
-//! PRISM, the OSyx compositor (`/system/bin/prism`). Many surfaces, one vision.
+//! PRISM, the FerNT compositor (`/system/bin/prism`). Many surfaces, one vision.
 //!
 //! A ring-3 process that owns the display and the input seat:
 //! * takes the framebuffer from the kernel (`display_acquire`, root only),
@@ -33,6 +33,9 @@ mod screenshot;
 #[path = "../user_save.rs"]
 mod user_save;
 
+use fernt_gfx::{Rect, Surface};
+use fernt_input::layout::Layout;
+use fernt_input::InputEvent;
 use os_std::fs::File;
 use os_std::ipc::{self, Channel, Listener, Mapping, SharedMemory, WaitItem, WAIT_HANGUP, WAIT_READABLE};
 use os_std::prelude::*;
@@ -40,9 +43,7 @@ use os_std::process::Command;
 use os_std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use os_std::time::{Duration, Instant};
 use os_std::{env, fs, system, thread};
-use osyx_gfx::{Rect, Surface};
-use osyx_input::layout::Layout;
-use osyx_input::InputEvent;
+use prism_core::channel::{BUILD_TAG, CHANNEL_ID, EDITION_TITLE};
 use prism_core::compositor::WindowSnapshot;
 use prism_core::simd;
 use prism_core::{ClientId, Compositor, Config, PixelSource, PointerSettings};
@@ -100,8 +101,19 @@ fn now_ms(start: Instant) -> u64 {
 fn main() -> i32 {
     // The compositor and input path answer first; threads it starts inherit it.
     let _ = os_std::system::thread_priority(0, os_std::system::priority::HIGH);
-    TRACE_BUFFERS.store(env::var("OSYX_PRISM_TRACE").is_ok_and(|v| v == "1"), Ordering::Relaxed);
-    TRACE_EVENTS.store(env::var("OSYX_PRISM_EVENTS").is_ok_and(|v| v == "1"), Ordering::Relaxed);
+    let trace = env::var("FERNT_PRISM_TRACE")
+        .ok()
+        .map_or(cfg!(fernt_channel_full_diagnostics), |v| matches!(v.as_str(), "1" | "true" | "on"));
+    let events = env::var("FERNT_PRISM_EVENTS")
+        .ok()
+        .map_or(cfg!(fernt_channel_full_diagnostics), |v| matches!(v.as_str(), "1" | "true" | "on"));
+    TRACE_BUFFERS.store(trace, Ordering::Relaxed);
+    TRACE_EVENTS.store(events, Ordering::Relaxed);
+    #[cfg(fernt_channel_full_diagnostics)]
+    {
+        assert!(MAX_CLIENTS > 0);
+        assert!(FRAME_MS > 0);
+    }
     let args: Vec<String> = env::args().collect();
     // The child that saves a capture as the desktop user.
     if args.get(1).is_some_and(|a| a == user_save::FLAG) {
@@ -263,14 +275,14 @@ struct Prism {
     settings_checked: u64,
 }
 
-/// The keyboard layout of `/etc/osyx/keyboard` (Settings > Keyboard).
+/// The keyboard layout of `/etc/fernt/keyboard` (Settings > Keyboard).
 fn configured_layout() -> Option<Layout> {
-    fs::read_to_string("/etc/osyx/keyboard").ok().and_then(|s| Layout::from_name(s.trim()))
+    fs::read_to_string("/etc/fernt/keyboard").ok().and_then(|s| Layout::from_name(s.trim()))
 }
 
-/// The pointer settings of `/etc/osyx/pointer` (Settings > Mouse & Touchpad).
+/// The pointer settings of `/etc/fernt/pointer` (Settings > Mouse & Touchpad).
 fn configured_pointer() -> PointerSettings {
-    PointerSettings::parse(&fs::read_to_string("/etc/osyx/pointer").unwrap_or_default())
+    PointerSettings::parse(&fs::read_to_string("/etc/fernt/pointer").unwrap_or_default())
 }
 
 impl Prism {
@@ -317,6 +329,7 @@ impl Prism {
     fn run(&mut self, listener: &Listener, mut seat: Option<File>) -> i32 {
         let mut msg = vec![0u8; prism_proto::MAX_MESSAGE];
         let mut input = vec![0u8; InputEvent::SIZE * 64];
+        println!("prism: {}  channel={}  {}", EDITION_TITLE, CHANNEL_ID, BUILD_TAG);
         println!("prism: compositor running");
         loop {
             let now = now_ms(self.start);
@@ -346,8 +359,8 @@ impl Prism {
             if now.saturating_sub(self.scheme_checked) >= 3000 || self.scheme_checked == 0 {
                 self.scheme_checked = now.max(1);
                 self.comp.set_palette(match scheme::current() {
-                    osyx_ui::theme::Scheme::Light => prism_core::theme::Palette::LIGHT,
-                    osyx_ui::theme::Scheme::Dark => prism_core::theme::Palette::DARK,
+                    fernt_ui::theme::Scheme::Light => prism_core::theme::Palette::LIGHT,
+                    fernt_ui::theme::Scheme::Dark => prism_core::theme::Palette::DARK,
                 });
             }
             if items[0].revents & WAIT_READABLE != 0 {
@@ -428,7 +441,7 @@ impl Prism {
         for chunk in buf[..n].as_chunks::<{ InputEvent::SIZE }>().0 {
             let Some(ev) = InputEvent::decode(chunk) else { continue };
             if TRACE_EVENTS.load(Ordering::Relaxed)
-                && (ev.kind == osyx_input::kind::KEY || ev.kind == osyx_input::kind::BUTTON)
+                && (ev.kind == fernt_input::kind::KEY || ev.kind == fernt_input::kind::BUTTON)
             {
                 println!(
                     "prism: t={now} input kind={} code={} value={} kernel_ms={}",
@@ -439,12 +452,12 @@ impl Prism {
                 );
             }
             match ev.kind {
-                osyx_input::kind::DEVICE => {
-                    let what = if ev.code == osyx_input::DEVICE_ADDED { "added" } else { "removed" };
+                fernt_input::kind::DEVICE => {
+                    let what = if ev.code == fernt_input::DEVICE_ADDED { "added" } else { "removed" };
                     println!("prism: input device {} {} (class {})", ev.device, what, ev.value);
                 }
-                osyx_input::kind::DROPPED => eprintln!("prism: {} input events were dropped", ev.value),
-                osyx_input::kind::BUTTON if ev.value != 0 => {
+                fernt_input::kind::DROPPED => eprintln!("prism: {} input events were dropped", ev.value),
+                fernt_input::kind::BUTTON if ev.value != 0 => {
                     let (x, y) = self.comp.pointer();
                     // Where clicks land is evidence for the integration tests.
                     println!("prism: button {} pressed at ({}, {})", ev.code, x, y);
@@ -823,7 +836,7 @@ impl Prism {
     /// flushed for it. Elsewhere (or if the kernel refuses) PRISM keeps
     /// drawing the overlay itself.
     fn enable_hw_cursor(&mut self) {
-        if !self.gpu || env::var("OSYX_PRISM_SOFT_CURSOR").is_ok_and(|v| v == "1") {
+        if !self.gpu || env::var("FERNT_PRISM_SOFT_CURSOR").is_ok_and(|v| v == "1") {
             return;
         }
         let (x, y, shape) = self.comp.cursor_state();

@@ -3,7 +3,7 @@
 //! contracts, and computes the initialisation order.
 //!
 //! Where modules come from and where they go is the [`Host`]'s business:
-//! it opens a DLL by name (an OSyx built-in module implemented by the
+//! it opens a DLL by name (an FerNT built-in module implemented by the
 //! runtime, or a PE file from the VFS), reserves address space for an
 //! image and commits the finished image with its protections. That keeps
 //! this crate free of system calls and testable on the build host.
@@ -26,7 +26,7 @@ use crate::image::{self, ImageError, Protection};
 use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use osyx_pe::{ExportTarget, ImportEntry, PeFile};
+use fernt_pe::{ExportTarget, ImportEntry, PeFile};
 
 pub const MAX_FORWARD_DEPTH: u32 = 16;
 /// An import to bind: (name, or None for by-ordinal), ordinal, IAT slot RVA.

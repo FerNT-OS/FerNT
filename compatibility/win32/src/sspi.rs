@@ -1,7 +1,7 @@
 //! SSPI (`secur32.dll` / `sspicli.dll`): the security-support provider
 //! interface and its two function tables.
 //!
-//! Credentials and contexts come from security packages; OSyx registers
+//! Credentials and contexts come from security packages; FerNT registers
 //! none yet, so the package queries answer as Windows does for a package
 //! that is not installed (SEC_E_SECPKG_NOT_FOUND) and every call on a
 //! credential or context handle finds no such handle

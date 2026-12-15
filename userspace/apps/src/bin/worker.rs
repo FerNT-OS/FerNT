@@ -62,7 +62,7 @@ fn main() -> i32 {
     match args.get(1).map(String::as_str) {
         Some("memory-locks") => memory_lock_checks::worker(),
         Some("suspend-test") => {
-            if os_sys::resume_child(pid) != Err(osyx_abi::Errno::PermissionDenied) {
+            if os_sys::resume_child(pid) != Err(fernt_abi::Errno::PermissionDenied) {
                 return 53;
             }
             let marker = "/tmp/suspended-process-test";
@@ -87,7 +87,7 @@ fn main() -> i32 {
                 Ok(pid) => pid,
                 Err(_) => return 44,
             };
-            if os_sys::kill(pid).is_err() || !matches!(os_sys::wait(pid), Ok((_, osyx_abi::KILLED_STATUS))) {
+            if os_sys::kill(pid).is_err() || !matches!(os_sys::wait(pid), Ok((_, fernt_abi::KILLED_STATUS))) {
                 return 45;
             }
             if fs::metadata(marker).is_ok() {
@@ -104,7 +104,7 @@ fn main() -> i32 {
             };
             let _ = fs::remove_file(pid_file);
             for _ in 0..100 {
-                if matches!(os_sys::proc_info(orphan), Err(osyx_abi::Errno::NotFound)) {
+                if matches!(os_sys::proc_info(orphan), Err(fernt_abi::Errno::NotFound)) {
                     return 0;
                 }
                 thread::sleep(Duration::from_millis(10));
@@ -136,20 +136,20 @@ fn main() -> i32 {
             }
         }
         Some("sandbox-broker") => {
-            use osyx_abi::sandbox::{PathRule, SpawnPolicy, MAX_PATH_RULES, PATH_EXEC, PATH_READ};
+            use fernt_abi::sandbox::{PathRule, SpawnPolicy, MAX_PATH_RULES, PATH_EXEC, PATH_READ};
             let invalid = SpawnPolicy { path_count: MAX_PATH_RULES + 1, ..SpawnPolicy::default() };
-            if os_std::os::raw::raw_syscall(osyx_abi::nr::SPAWN_RESTRICTED, 0, &invalid as *const _ as u64, 0)
-                != Err(osyx_abi::Errno::InvalidArgument)
+            if os_std::os::raw::raw_syscall(fernt_abi::nr::SPAWN_RESTRICTED, 0, &invalid as *const _ as u64, 0)
+                != Err(fernt_abi::Errno::InvalidArgument)
             {
                 return 23;
             }
-            if os_std::os::raw::raw_syscall(osyx_abi::nr::CHANNEL_PAIR, 0, 0, 0) != Err(osyx_abi::Errno::Fault) {
+            if os_std::os::raw::raw_syscall(fernt_abi::nr::CHANNEL_PAIR, 0, 0, 0) != Err(fernt_abi::Errno::Fault) {
                 return 33;
             }
             let path = "/bin";
             let rules =
                 [PathRule { path: path.as_ptr() as u64, path_len: path.len() as u64, access: PATH_READ | PATH_EXEC }];
-            let calls: Vec<u64> = (0..256).filter(|n| *n != osyx_abi::nr::CPU_INFO).collect();
+            let calls: Vec<u64> = (0..256).filter(|n| *n != fernt_abi::nr::CPU_INFO).collect();
             let pid = match os_sys::spawn_restricted("/bin/worker", b"worker\0sandbox\0", b"", &rules, &calls) {
                 Ok(pid) => pid,
                 Err(_) => return 20,
@@ -161,7 +161,7 @@ fn main() -> i32 {
                 Ok(pair) => pair,
                 Err(_) => return 24,
             };
-            let file = match os_sys::open("/bin/worker", osyx_abi::OPEN_READ, 0) {
+            let file = match os_sys::open("/bin/worker", fernt_abi::OPEN_READ, 0) {
                 Ok(file) => file,
                 Err(_) => return 34,
             };
@@ -174,16 +174,16 @@ fn main() -> i32 {
                 endpoint,
                 0,
                 &[file],
-            ) != Err(osyx_abi::Errno::InvalidArgument)
+            ) != Err(fernt_abi::Errno::InvalidArgument)
             {
                 return 35;
             }
-            if os_sys::grant_child_channel(process::id().unwrap_or(0), file) != Err(osyx_abi::Errno::InvalidArgument) {
+            if os_sys::grant_child_channel(process::id().unwrap_or(0), file) != Err(fernt_abi::Errno::InvalidArgument) {
                 return 38;
             }
             let _ = os_sys::close(file);
             if os_sys::grant_child_channel(process::id().unwrap_or(0), endpoint)
-                != Err(osyx_abi::Errno::PermissionDenied)
+                != Err(fernt_abi::Errno::PermissionDenied)
             {
                 return 39;
             }
@@ -197,7 +197,7 @@ fn main() -> i32 {
                 endpoint,
                 0,
                 &too_many,
-            ) != Err(osyx_abi::Errno::InvalidArgument)
+            ) != Err(fernt_abi::Errno::InvalidArgument)
             {
                 return 36;
             }
@@ -210,7 +210,7 @@ fn main() -> i32 {
                 os_sys::HANDLE_NONE,
                 0,
                 &[endpoint],
-            ) != Err(osyx_abi::Errno::InvalidArgument)
+            ) != Err(fernt_abi::Errno::InvalidArgument)
             {
                 return 37;
             }
@@ -240,7 +240,7 @@ fn main() -> i32 {
             return 0;
         }
         Some("sandbox-channel") => {
-            if os_sys::grant_child_channel(process::id().unwrap_or(0), 3) != Err(osyx_abi::Errno::PermissionDenied) {
+            if os_sys::grant_child_channel(process::id().unwrap_or(0), 3) != Err(fernt_abi::Errno::PermissionDenied) {
                 return 40;
             }
             let mut request = [0u8; 16];
@@ -476,7 +476,7 @@ fn main() -> i32 {
             let results = [
                 kind(&mut Command::new("no-such-program")) == ErrorKind::NotFound,
                 kind(&mut Command::new("/tmp")) == ErrorKind::PermissionDenied,
-                kind(&mut Command::new("/osyx-seed/hello.txt")) == ErrorKind::PermissionDenied,
+                kind(&mut Command::new("/fernt-seed/hello.txt")) == ErrorKind::PermissionDenied,
                 kind(&mut Command::new("/tmp/exec-script")) == ErrorKind::InvalidExecutable,
                 kind(Command::new("probe").env("BAD=KEY", "x")) == ErrorKind::InvalidInput,
             ];
@@ -581,7 +581,7 @@ fn as_user(uid: u32) -> i32 {
     let checks: [(&str, bool); 12] = [
         (
             "ext4: 0600 root file unreadable",
-            kind(File::open("/osyx-seed/secret").map(|_| ())) == Some(ErrorKind::PermissionDenied),
+            kind(File::open("/fernt-seed/secret").map(|_| ())) == Some(ErrorKind::PermissionDenied),
         ),
         (
             "ext4: /etc is read-only for users",

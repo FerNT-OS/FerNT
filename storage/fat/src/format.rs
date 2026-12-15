@@ -42,7 +42,7 @@ pub fn format<D: BlockDevice>(dev: &mut D, label: &str, serial: u32) -> Result<(
     }
     let mut bs = [0u8; SECTOR_SIZE];
     bs[0..3].copy_from_slice(&[0xEB, 0x58, 0x90]);
-    bs[3..11].copy_from_slice(b"OSYX    ");
+    bs[3..11].copy_from_slice(b"FERNT   ");
     bs[11..13].copy_from_slice(&(SECTOR_SIZE as u16).to_le_bytes());
     bs[13] = spc as u8;
     bs[14..16].copy_from_slice(&(RESERVED as u16).to_le_bytes());

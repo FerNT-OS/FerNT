@@ -991,12 +991,12 @@ extern "win64" fn MsiOpenDatabaseW(path_w: *const u16, persist: *const u16, ph: 
     if base > 2 {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
-    let osyx = match crate::kernel32::locate(&name) {
+    let fernt = match crate::kernel32::locate(&name) {
         Ok((p, true)) => p,
         Ok(_) => return fail(ERROR_FILE_NOT_FOUND, 0),
         Err(e) => return fail(e, 0),
     };
-    let bytes = match os_std::fs::read(&osyx) {
+    let bytes = match os_std::fs::read(&fernt) {
         Ok(b) => b,
         Err(e) => {
             let err = match e.kind() {

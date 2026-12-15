@@ -1,5 +1,5 @@
 [package]
-name = "osyx-media"
+name = "fernt-media"
 description = "Audio and PDF decoding for the built-in viewers of Files: WAV, FLAC, MP3, Ogg Vorbis, resampling to the sound card rate, PDF rendering"
 version.workspace = true
 edition.workspace = true

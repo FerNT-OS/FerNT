@@ -1,4 +1,4 @@
-//! HTTPS for OSyx programs: HTTP/1.1 GET over TCP, with TLS 1.2/1.3 from
+//! HTTPS for FerNT programs: HTTP/1.1 GET over TCP, with TLS 1.2/1.3 from
 //! rustls (pure-Rust RustCrypto provider) and the Mozilla root store from
 //! `webpki-roots`. Certificates are verified against those roots and the
 //! host name, with the clock from the kernel's real-time clock.
@@ -31,11 +31,11 @@ const IO_TIMEOUT_SECS: u64 = 30;
 /// this long before trying the next.
 const CONNECT_TIMEOUT_SECS: u64 = 10;
 
-fn osyx_random(buf: &mut [u8]) -> Result<(), getrandom::Error> {
+fn fernt_random(buf: &mut [u8]) -> Result<(), getrandom::Error> {
     let mut f = os_std::fs::File::open("/dev/random").map_err(|_| getrandom::Error::UNSUPPORTED)?;
     f.read_exact(buf).map_err(|_| getrandom::Error::UNSUPPORTED)
 }
-getrandom::register_custom_getrandom!(osyx_random);
+getrandom::register_custom_getrandom!(fernt_random);
 
 #[derive(Debug)]
 struct Clock;
@@ -403,7 +403,7 @@ pub fn get(url: &str, sink: &mut dyn Sink) -> Result<u64, String> {
             format!("{}:{}", current.host, current.port)
         };
         let req = format!(
-            "GET {} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: OSyx-fetch/0.1\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+            "GET {} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: FerNT-fetch/0.1\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
             current.path
         );
         stream.send(req.as_bytes())?;
@@ -429,7 +429,7 @@ pub fn get(url: &str, sink: &mut dyn Sink) -> Result<u64, String> {
 /// Lower-case hex SHA-256 of a file.
 pub fn sha256_file(path: &str) -> Result<String, String> {
     let mut f = os_std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
-    let mut h = osyx_crypto::Sha256::new();
+    let mut h = fernt_crypto::Sha256::new();
     let mut buf = vec![0u8; 256 * 1024];
     loop {
         let n = f.read(&mut buf).map_err(|e| format!("{path}: {e}"))?;

@@ -39,7 +39,7 @@ enum Encoding {
 
 fn file_path(name: &str) -> Result<String, u32> {
     let win = if name.contains(['\\', '/', ':']) { String::from(name) } else { alloc::format!("C:\\Windows\\{name}") };
-    path::to_osyx(&win, &cwd_win())
+    path::to_fernt(&win, &cwd_win())
 }
 
 fn parse(bytes: &[u8]) -> Ini {

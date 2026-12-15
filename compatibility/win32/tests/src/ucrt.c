@@ -361,16 +361,16 @@ static void test_runtime(void) {
 }
 
 static void test_env_fs(void) {
-    check("_putenv sets", _putenv("OSYX_UCRT_T=1") == 0 && getenv("osyx_ucrt_t") && strcmp(getenv("osyx_ucrt_t"), "1") == 0);
+    check("_putenv sets", _putenv("FERNT_UCRT_T=1") == 0 && getenv("fernt_ucrt_t") && strcmp(getenv("fernt_ucrt_t"), "1") == 0);
     char v[8];
-    check("_putenv reaches the Win32 environment", GetEnvironmentVariableA("OSYX_UCRT_T", v, 8) == 1 && v[0] == '1');
-    check("_wgetenv sees it", _wgetenv(L"OSYX_UCRT_T") && wcscmp(_wgetenv(L"OSYX_UCRT_T"), L"1") == 0);
-    check("_putenv with an empty value removes", _putenv("OSYX_UCRT_T=") == 0 && getenv("OSYX_UCRT_T") == NULL &&
-          GetEnvironmentVariableA("OSYX_UCRT_T", v, 8) == 0);
+    check("_putenv reaches the Win32 environment", GetEnvironmentVariableA("FERNT_UCRT_T", v, 8) == 1 && v[0] == '1');
+    check("_wgetenv sees it", _wgetenv(L"FERNT_UCRT_T") && wcscmp(_wgetenv(L"FERNT_UCRT_T"), L"1") == 0);
+    check("_putenv with an empty value removes", _putenv("FERNT_UCRT_T=") == 0 && getenv("FERNT_UCRT_T") == NULL &&
+          GetEnvironmentVariableA("FERNT_UCRT_T", v, 8) == 0);
     E = 0;
     check("_putenv without '=' fails", _putenv("NOEQUALS") == -1 && E == 22);
     int found = 0;
-    for (char **p = *__p__environ(); *p; p++) found |= strncmp(*p, "OSYX_UCRT_T=", 12) == 0;
+    for (char **p = *__p__environ(); *p; p++) found |= strncmp(*p, "FERNT_UCRT_T=", 12) == 0;
     check("environ follows _putenv", !found);
     wchar_t cwd[300], cwd2[300], full[300];
     check("_wgetcwd", _wgetcwd(cwd, 300) != NULL && GetCurrentDirectoryW(300, cwd2) && wcscmp(cwd, cwd2) == 0);
@@ -383,7 +383,7 @@ static void test_env_fs(void) {
     DWORD n = GetTempPathW(300, tmp);
     tmp[n] = 0;
     wchar_t dir[300], a[300], b[300];
-    wcscpy(dir, tmp); wcscpy(dir + wcslen(dir), L"osyx-ucrt-dir");
+    wcscpy(dir, tmp); wcscpy(dir + wcslen(dir), L"fernt-ucrt-dir");
     _wrmdir(dir);
     check("_wmkdir", _wmkdir(dir) == 0);
     E = 0;
@@ -610,7 +610,7 @@ static void test_stdio(void) {
     DWORD n = GetTempPathW(300, tmp);
     tmp[n] = 0;
     wcscpy(path, tmp);
-    wcscpy(path + wcslen(path), L"osyx-ucrt.txt");
+    wcscpy(path + wcslen(path), L"fernt-ucrt.txt");
     FILE *f = _wfopen(path, L"w");
     check("_wfopen for writing", f != NULL);
     if (!f) {
@@ -703,7 +703,7 @@ static void test_stdio(void) {
     ip_calls = 0; E = 0;
     check("invalid mode is an invalid parameter", _wfopen(path, L"q") == NULL && E == 22 && ip_calls == 1);
     E = 0;
-    check("missing file: ENOENT", _wfopen(L"C:\\no-such-dir-osyx\\x.txt", L"r") == NULL && E == 2);
+    check("missing file: ENOENT", _wfopen(L"C:\\no-such-dir-fernt\\x.txt", L"r") == NULL && E == 2);
     check("_set_fmode binary", _set_fmode(0x8000) == 0);
     f = _wfopen(path, L"w");
     fputs("a\nb", f);

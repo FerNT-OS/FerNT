@@ -35,7 +35,7 @@ const SYSTEM_STORES: [&str; 8] =
     ["MY", "ROOT", "CA", "TRUST", "DISALLOWED", "ADDRESSBOOK", "TRUSTEDPEOPLE", "TRUSTEDPUBLISHER"];
 
 /// System stores by upper-case name, shared by every handle opened on
-/// them. OSyx has no Windows certificate stores, so they start empty and
+/// them. FerNT has no Windows certificate stores, so they start empty and
 /// hold what the process adds (trust in roots comes from the Mozilla root
 /// store chain building uses, not from ROOT).
 static SYSTEM: Mutex<BTreeMap<String, Arc<Store>>> = Mutex::new(BTreeMap::new());
@@ -408,10 +408,10 @@ fn master_key(machine: bool) -> Result<[u8; 32], u32> {
         return Ok(k);
     }
     let file = if machine {
-        String::from("/etc/osyx/dpapi.key")
+        String::from("/etc/fernt/dpapi.key")
     } else {
         let home = os_std::env::var("HOME").unwrap_or_else(|_| String::from("/home/user"));
-        alloc::format!("{}/.osyx-dpapi.key", home.trim_end_matches('/'))
+        alloc::format!("{}/.fernt-dpapi.key", home.trim_end_matches('/'))
     };
     let read = |f: &str| os_std::fs::read(f).ok().and_then(|d| <[u8; 32]>::try_from(d.as_slice()).ok());
     let key = match read(&file) {
@@ -424,7 +424,8 @@ fn master_key(machine: bool) -> Result<[u8; 32], u32> {
             // Exclusive creation: of two processes making the key at once,
             // one writes it and the other reads that one.
             let mode = if machine { 0o644 } else { 0o600 };
-            match os_sys::open(&file, osyx_abi::OPEN_WRITE | osyx_abi::OPEN_CREATE | osyx_abi::OPEN_EXCLUSIVE, mode) {
+            match os_sys::open(&file, fernt_abi::OPEN_WRITE | fernt_abi::OPEN_CREATE | fernt_abi::OPEN_EXCLUSIVE, mode)
+            {
                 Ok(fd) => {
                     let written = os_sys::write_raw(fd, k.as_ptr() as usize, k.len());
                     let synced = os_sys::fsync(fd);
@@ -437,7 +438,7 @@ fn master_key(machine: bool) -> Result<[u8; 32], u32> {
                 }
                 // Another process made the file: it may still be writing
                 // the key, so a short read is retried for up to two seconds.
-                Err(osyx_abi::Errno::AlreadyExists) => {
+                Err(fernt_abi::Errno::AlreadyExists) => {
                     let mut found = read(&file);
                     for _ in 0..40 {
                         if found.is_some() {
@@ -457,7 +458,7 @@ fn master_key(machine: bool) -> Result<[u8; 32], u32> {
 }
 
 fn sha256(parts: &[&[u8]]) -> [u8; 32] {
-    let mut h = osyx_crypto::Sha256::new();
+    let mut h = fernt_crypto::Sha256::new();
     for p in parts {
         h.update(p);
     }
@@ -471,7 +472,7 @@ fn hmac(key: &[u8; 32], data: &[&[u8]]) -> [u8; 32] {
         ipad[i] ^= key[i];
         opad[i] ^= key[i];
     }
-    let mut inner = osyx_crypto::Sha256::new();
+    let mut inner = fernt_crypto::Sha256::new();
     inner.update(&ipad);
     for d in data {
         inner.update(d);
@@ -483,7 +484,7 @@ fn hmac(key: &[u8; 32], data: &[&[u8]]) -> [u8; 32] {
 /// XORs `data` with the ChaCha20 keystream of `key` and `nonce`.
 fn chacha20(key: &[u8; 32], nonce: &[u8; 12], data: &mut [u8]) {
     for (i, chunk) in data.chunks_mut(64).enumerate() {
-        let block = osyx_crypto::chacha20_block(key, 1 + i as u32, nonce);
+        let block = fernt_crypto::chacha20_block(key, 1 + i as u32, nonce);
         for (b, k) in chunk.iter_mut().zip(block) {
             *b ^= k;
         }
@@ -496,7 +497,7 @@ const CRYPTPROTECT_LOCAL_MACHINE: u32 = 0x4;
 /// The keys of one protected blob: encryption and MAC, from the master key
 /// and the caller's optional entropy.
 fn blob_keys(master: &[u8; 32], entropy: &[u8]) -> ([u8; 32], [u8; 32]) {
-    (sha256(&[b"osyx-dpapi-enc", master, entropy]), sha256(&[b"osyx-dpapi-mac", master, entropy]))
+    (sha256(&[b"fernt-dpapi-enc", master, entropy]), sha256(&[b"fernt-dpapi-mac", master, entropy]))
 }
 
 /// Writes a DATA_BLOB of `data` in LocalAlloc memory to `out`.
@@ -635,8 +636,8 @@ fn memory_key(flags: u32) -> Result<[u8; 32], u32> {
             }
             Ok(k.unwrap())
         }
-        CRYPTPROTECTMEMORY_CROSS_PROCESS => Ok(sha256(&[b"osyx-protect-memory", &master_key(true)?])),
-        CRYPTPROTECTMEMORY_SAME_LOGON => Ok(sha256(&[b"osyx-protect-memory", &master_key(false)?])),
+        CRYPTPROTECTMEMORY_CROSS_PROCESS => Ok(sha256(&[b"fernt-protect-memory", &master_key(true)?])),
+        CRYPTPROTECTMEMORY_SAME_LOGON => Ok(sha256(&[b"fernt-protect-memory", &master_key(false)?])),
         _ => Err(ERROR_INVALID_PARAMETER),
     }
 }
@@ -652,7 +653,7 @@ fn protect_memory(data: *mut u8, size: u32, flags: u32) -> i32 {
         Err(e) => return fail(e, 0),
     };
     // SAFETY: the caller's `size` bytes.
-    chacha20(&key, b"osyx-memory\0", unsafe { core::slice::from_raw_parts_mut(data, size as usize) });
+    chacha20(&key, b"fernt-memory", unsafe { core::slice::from_raw_parts_mut(data, size as usize) });
     1
 }
 

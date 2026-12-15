@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 v3nn7
 // SPDX-License-Identifier: MPL-2.0
 //! The init program (`/bin/init` on the root file system). Runs in ring 3
-//! and checks OSyx Std, the kernel's system call validation, processes
+//! and checks FerNT Std, the kernel's system call validation, processes
 //! (spawn / wait / zombies / orphans) and the preemptive scheduler from the
 //! user side, using `worker` as the child program, the file systems through
 //! `os_std::fs` (see `fs_checks.rs`) and the program loader with `probe`
@@ -12,7 +12,7 @@
 //! * tests:         run the checks; exit status = number of failed checks
 //!   Other diagnostic modes below require `init.args=tests,<mode>,...`.
 //! * `fault`:       dereference an unmapped address (the kernel must kill us)
-//! * `panic`:       panic (OSyx Std must report it and exit with 101)
+//! * `panic`:       panic (FerNT Std must report it and exit with 101)
 //! * `exit,<code>`: exit with `<code>`
 //! * `i2c`:         run /bin/i2chidd (HID over I2C discovery) and exit with its status
 //! * `swap-stress`: exercise compressible anonymous pages under memory pressure
@@ -73,7 +73,7 @@ os_std::entry!(main);
 static RODATA: [u8; 64] = [0x5A; 64];
 
 fn main() -> i32 {
-    println!("Hello from OSyx userspace!");
+    println!("Hello from FerNT userspace!");
     let args: Vec<String> = env::args().collect();
     println!("args: {:?}", args);
     if args.get(1).map(String::as_str) == Some("setup") {
@@ -142,7 +142,7 @@ fn main() -> i32 {
         // charging battery at 73 %, then a discharging one at 12 %, so the
         // taskbar indicator and its details can be checked.
         Some("battery-demo") => {
-            use osyx_abi::battery::{State, Status};
+            use fernt_abi::battery::{State, Status};
             thread::spawn(|| {
                 let charging = Status {
                     state: State::Charging,
@@ -170,7 +170,7 @@ fn main() -> i32 {
                 for (delay, state) in [(10, charging), (8, discharging)] {
                     thread::sleep(Duration::from_secs(delay));
                     let text = state.to_string();
-                    let _ = fs::write(osyx_abi::BATTERY_STATUS_PATH, &text);
+                    let _ = fs::write(fernt_abi::BATTERY_STATUS_PATH, &text);
                     println!("BATTERY_DEMO {}", text.trim_end().replace('\n', " | "));
                 }
             });
@@ -222,7 +222,7 @@ fn main() -> i32 {
                 match flag {
                     "--user" => as_user = true,
                     "--quiet" => quiet = true,
-                    // winrun's window/paint event log (OSYX_WINRUN_EVENTS).
+                    // winrun's window/paint event log (FERNT_WINRUN_EVENTS).
                     "--events" => events = true,
                     f if f.starts_with("--env=") => match f["--env=".len()..].split_once('=') {
                         Some((k, v)) => extra_env.push((String::from(k), String::from(v))),
@@ -250,9 +250,9 @@ fn main() -> i32 {
                 c
             };
             // Every failing Win32 call is logged with its error.
-            c.env("OSYX_WINRUN_TRACE", "1");
+            c.env("FERNT_WINRUN_TRACE", "1");
             if events {
-                c.env("OSYX_WINRUN_EVENTS", "1");
+                c.env("FERNT_WINRUN_EVENTS", "1");
             }
             for (k, v) in &extra_env {
                 c.env(k, v);
@@ -346,7 +346,7 @@ fn main() -> i32 {
         big.iter().all(|&b| b == 0xA5) && boxes.iter().map(|b| **b).sum::<u64>() == 49_995_000
     });
     t.check("string formatting", || {
-        format!("{:>8.3}|{:#x}|{:?}", "OSyx Std", 255, Some("x")) == "     OSy|0xff|Some(\"x\")"
+        format!("{:>8.3}|{:#x}|{:?}", "FerNT Std", 255, Some("x")) == "     OSy|0xff|Some(\"x\")"
     });
     t.check("sysinfo", || match os::sysinfo() {
         Ok(info) => {
@@ -581,10 +581,10 @@ fn zen_probe(
     // Trace only on request: serial output is slow and the compositor's
     // per-frame logging costs more than a full frame at 1080p.
     if network_trace {
-        prism_cmd.env("OSYX_PRISM_TRACE", "1");
+        prism_cmd.env("FERNT_PRISM_TRACE", "1");
     }
     if events {
-        prism_cmd.env("OSYX_PRISM_EVENTS", "1");
+        prism_cmd.env("FERNT_PRISM_EVENTS", "1");
     }
     let prism = prism_cmd.spawn();
     if let Err(e) = &prism {
@@ -593,7 +593,7 @@ fn zen_probe(
     }
     // Prism clients retry service lookup and wait for the HELLO response, so
     // launching Zen immediately cannot race compositor startup.
-    // OSyx has no Direct3D driver. Use Gecko's software WebRender path
+    // FerNT has no Direct3D driver. Use Gecko's software WebRender path
     // explicitly instead of repeatedly probing unsupported DXGI devices.
     // Keep repeated boots of a diagnostic image independent, including
     // window-placement preferences and incomplete startup caches. Each run
@@ -668,14 +668,14 @@ user_pref("network.connectivity-service.enabled", false);
     }
     if sandbox {
         prefs.push_str("user_pref(\"browser.tabs.remote.autostart\", true);\nuser_pref(\"browser.tabs.remote.autostart.2\", true);\n");
-        println!("zen-probe: OSyx kernel content sandbox requested; result is not verified");
+        println!("zen-probe: FerNT kernel content sandbox requested; result is not verified");
     }
     if os_std::fs::create_dir_all(&profile).and_then(|_| os_std::fs::write(
         format!("{profile}/user.js"),
         prefs,
     )).and_then(|_| os_std::fs::write(
         "/tmp/zen-probe-page.html",
-        "<!doctype html><meta charset=utf-8><title>OSyx Zen rendering test</title><style>body{margin:40px;background:#dbeafe;color:#172554;font:20px Lato,sans-serif}button{font:inherit;padding:16px}#box{width:240px;height:120px;background:#16a34a;margin:24px 0}</style><h1>Zen renders HTML</h1><p>This page is rendered by the unmodified browser.</p><input id=inp autofocus oninput=\"document.title='INPUT:'+this.value\" style=\"font:20px Lato,sans-serif;padding:8px;width:320px;caret-color:transparent\"><div id=box></div><button onclick=\"document.title='OSyx click verified';this.textContent='Click verified';document.getElementById('box').style.background='#f97316'\">Verify click</button><p><a target=_blank href=https://example.com/>Open example.com over HTTPS</a></p><script>addEventListener('keydown',e=>{document.title='KD:'+(e.target.id||e.target.nodeName)+':'+e.key});addEventListener('keypress',e=>{document.title='KP:'+e.key})</script>",
+        "<!doctype html><meta charset=utf-8><title>FerNT Zen rendering test</title><style>body{margin:40px;background:#dbeafe;color:#172554;font:20px Lato,sans-serif}button{font:inherit;padding:16px}#box{width:240px;height:120px;background:#16a34a;margin:24px 0}</style><h1>Zen renders HTML</h1><p>This page is rendered by the unmodified browser.</p><input id=inp autofocus oninput=\"document.title='INPUT:'+this.value\" style=\"font:20px Lato,sans-serif;padding:8px;width:320px;caret-color:transparent\"><div id=box></div><button onclick=\"document.title='FerNT click verified';this.textContent='Click verified';document.getElementById('box').style.background='#f97316'\">Verify click</button><p><a target=_blank href=https://example.com/>Open example.com over HTTPS</a></p><script>addEventListener('keydown',e=>{document.title='KD:'+(e.target.id||e.target.nodeName)+':'+e.key});addEventListener('keypress',e=>{document.title='KP:'+e.key})</script>",
     )).is_err() {
         println!("ZEN_PROBE_RESULT infrastructure=profile_creation_failed");
         if let Ok(p) = prism { let _ = os_std::system::kill(p.id()); let _ = p.wait(); }
@@ -690,7 +690,7 @@ user_pref("network.connectivity-service.enabled", false);
         let name = "C:\\opt\\zen\\zen.exe|Browser";
         let hex = |s: &str| -> String { s.as_bytes().iter().map(|b| format!("{b:02x}")).collect() };
         let registry = format!("K\t{}\nV\t{}\t{}\t11\t0000000000000000\n", hex(key), hex(key), hex(name));
-        let registry_dir = format!("{profile}/.osyx-registry");
+        let registry_dir = format!("{profile}/.fernt-registry");
         if let Err(e) =
             fs::create_dir_all(&registry_dir).and_then(|_| fs::write(format!("{registry_dir}/user.reg"), registry))
         {
@@ -704,7 +704,7 @@ user_pref("network.connectivity-service.enabled", false);
         zen.env("HOME", &profile);
     }
     // The session runs as root, so Gecko's launcher would start the browser
-    // with a de-elevated token, which OSyx cannot run: keep its own. The
+    // with a de-elevated token, which FerNT cannot run: keep its own. The
     // probe has its own temporary profile with software-rendering prefs.
     if !installed {
         if network_trace || sandbox {
@@ -753,16 +753,16 @@ user_pref("network.connectivity-service.enabled", false);
     if !installed {
         zen.arg("-no-deelevate");
     } else if network_trace {
-        zen.env("OSYX_ZEN_TRACE", "1");
+        zen.env("FERNT_ZEN_TRACE", "1");
     }
     // Gecko's Windows sandbox broker starts its children suspended and
-    // patches their memory, which OSyx gives no process the right to do:
-    // disable Gecko's own sandbox. winrun still enforces OSyx's kernel
+    // patches their memory, which FerNT gives no process the right to do:
+    // disable Gecko's own sandbox. winrun still enforces FerNT's kernel
     // sandbox on every Zen content process.
     if network_trace || mozlog {
         if network_trace {
             // Every failing Windows API call goes to the serial log (bring-up).
-            zen.env("OSYX_WINRUN_TRACE", "1");
+            zen.env("FERNT_WINRUN_TRACE", "1");
         }
         let log_modules = if network_trace {
             "timestamp,sync,nsDocShell:5,DocLoader:5,nsStreamPump:5,nsSocketTransport:2,nsHostResolver:3,pipnss:4,nsHttp:5,nsChannelClassifier:5"
@@ -772,14 +772,14 @@ user_pref("network.connectivity-service.enabled", false);
         zen.env("MOZ_LOG", log_modules);
     }
     if events || mozlog {
-        zen.env("OSYX_WINRUN_EVENTS", "1");
+        zen.env("FERNT_WINRUN_EVENTS", "1");
     }
     if count {
-        zen.env("OSYX_WINRUN_COUNT", "1");
+        zen.env("FERNT_WINRUN_COUNT", "1");
     }
     // Module bases for the kernel profiler's user-mode samples.
     if prof {
-        zen.env("OSYX_WINRUN_MODULES", "1");
+        zen.env("FERNT_WINRUN_MODULES", "1");
     }
     for kind in ["CONTENT", "GPU", "RDD", "SOCKET_PROCESS", "GMP", "UTILITY", "VR"] {
         zen.env(&format!("MOZ_DISABLE_{kind}_SANDBOX"), "1");
@@ -828,7 +828,7 @@ fn desktop_session() -> i32 {
     const PRISM: &str = "/system/bin/prism";
     // Tasks the installer left for the first start; they run beside the
     // session (a download must not hold up the desktop).
-    if fs::metadata("/etc/osyx/firstboot.conf").is_ok() {
+    if fs::metadata("/etc/fernt/firstboot.conf").is_ok() {
         match Command::new("/bin/firstboot").spawn() {
             Ok(c) => println!("init: first-boot tasks running (process {})", c.id()),
             Err(e) => eprintln!("init: cannot start /bin/firstboot: {e}"),
@@ -889,10 +889,10 @@ fn desktop_session() -> i32 {
         Err(e) => eprintln!("init: cannot start /bin/timesync: {e}"),
     }
     // System updates of an installed system (checks once a day).
-    if fs::metadata("/etc/osyx/installed").is_ok() {
-        match Command::new("/bin/osyx-update").arg("--daemon").spawn() {
+    if fs::metadata("/etc/fernt/installed").is_ok() {
+        match Command::new("/bin/fernt-update").arg("--daemon").spawn() {
             Ok(c) => println!("init: system updates checked by process {}", c.id()),
-            Err(e) => eprintln!("init: cannot start /bin/osyx-update: {e}"),
+            Err(e) => eprintln!("init: cannot start /bin/fernt-update: {e}"),
         }
     }
     if let Ok(h) = fs::read_to_string("/etc/hostname") {
@@ -914,7 +914,7 @@ fn desktop_session() -> i32 {
     1
 }
 
-/// The live installation session: the desktop with OSyx Setup opened on
+/// The live installation session: the desktop with FerNT Setup opened on
 /// it. `extra` goes to the installer (`--auto ...` in tests).
 fn setup_session(extra: &[String]) -> i32 {
     const SETUP: &str = "/system/bin/setup";

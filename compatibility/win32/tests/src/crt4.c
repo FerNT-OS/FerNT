@@ -48,17 +48,17 @@ static void invalid(const wchar_t *a, const wchar_t *b, const wchar_t *c, unsign
 #define E (*_errno())
 static void environment(void) {
     char b[32]; size_t need = 99;
-    _putenv("OSYX_CRT4_ENV=hello");
-    check("getenv_s queries size including NUL", getenv_s(&need,NULL,0,"OSYX_CRT4_ENV") == 0 && need == 6);
-    check("getenv_s copies case-insensitive name", getenv_s(&need,b,sizeof b,"osyx_crt4_env") == 0 && need == 6 && strcmp(b,"hello") == 0);
+    _putenv("FERNT_CRT4_ENV=hello");
+    check("getenv_s queries size including NUL", getenv_s(&need,NULL,0,"FERNT_CRT4_ENV") == 0 && need == 6);
+    check("getenv_s copies case-insensitive name", getenv_s(&need,b,sizeof b,"fernt_crt4_env") == 0 && need == 6 && strcmp(b,"hello") == 0);
     b[0]='X'; E=0;
-    int r=getenv_s(&need,b,3,"OSYX_CRT4_ENV");
+    int r=getenv_s(&need,b,3,"FERNT_CRT4_ENV");
     check_eq("getenv_s short buffer result",r,34);
     check_eq("getenv_s short buffer required size",need,6);
     check_eq("getenv_s short buffer clears output",b[0],0);
     check_eq("getenv_s short buffer preserves errno",E,0);
-    _putenv("OSYX_CRT4_ENV="); b[0]='X';
-    check("getenv_s missing variable is empty", getenv_s(&need,b,sizeof b,"OSYX_CRT4_ENV") == 0 && need == 0 && b[0] == 0);
+    _putenv("FERNT_CRT4_ENV="); b[0]='X';
+    check("getenv_s missing variable is empty", getenv_s(&need,b,sizeof b,"FERNT_CRT4_ENV") == 0 && need == 0 && b[0] == 0);
     calls=0; E=0;
     check("getenv_s validates size output", getenv_s(NULL,b,sizeof b,"x") == 22 && calls == 1 && E == 22);
     wchar_t w[512], cwd[512];
@@ -124,10 +124,10 @@ static void multibyte(void) {
     check("mbsinc advances one C locale character", _mbsinc(bytes) == bytes+1);
     check("mbsdec finds the previous character", _mbsdec(bytes,bytes+2) == bytes+1 && _mbsdec(bytes,bytes) == NULL);
     char marker[8];
-    if(GetEnvironmentVariableA("OSYX",marker,sizeof marker)) {
+    if(GetEnvironmentVariableA("FERNT",marker,sizeof marker)) {
         setlocale(2,".UTF-8");
         const unsigned char utf[]="\xc5\xbc!";
-        check("OSyx multibyte cursors respect UTF8 boundaries", _mbsinc(utf) == utf+2 && _mbsdec(utf,utf+2) == utf);
+        check("FerNT multibyte cursors respect UTF8 boundaries", _mbsinc(utf) == utf+2 && _mbsdec(utf,utf+2) == utf);
         setlocale(2,"C");
     }
 }

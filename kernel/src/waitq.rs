@@ -12,7 +12,7 @@ use crate::arch::cpu;
 use crate::sched::{self, Tid};
 use crate::sync::IrqSpinLock;
 use alloc::vec::Vec;
-use osyx_abi::Errno;
+use fernt_abi::Errno;
 
 pub struct WaitQueue {
     waiters: IrqSpinLock<Vec<Tid>>,

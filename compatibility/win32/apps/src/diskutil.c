@@ -1,10 +1,10 @@
-/* OSyx Disk Utility (diskutil.exe): the volumes of the computer with their
+/* FerNT Disk Utility (diskutil.exe): the volumes of the computer with their
  * file system, label, serial number, capacity, free space and cluster
  * size, and an analysis of the largest folders of the selected volume.
  * Documented Win32 calls only (GetLogicalDriveStrings, GetVolumeInformation,
  * GetDiskFreeSpace(Ex), GetDriveType, FindFirstFile/FindNextFile), so it
- * runs on Windows and on OSyx (winrun), where the drive letters are the
- * OSyx mounts (C: is the root). No C runtime. */
+ * runs on Windows and on FerNT (winrun), where the drive letters are the
+ * FerNT mounts (C: is the root). No C runtime. */
 #include "app.h"
 
 #define MAX_VOL 26
@@ -303,9 +303,9 @@ void __stdcall start(void) {
     wc.lpfnWndProc = wndproc;
     wc.hInstance = GetModuleHandleW(NULL);
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
-    wc.lpszClassName = L"OSyxDiskUtility";
+    wc.lpszClassName = L"FerNTDiskUtility";
     RegisterClassW(&wc);
-    HWND hwnd = CreateWindowExW(0, L"OSyxDiskUtility", L"OSyx Disk Utility", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 940, 640, NULL, NULL, wc.hInstance, NULL);
+    HWND hwnd = CreateWindowExW(0, L"FerNTDiskUtility", L"FerNT Disk Utility", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 940, 640, NULL, NULL, wc.hInstance, NULL);
     if (!hwnd) ExitProcess(1);
     ShowWindow(hwnd, SW_SHOW);
     UpdateWindow(hwnd);

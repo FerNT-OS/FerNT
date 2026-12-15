@@ -1,6 +1,6 @@
 //! Winsock name-space services and socket duplication: the DNS name-space
 //! provider (WSAEnumNameSpaceProviders, WSALookupService*), whose lookups
-//! go to OSyx's resolver; WSADuplicateSocket within the process; and
+//! go to FerNT's resolver; WSADuplicateSocket within the process; and
 //! WSAGetOverlappedResult.
 use super::*;
 
@@ -197,7 +197,7 @@ pub(super) fn release_fd(fd: u64) -> bool {
 }
 
 /// WSADuplicateSocketW: a WSAPROTOCOL_INFOW from which WSASocketW opens
-/// another handle on the same socket. OSyx sockets are handles of the
+/// another handle on the same socket. FerNT sockets are handles of the
 /// process that made them, so the duplicate is for this process.
 extern "win64" fn WSADuplicateSocketW(s: u64, pid: u32, info: u64) -> i32 {
     let k = match socket_state(s) {

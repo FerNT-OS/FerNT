@@ -1,7 +1,7 @@
 //! Exception fixups: instructions that are allowed to fault.
 //!
 //! Each probe routine has an entry `(faulting_instruction, recovery_address)`
-//! in the `.osyx_fixup` section. When a #PF or #GP hits such an instruction,
+//! in the `.fernt_fixup` section. When a #PF or #GP hits such an instruction,
 //! the dispatcher resumes at the recovery address instead of panicking.
 //! [`copy_from_user`] / [`copy_to_user`] are built on this: user pointers are
 //! range checked, and an unmapped or read-only user page turns into
@@ -14,7 +14,7 @@ use core::arch::global_asm;
 /// and the interrupt entry test it before `stac`/`clac`, which are undefined
 /// instructions on CPUs without SMAP.
 #[no_mangle]
-pub static osyx_smap_on: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+pub static fernt_smap_on: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
 // With SMAP the kernel cannot touch user pages while RFLAGS.AC is clear.
 // These routines are the only places that set it: `USER_ACCESS_BEGIN` right
@@ -24,21 +24,21 @@ pub static osyx_smap_on: core::sync::atomic::AtomicU8 = core::sync::atomic::Atom
 global_asm!(
     r#"
     .macro USER_ACCESS_BEGIN
-    cmp byte ptr [rip + osyx_smap_on], 0
+    cmp byte ptr [rip + fernt_smap_on], 0
     je 90f
     stac
 90:
     .endm
     .macro USER_ACCESS_END
-    cmp byte ptr [rip + osyx_smap_on], 0
+    cmp byte ptr [rip + fernt_smap_on], 0
     je 91f
     clac
 91:
     .endm
 
     .section .text
-    .global osyx_probe_read_u8
-osyx_probe_read_u8:
+    .global fernt_probe_read_u8
+fernt_probe_read_u8:
     USER_ACCESS_BEGIN
 1:  movzx ecx, byte ptr [rdi]
     USER_ACCESS_END
@@ -49,8 +49,8 @@ osyx_probe_read_u8:
     mov eax, 1
     ret
 
-    .global osyx_probe_write_u8
-osyx_probe_write_u8:
+    .global fernt_probe_write_u8
+fernt_probe_write_u8:
     USER_ACCESS_BEGIN
 3:  mov byte ptr [rdi], sil
     USER_ACCESS_END
@@ -60,8 +60,8 @@ osyx_probe_write_u8:
     mov eax, 1
     ret
 
-    .global osyx_probe_read_u64
-osyx_probe_read_u64:
+    .global fernt_probe_read_u64
+fernt_probe_read_u64:
     USER_ACCESS_BEGIN
 7:  mov rcx, qword ptr [rdi]
     USER_ACCESS_END
@@ -72,8 +72,8 @@ osyx_probe_read_u64:
     mov eax, 1
     ret
 
-    .global osyx_copy_bytes
-osyx_copy_bytes:
+    .global fernt_copy_bytes
+fernt_copy_bytes:
     mov rcx, rdx
     USER_ACCESS_BEGIN
 5:  rep movsb
@@ -84,10 +84,10 @@ osyx_copy_bytes:
     mov eax, 1
     ret
 
-    // The same read as osyx_probe_read_u8 without opening the user access
+    // The same read as fernt_probe_read_u8 without opening the user access
     // window: with SMAP it must fault on a mapped user page (self-test).
-    .global osyx_probe_read_u8_closed
-osyx_probe_read_u8_closed:
+    .global fernt_probe_read_u8_closed
+fernt_probe_read_u8_closed:
 92: movzx ecx, byte ptr [rdi]
     mov byte ptr [rsi], cl
     xor eax, eax
@@ -95,7 +95,7 @@ osyx_probe_read_u8_closed:
 93: mov eax, 1
     ret
 
-    .pushsection .osyx_fixup, "a"
+    .pushsection .fernt_fixup, "a"
     .balign 8
     .quad 1b, 2b
     .quad 3b, 4b
@@ -113,11 +113,11 @@ struct Fixup {
 }
 
 extern "C" {
-    fn osyx_probe_read_u8(addr: u64, out: *mut u8) -> u32;
-    fn osyx_probe_read_u64(addr: u64, out: *mut u64) -> u32;
-    fn osyx_probe_write_u8(addr: u64, value: u8) -> u32;
-    fn osyx_copy_bytes(dst: *mut u8, src: *const u8, len: usize) -> u32;
-    fn osyx_probe_read_u8_closed(addr: u64, out: *mut u8) -> u32;
+    fn fernt_probe_read_u8(addr: u64, out: *mut u8) -> u32;
+    fn fernt_probe_read_u64(addr: u64, out: *mut u64) -> u32;
+    fn fernt_probe_write_u8(addr: u64, value: u8) -> u32;
+    fn fernt_copy_bytes(dst: *mut u8, src: *const u8, len: usize) -> u32;
+    fn fernt_probe_read_u8_closed(addr: u64, out: *mut u8) -> u32;
     static __fixup_start: Fixup;
     static __fixup_end: Fixup;
 }
@@ -141,7 +141,7 @@ pub struct Fault;
 pub fn probe_read_u8(addr: u64) -> Result<u8, Fault> {
     let mut v = 0u8;
     // SAFETY: the routine either completes or is redirected by the fixup.
-    let r = unsafe { osyx_probe_read_u8(addr, &mut v) };
+    let r = unsafe { fernt_probe_read_u8(addr, &mut v) };
     if r == 0 {
         Ok(v)
     } else {
@@ -155,7 +155,7 @@ pub fn probe_read_u8(addr: u64) -> Result<u8, Fault> {
 pub fn probe_read_u8_closed(addr: u64) -> Result<u8, Fault> {
     let mut v = 0u8;
     // SAFETY: the routine either completes or is redirected by the fixup.
-    let r = unsafe { osyx_probe_read_u8_closed(addr, &mut v) };
+    let r = unsafe { fernt_probe_read_u8_closed(addr, &mut v) };
     if r == 0 {
         Ok(v)
     } else {
@@ -167,7 +167,7 @@ pub fn probe_read_u8_closed(addr: u64) -> Result<u8, Fault> {
 pub fn probe_read_u64(addr: u64) -> Result<u64, Fault> {
     let mut v = 0u64;
     // SAFETY: the routine either completes or is redirected by the fixup.
-    let r = unsafe { osyx_probe_read_u64(addr, &mut v) };
+    let r = unsafe { fernt_probe_read_u64(addr, &mut v) };
     if r == 0 {
         Ok(v)
     } else {
@@ -181,7 +181,7 @@ pub fn probe_read_u64(addr: u64) -> Result<u64, Fault> {
 /// A successful write modifies memory at `addr`; the caller must ensure that
 /// is acceptable (e.g. the page belongs to the caller).
 pub unsafe fn probe_write_u8(addr: u64, value: u8) -> Result<(), Fault> {
-    if osyx_probe_write_u8(addr, value) == 0 {
+    if fernt_probe_write_u8(addr, value) == 0 {
         Ok(())
     } else {
         Err(Fault)
@@ -193,52 +193,52 @@ pub fn user_range_ok(addr: u64, len: u64) -> bool {
     if len == 0 {
         return true;
     }
-    addr >= crate::mem::paging::USER_START && addr.checked_add(len).is_some_and(|end| end <= osyx_abi::USER_END)
+    addr >= crate::mem::paging::USER_START && addr.checked_add(len).is_some_and(|end| end <= fernt_abi::USER_END)
 }
 
 /// Copies `dst.len()` bytes from user address `src`.
-pub fn copy_from_user(dst: &mut [u8], src: u64) -> Result<(), osyx_abi::Errno> {
+pub fn copy_from_user(dst: &mut [u8], src: u64) -> Result<(), fernt_abi::Errno> {
     if !user_range_ok(src, dst.len() as u64) {
-        return Err(osyx_abi::Errno::Fault);
+        return Err(fernt_abi::Errno::Fault);
     }
     // SAFETY: `dst` is a valid kernel buffer; faults on the user side are
     // recovered through the fixup table.
-    match unsafe { osyx_copy_bytes(dst.as_mut_ptr(), src as *const u8, dst.len()) } {
+    match unsafe { fernt_copy_bytes(dst.as_mut_ptr(), src as *const u8, dst.len()) } {
         0 => Ok(()),
-        _ => Err(osyx_abi::Errno::Fault),
+        _ => Err(fernt_abi::Errno::Fault),
     }
 }
 
 /// Copies `len` bytes from user address `src` into a new vector, which is
 /// not cleared first (the copy fills it).
-pub fn copy_vec_from_user(src: u64, len: usize) -> Result<alloc::vec::Vec<u8>, osyx_abi::Errno> {
+pub fn copy_vec_from_user(src: u64, len: usize) -> Result<alloc::vec::Vec<u8>, fernt_abi::Errno> {
     if !user_range_ok(src, len as u64) {
-        return Err(osyx_abi::Errno::Fault);
+        return Err(fernt_abi::Errno::Fault);
     }
     let mut v = alloc::vec::Vec::with_capacity(len);
     // SAFETY: the vector owns `len` bytes of capacity; faults on the user
     // side are recovered through the fixup table. Only a complete copy
     // makes the bytes part of the vector.
-    match unsafe { osyx_copy_bytes(v.as_mut_ptr(), src as *const u8, len) } {
+    match unsafe { fernt_copy_bytes(v.as_mut_ptr(), src as *const u8, len) } {
         0 => {
             // SAFETY: the copy initialised all `len` bytes.
             unsafe { v.set_len(len) };
             Ok(v)
         }
-        _ => Err(osyx_abi::Errno::Fault),
+        _ => Err(fernt_abi::Errno::Fault),
     }
 }
 
 /// Copies `src` to user address `dst`. Fails on unmapped or read-only pages
 /// (CR0.WP makes read-only user pages read-only for the kernel too).
-pub fn copy_to_user(dst: u64, src: &[u8]) -> Result<(), osyx_abi::Errno> {
+pub fn copy_to_user(dst: u64, src: &[u8]) -> Result<(), fernt_abi::Errno> {
     if !user_range_ok(dst, src.len() as u64) {
-        return Err(osyx_abi::Errno::Fault);
+        return Err(fernt_abi::Errno::Fault);
     }
     // SAFETY: `src` is a valid kernel buffer; faults on the user side are
     // recovered through the fixup table.
-    match unsafe { osyx_copy_bytes(dst as *mut u8, src.as_ptr(), src.len()) } {
+    match unsafe { fernt_copy_bytes(dst as *mut u8, src.as_ptr(), src.len()) } {
         0 => Ok(()),
-        _ => Err(osyx_abi::Errno::Fault),
+        _ => Err(fernt_abi::Errno::Fault),
     }
 }

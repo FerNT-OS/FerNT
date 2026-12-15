@@ -11,8 +11,8 @@ use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use osyx_abi::{Errno, FileStat, KIND_BLOCK_DEVICE, KIND_CHAR_DEVICE, KIND_DIR};
-use osyx_vfs::{DirEntry, FsUsage};
+use fernt_abi::{Errno, FileStat, KIND_BLOCK_DEVICE, KIND_CHAR_DEVICE, KIND_DIR};
+use fernt_vfs::{DirEntry, FsUsage};
 
 const ROOT: u64 = 1;
 
@@ -143,9 +143,9 @@ impl Filesystem for DevFs {
         &self,
         _dir: u64,
         _name: &str,
-        _what: osyx_vfs::NewNode<'_>,
+        _what: fernt_vfs::NewNode<'_>,
         _mode: u32,
-        _cred: &osyx_vfs::Cred,
+        _cred: &fernt_vfs::Cred,
     ) -> Result<u64> {
         Err(Errno::PermissionDenied)
     }

@@ -1,4 +1,4 @@
-/* OSyx kernel layout: top 2 GiB of the address space (code model "kernel").
+/* FerNT kernel layout: top 2 GiB of the address space (code model "kernel").
  * Three page-aligned PT_LOAD segments with distinct permissions (W^X):
  *   text   R X   code
  *   rodata R     constants, exception fixup table
@@ -32,10 +32,10 @@ SECTIONS
         *(.got .got.*)
     } :rodata
 
-    .osyx_fixup : ALIGN(8)
+    .fernt_fixup : ALIGN(8)
     {
         __fixup_start = .;
-        KEEP(*(.osyx_fixup))
+        KEEP(*(.fernt_fixup))
         __fixup_end = .;
     } :rodata
 

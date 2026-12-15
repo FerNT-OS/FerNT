@@ -77,10 +77,10 @@ const TH32CS_SNAPMODULE32: u32 = 0x10;
 const TH32CS_INHERIT: u32 = 0x8000_0000;
 
 /// The executable name a process is known by: for this process its
-/// Windows program; for the others their OSyx program (Windows programs of
+/// Windows program; for the others their FerNT program (Windows programs of
 /// other processes run in their own `winrun`).
 fn process_rows() -> Vec<ProcessRow> {
-    let mut info = alloc::vec![osyx_abi::ipc::ProcInfo::default(); 512];
+    let mut info = alloc::vec![fernt_abi::ipc::ProcInfo::default(); 512];
     let n = os_sys::proc_list(&mut info).unwrap_or(0);
     let me = kernel32::pid();
     let own = kernel32::module_name(0).map(|p| String::from(p.rsplit(['\\', '/']).next().unwrap_or(&p)));
@@ -89,9 +89,9 @@ fn process_rows() -> Vec<ProcessRow> {
     rows.push((0, 0, 1, String::from("[System Process]")));
     for p in &info[..n] {
         let name = if p.pid == me {
-            own.clone().unwrap_or_else(|| String::from(osyx_abi::ipc::field_str(&p.name)))
+            own.clone().unwrap_or_else(|| String::from(fernt_abi::ipc::field_str(&p.name)))
         } else {
-            String::from(osyx_abi::ipc::field_str(&p.name))
+            String::from(fernt_abi::ipc::field_str(&p.name))
         };
         rows.push((p.pid as u32, p.parent as u32, p.threads, name));
     }
@@ -115,8 +115,8 @@ fn module_rows() -> Vec<ModuleRow> {
 
 /// CreateToolhelp32Snapshot: processes (TH32CS_SNAPPROCESS) and the
 /// modules of this process (TH32CS_SNAPMODULE, pid 0 or its own); another
-/// process's modules cannot be read on OSyx (ERROR_ACCESS_DENIED). Thread
-/// and heap lists are empty: OSyx does not list other processes' threads
+/// process's modules cannot be read on FerNT (ERROR_ACCESS_DENIED). Thread
+/// and heap lists are empty: FerNT does not list other processes' threads
 /// or this runtime's heaps.
 extern "win64" fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> u64 {
     if flags
@@ -294,7 +294,7 @@ extern "win64" fn Module32Next(h: u64, e: *mut u8) -> Bool {
 
 // ---- volume names ---------------------------------------------------------------
 
-/// The volume GUID path of an OSyx volume, from its device id:
+/// The volume GUID path of an FerNT volume, from its device id:
 /// "\\?\Volume{xxxxxxxx-0000-0000-0000-xxxxxxxxxxxx}\". The id is stable
 /// while the volume stays mounted, as a GUID path is.
 fn volume_guid_path(dev: u64) -> String {
@@ -302,7 +302,7 @@ fn volume_guid_path(dev: u64) -> String {
 }
 
 /// GetVolumeNameForVolumeMountPointW: the GUID path of the volume mounted
-/// at a mount point. "C:\" is the OSyx root; a mount point is a root
+/// at a mount point. "C:\" is the FerNT root; a mount point is a root
 /// directory of a mounted volume ("C:\mnt\usb\"). The name needs its
 /// trailing backslash, as on Windows.
 extern "win64" fn GetVolumeNameForVolumeMountPointW(mount: *const u16, out: *mut u16, len: u32) -> Bool {
@@ -474,7 +474,7 @@ fn list_dir(root: &str, rel: &str, subtree: bool, depth: u32, out: &mut Listing)
         let name = e.file_name();
         let full = alloc::format!("{dir}/{name}");
         let Ok(st) = os_sys::stat(&full) else { continue };
-        let is_dir = st.kind == osyx_abi::KIND_DIR;
+        let is_dir = st.kind == fernt_abi::KIND_DIR;
         let key = if rel.is_empty() { String::from(name) } else { alloc::format!("{rel}\\{name}") };
         out.insert(key.clone(), (is_dir, st.size, st.mtime_ns, st.mode));
         if is_dir && subtree && depth < 32 {
@@ -560,7 +560,7 @@ fn records(list: &[(u32, String)], cap: usize) -> Option<Vec<u8>> {
 }
 
 /// Polls `dir` until its listing changes in a way `filter` reports; returns
-/// the changes. Polling every 100 ms: OSyx has no file system change
+/// the changes. Polling every 100 ms: FerNT has no file system change
 /// notification. None when the handle was closed or the read cancelled:
 /// the operation is then aborted, as on Windows.
 fn wait_changes(handle: u64, dir: &str, subtree: bool, filter: u32) -> Option<Vec<(u32, String)>> {
@@ -723,7 +723,7 @@ fn tcp_state(name: &str) -> u32 {
     }
 }
 
-/// GetExtendedTcpTable for AF_INET (OSyx has no IPv6 sockets: an AF_INET6
+/// GetExtendedTcpTable for AF_INET (FerNT has no IPv6 sockets: an AF_INET6
 /// table is empty): the basic, owner-PID and owner-module classes, with
 /// listeners, connections or both. dwOwningPid is the process that made the
 /// socket (Steam checks which process is on the other end of its local
@@ -744,10 +744,10 @@ extern "win64" fn GetExtendedTcpTable(
     let sockets = if family == AF_INET { os_std::net::sockets().unwrap_or_default() } else { Vec::new() };
     let mut rows: Vec<(u32, [u8; 4], u16, [u8; 4], u16, u32)> = sockets
         .iter()
-        .filter(|s| osyx_abi::ipc::field_str(&s.kind) == "tcp" && s.internal == 0)
+        .filter(|s| fernt_abi::ipc::field_str(&s.kind) == "tcp" && s.internal == 0)
         .map(|s| {
             (
-                tcp_state(osyx_abi::ipc::field_str(&s.state)),
+                tcp_state(fernt_abi::ipc::field_str(&s.state)),
                 s.local.addr,
                 s.local.port,
                 s.remote.addr,
@@ -948,13 +948,13 @@ impl IconFile {
 
     /// The ids of the icon groups, in directory order.
     fn groups(&self) -> Vec<u16> {
-        let Ok(pe) = osyx_pe::PeFile::parse_any(&self.bytes) else { return Vec::new() };
+        let Ok(pe) = fernt_pe::PeFile::parse_any(&self.bytes) else { return Vec::new() };
         (1..=u16::MAX).take(4096).filter(|&id| pe.resource(14, Some(id), None).ok().flatten().is_some()).collect()
     }
 
     /// The icon of group `id` closest to `size` pixels.
     fn icon(&self, id: u16, size: u32) -> Option<Vec<u8>> {
-        let pe = osyx_pe::PeFile::parse_any(&self.bytes).ok()?;
+        let pe = fernt_pe::PeFile::parse_any(&self.bytes).ok()?;
         let group = pe.resource(14, Some(id), None).ok()??;
         // GRPICONDIR: reserved, type, count; 14-byte entries: width,
         // height, colours, reserved, planes, bit count, bytes, id.
@@ -1034,7 +1034,7 @@ extern "win64" fn HidD_GetHidGuid(out: *mut u8) {
 }
 
 /// The HID class functions work on handles of HID device interfaces.
-/// OSyx exposes no HID device to Windows programs (SetupAPI lists no HID
+/// FerNT exposes no HID device to Windows programs (SetupAPI lists no HID
 /// interface), so no handle a program can open is one: the requests fail
 /// as Windows fails them for a handle that is no HID device
 /// (ERROR_INVALID_FUNCTION).

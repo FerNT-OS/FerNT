@@ -1,11 +1,11 @@
-//! Host tests of the loader core against the PE fixtures of osyx-pe
+//! Host tests of the loader core against the PE fixtures of fernt-pe
 //! (`hello.exe`, `sample.dll`, built from source by
 //! scripts/gen-pe-fixtures.ps1) and synthetic API set schemas.
 
-use osyx_pe::PeFile;
-use osyx_pe_loader::apiset::{self, ApiSetError, Schema, SchemaBuilder};
-use osyx_pe_loader::image::{self, Protection};
-use osyx_pe_loader::link::{normalize, BuiltinModule, Host, LinkError, Linker, PeMapping, Source, Symbol};
+use fernt_pe::PeFile;
+use fernt_pe_loader::apiset::{self, ApiSetError, Schema, SchemaBuilder};
+use fernt_pe_loader::image::{self, Protection};
+use fernt_pe_loader::link::{normalize, BuiltinModule, Host, LinkError, Linker, PeMapping, Source, Symbol};
 use std::collections::BTreeMap;
 
 const HELLO: &[u8] = include_bytes!("../../pe-parser/tests/fixtures/hello.exe");
@@ -246,13 +246,13 @@ fn sample_dll_relocations_exports_and_forwarders() {
     let img = &l.host.images[&base].0.clone();
     let exports = pe.exports().unwrap().unwrap();
     let cp = exports.by_name("add_numbers").unwrap().unwrap();
-    let osyx_pe::ExportTarget::Rva(add_rva) = cp.target else { panic!() };
+    let fernt_pe::ExportTarget::Rva(add_rva) = cp.target else { panic!() };
     assert_eq!(l.resolve(dll, Symbol::Name("add_numbers"), "t", 0).unwrap(), base + add_rva as u64);
     let delta = base.wrapping_sub(pe.image_base());
     let mut checked = 0;
     for r in pe.relocations().unwrap() {
         let r = r.unwrap();
-        if r.kind == osyx_pe::RelocationKind::Dir64 {
+        if r.kind == fernt_pe::RelocationKind::Dir64 {
             let orig = u64::from_le_bytes(pe.read_mapped::<8>(r.rva).unwrap());
             assert_eq!(image::read_u64(img, r.rva).unwrap(), orig.wrapping_add(delta));
             checked += 1;
@@ -263,7 +263,7 @@ fn sample_dll_relocations_exports_and_forwarders() {
     assert_eq!(l.resolve(dll, Symbol::Name("forwarded_tick"), "t", 0).unwrap(), 0x7000_0040);
     assert_eq!(l.resolve(dll, Symbol::Name("forwarded_by_ordinal"), "t", 0).unwrap(), 0x7000_0042);
     let ord = exports.by_ordinal(7).unwrap().unwrap();
-    let osyx_pe::ExportTarget::Rva(r7) = ord.target else { panic!() };
+    let fernt_pe::ExportTarget::Rva(r7) = ord.target else { panic!() };
     assert_eq!(l.resolve(dll, Symbol::Ordinal(7), "t", 0).unwrap(), base + r7 as u64);
     // Errors name the module and symbol.
     match l.resolve(dll, Symbol::Name("nope"), "t.exe", 0) {
@@ -289,11 +289,13 @@ fn mapped_files_support_imports_exports_and_forwarders() {
     let dll = l.load_dll("sample.dll", "test.exe").unwrap();
     assert!(matches!(
         l.modules[dll].kind,
-        osyx_pe_loader::link::Kind::Pe { file: osyx_pe_loader::link::PeData::Mapped(_), .. }
+        fernt_pe_loader::link::Kind::Pe { file: fernt_pe_loader::link::PeData::Mapped(_), .. }
     ));
     let base = l.modules[dll].base;
     let exports = l.modules[dll].pe().unwrap().exports().unwrap().unwrap();
-    let osyx_pe::ExportTarget::Rva(add_rva) = exports.by_name("add_numbers").unwrap().unwrap().target else { panic!() };
+    let fernt_pe::ExportTarget::Rva(add_rva) = exports.by_name("add_numbers").unwrap().unwrap().target else {
+        panic!()
+    };
     assert_eq!(l.resolve(dll, Symbol::Name("add_numbers"), "t", 0).unwrap(), base + add_rva as u64);
     assert_eq!(l.resolve(dll, Symbol::Name("forwarded_tick"), "t", 0).unwrap(), 0x7000_0040);
 }
@@ -334,7 +336,7 @@ fn api_set_imports_go_through_the_schema() {
 fn stripped_relocations_force_the_linked_base() {
     // hello.exe has no relocation directory but is dynamic-base: it may move.
     let pe = PeFile::parse(HELLO).unwrap();
-    assert!(!pe.directory(osyx_pe::dir::BASERELOC).is_present() && image::relocatable(&pe));
+    assert!(!pe.directory(fernt_pe::dir::BASERELOC).is_present() && image::relocatable(&pe));
     let mut l = Linker::new(MemHost::default(), None);
     let i = l.load_executable("hello.exe", HELLO.to_vec()).unwrap();
     assert_ne!(l.modules[i].base, pe.image_base());
@@ -384,7 +386,7 @@ fn failed_dll_load_is_retried_instead_of_returning_an_unbound_image() {
     assert_eq!(l.host.released.len(), 2);
     l.host.files.insert("broken.dll".into(), good);
     let loaded = l.load_dll("broken", "test").unwrap();
-    assert_eq!(l.modules[loaded].state, osyx_pe_loader::link::State::Ready);
+    assert_eq!(l.modules[loaded].state, fernt_pe_loader::link::State::Ready);
     assert_eq!(l.host.images.len(), 1);
 }
 

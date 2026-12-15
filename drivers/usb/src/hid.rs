@@ -3,7 +3,7 @@
 //! appendix B).
 //!
 //! Key codes are HID Keyboard/Keypad usage ids (usage page 0x07); they are
-//! the raw key identity OSyx passes on. Turning them into characters is the
+//! the raw key identity FerNT passes on. Turning them into characters is the
 //! job of a keyboard layout, outside this crate.
 
 use alloc::vec::Vec;

@@ -1,4 +1,4 @@
-# HID over I2C test: boots OSyx with `init.args=tests,i2c` in QEMU with an extra
+# HID over I2C test: boots FerNT with `init.args=tests,i2c` in QEMU with an extra
 # SSDT that adds a touchpad on an I2C controller (PCI 00:15.1) that QEMU does
 # not have. Checks, from the serial log, that:
 #   * the in-kernel self-test of the I2C stack (simulated controller and device) passed;

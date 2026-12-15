@@ -10,7 +10,7 @@
 use crate::{mem, process, sched, shm::SharedMemory, sync::KMutex};
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering};
-use osyx_abi::Errno;
+use fernt_abi::Errno;
 
 type Key = (u64, u64);
 const MAX_FILEMAP: u64 = 512 * 1024 * 1024;
@@ -336,8 +336,8 @@ fn writeback_worker(_: u64, _: u64) {
         sched::sleep_ticks(crate::arch::timer::ms_to_ticks(1000));
         if crate::has_boot_option("stats") {
             // TEMP I/O diagnostics.
-            let (wc, wb) = osyx_ext4::write_stats();
-            let (tc, tb) = osyx_ext4::commit_stats();
+            let (wc, wb) = fernt_ext4::write_stats();
+            let (tc, tb) = fernt_ext4::commit_stats();
             let (rb, _) = crate::block::io_bytes();
             let (_, waits, spin, max_spin) = crate::smp::lock_stats();
             let (holds, hold_cycles, hold_max, slow) = crate::smp::hold_stats();

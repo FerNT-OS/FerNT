@@ -1,6 +1,6 @@
 //! Lists the imports of a PE32 or PE32+ image:
-//! cargo run -p osyx-pe --example pe32-imports -- FILE.exe
-use osyx_pe::{ImportEntry, PeFile};
+//! cargo run -p fernt-pe --example pe32-imports -- FILE.exe
+use fernt_pe::{ImportEntry, PeFile};
 
 fn main() {
     let path = std::env::args().nth(1).expect("usage: pe32-imports FILE");

@@ -3,7 +3,7 @@
 Defined in `shared/abi`; kernel side in `kernel/src/syscall.rs`, user side in
 `runtime/os-sys`. Version 13 adds `set_fs32_base` (96); the table below lists
 the calls up to the file system set, newer numbers are documented in
-`osyx_abi::nr`.
+`fernt_abi::nr`.
 
 ## Convention
 
@@ -158,7 +158,7 @@ in FIFO order; callers must tolerate spurious returns.
 ### Thread-local storage
 
 Each thread has its own FS base, saved and restored on context switch.
-OSyx Std points it at a thread control block whose first word is its own
+FerNT Std points it at a thread control block whose first word is its own
 address (`fs:[0]`).
 
 `set_fs32_base` (96) sets the descriptor-based FS base of 32-bit
@@ -209,8 +209,8 @@ returns `Fault`. These paths are exercised from ring 3 by `userspace/apps`
 
 ## Process start-up and exit
 
-System V x86-64 layout, built by `osyx_abi::startup` (the same code
-OSyx Std reads it with):
+System V x86-64 layout, built by `fernt_abi::startup` (the same code
+FerNT Std reads it with):
 
 ```
 rsp ->  argc
@@ -225,7 +225,7 @@ rsp ->  argc
 ```
 
 Auxiliary entries: `AT_PHDR` (3, when a loadable segment maps the program
-headers, as OSyx programs do), `AT_PHENT` (4, 56), `AT_PHNUM` (5),
+headers, as FerNT programs do), `AT_PHENT` (4, 56), `AT_PHNUM` (5),
 `AT_PAGESZ` (6, 4096), `AT_ENTRY` (9), `AT_UID`/`AT_EUID`/`AT_GID`/
 `AT_EGID` (11–14), `AT_SECURE` (23, always 0), `AT_RANDOM` (25: from the
 kernel CSPRNG; without an entropy source derived from the time stamp

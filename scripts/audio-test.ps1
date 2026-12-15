@@ -1,6 +1,6 @@
 # Sound card integration test.
 #
-# Boots OSyx with `init tests,audio` on QEMU's Intel HD Audio controller
+# Boots FerNT with `init tests,audio` on QEMU's Intel HD Audio controller
 # (intel-hda) and duplex codec (hda-duplex) on QEMU's 'none' audio backend,
 # which takes played samples at the card's rate and records silence at it
 # (the 'wav' backend cannot record). init checks the kernel's nodes,

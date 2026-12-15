@@ -1,5 +1,5 @@
 //! PHY and link handling for the r8169-family driver (`rtl8168`), written
-//! for OSyx from the IEEE 802.3 and PCI Express specifications rather than
+//! for FerNT from the IEEE 802.3 and PCI Express specifications rather than
 //! taken from another driver: the vendor's per-revision tuning tables are
 //! not used.
 //!

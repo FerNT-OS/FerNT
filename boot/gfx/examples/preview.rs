@@ -2,10 +2,10 @@
 //! loader draws and writes a binary PPM. This is a design aid only; it does not
 //! exercise UEFI or real framebuffer code.
 //!
-//! cargo run -p osyx-gfx --example preview -- <width> <height> <out.ppm> [error]
+//! cargo run -p fernt-gfx --example preview -- <width> <height> <out.ppm> [error]
 
-use osyx_gfx::splash::{self, Assets, Layout};
-use osyx_gfx::Surface;
+use fernt_gfx::splash::{self, Assets, Layout};
+use fernt_gfx::Surface;
 use std::io::Write;
 
 fn main() {
@@ -19,7 +19,7 @@ fn main() {
     let l = Layout::new(w, h, &a);
     let mut bgbuf = vec![0u32; (w * h) as usize];
     let mut bg = Surface::new(&mut bgbuf, w, h, w).unwrap();
-    splash::draw_background(&mut bg, &l, &a, "OSyx Boot Manager 0.1.0", &format!("{w}x{h}  BGR"));
+    splash::draw_background(&mut bg, &l, &a, "FerNT Boot Manager 0.1.0", &format!("{w}x{h}  BGR"));
     let mut fbuf = bg.pixels().to_vec();
     let mut f = Surface::new(&mut fbuf, w, h, w).unwrap();
     splash::draw_logo(&mut f, &bg, &l, &a, 255);
@@ -31,7 +31,7 @@ fn main() {
             &bg,
             &l,
             &a,
-            &["\\EFI\\OSYX\\KERNEL.ELF: not an ELF64 file", "Press any key to return to firmware"],
+            &["\\EFI\\FERNT\\KERNEL.ELF: not an ELF64 file", "Press any key to return to firmware"],
             splash::TEXT_DIM,
         );
     } else {

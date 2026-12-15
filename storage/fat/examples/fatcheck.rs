@@ -1,13 +1,13 @@
 //! Mounts a copy of a FAT32 disk image and runs the driver's consistency
 //! check (FAT chains, sizes, lost clusters, FSInfo free count).
 //!
-//! cargo run -p osyx-fat --example fatcheck -- <image>[@@<byte offset>[K|M]]
+//! cargo run -p fernt-fat --example fatcheck -- <image>[@@<byte offset>[K|M]]
 //!
 //! The optional offset (mtools syntax) selects a partition inside a disk image.
 //!
 //! Exit status 0 if the volume is consistent and FSInfo is accurate.
 
-use osyx_fat::FileSystem;
+use fernt_fat::FileSystem;
 
 fn main() {
     let Some(arg) = std::env::args().nth(1) else {

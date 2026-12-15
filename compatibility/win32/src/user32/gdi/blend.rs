@@ -162,7 +162,7 @@ fn vertex(p: *const u8, i: u32) -> Vertex {
     }
 }
 
-/// An OSyx colour (alpha in the top byte) from 16-bit channels.
+/// An FerNT colour (alpha in the top byte) from 16-bit channels.
 fn color16(c: [i64; 4]) -> Color {
     let b = |v: i64| (v.clamp(0, 0xFFFF) >> 8) as u32;
     b(c[3]) << 24 | b(c[0]) << 16 | b(c[1]) << 8 | b(c[2])

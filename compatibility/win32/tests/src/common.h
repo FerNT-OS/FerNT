@@ -1,4 +1,4 @@
-/* Shared helpers of the OSyx Windows test programs (no C runtime): output
+/* Shared helpers of the FerNT Windows test programs (no C runtime): output
  * through WriteFile and a tiny check counter. Every program prints
  * "<name>: <n> passed, <m> failed" last and exits with the failure count. */
 #include <windows.h>

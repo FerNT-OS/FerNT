@@ -204,24 +204,24 @@ void start(void) { Two(3); check("remove works with time", 1); }
     return root
 
 
-class OsyxTests(unittest.TestCase):
+class FerNTTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = make_tree(self.tmp.name)
-        self.osyx = w.Osyx(self.root)
-        self.osyx.classify_all()
+        self.fernt = w.FerNT(self.root)
+        self.fernt.classify_all()
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def test_decorated_aliases_and_named_bridges(self):
         body = 'for n in ["??2@YAPAXI@Z", "??2@YAPEAX_K@Z"] { e.push((n, malloc)); }'
-        self.assertEqual(self.osyx.resolve(body, None), {"??2@YAPAXI@Z": "malloc", "??2@YAPEAX_K@Z": "malloc"})
+        self.assertEqual(self.fernt.resolve(body, None), {"??2@YAPAXI@Z": "malloc", "??2@YAPEAX_K@Z": "malloc"})
         sigs = os.path.join(self.root, "compatibility", "win32", "src", "wow64", "sigs.rs")
         with open(sigs, "a", encoding="utf-8") as f:
             f.write('\ncdecl_named!("??2@YAPAXI@Z", [Uint], Ptr);\n')
-        self.assertEqual(w.Osyx(self.root).sigs["??2@YAPAXI@Z"], "cdecl")
-        cls, reason = w.export_class("msvcrt.dll", "??2@YAPAXI@Z", self.osyx.pick("Two"))
+        self.assertEqual(w.FerNT(self.root).sigs["??2@YAPAXI@Z"], "cdecl")
+        cls, reason = w.export_class("msvcrt.dll", "??2@YAPAXI@Z", self.fernt.pick("Two"))
         self.assertEqual(cls, "partial")
         self.assertIn("does not throw", reason)
 
@@ -246,8 +246,8 @@ pub fn path_getter() -> u64 { Path_impl as *const () as u64 }
 extern "win64" fn Path_impl(p: u64) -> u64 { p * 2 }
 global_asm!(
 r#"
-.global osyx_raise
-osyx_raise:
+.global fernt_raise
+fernt_raise:
     push rbp
     mov rbp, rsp
     pop rbp
@@ -255,16 +255,16 @@ osyx_raise:
 "#
 );
 extern "win64" {
-    #[link_name = "osyx_raise"]
+    #[link_name = "fernt_raise"]
     pub(crate) fn RaiseException(code: u32);
 }
 """)
-        osyx = w.Osyx(root)
-        osyx.classify_all()
-        self.assertEqual(osyx.pick("sin").cls, "implemented")
-        self.assertEqual(osyx.pick("RaiseException").cls, "implemented")
-        self.assertIn("assembly", osyx.pick("RaiseException").reason)
-        self.assertEqual(osyx.pick("path_getter").cls, "implemented")
+        fernt = w.FerNT(root)
+        fernt.classify_all()
+        self.assertEqual(fernt.pick("sin").cls, "implemented")
+        self.assertEqual(fernt.pick("RaiseException").cls, "implemented")
+        self.assertIn("assembly", fernt.pick("RaiseException").reason)
+        self.assertEqual(fernt.pick("path_getter").cls, "implemented")
 
     def test_macro_generated_functions_are_found(self):
         src = """
@@ -285,27 +285,27 @@ fn sin_f(x: f64) -> f64 { x }
         self.assertIn("cos_f(x)", [f for f in fns if f.name == "cos_soft"][0].body)
 
     def test_export_resolution(self):
-        d = self.osyx.dlls
+        d = self.fernt.dlls
         self.assertEqual(set(d["a.dll"]), {"One", "Two", "TwoAlias"})
         self.assertEqual(set(d["b.dll"]), {"Bee", "Three"})
         self.assertEqual(set(d["c.dll"]), {"One", "Two", "TwoAlias"})  # a bare variable argument
-        self.assertEqual(self.osyx.ordinals["b.dll"], [17, 23])
-        self.assertEqual(self.osyx.sigs, {"Two": "stdcall", "Bee": "cdecl"})
-        self.assertEqual(self.osyx.overrides, {"One"})
+        self.assertEqual(self.fernt.ordinals["b.dll"], [17, 23])
+        self.assertEqual(self.fernt.sigs, {"Two": "stdcall", "Bee": "cdecl"})
+        self.assertEqual(self.fernt.overrides, {"One"})
 
     def test_coverage_counts_never_count_stubs(self):
         ref, _ = w.load_reference(os.path.join(self.root, "ref"))
-        d = w.analyse_dll("x64", "a.dll", ref["x64"]["a.dll"], self.osyx, None)
+        d = w.analyse_dll("x64", "a.dll", ref["x64"]["a.dll"], self.fernt, None)
         self.assertEqual(d["counts"]["implemented"], 1)      # Two
         self.assertEqual(d["counts"]["stub_success"], 1)     # One
         self.assertEqual(d["counts"]["missing"], 3)          # Three is not an export of a.dll
         self.assertEqual(d["coverage_pct"], 20.0)
-        self.assertEqual(d["osyx_only"], ["TwoAlias"])
+        self.assertEqual(d["fernt_only"], ["TwoAlias"])
         self.assertNotIn("behaviour", d)
 
     def test_x86_needs_bridge(self):
         ref, _ = w.load_reference(os.path.join(self.root, "ref"))
-        d = w.analyse_dll("x86", "a.dll", ref["x86"]["a.dll"], self.osyx, None)
+        d = w.analyse_dll("x86", "a.dll", ref["x86"]["a.dll"], self.fernt, None)
         self.assertEqual(d["counts"]["implemented"], 1)  # Two has a signature
         self.assertEqual(d["counts"]["stub_success"], 1)  # One via host_override
         self.assertEqual(d["x64_only_unbridged"], 0)
@@ -333,7 +333,7 @@ fn sin_f(x: f64) -> f64 { x }
     def test_runtime_cross_check(self):
         log = os.path.join(self.root, "rt.log")
         write(log, "WIN_EXPORT a.dll One\nWIN_EXPORT a.dll Two\nWIN_EXPORT a.dll Extra\n")
-        res = self.osyx.runtime_check(log)["dlls"]["a.dll"]
+        res = self.fernt.runtime_check(log)["dlls"]["a.dll"]
         self.assertFalse(res["match"])
         self.assertEqual(res["only_runtime"], ["Extra"])
         self.assertEqual(res["only_static"], ["TwoAlias"])

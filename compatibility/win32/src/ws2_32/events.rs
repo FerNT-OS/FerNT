@@ -123,10 +123,10 @@ extern "win64" fn watch(_param: u64) -> u32 {
             let Ok(st) = socket_state(s) else { continue };
             let mut ev = 0;
             if armed & (FD_READ | FD_OOB | FD_ACCEPT | FD_CLOSE) != 0 {
-                ev |= osyx_abi::ipc::WAIT_READABLE;
+                ev |= fernt_abi::ipc::WAIT_READABLE;
             }
             if armed & (FD_WRITE | FD_CONNECT) != 0 {
-                ev |= osyx_abi::ipc::WAIT_WRITABLE;
+                ev |= fernt_abi::ipc::WAIT_WRITABLE;
             }
             if ev != 0 {
                 items.push((s, st.stream, os_sys::ipc::WaitItem { handle: st.fd, events: ev, revents: 0 }));
@@ -141,10 +141,10 @@ extern "win64" fn watch(_param: u64) -> u32 {
             continue;
         }
         for ((s, stream, item), r) in items.iter().zip(raw.iter()) {
-            if r.revents & osyx_abi::ipc::WAIT_READABLE != 0 {
+            if r.revents & fernt_abi::ipc::WAIT_READABLE != 0 {
                 classify_readable(*s, item.handle, *stream);
             }
-            if r.revents & osyx_abi::ipc::WAIT_WRITABLE != 0 {
+            if r.revents & fernt_abi::ipc::WAIT_WRITABLE != 0 {
                 record(*s, FD_CONNECT | FD_WRITE, None);
                 disarm(*s, FD_CONNECT | FD_WRITE);
             }

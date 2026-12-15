@@ -21,7 +21,7 @@ pub use text_field::TextField;
 use crate::paint::{Align, FontKind, Fonts, Painter};
 use alloc::string::String;
 use alloc::vec::Vec;
-use osyx_gfx::{Color, Rect};
+use fernt_gfx::{Color, Rect};
 
 /// Static text.
 #[derive(Clone, Debug)]

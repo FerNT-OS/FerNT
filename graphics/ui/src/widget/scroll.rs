@@ -1,8 +1,8 @@
 use crate::event::{Event, Response};
 use crate::layout::{contains, split_right};
 use crate::paint::Painter;
-use osyx_gfx::Rect;
-use osyx_input::button;
+use fernt_gfx::Rect;
+use fernt_input::button;
 
 /// Width of a vertical scroll bar.
 pub const BAR: u32 = 10;

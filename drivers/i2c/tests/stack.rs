@@ -1,12 +1,12 @@
 //! The DesignWare driver, the HID over I2C protocol and the report decoder
-//! against the register-level simulation in `osyx_i2c::sim`.
+//! against the register-level simulation in `fernt_i2c::sim`.
 
-use osyx_i2c::bus::{I2cBus, I2cError};
-use osyx_i2c::designware::{BusSpeed, ConfigError, DesignWare, ProbeError, SclTiming, Timing, TimingSource};
-use osyx_i2c::hid::{HidError, I2cHid, Poll};
-use osyx_i2c::report::{Action, DecodeError, DeviceClass, ReportDecoder};
-use osyx_i2c::sim::{IdleMode, SimClock, SimHid, SimMmio, Target};
-use osyx_usb::hid::ReportError;
+use fernt_i2c::bus::{I2cBus, I2cError};
+use fernt_i2c::designware::{BusSpeed, ConfigError, DesignWare, ProbeError, SclTiming, Timing, TimingSource};
+use fernt_i2c::hid::{HidError, I2cHid, Poll};
+use fernt_i2c::report::{Action, DecodeError, DeviceClass, ReportDecoder};
+use fernt_i2c::sim::{IdleMode, SimClock, SimHid, SimMmio, Target};
+use fernt_usb::hid::ReportError;
 
 // ---- report descriptors -----------------------------------------------------------------------
 
@@ -147,7 +147,7 @@ fn probe_checks_signature_and_fifo_parameters() {
     mmio.with(|m| m.comp_type = 0xFFFF_FFFF);
     assert_eq!(DesignWare::probe(mmio.clone(), SimClock::new()).err(), Some(ProbeError::NotDesignWare(0xFFFF_FFFF)));
     mmio.with(|m| {
-        m.comp_type = osyx_i2c::designware::COMP_TYPE_MAGIC;
+        m.comp_type = fernt_i2c::designware::COMP_TYPE_MAGIC;
         m.comp_param = Some(0);
     });
     assert_eq!(DesignWare::probe(mmio.clone(), SimClock::new()).err(), Some(ProbeError::FifoUnknown(0)));
@@ -271,7 +271,7 @@ fn a_stuck_bus_times_out_in_bounded_time() {
     let (mmio, mut dw, clock) = configured(16, 16);
     mmio.attach(echo(0x10));
     mmio.with(|m| m.stuck_bus = true);
-    use osyx_i2c::bus::Clock;
+    use fernt_i2c::bus::Clock;
     let start = clock.now_us();
     assert_eq!(dw.transfer(0x10, &[1], &mut []), Err(I2cError::Timeout));
     let spent = clock.now_us() - start;

@@ -1,4 +1,4 @@
-//! SYSCALL/SYSRET entry and the system call dispatcher (ABI: `osyx_abi`).
+//! SYSCALL/SYSRET entry and the system call dispatcher (ABI: `fernt_abi`).
 //!
 //! Entry: the CPU loads CS/SS from STAR, saves the user RIP in RCX and RFLAGS
 //! in R11, and masks RFLAGS with FMASK (interrupts off). The stub switches to
@@ -14,14 +14,14 @@ use crate::object::Object;
 use crate::vfs::Lookup;
 use crate::{interrupts, mem, process, sched, sys_objects, vfs};
 use core::arch::global_asm;
-use osyx_abi::{nr, Errno, SystemInfo};
-use osyx_vfs::Cred;
+use fernt_abi::{nr, Errno, SystemInfo};
+use fernt_vfs::Cred;
 
 global_asm!(
     r#"
     .section .text
-    .global osyx_syscall_entry
-osyx_syscall_entry:
+    .global fernt_syscall_entry
+fernt_syscall_entry:
     swapgs
     mov gs:[8], rsp
     mov rsp, gs:[0]
@@ -42,7 +42,7 @@ osyx_syscall_entry:
     push rdi
     push rax
     mov rdi, rsp
-    call osyx_syscall_dispatch
+    call fernt_syscall_dispatch
     cli
     add rsp, 8
     pop rdi
@@ -66,8 +66,8 @@ osyx_syscall_entry:
     // SYSCALL from 32-bit compatibility mode (AMD CPUs; Intel raises #UD).
     // Not a system call: return to the next instruction with rax = -1.
     // IRETQ, not SYSRET, restores the 32-bit code selector from the GDT.
-    .global osyx_syscall32_entry
-osyx_syscall32_entry:
+    .global fernt_syscall32_entry
+fernt_syscall32_entry:
     swapgs
     mov gs:[8], rsp
     mov rsp, gs:[0]
@@ -83,8 +83,8 @@ osyx_syscall32_entry:
 );
 
 extern "C" {
-    fn osyx_syscall_entry();
-    fn osyx_syscall32_entry();
+    fn fernt_syscall_entry();
+    fn fernt_syscall32_entry();
 }
 
 /// Registers saved by the entry stub (lowest address first).
@@ -127,11 +127,11 @@ pub unsafe fn init() {
                                                       // 0x1B), so the base itself must carry the user RPL.
     let sysret_base = USER_DS as u64 - 8;
     cpu::wrmsr(IA32_STAR, (sysret_base << 48) | ((KERNEL_CS as u64) << 32));
-    cpu::wrmsr(IA32_LSTAR, osyx_syscall_entry as *const () as u64);
+    cpu::wrmsr(IA32_LSTAR, fernt_syscall_entry as *const () as u64);
     // Ring 3 can run 32-bit code (gdt::USER_CS32): SYSCALL there enters
     // through CSTAR; a null SYSENTER_CS makes SYSENTER raise #GP.
     const _: () = assert!(USER_DS == 0x1b && crate::arch::gdt::USER_CS32 == 0x3b);
-    cpu::wrmsr(IA32_CSTAR, osyx_syscall32_entry as *const () as u64);
+    cpu::wrmsr(IA32_CSTAR, fernt_syscall32_entry as *const () as u64);
     cpu::wrmsr(IA32_SYSENTER_CS, 0);
     // Clear IF, TF, DF, NT and AC on entry.
     cpu::wrmsr(IA32_FMASK, (1 << 9) | (1 << 8) | (1 << 10) | (1 << 14) | (1 << 18));
@@ -144,9 +144,9 @@ pub unsafe fn set_kernel_stack(top: u64) {
 }
 
 #[no_mangle]
-extern "C" fn osyx_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
+extern "C" fn fernt_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
     if !process::syscall_allowed(f.rax) {
-        return osyx_abi::encode(Err(Errno::PermissionDenied));
+        return fernt_abi::encode(Err(Errno::PermissionDenied));
     }
     let diag = crate::smp::diagnostics_enabled();
     if diag {
@@ -164,19 +164,19 @@ extern "C" fn osyx_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
                 crate::smp::note_tid_syscall(tid, f.rax);
                 crate::smp::note_callsite(tid, f.rip, f.rax);
             }
-            return osyx_abi::encode(sys_clock(f.rdi));
+            return fernt_abi::encode(sys_clock(f.rdi));
         }
         nr::GETTID => {
             if diag {
                 crate::smp::note_syscall(f.rax);
             }
-            return osyx_abi::encode(Ok(sched::current_tid()));
+            return fernt_abi::encode(Ok(sched::current_tid()));
         }
         nr::CPU_INFO => {
             if diag {
                 crate::smp::note_syscall(f.rax);
             }
-            return osyx_abi::encode(Ok(crate::smp::online() as u64 | (crate::smp::index() as u64) << 32));
+            return fernt_abi::encode(Ok(crate::smp::online() as u64 | (crate::smp::index() as u64) << 32));
         }
         nr::YIELD => {
             // Yield touches only the scheduler, which has its own lock. A
@@ -192,7 +192,7 @@ extern "C" fn osyx_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
             }
             cpu::enable_interrupts();
             sched::yield_now();
-            return osyx_abi::encode(Ok(0));
+            return fernt_abi::encode(Ok(0));
         }
         // Futexes touch only their own wait table and the scheduler, both
         // protected by private locks. Windows critical sections and SRW locks
@@ -216,7 +216,7 @@ extern "C" fn osyx_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
             } else {
                 crate::futex::wake(f.rdi, f.rsi as u32)
             };
-            return osyx_abi::encode(r);
+            return fernt_abi::encode(r);
         }
         // Wait objects own their readiness state and waitqueues. In particular,
         // Winsock select() must not serialise both CPUs behind the entry lock
@@ -234,7 +234,7 @@ extern "C" fn osyx_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
             if sched::current_kill_pending() {
                 process::finish_current_thread(crate::sched::current_kill_code());
             }
-            return osyx_abi::encode(r);
+            return fernt_abi::encode(r);
         }
         // A regular file read touches only per-file state: the handle table,
         // the open file, the page cache and the volume have their own locks.
@@ -253,14 +253,14 @@ extern "C" fn osyx_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
                     crate::smp::note_callsite(tid, f.rip, f.rax);
                 }
                 cpu::enable_interrupts();
-                return osyx_abi::encode(r);
+                return fernt_abi::encode(r);
             }
         }
         // Seeking except relative to the end only rewrites this file's own
         // offset; SQLite seeks before every small read and write. Seeking to
         // the end needs the file size from the file system, so it stays on
         // the normal path.
-        nr::SEEK if f.rdx != osyx_abi::SEEK_END => {
+        nr::SEEK if f.rdx != fernt_abi::SEEK_END => {
             if diag {
                 let tid = crate::smp::cached_tid();
                 crate::smp::note_syscall(f.rax);
@@ -269,7 +269,7 @@ extern "C" fn osyx_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
                 crate::smp::note_callsite(tid, f.rip, f.rax);
             }
             cpu::enable_interrupts();
-            return osyx_abi::encode(with_file(f.rdi, |o| o.seek(f.rsi as i64, f.rdx)));
+            return fernt_abi::encode(with_file(f.rdi, |o| o.seek(f.rsi as i64, f.rdx)));
         }
         _ => {}
     }
@@ -303,7 +303,7 @@ extern "C" fn osyx_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
             process::finish_current_thread(crate::sched::current_kill_code());
         }
         sched::park_if_suspended();
-        return osyx_abi::encode(r);
+        return fernt_abi::encode(r);
     }
     // Bulk prefaulting maps and zeroes page runs with only its own locks
     // (process memory, paging, frames). Holding the entry lock for a whole run
@@ -314,7 +314,7 @@ extern "C" fn osyx_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
             crate::smp::note_syscall(f.rax);
         }
         cpu::enable_interrupts();
-        return osyx_abi::encode(if !crate::fixup::user_range_ok(f.rdi, f.rsi) {
+        return fernt_abi::encode(if !crate::fixup::user_range_ok(f.rdi, f.rsi) {
             Err(Errno::Fault)
         } else {
             process::prefault_write(f.rdi, f.rsi as usize);
@@ -334,7 +334,7 @@ extern "C" fn osyx_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
             let _entry = crate::smp::KernelEntry::new_yielding();
             process::finish_current_thread(crate::sched::current_kill_code());
         }
-        return osyx_abi::encode(r);
+        return fernt_abi::encode(r);
     }
     let _entry = crate::smp::KernelEntry::new_yielding();
     crate::smp::set_lock_nr(f.rax);
@@ -461,12 +461,12 @@ extern "C" fn osyx_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
         }),
         nr::CHMOD => user_path(f.rdi, f.rsi).and_then(|p| vfs::chmod(&Lookup::current(), &p, f.rdx as u32)).map(|_| 0),
         nr::FUTIMES => {
-            let known = osyx_abi::futimes::ATIME | osyx_abi::futimes::MTIME;
+            let known = fernt_abi::futimes::ATIME | fernt_abi::futimes::MTIME;
             if f.rsi & !known != 0 {
                 Err(Errno::InvalidArgument)
             } else {
-                let atime = (f.rsi & osyx_abi::futimes::ATIME != 0).then_some(f.rdx as i64);
-                let mtime = (f.rsi & osyx_abi::futimes::MTIME != 0).then_some(f.r10 as i64);
+                let atime = (f.rsi & fernt_abi::futimes::ATIME != 0).then_some(f.rdx as i64);
+                let mtime = (f.rsi & fernt_abi::futimes::MTIME != 0).then_some(f.r10 as i64);
                 with_file(f.rdi, |o| o.set_times(&Lookup::current(), atime, mtime)).map(|_| 0)
             }
         }
@@ -553,7 +553,7 @@ extern "C" fn osyx_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
     }
     // A suspended thread (SuspendThread) stops here, with no lock held.
     sched::park_if_suspended();
-    osyx_abi::encode(r)
+    fernt_abi::encode(r)
 }
 
 /// The IPC system calls that run without the entry lock, with interrupts
@@ -597,7 +597,8 @@ fn lock_free_ipc(f: &SyscallFrame) -> Option<Result<u64, Errno>> {
 /// and the serial port's; files and sockets take the normal path.
 fn write_unlocked(fd: u64, buf: u64, len: u64) -> Option<Result<u64, Errno>> {
     let object = process::get_object(fd);
-    if !matches!(object, Ok(Object::Pipe(_))) && (object.is_ok() || (fd != osyx_abi::STDOUT && fd != osyx_abi::STDERR))
+    if !matches!(object, Ok(Object::Pipe(_)))
+        && (object.is_ok() || (fd != fernt_abi::STDOUT && fd != fernt_abi::STDERR))
     {
         return None;
     }
@@ -618,10 +619,10 @@ fn ns_to_ticks(ns: u64) -> u64 {
 }
 
 /// Bounce buffer size for file data between user memory and the VFS.
-const FILE_CHUNK: usize = osyx_abi::MAX_READ;
+const FILE_CHUNK: usize = fernt_abi::MAX_READ;
 
 fn sys_write(fd: u64, buf: u64, len: u64) -> Result<u64, Errno> {
-    if len > osyx_abi::MAX_WRITE as u64 {
+    if len > fernt_abi::MAX_WRITE as u64 {
         return Err(Errno::InvalidArgument);
     }
     if !crate::fixup::user_range_ok(buf, len) {
@@ -635,7 +636,7 @@ fn sys_write(fd: u64, buf: u64, len: u64) -> Result<u64, Errno> {
         Ok(_) => return Err(Errno::BadHandle),
         Err(_) => {}
     }
-    if fd != osyx_abi::STDOUT && fd != osyx_abi::STDERR {
+    if fd != fernt_abi::STDOUT && fd != fernt_abi::STDERR {
         return Err(Errno::BadHandle);
     }
     let mut chunk = [0u8; 512];
@@ -651,7 +652,7 @@ fn sys_write(fd: u64, buf: u64, len: u64) -> Result<u64, Errno> {
 
 /// Copies a path argument (absolute or relative, UTF-8, no NUL) out of user memory.
 fn user_path(ptr: u64, len: u64) -> Result<alloc::string::String, Errno> {
-    if len == 0 || len > osyx_abi::MAX_PATH as u64 {
+    if len == 0 || len > fernt_abi::MAX_PATH as u64 {
         return Err(Errno::InvalidArgument);
     }
     let mut buf = alloc::vec![0u8; len as usize];
@@ -699,7 +700,7 @@ fn user_write_ready(addr: u64, len: usize) -> bool {
 /// `None` means the normal path must run (cache miss, pipe, socket, large
 /// request); `Some` is the result of the whole call.
 fn read_cached(handle: u64, buf: u64, len: u64) -> Option<Result<u64, Errno>> {
-    let len = len.min(osyx_abi::MAX_READ as u64) as usize;
+    let len = len.min(fernt_abi::MAX_READ as u64) as usize;
     if len == 0 || len > crate::mem::PAGE_SIZE as usize {
         return None;
     }
@@ -727,7 +728,7 @@ fn read_cached(handle: u64, buf: u64, len: u64) -> Option<Result<u64, Errno>> {
 /// `None` keeps pipes, sockets and buffers that would fault on the normal
 /// path.
 fn read_file(handle: u64, buf: u64, len: u64) -> Option<Result<u64, Errno>> {
-    let len = len.min(osyx_abi::MAX_READ as u64) as usize;
+    let len = len.min(fernt_abi::MAX_READ as u64) as usize;
     if len == 0 || !crate::fixup::user_range_ok(buf, len as u64) {
         return None;
     }
@@ -768,7 +769,7 @@ fn sys_read(handle: u64, buf: u64, len: u64) -> Result<u64, Errno> {
         Object::Socket(_) => return crate::net::sys_recv(handle, buf, len, 0, 0),
         _ => return Err(Errno::BadHandle),
     }
-    let len = len.min(osyx_abi::MAX_READ as u64) as usize;
+    let len = len.min(fernt_abi::MAX_READ as u64) as usize;
     if !crate::fixup::user_range_ok(buf, len as u64) {
         return Err(Errno::Fault);
     }
@@ -849,7 +850,7 @@ fn sys_sysinfo(out: u64) -> Result<u64, Errno> {
     let (ticks, idle_ticks) = sched::cpu_stats();
     let (disk_read_bytes, disk_write_bytes) = crate::block::io_bytes();
     let mut info = SystemInfo {
-        abi_version: osyx_abi::ABI_VERSION,
+        abi_version: fernt_abi::ABI_VERSION,
         page_size: mem::PAGE_SIZE as u32,
         total_memory: total * mem::PAGE_SIZE,
         free_memory: free * mem::PAGE_SIZE,
@@ -874,8 +875,8 @@ fn sys_sysinfo(out: u64) -> Result<u64, Errno> {
 
 fn sys_clock(id: u64) -> Result<u64, Errno> {
     match id {
-        osyx_abi::CLOCK_MONOTONIC => Ok(interrupts::monotonic_ns()),
-        osyx_abi::CLOCK_REALTIME => Ok(crate::time::now_ns().max(0) as u64),
+        fernt_abi::CLOCK_MONOTONIC => Ok(interrupts::monotonic_ns()),
+        fernt_abi::CLOCK_REALTIME => Ok(crate::time::now_ns().max(0) as u64),
         _ => Err(Errno::InvalidArgument),
     }
 }
@@ -927,11 +928,11 @@ fn user_string(ptr: u64, len: u64, max: usize) -> Result<alloc::string::String, 
 }
 
 fn sys_mount(args_ptr: u64) -> Result<u64, Errno> {
-    let mut raw = [0u8; core::mem::size_of::<osyx_abi::MountArgs>()];
+    let mut raw = [0u8; core::mem::size_of::<fernt_abi::MountArgs>()];
     copy_from_user(&mut raw, args_ptr)?;
     // SAFETY: MountArgs is plain repr(C) data of exactly this size.
-    let a: osyx_abi::MountArgs = unsafe { core::ptr::read_unaligned(raw.as_ptr() as *const osyx_abi::MountArgs) };
-    let source = user_string(a.source, a.source_len, osyx_abi::MAX_PATH)?;
+    let a: fernt_abi::MountArgs = unsafe { core::ptr::read_unaligned(raw.as_ptr() as *const fernt_abi::MountArgs) };
+    let source = user_string(a.source, a.source_len, fernt_abi::MAX_PATH)?;
     let target = user_path(a.target, a.target_len)?;
     let fstype = user_string(a.fstype, a.fstype_len, 16)?;
     vfs::mount(&Lookup::current(), &source, &target, &fstype, a.flags, a.size_limit).map(|_| 0)

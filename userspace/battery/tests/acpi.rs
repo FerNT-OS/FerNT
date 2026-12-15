@@ -1,10 +1,10 @@
 //! The battery stack against a mock machine: an embedded controller that
 //! speaks the ACPI protocol, and hand-assembled AML tables.
 
-use osyx_abi::battery::State;
-use osyx_battery::hw::{Firmware, Stats};
-use osyx_battery::model::Monitor;
-use osyx_battery::{Acpi, EcPorts, Hardware};
+use fernt_abi::battery::State;
+use fernt_battery::hw::{Firmware, Stats};
+use fernt_battery::model::Monitor;
+use fernt_battery::{Acpi, EcPorts, Hardware};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -312,7 +312,7 @@ fn missing_battery_and_hotplug() {
     let mut acpi = load(&m, vec![t]);
     let poll = acpi.poll();
     assert_eq!((poll.batteries.len(), poll.devices), (0, 1));
-    assert_eq!(Monitor::new().update(&poll), osyx_abi::battery::Status::NONE);
+    assert_eq!(Monitor::new().update(&poll), fernt_abi::battery::Status::NONE);
 }
 
 #[test]

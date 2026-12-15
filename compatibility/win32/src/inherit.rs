@@ -5,7 +5,7 @@
 //! A child inherits the parent's inheritable handles at the same handle
 //! values (programs pass those values on the command line). The parent
 //! offers them on a one-shot kernel channel whose name it puts in the
-//! child's environment (`OSYX_WINRUN_INHERIT`); the child's winrun takes
+//! child's environment (`FERNT_WINRUN_INHERIT`); the child's winrun takes
 //! them before it opens any handle of its own.
 //!
 //! DuplicateHandle between processes uses each winrun's handle service
@@ -27,10 +27,10 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
+use fernt_abi::ipc::MAX_MESSAGE_HANDLES;
 use os_std::sync::Mutex;
-use osyx_abi::ipc::MAX_MESSAGE_HANDLES;
 
-pub const ENV: &str = "OSYX_WINRUN_INHERIT";
+pub const ENV: &str = "FERNT_WINRUN_INHERIT";
 /// The restricted child receives its broker channel as kernel handle 3.
 pub const DIRECT_CHANNEL: &str = "channel:3";
 
@@ -190,7 +190,7 @@ pub fn offer(handles: &[u64]) -> Result<Option<String>, u32> {
     let keep: Vec<Object> = items.iter().filter_map(|i| objects::get(i.handle)).collect();
     let spawned = os_std::thread::Builder::new().stack_size(64 << 10).spawn(move || {
         let _keep = keep;
-        let mut items = [os_sys::ipc::WaitItem { handle: listener, events: osyx_abi::ipc::WAIT_READABLE, revents: 0 }];
+        let mut items = [os_sys::ipc::WaitItem { handle: listener, events: fernt_abi::ipc::WAIT_READABLE, revents: 0 }];
         if matches!(os_sys::wait_handles(&mut items, OFFER_NS), Ok(n) if n > 0) {
             if let Ok(c) = os_sys::channel_accept(listener) {
                 let _ = os_sys::channel_send(c, &records, &[]);
@@ -198,7 +198,7 @@ pub fn offer(handles: &[u64]) -> Result<Option<String>, u32> {
                     let _ = os_sys::channel_send(c, &[], chunk);
                 }
                 // Wait for the child to hang up: it has taken everything.
-                let mut done = [os_sys::ipc::WaitItem { handle: c, events: osyx_abi::ipc::WAIT_HANGUP, revents: 0 }];
+                let mut done = [os_sys::ipc::WaitItem { handle: c, events: fernt_abi::ipc::WAIT_HANGUP, revents: 0 }];
                 let _ = os_sys::wait_handles(&mut done, OFFER_NS);
                 let _ = os_sys::close(c);
             }
@@ -236,7 +236,7 @@ pub fn offer_on_channel(handles: &[u64], channel: u64) -> Result<Vec<OwnedChanne
                 kernel: None,
                 kind: KIND_PIPE_CHANNEL,
                 flags,
-                size: osyx_abi::FIRST_FILE_HANDLE + owned.len() as u64,
+                size: fernt_abi::FIRST_FILE_HANDLE + owned.len() as u64,
             });
         } else {
             items.push(item(h)?);
@@ -262,17 +262,17 @@ pub fn offer_on_channel(handles: &[u64], channel: u64) -> Result<Vec<OwnedChanne
 pub fn receive(name: &str) -> Result<usize, String> {
     let direct = name == DIRECT_CHANNEL;
     let c = if direct {
-        osyx_abi::FIRST_FILE_HANDLE
+        fernt_abi::FIRST_FILE_HANDLE
     } else {
         os_sys::channel_connect(name).map_err(|e| alloc::format!("connect {name}: {e:?}"))?
     };
     let recv = |buf: &mut [u8], handles: &mut [u64]| -> Result<(usize, usize), String> {
         loop {
             match os_sys::channel_recv(c, buf, handles) {
-                Err(osyx_abi::Errno::WouldBlock) => {
+                Err(fernt_abi::Errno::WouldBlock) => {
                     let mut w = [os_sys::ipc::WaitItem {
                         handle: c,
-                        events: osyx_abi::ipc::WAIT_READABLE | osyx_abi::ipc::WAIT_HANGUP,
+                        events: fernt_abi::ipc::WAIT_READABLE | fernt_abi::ipc::WAIT_HANGUP,
                         revents: 0,
                     }];
                     os_sys::wait_handles(&mut w, OFFER_NS).map_err(|e| alloc::format!("wait: {e:?}"))?;
@@ -281,7 +281,7 @@ pub fn receive(name: &str) -> Result<usize, String> {
             }
         }
     };
-    let mut buf = alloc::vec![0u8; osyx_abi::ipc::MAX_MESSAGE];
+    let mut buf = alloc::vec![0u8; fernt_abi::ipc::MAX_MESSAGE];
     let (n, _) = recv(&mut buf, &mut [])?;
     if n % RECORD != 0 {
         let _ = os_sys::close(c);
@@ -336,7 +336,7 @@ pub fn receive(name: &str) -> Result<usize, String> {
 // behind one of this process's handles (DuplicateHandle out of it), closing
 // it with DUPLICATE_CLOSE_SOURCE. The same objects can travel as for
 // inheritance. Any process that holds a handle to this process may ask:
-// OSyx processes of one user can already open each other.
+// FerNT processes of one user can already open each other.
 
 const PUT: u32 = 1;
 const TAKE: u32 = 2;
@@ -393,7 +393,7 @@ fn object(r: &[u8], kernel: Option<u64>, extra: &[u8], direct: bool) -> Option<O
     let size = u64::from_le_bytes(r[16..24].try_into().unwrap());
     match half(8) {
         KIND_PIPE => crate::pipes::relay_in(size >> 32, size as u32, half(12)).ok(),
-        KIND_PIPE_CHANNEL if direct && size > osyx_abi::FIRST_FILE_HANDLE => {
+        KIND_PIPE_CHANNEL if direct && size > fernt_abi::FIRST_FILE_HANDLE => {
             Some(crate::pipes::relay_in_channel(size, half(12)))
         }
         KIND_FILE => {
@@ -460,10 +460,10 @@ fn object(r: &[u8], kernel: Option<u64>, extra: &[u8], direct: bool) -> Option<O
 fn recv_wait(c: u64, buf: &mut [u8], handles: &mut [u64]) -> Result<(usize, usize), u32> {
     loop {
         match os_sys::channel_recv(c, buf, handles) {
-            Err(osyx_abi::Errno::WouldBlock) => {
+            Err(fernt_abi::Errno::WouldBlock) => {
                 let mut w = [os_sys::ipc::WaitItem {
                     handle: c,
-                    events: osyx_abi::ipc::WAIT_READABLE | osyx_abi::ipc::WAIT_HANGUP,
+                    events: fernt_abi::ipc::WAIT_READABLE | fernt_abi::ipc::WAIT_HANGUP,
                     revents: 0,
                 }];
                 os_sys::wait_handles(&mut w, OFFER_NS).map_err(errno_to_win32)?;
@@ -613,11 +613,11 @@ pub fn start_direct_service() -> Result<(), u32> {
     os_std::thread::Builder::new()
         .stack_size(64 << 10)
         .spawn(move || {
-            let c = osyx_abi::FIRST_FILE_HANDLE;
+            let c = fernt_abi::FIRST_FILE_HANDLE;
             loop {
                 let mut w = [os_sys::ipc::WaitItem {
                     handle: c,
-                    events: osyx_abi::ipc::WAIT_READABLE | osyx_abi::ipc::WAIT_HANGUP,
+                    events: fernt_abi::ipc::WAIT_READABLE | fernt_abi::ipc::WAIT_HANGUP,
                     revents: 0,
                 }];
                 if os_sys::wait_handles(&mut w, u64::MAX).is_err() || !serve(c, true) {
@@ -637,7 +637,7 @@ pub fn start_service() {
             os_std::eprintln!("winrun: handle service tid={}", os_sys::gettid());
         }
         loop {
-            let mut w = [os_sys::ipc::WaitItem { handle: listener, events: osyx_abi::ipc::WAIT_READABLE, revents: 0 }];
+            let mut w = [os_sys::ipc::WaitItem { handle: listener, events: fernt_abi::ipc::WAIT_READABLE, revents: 0 }];
             if os_sys::wait_handles(&mut w, u64::MAX).is_err() {
                 return;
             }

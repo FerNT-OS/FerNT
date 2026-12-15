@@ -1,5 +1,5 @@
 //! netapi32.dll: what a stand-alone workstation answers about its domain
-//! membership and local users. OSyx machines join no domain and no Azure AD
+//! membership and local users. FerNT machines join no domain and no Azure AD
 //! tenant: they are in the workgroup "WORKGROUP". Users are the local
 //! accounts of /etc/passwd (accounts.rs), uid 0 being the administrator.
 //! Only the local machine is answered; a named server is not reachable.

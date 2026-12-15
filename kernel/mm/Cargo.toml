@@ -1,9 +1,9 @@
 [package]
-name = "osyx-mm"
-description = "Hardware-independent memory management algorithms of the OSyx kernel"
+name = "fernt-mm"
+description = "Hardware-independent memory management algorithms of the FerNT kernel"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
-osyx-bootinfo = { path = "../../shared/bootinfo" }
+fernt-bootinfo = { path = "../../shared/bootinfo" }

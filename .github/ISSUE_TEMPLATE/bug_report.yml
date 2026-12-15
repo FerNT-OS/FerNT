@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a reproducible OSyx problem
+description: Report a reproducible FerNT problem
 title: "[Bug] "
 body:
   - type: textarea
@@ -13,7 +13,7 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: OSyx version, hardware or QEMU, and relevant logs with private data removed.
+      description: FerNT version, hardware or QEMU, and relevant logs with private data removed.
     validations:
       required: true
   - type: textarea

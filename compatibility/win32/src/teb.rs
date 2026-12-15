@@ -2,7 +2,7 @@
 //!
 //! Windows code reaches its thread's TEB through the GS segment
 //! (`gs:[0x30]` is the TEB's own address) and the PEB through the TEB.
-//! OSyx keeps FS for its own TLS, so GS is free: each Windows thread gets a
+//! FerNT keeps FS for its own TLS, so GS is free: each Windows thread gets a
 //! TEB and its GS base points at it (`set_gs_base`, saved per thread by
 //! the kernel). Layouts follow the documented x64 offsets (winternl.h, the
 //! public symbols of ntdll); only fields programs and compilers actually
@@ -153,7 +153,7 @@ pub fn create_peb(p: &ProcessInfo) -> u64 {
         put(peb, PEB_PARAMETERS, params);
         put(peb, PEB_PROCESS_HEAP, p.heap);
         put(peb, PEB_NUMBER_OF_PROCESSORS, os_sys::cpu_info().map_or(1, |(count, _)| count));
-        // The Windows version OSyx's compatibility layer presents (10.0).
+        // The Windows version FerNT's compatibility layer presents (10.0).
         put(peb, PEB_OS_MAJOR, 10u32);
         put(peb, PEB_OS_MINOR, 0u32);
         put(peb, PEB_OS_BUILD, 19041u16);

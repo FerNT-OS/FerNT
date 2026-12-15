@@ -1,4 +1,4 @@
-//! OSyx Task Manager (`/system/bin/taskmgr`): processes and live
+//! FerNT Task Manager (`/system/bin/taskmgr`): processes and live
 //! performance graphs. The layout follows Windows 11's Task Manager (a
 //! navigation rail, a process table, a performance page with a device list
 //! and one large graph) with btop-style graphs (filled areas coloured from
@@ -17,11 +17,11 @@
 mod common;
 
 use common::{human_duration, human_size, run_app, App, Ctx};
+use fernt_gfx::{Color, Rect};
+use fernt_ui::widget::{Button, ButtonStyle, Column, ListItem, ListView};
+use fernt_ui::{icon, Align, Event as Ui, FontKind, Icon, Painter, Response};
 use os_std::prelude::*;
 use os_std::{os, system};
-use osyx_gfx::{Color, Rect};
-use osyx_ui::widget::{Button, ButtonStyle, Column, ListItem, ListView};
-use osyx_ui::{icon, Align, Event as Ui, FontKind, Icon, Painter, Response};
 use prism_client::WindowSpec;
 
 os_std::entry!(main);
@@ -134,7 +134,7 @@ fn heat(f: f32) -> Color {
     let f = f.clamp(0.0, 1.0);
     let (r, g) =
         if f < 0.5 { ((f * 2.0 * 255.0) as u32, 210) } else { (240, (210.0 * (1.0 - (f - 0.5) * 2.0)) as u32) };
-    osyx_gfx::rgb(r as u8, g as u8, 90)
+    fernt_gfx::rgb(r as u8, g as u8, 90)
 }
 
 fn rate(bytes_per_s: f32) -> String {
@@ -396,7 +396,7 @@ impl TaskMgr {
                     String::new(),
                     &self.mem,
                     100.0,
-                    osyx_gfx::rgb(150, 110, 230),
+                    fernt_gfx::rgb(150, 110, 230),
                 ),
                 Device::Disk => (
                     "Disk 0 (C:)",
@@ -404,7 +404,7 @@ impl TaskMgr {
                     rate(self.disk_r.last() + self.disk_w.last()),
                     &self.disk_r,
                     self.disk_r.max().max(self.disk_w.max()).max(65536.0),
-                    osyx_gfx::rgb(90, 200, 120),
+                    fernt_gfx::rgb(90, 200, 120),
                 ),
                 Device::Net => (
                     "Ethernet",
@@ -412,7 +412,7 @@ impl TaskMgr {
                     format!("S: {} R: {}", bits(self.tx.last()), bits(self.rx.last())),
                     &self.rx,
                     self.rx.max().max(self.tx.max()).max(16384.0),
-                    osyx_gfx::rgb(230, 120, 170),
+                    fernt_gfx::rgb(230, 120, 170),
                 ),
             };
             Self::graph(p, spark, series, scale, color, false);
@@ -427,14 +427,14 @@ impl TaskMgr {
         let (title, subtitle, series, scale, color, label) = match self.device {
             Device::Cpu => ("CPU", self.cpu_name.clone(), &self.cpu, 100.0, 0, "% Utilization"),
             Device::Memory => {
-                ("Memory", human_size(self.total_mem), &self.mem, 100.0, osyx_gfx::rgb(150, 110, 230), "Memory usage")
+                ("Memory", human_size(self.total_mem), &self.mem, 100.0, fernt_gfx::rgb(150, 110, 230), "Memory usage")
             }
             Device::Disk => (
                 "Disk 0 (C:)",
                 String::from("VirtIO block device"),
                 &self.disk_r,
                 self.disk_r.max().max(self.disk_w.max()).max(65536.0),
-                osyx_gfx::rgb(90, 200, 120),
+                fernt_gfx::rgb(90, 200, 120),
                 "Read throughput",
             ),
             Device::Net => (
@@ -442,7 +442,7 @@ impl TaskMgr {
                 self.iface.clone(),
                 &self.rx,
                 self.rx.max().max(self.tx.max()).max(16384.0),
-                osyx_gfx::rgb(230, 120, 170),
+                fernt_gfx::rgb(230, 120, 170),
                 "Receive",
             ),
         };
@@ -464,7 +464,7 @@ impl TaskMgr {
                     y(other.v[i - 1]),
                     g.x + (i as f32 * step) as i32,
                     y(other.v[i]),
-                    osyx_gfx::rgb(240, 200, 80),
+                    fernt_gfx::rgb(240, 200, 80),
                 );
             }
         }
@@ -593,6 +593,14 @@ impl App for TaskMgr {
         };
         p.fill(Rect::new(RAIL as i32, 0, w.saturating_sub(RAIL), 52), t.window);
         p.text(FontKind::Bold, RAIL as i32 + 20, 16, title, t.text);
+        let edition = format!("{}  ·  {}", env!("FERNT_EDITION_TITLE"), env!("FERNT_CHANNEL_ID"));
+        p.text_in(
+            FontKind::Ui,
+            Rect::new(RAIL as i32 + 140, 16, w.saturating_sub(RAIL + 160), 20),
+            &edition,
+            t.text_dim,
+            Align::Right,
+        );
         p.hline(RAIL as i32, 51, w.saturating_sub(RAIL), t.border);
         if !self.status.is_empty() {
             p.text_in(

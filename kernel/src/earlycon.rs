@@ -16,9 +16,9 @@
 use crate::sync::IrqSpinLock;
 use core::fmt;
 use core::sync::atomic::{AtomicBool, Ordering};
-use osyx_bootinfo::{FramebufferInfo, PixelFormat};
-use osyx_gfx::splash;
-use osyx_gfx::{Color, Font, Rect, Surface};
+use fernt_bootinfo::{FramebufferInfo, PixelFormat};
+use fernt_gfx::splash;
+use fernt_gfx::{Color, Font, Rect, Surface};
 
 static MONO16: &[u8] = include_bytes!("../../boot/assets/mono16.osxf");
 static MONO22: &[u8] = include_bytes!("../../boot/assets/mono22.osxf");
@@ -112,7 +112,7 @@ pub fn marker(info: &FramebufferInfo, hhdm_offset: u64, hhdm_size: u64, stage: u
         6 => (160, 0x00FFFFFF),
         _ => return,
     };
-    let px = osyx_gfx::to_device(color, rgb);
+    let px = fernt_gfx::to_device(color, rgb);
     let fb = (hhdm_offset + info.base) as *mut u32;
     for y in 0..32u32 {
         for x in 0..32u32 {
@@ -158,7 +158,7 @@ pub fn init(info: &FramebufferInfo, hhdm_offset: u64, hhdm_size: u64) {
     c.clear_screen();
     let _ = fmt::Write::write_fmt(
         &mut *c,
-        format_args!("OSyx kernel {} - early boot log ({}x{})", crate::VERSION, info.width, info.height),
+        format_args!("FerNT kernel {} - early boot log ({}x{})", crate::VERSION, info.width, info.height),
     );
     c.finish_line(Kind::Title);
     drop(c);
@@ -198,7 +198,7 @@ pub fn print(ms: u64, args: fmt::Arguments) {
 
 impl EarlyCon {
     fn clear_screen(&mut self) {
-        let px = osyx_gfx::to_device(BACKGROUND, self.rgb);
+        let px = fernt_gfx::to_device(BACKGROUND, self.rgb);
         for y in 0..self.height {
             // SAFETY: `fb` maps stride * height pixels (checked in `init`).
             unsafe {
@@ -328,7 +328,7 @@ impl EarlyCon {
         let y = MARGIN + r as u32 * h;
         // SAFETY: rows are laid out inside the framebuffer (`rows` was derived
         // from its height), which `fb` maps with `stride` pixels per line.
-        unsafe { osyx_gfx::present(&s, Rect::new(0, 0, w, h), fb.add(y as usize * stride as usize), stride, rgb) };
+        unsafe { fernt_gfx::present(&s, Rect::new(0, 0, w, h), fb.add(y as usize * stride as usize), stride, rgb) };
     }
 }
 

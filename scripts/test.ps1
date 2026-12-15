@@ -1,10 +1,10 @@
-# Full OSyx test suite:
+# Full FerNT test suite:
 #   1. host unit tests (cargo test) and clippy
 #   2. QEMU boot test: loader -> kernel -> in-kernel self-tests (incl. threads,
 #      preemption, FPU, PCI, virtio-blk, VFS, program loader) -> /bin/init
 #      from the ext4 root in ring 3 running its checks (incl. os_std::fs on
 #      every mount, spawn/execve of worker and /usr/bin/probe) -> exit 33;
-#      leak and preemption checks on the log; the files OSyx wrote are then
+#      leak and preemption checks on the log; the files FerNT wrote are then
 #      read back on the host with mtools and e2fsprogs; variants for user
 #      faults, user panics, exit codes, power cut, no entropy, a boot
 #      without programs and one on the fallback root
@@ -77,7 +77,7 @@ try {
         try {
             # The host VFS tests need a writable Windows scratch directory.
             $env:TEMP = $testDir; $env:TMP = $testDir
-            try { $out = (Invoke-Checked 'cargo test' { cargo test --workspace --exclude osyx-kernel --exclude osyx-uefi-loader --exclude osyx-apps --exclude osyx-desktop --exclude prism-client --exclude osyx-web }) -join "`n"; $ok = $true } catch { $ok = $false; $out += $_ }
+            try { $out = (Invoke-Checked 'cargo test' { cargo test --workspace --exclude fernt-kernel --exclude fernt-uefi-loader --exclude fernt-apps --exclude fernt-desktop --exclude prism-client --exclude fernt-web }) -join "`n"; $ok = $true } catch { $ok = $false; $out += $_ }
         } finally {
             $env:TEMP = $oldTemp; $env:TMP = $oldTmp
         }
@@ -86,11 +86,11 @@ try {
         Write-Host '==> clippy (host crates + freestanding targets)'
         $ok = $true
         try {
-            Invoke-Checked 'clippy host' { cargo clippy --workspace --exclude osyx-kernel --exclude osyx-uefi-loader --exclude osyx-apps --exclude osyx-desktop --exclude prism-client --exclude osyx-nettools --exclude osyx-win32 --exclude osyx-web --all-targets -- -D warnings } | Out-Null
+            Invoke-Checked 'clippy host' { cargo clippy --workspace --exclude fernt-kernel --exclude fernt-uefi-loader --exclude fernt-apps --exclude fernt-desktop --exclude prism-client --exclude fernt-nettools --exclude fernt-win32 --exclude fernt-web --all-targets -- -D warnings } | Out-Null
             $saved = $env:RUSTFLAGS; $env:RUSTFLAGS = '-C relocation-model=static -C code-model=small --cfg polyval_force_soft --cfg poly1305_force_soft --cfg aes_force_soft --cfg chacha20_force_soft --cfg curve25519_dalek_backend="serial"'
-            try { Invoke-Checked 'clippy user' { cargo clippy -p osyx-apps -p osyx-desktop -p osyx-nettools -p osyx-win32 -p osyx-web -p prism-client -p os-std -p os-sys --target x86_64-unknown-none --target-dir target/user -- -D warnings } | Out-Null } finally { $env:RUSTFLAGS = $saved }
-            Invoke-Checked 'clippy loader' { cargo clippy -p osyx-uefi-loader --target x86_64-unknown-uefi -- -D warnings } | Out-Null
-            Invoke-Checked 'clippy kernel' { cargo clippy -p osyx-kernel --target x86_64-unknown-none -- -D warnings } | Out-Null
+            try { Invoke-Checked 'clippy user' { cargo clippy -p fernt-apps -p fernt-desktop -p fernt-nettools -p fernt-win32 -p fernt-web -p prism-client -p os-std -p os-sys --target x86_64-unknown-none --target-dir target/user -- -D warnings } | Out-Null } finally { $env:RUSTFLAGS = $saved }
+            Invoke-Checked 'clippy loader' { cargo clippy -p fernt-uefi-loader --target x86_64-unknown-uefi -- -D warnings } | Out-Null
+            Invoke-Checked 'clippy kernel' { cargo clippy -p fernt-kernel --target x86_64-unknown-none -- -D warnings } | Out-Null
         } catch { $ok = $false; Write-Host $_ }
         Record 'clippy -D warnings' $ok ''
     }
@@ -101,12 +101,12 @@ try {
         $r = Invoke-Boot 'boot' $TimeoutSec
         $selftest = [regex]::Match($r.Log, 'self-tests: (\d+) passed, (\d+) failed')
         $ok = $r.Exit -eq 33 -and $selftest.Success -and $selftest.Groups[2].Value -eq '0' `
-            -and $r.Log -match 'boot services exited' -and $r.Log -match 'OSyx kernel \S+ \(x86_64\) starting'
+            -and $r.Log -match 'boot services exited' -and $r.Log -match 'FerNT kernel \S+ \(x86_64\) starting'
         Record 'QEMU boot + kernel self-tests' $ok "exit=$($r.Exit) $($selftest.Value)"
         $user = [regex]::Match($r.Log, 'user checks: (\d+) passed, (\d+) failed')
-        $ok = $r.Exit -eq 33 -and $r.Log -match '\[init:1\] Hello from OSyx userspace!' -and $user.Success `
+        $ok = $r.Exit -eq 33 -and $r.Log -match '\[init:1\] Hello from FerNT userspace!' -and $user.Success `
             -and $user.Groups[2].Value -eq '0' -and $r.Log -match 'init: exit status 0x0, expected 0x0: ok'
-        Record 'ring-3 init (OSyx Std) checks' $ok $user.Value
+        Record 'ring-3 init (FerNT Std) checks' $ok $user.Value
 
         # Every process must return exactly the frames it owned, and nothing
         # may be left behind once init has exited.
@@ -140,7 +140,7 @@ try {
         $fsOk = [regex]::Matches($r.Log, '\[user\] fs: [^\n]* \.\.\. ok').Count
         $ok = $fsOk -eq $ExpectedFsChecks -and $r.Log -notmatch '\[user\] fs: [^\n]*FAILED' -and $r.Log -match 'closed 11 open handles' `
             -and $r.Log -match 'as-user 1000: 12 of 12 permission checks passed'
-        Record 'OSyx Std fs from ring 3 (all mounts, perms, devices)' $ok "$fsOk of $ExpectedFsChecks fs checks passed"
+        Record 'FerNT Std fs from ring 3 (all mounts, perms, devices)' $ok "$fsOk of $ExpectedFsChecks fs checks passed"
 
         # Program loader: init from /bin/init on the ext4 root, probe from
         # /usr/bin, argv / envp / auxv, execve (5 in a chain + 1), refusals.
@@ -172,11 +172,11 @@ try {
             Push-Location $BuildDir
             try {
                 $saved = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-                $img = 'osyx.img@@1M'
-                $text = (& $mtype -i $img ::/osyx-out/hello-from-osyx.txt) -join "`n"
-                $fromWorker = (& $mtype -i $img ::/osyx-out/from-worker.txt) -join "`n"
+                $img = 'fernt.img@@1M'
+                $text = (& $mtype -i $img ::/fernt-out/hello-from-fernt.txt) -join "`n"
+                $fromWorker = (& $mtype -i $img ::/fernt-out/from-worker.txt) -join "`n"
                 if (Test-Path pattern.bin) { Remove-Item pattern.bin }
-                & $mcopy -n -i $img ::/osyx-out/pattern.bin pattern.bin 2>&1 | Out-Null
+                & $mcopy -n -i $img ::/fernt-out/pattern.bin pattern.bin 2>&1 | Out-Null
                 $ErrorActionPreference = $saved
                 $patternOk = $false
                 if (Test-Path pattern.bin) {
@@ -187,25 +187,25 @@ try {
                     }
                     Remove-Item pattern.bin
                 }
-                $check = (Invoke-Checked 'fatcheck' { cargo run -q -p osyx-fat --example fatcheck -- $img }) -join ' '
-                $ok = $text -eq 'Written by OSyx init through os_std::fs.' -and $fromWorker -match '^written by worker \d+$' `
+                $check = (Invoke-Checked 'fatcheck' { cargo run -q -p fernt-fat --example fatcheck -- $img }) -join ' '
+                $ok = $text -eq 'Written by FerNT init through os_std::fs.' -and $fromWorker -match '^written by worker \d+$' `
                     -and $patternOk -and $check -match 'FSInfo accurate'
                 $detail = "text=$($text -ne '') pattern=$patternOk; $check"
             } catch { $detail = "$_" } finally { Pop-Location }
         }
-        Record 'host reads OSyx-written ESP files (mtools + fsck)' $ok $detail
+        Record 'host reads FerNT-written ESP files (mtools + fsck)' $ok $detail
 
-        # The ext4 root OSyx wrote to, checked after shutdown by e2fsck and
+        # The ext4 root FerNT wrote to, checked after shutdown by e2fsck and
         # read back by debugfs (e2fsprogs in WSL).
         $rootOffset = (1 + $EspSizeMiB) * 1MB
         $out = (Invoke-Checked 'check-root' { wsl.exe -d Ubuntu-24.04 -- bash (ConvertTo-WslPath (Join-Path $PSScriptRoot 'check-root.sh')) (ConvertTo-WslPath $DiskImage) $rootOffset }) -join "`n"
         $kv = @{}
         foreach ($line in $out -split "`n") { if ($line -match '^(\w+)=(.*)$') { $kv[$Matches[1]] = $Matches[2] } }
-        $ok = $kv['e2fsck'] -eq '0' -and $kv['hello'] -eq 'Written by OSyx init through os_std::fs.' `
+        $ok = $kv['e2fsck'] -eq '0' -and $kv['hello'] -eq 'Written by FerNT init through os_std::fs.' `
             -and $kv['worker'] -match '^written by worker \d+$' -and $kv['pattern_sha256'] -eq $kv['expected_sha256'] `
             -and $kv['deep'] -eq 'deep' -and $kv['link'] -eq 'Fast link dest: "moved/c/deep.txt"' `
             -and $kv['private_mode'] -eq 'Mode: 0640' -and $kv['temp_gone'] -eq '1'
-        Record 'host checks the ext4 root OSyx wrote (e2fsck + debugfs)' $ok "e2fsck=$($kv['e2fsck']): $($kv['e2fsck_summary'])"
+        Record 'host checks the ext4 root FerNT wrote (e2fsck + debugfs)' $ok "e2fsck=$($kv['e2fsck']): $($kv['e2fsck_summary'])"
 
         # Power cut on the ext4 root while a removed file is still open: the
         # next boot must recover (journal, orphan list) to a clean volume.
@@ -248,7 +248,7 @@ try {
 
         & (Join-Path $PSScriptRoot 'build.ps1') -NoZen -Cmdline 'test.exit boot.fast init.args=tests' -NoInit | Out-Null
         $r = Invoke-Boot 'boot-no-init' $TimeoutSec
-        $ok = $r.Exit -eq 33 -and $r.Log -match 'no \\EFI\\OSYX\\BIN directory' -and $r.Log -match 'no init program "init" in /bin or /usr/bin' `
+        $ok = $r.Exit -eq 33 -and $r.Log -match 'no \\EFI\\FERNT\\BIN directory' -and $r.Log -match 'no init program "init" in /bin or /usr/bin' `
             -and $r.Log -notmatch 'process 1'
         Record 'boot without init program' $ok "exit=$($r.Exit)"
 
@@ -277,7 +277,7 @@ try {
 
         # --- 4. invalid kernel image + loader error screen ------------------
         & (Join-Path $PSScriptRoot 'build.ps1') -NoZen -Cmdline 'boot.fast init.args=tests' | Out-Null
-        $kernelPath = Join-Path $EspDir 'EFI\OSYX\KERNEL.ELF'
+        $kernelPath = Join-Path $EspDir 'EFI\FERNT\KERNEL.ELF'
         $bytes = [IO.File]::ReadAllBytes($kernelPath)
         $bytes[4] = 1  # ELFCLASS32: must be rejected
         [IO.File]::WriteAllBytes($kernelPath, $bytes)
@@ -285,7 +285,7 @@ try {
         $shot = Join-Path $testDir 'loader-error.png'
         if (Test-Path $shot) { Remove-Item $shot }
         $r = Invoke-Boot 'bad-kernel' $TimeoutSec 'BOOT FAILED' $shot
-        $ok = $r.Log -match 'BOOT FAILED: Kernel image is invalid: \\EFI\\OSYX\\KERNEL.ELF: not an ELF64 file' `
+        $ok = $r.Log -match 'BOOT FAILED: Kernel image is invalid: \\EFI\\FERNT\\KERNEL.ELF: not an ELF64 file' `
             -and $r.Log -notmatch 'jumping to kernel'
         Record 'invalid kernel rejected' $ok ''
         Record 'loader error screenshot' (Test-Path $shot) $shot
@@ -330,7 +330,7 @@ try {
         Record 'graphical session on VirtIO-GPU run' ($null -ne $sum -and $sum.Matches[0].Groups[2].Value -eq '0') $(if ($sum) { $sum.Line } else { 'no summary' })
 
         # --- 9. Windows PE32+ programs -------------------------------------------------
-        # winrun with the OSyx Win32 runtime: console, files, threads, DLLs,
+        # winrun with the FerNT Win32 runtime: console, files, threads, DLLs,
         # Winsock and a GUI window (scripts/win-test.ps1).
         $out = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'win-test.ps1') 2>&1 | ForEach-Object { "$_" }
         foreach ($line in $out) {

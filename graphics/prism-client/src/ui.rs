@@ -1,7 +1,7 @@
-//! Turns PRISM input events into OSyx UI toolkit events.
+//! Turns PRISM input events into FerNT UI toolkit events.
 
+use fernt_ui::{ClickCounter, Event as UiEvent, KeyEvent};
 use os_std::time::Instant;
-use osyx_ui::{ClickCounter, Event as UiEvent, KeyEvent};
 use prism_proto::{key_state, pointer, Event};
 
 /// Per-connection state for the translation (double-click detection).

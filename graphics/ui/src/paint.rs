@@ -1,7 +1,7 @@
 //! Fonts and the painter widgets draw with.
 
 use crate::theme::Theme;
-use osyx_gfx::{blend, fill_pixels, isqrt, Color, Font, PropFont, Rect, Surface};
+use fernt_gfx::{blend, fill_pixels, isqrt, Color, Font, PropFont, Rect, Surface};
 
 static SANS14: &[u8] = include_bytes!("../../assets/sans14.osxp");
 static SANS14B: &[u8] = include_bytes!("../../assets/sans14b.osxp");
@@ -97,7 +97,7 @@ const fn build_corner_masks() -> [[u16; MASK_R * MASK_R]; MASK_R + 1] {
             let mut cx = 1usize;
             while cx <= r {
                 let dx = ((cx as i64) << 8) - 128;
-                let dist = osyx_gfx::isqrt((dx * dx + dy * dy) as u64) as i64;
+                let dist = fernt_gfx::isqrt((dx * dx + dy * dy) as u64) as i64;
                 let mut cov = reach - dist;
                 if cov < 0 {
                     cov = 0;
@@ -174,7 +174,7 @@ impl<'a, 'b> Painter<'a, 'b> {
         let area = r.intersect(&self.clip);
         for y in area.y..area.y + area.h as i32 {
             let t = ((y - r.y) as u32 * 256) / span;
-            self.s.fill_rect(Rect::new(area.x, y, area.w, 1), osyx_gfx::lerp(top, bottom, t));
+            self.s.fill_rect(Rect::new(area.x, y, area.w, 1), fernt_gfx::lerp(top, bottom, t));
         }
     }
 

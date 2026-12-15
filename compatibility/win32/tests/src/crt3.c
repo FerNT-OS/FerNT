@@ -1,4 +1,4 @@
-/* Independent PE fixture, run against the Windows UCRT and OSyx. Calls
+/* Independent PE fixture, run against the Windows UCRT and FerNT. Calls
  * __stdio_common_* directly, so the compiler's stdio wrappers cannot hide
  * ABI, bounded-input, secure-size or wide-format option differences. */
 #include "common.h"
@@ -123,12 +123,12 @@ static void scans(void) {
     check("wide scanf explicit narrow and wide", wscan(0, L"abc def", ALL, L"%hs %ls", s, w) == 2 && strcmp(s,"abc") == 0 && wcscmp(w,L"def") == 0);
     check("narrow scanf explicit wide destination", scan(0, "abc", ALL, "%ls", w) == 1 && wcscmp(w,L"abc") == 0);
     setlocale(2, ".UTF-8");
-    char osyx[8];
-    if (GetEnvironmentVariableA("OSYX", osyx, sizeof osyx)) {
+    char fernt[8];
+    if (GetEnvironmentVariableA("FERNT", fernt, sizeof fernt)) {
         /* The host's UCRT scanf sign-extends a leading UTF8 byte in this
-         * case. OSyx uses its shared UTF8 decoder; test that separately. */
-        check("OSyx scanf decodes UTF8 into UTF16", scan(0, "\xc5\xbc", ALL, "%ls%n", w, &n) == 1 && w[0] == 0x17c && w[1] == 0 && n == 2);
-        check("OSyx scanf wide field width counts whole characters", scan(0, "\xc5\xbc!", ALL, "%1ls%n", w, &n) == 1 && w[0] == 0x17c && w[1] == 0 && n == 2);
+         * case. FerNT uses its shared UTF8 decoder; test that separately. */
+        check("FerNT scanf decodes UTF8 into UTF16", scan(0, "\xc5\xbc", ALL, "%ls%n", w, &n) == 1 && w[0] == 0x17c && w[1] == 0 && n == 2);
+        check("FerNT scanf wide field width counts whole characters", scan(0, "\xc5\xbc!", ALL, "%1ls%n", w, &n) == 1 && w[0] == 0x17c && w[1] == 0 && n == 2);
     }
     check("wide scanf UTF16 to UTF8", wscan(0, L"\x17c", ALL, L"%s", s) == 1 && strcmp(s,"\xc5\xbc") == 0);
     setlocale(2, "C");

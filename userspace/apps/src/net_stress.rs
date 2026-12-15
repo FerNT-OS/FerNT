@@ -65,7 +65,7 @@ fn health_udp(udp: SocketAddr, round: usize) -> Result<(), String> {
 
 fn health_dns(round: usize) -> Result<(), String> {
     // A name never asked before: the answer cannot come from the cache.
-    match net::lookup_host(&format!("osyx-stress-{round}.invalid")) {
+    match net::lookup_host(&format!("fernt-stress-{round}.invalid")) {
         Err(e) if e.kind() == os_std::error::ErrorKind::HostNotFound => {}
         r => return Err(format!("DNS: {:?}", r.map(|_| ()))),
     }

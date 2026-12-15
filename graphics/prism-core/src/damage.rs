@@ -5,7 +5,7 @@
 //! past [`MAX_RECTS`] everything collapses into the bounding box.
 
 use alloc::vec::Vec;
-use osyx_gfx::Rect;
+use fernt_gfx::Rect;
 
 pub const MAX_RECTS: usize = 16;
 

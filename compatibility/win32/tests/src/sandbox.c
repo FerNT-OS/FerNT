@@ -3,7 +3,7 @@
  * (Get/SetSecurityInfo, SetKernelObjectSecurity, named files), AccessCheck
  * with impersonation, restricted and lower-integrity tokens, privilege
  * adjustment, thread tokens and the event log. The same PE runs on
- * Windows; OSyx-specific checks are gated by the OSYX environment
+ * Windows; FerNT-specific checks are gated by the FERNT environment
  * variable. */
 #include "common.h"
 #include <aclapi.h>
@@ -42,7 +42,7 @@ static BOOL check_access(HANDLE imp, SECURITY_DESCRIPTOR *sd, DWORD desired, DWO
 
 void __stdcall start(void) {
     char marker[16];
-    int native = GetEnvironmentVariableA("OSYX", marker, sizeof marker) > 0;
+    int native = GetEnvironmentVariableA("FERNT", marker, sizeof marker) > 0;
     DWORD size = sizeof world;
     CreateWellKnownSid(WinWorldSid, NULL, world, &size);
     size = sizeof users;
@@ -137,7 +137,7 @@ void __stdcall start(void) {
     LocalFree(psd);
     check("so its security cannot be set", SetSecurityInfo(unnamed, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, NULL, NULL) == ERROR_NO_SECURITY_ON_OBJECT);
     CloseHandle(unnamed);
-    HANDLE ev = CreateEventW(NULL, TRUE, FALSE, L"osyx-sandbox-event");
+    HANDLE ev = CreateEventW(NULL, TRUE, FALSE, L"fernt-sandbox-event");
     owner = NULL;
     dacl = NULL;
     psd = NULL;
@@ -187,7 +187,7 @@ void __stdcall start(void) {
     psd = NULL;
     r = GetNamedSecurityInfoW(file, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner, NULL, &dacl, NULL, &psd);
     check("GetNamedSecurityInfoW reads a file's descriptor", r == ERROR_SUCCESS && owner && IsValidSid(owner) && dacl && IsValidAcl(dacl));
-    if (native) check("an OSyx file is owned by its OSyx user", owner && me && EqualSid(owner, me));
+    if (native) check("an FerNT file is owned by its FerNT user", owner && me && EqualSid(owner, me));
     LocalFree(psd);
     if (native) {
         BYTE fa[96];
@@ -282,7 +282,7 @@ void __stdcall start(void) {
     check("no thread token after reverting", !OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &got) && GetLastError() == ERROR_NO_TOKEN);
     check("SetThreadToken refuses a primary token", !SetThreadToken(NULL, process));
     if (native) {
-        check("a restricted token cannot run on OSyx", !SetThreadToken(NULL, rimp) && GetLastError() == ERROR_NOT_SUPPORTED);
+        check("a restricted token cannot run on FerNT", !SetThreadToken(NULL, rimp) && GetLastError() == ERROR_NOT_SUPPORTED);
         STARTUPINFOW si = {sizeof si};
         PROCESS_INFORMATION pi;
         WCHAR cmd[] = L"C:\\opt\\wintests\\minimal.exe";
@@ -298,7 +298,7 @@ void __stdcall start(void) {
     CloseHandle(process);
 
     /* ---- event log and registry ---- */
-    HANDLE src = RegisterEventSourceW(NULL, L"OSyx sandbox test");
+    HANDLE src = RegisterEventSourceW(NULL, L"FerNT sandbox test");
     LPCWSTR strings[1] = {L"sandbox test event"};
     check("RegisterEventSourceW", src != NULL);
     check("ReportEventW", src && ReportEventW(src, EVENTLOG_INFORMATION_TYPE, 0, 1, NULL, 1, 0, strings, NULL));

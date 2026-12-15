@@ -96,7 +96,7 @@ extern "win64" fn RtlInitAnsiString(dst: *mut Counted<u8>, src: *const u8) {
     }
 }
 
-/// Converts with the process ANSI code page (UTF-8 on OSyx, see path.rs).
+/// Converts with the process ANSI code page (UTF-8 on FerNT, see path.rs).
 extern "win64" fn RtlAnsiStringToUnicodeString(
     dst: *mut Counted<u16>,
     src: *const Counted<u8>,
@@ -352,7 +352,7 @@ extern "win64" fn RtlAppendAsciizToString(dst: *mut Counted<u8>, src: *const u8)
     STATUS_SUCCESS
 }
 
-/// Converts with the process ANSI code page (UTF-8 on OSyx, see path.rs),
+/// Converts with the process ANSI code page (UTF-8 on FerNT, see path.rs),
 /// the mirror of RtlAnsiStringToUnicodeString above.
 extern "win64" fn RtlUnicodeStringToAnsiString(
     dst: *mut Counted<u8>,
@@ -402,7 +402,7 @@ extern "win64" fn RtlFreeAnsiString(s: *mut Counted<u8>) {
 }
 
 /// Buffer sizes the conversions above need, terminator included, under
-/// OSyx's ANSI code page (UTF-8 with Latin-1 fallback).
+/// FerNT's ANSI code page (UTF-8 with Latin-1 fallback).
 extern "win64" fn RtlAnsiStringToUnicodeSize(src: *const Counted<u8>) -> u32 {
     if src.is_null() {
         return 0;
@@ -1637,13 +1637,13 @@ extern "win64" fn RtlCrc64(buffer: *const u8, size: usize, initial: u64) -> u64 
 // The Windows memory primitives live in shared/fastmem.rs as SSE2 assembly
 // (os-std links it into winrun); these declarations use the Microsoft ABI.
 extern "win64" {
-    #[link_name = "osyx_win_memcmp"]
+    #[link_name = "fernt_win_memcmp"]
     fn memcmp(a: *const u8, b: *const u8, len: usize) -> i32;
-    #[link_name = "osyx_win_memcpy"]
+    #[link_name = "fernt_win_memcpy"]
     fn memcpy(d: *mut u8, s: *const u8, len: usize) -> *mut u8;
-    #[link_name = "osyx_win_memmove"]
+    #[link_name = "fernt_win_memmove"]
     fn memmove(d: *mut u8, s: *const u8, len: usize) -> *mut u8;
-    #[link_name = "osyx_win_memset"]
+    #[link_name = "fernt_win_memset"]
     fn memset(d: *mut u8, c: i32, len: usize) -> *mut u8;
 }
 
@@ -3588,7 +3588,7 @@ fn timeout_ms(timeout: *const i64) -> u32 {
     let units = if t < 0 {
         t.unsigned_abs()
     } else {
-        let now = kernel32::filetime(os_sys::clock(osyx_abi::CLOCK_REALTIME).unwrap_or(0) as i64);
+        let now = kernel32::filetime(os_sys::clock(fernt_abi::CLOCK_REALTIME).unwrap_or(0) as i64);
         (t as u64).saturating_sub(now)
     };
     units.div_ceil(10_000).min(u32::MAX as u64 - 1) as u32
@@ -3609,7 +3609,7 @@ extern "win64" fn RtlQueryPerformanceCounter(out: *mut i64) -> u8 {
         return 0;
     }
     // SAFETY: the caller's out pointer.
-    unsafe { *out = os_sys::clock(osyx_abi::CLOCK_MONOTONIC).unwrap_or(0) as i64 };
+    unsafe { *out = os_sys::clock(fernt_abi::CLOCK_MONOTONIC).unwrap_or(0) as i64 };
     1
 }
 
@@ -3634,7 +3634,7 @@ fn cookie() -> u64 {
         return c;
     }
     let mut bytes = [0u8; 8];
-    let fresh = match os_sys::open("/dev/random", osyx_abi::OPEN_READ, 0) {
+    let fresh = match os_sys::open("/dev/random", fernt_abi::OPEN_READ, 0) {
         Ok(fd) => {
             let ok = os_sys::read_raw(fd, bytes.as_mut_ptr() as usize, 8) == Ok(8);
             let _ = os_sys::close(fd);
@@ -3644,8 +3644,8 @@ fn cookie() -> u64 {
     };
     let mut c = u64::from_le_bytes(bytes);
     if !fresh {
-        c = os_sys::clock(osyx_abi::CLOCK_MONOTONIC).unwrap_or(0).rotate_left(29)
-            ^ os_sys::clock(osyx_abi::CLOCK_REALTIME).unwrap_or(0)
+        c = os_sys::clock(fernt_abi::CLOCK_MONOTONIC).unwrap_or(0).rotate_left(29)
+            ^ os_sys::clock(fernt_abi::CLOCK_REALTIME).unwrap_or(0)
             ^ kernel32::pid().wrapping_mul(0x9e37_79b9_7f4a_7c15);
     }
     let c = c | 1;

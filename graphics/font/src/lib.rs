@@ -1,4 +1,4 @@
-//! Font outline decoding shared by OSyx text renderers.
+//! Font outline decoding shared by FerNT text renderers.
 #![no_std]
 
 extern crate alloc;
@@ -52,7 +52,7 @@ impl ttf_parser::OutlineBuilder for Builder {
         let a = Self::point(x1, y1, true);
         let b = Self::point(x2, y2, true);
         let end = Self::point(x, y, true);
-        // Flatten cubic CFF curves to sixteen line segments. Existing OSyx
+        // Flatten cubic CFF curves to sixteen line segments. Existing FerNT
         // renderers consume quadratic outlines and can draw on-curve points.
         const N: i64 = 16;
         for t in 1..=N {

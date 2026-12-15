@@ -115,8 +115,8 @@ void __stdcall start(void) {
     /* lstr* */
     WCHAR buf[32];
     lstrcpyW(buf, L"Hello");
-    lstrcatW(buf, L", OSyx");
-    check("lstrcpyW + lstrcatW", wstr_eq(buf, L"Hello, OSyx"));
+    lstrcatW(buf, L", FerNT");
+    check("lstrcpyW + lstrcatW", wstr_eq(buf, L"Hello, FerNT"));
     check("lstrcpynW truncates", wstr_eq(lstrcpynW(buf, L"abcdef", 4), L"abc"));
     check("lstrcmpiW", lstrcmpiW(L"abc", L"ABC") == 0 && lstrcmpiW(L"abc", L"abd") < 0);
 

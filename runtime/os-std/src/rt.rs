@@ -1,6 +1,6 @@
 //! Program start-up and exit status conventions.
 //!
-//! On OSyx the runtime provides `_start`: it records `argc`/`argv` from the
+//! On FerNT the runtime provides `_start`: it records `argc`/`argv` from the
 //! System V initial stack, calls the function registered with [`entry!`] and
 //! exits with the status that function's return value reports. A panic prints
 //! the message to standard error and exits with status 101 (as in std).
@@ -43,7 +43,7 @@ impl<T: Termination, E: Debug> Termination for Result<T, E> {
 macro_rules! entry {
     ($main:path) => {
         #[no_mangle]
-        pub fn __osyx_user_main() -> i32 {
+        pub fn __fernt_user_main() -> i32 {
             $crate::rt::Termination::report($main())
         }
     };

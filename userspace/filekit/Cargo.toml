@@ -1,5 +1,5 @@
 [package]
-name = "osyx-filekit"
+name = "fernt-filekit"
 description = "Pure logic of the Files application: file kinds, open-with associations, tar and zip archives, selection helpers"
 version.workspace = true
 edition.workspace = true

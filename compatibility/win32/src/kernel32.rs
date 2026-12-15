@@ -1,5 +1,5 @@
 //! kernel32.dll / kernelbase.dll: an original implementation of the Win32
-//! base API on OSyx. Every function is backed by an OSyx facility (VFS,
+//! base API on FerNT. Every function is backed by an FerNT facility (VFS,
 //! threads, futexes, memory mappings, the clock); calls that cannot be
 //! honoured fail with a Windows error code rather than pretending.
 
@@ -13,9 +13,9 @@ use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use fernt_abi::Errno;
+use fernt_pe_loader::link::Symbol;
 use os_std::sync::Mutex;
-use osyx_abi::Errno;
-use osyx_pe_loader::link::Symbol;
 
 pub type Bool = i32;
 pub const TRUE: Bool = 1;
@@ -26,7 +26,7 @@ pub const INVALID_HANDLE_VALUE: u64 = u64::MAX;
 #[track_caller]
 pub fn fail<T>(err: u32, v: T) -> T {
     teb::set_last_error(err);
-    // OSYX_WINRUN_FAILTRACE sets TRACE without -v: it prints each failure.
+    // FERNT_WINRUN_FAILTRACE sets TRACE without -v: it prints each failure.
     if crate::VERBOSE.load(Ordering::Relaxed) || TRACE.load(Ordering::Relaxed) {
         note_failure(core::panic::Location::caller(), err);
     }
@@ -41,7 +41,7 @@ static FAILURE_AT: [AtomicU64; FAILURES] = [const { AtomicU64::new(0) }; FAILURE
 static FAILURE_WHAT: [AtomicU64; FAILURES] = [const { AtomicU64::new(0) }; FAILURES];
 static FAILURE_NEXT: AtomicU64 = AtomicU64::new(0);
 
-/// OSYX_WINRUN_TRACE=1: every failure is also printed as it happens,
+/// FERNT_WINRUN_TRACE=1: every failure is also printed as it happens,
 /// except the routine ones (timeouts, pending I/O, buffer-size queries).
 pub(crate) static TRACE: AtomicBool = AtomicBool::new(false);
 
@@ -180,9 +180,9 @@ pub(crate) fn cwd_win() -> String {
     os_std::env::current_dir().map(|p| path::to_windows(p.as_str())).unwrap_or_else(|_| String::from("C:\\"))
 }
 
-/// Windows path → canonical OSyx path and whether it exists.
+/// Windows path → canonical FerNT path and whether it exists.
 pub(crate) fn locate(win: &str) -> Result<(String, bool), u32> {
-    let p = path::to_osyx(win, &cwd_win())?;
+    let p = path::to_fernt(win, &cwd_win())?;
     path::resolve(&p)
 }
 
@@ -200,7 +200,7 @@ extern "win64" fn IsDebuggerPresent() -> Bool {
     FALSE
 }
 
-/// No process is debugged: OSyx has no debugger attach for Windows
+/// No process is debugged: FerNT has no debugger attach for Windows
 /// processes.
 extern "win64" fn CheckRemoteDebuggerPresent(h: u64, present: *mut Bool) -> Bool {
     if h != objects::CURRENT_PROCESS && !matches!(objects::get(h), Some(Object::Process(_))) {
@@ -267,7 +267,7 @@ extern "win64" fn AllocConsole() -> Bool {
     fail(ERROR_ACCESS_DENIED, FALSE)
 }
 
-/// The process's console is its standard output stream, which OSyx keeps
+/// The process's console is its standard output stream, which FerNT keeps
 /// for the process's life: detaching succeeds and leaves the standard
 /// handles as they are, as Windows does.
 extern "win64" fn FreeConsole() -> Bool {
@@ -284,7 +284,7 @@ extern "win64" fn GetConsoleDisplayMode(flags: *mut u32) -> Bool {
     TRUE
 }
 
-/// CONSOLE_SCREEN_BUFFER_INFO for the text console: OSyx's console is a
+/// CONSOLE_SCREEN_BUFFER_INFO for the text console: FerNT's console is a
 /// stream with no cursor or size to query, so the classic 80x25 window on
 /// an 80x300 buffer is reported.
 extern "win64" fn GetConsoleScreenBufferInfo(h: u64, out: *mut u8) -> Bool {
@@ -318,7 +318,7 @@ extern "win64" fn SetConsoleTextAttribute(h: u64, attr: u16) -> Bool {
     TRUE
 }
 
-// Serial ports: OSyx exposes none, so no handle is a communications device.
+// Serial ports: FerNT exposes none, so no handle is a communications device.
 extern "win64" fn GetCommState(h: u64, _dcb: *mut u8) -> Bool {
     comm(h)
 }
@@ -377,7 +377,7 @@ extern "win64" fn GetConsoleOutputCP() -> u32 {
     65001
 }
 
-/// The OSyx console is UTF-8 only.
+/// The FerNT console is UTF-8 only.
 extern "win64" fn SetConsoleOutputCP(cp: u32) -> Bool {
     if cp == 65001 {
         TRUE
@@ -392,7 +392,7 @@ fn console_write(c: Console, bytes: &[u8]) -> Result<usize, u32> {
         Console::Err => 2,
         Console::In => return Err(ERROR_ACCESS_DENIED),
     };
-    // Windows programs end lines with CRLF; the OSyx console wants LF.
+    // Windows programs end lines with CRLF; the FerNT console wants LF.
     let text: Vec<u8> = bytes.iter().copied().filter(|&b| b != b'\r').collect();
     os_sys::write(fd, &text).map(|_| bytes.len()).map_err(errno_to_win32)
 }
@@ -444,8 +444,8 @@ pub const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 pub const FILE_ATTRIBUTE_ARCHIVE: u32 = 0x20;
 const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
 
-pub fn attributes(st: &osyx_abi::FileStat) -> u32 {
-    let mut a = if st.kind == osyx_abi::KIND_DIR { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_ARCHIVE };
+pub fn attributes(st: &fernt_abi::FileStat) -> u32 {
+    let mut a = if st.kind == fernt_abi::KIND_DIR { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_ARCHIVE };
     if st.mode & 0o200 == 0 {
         a |= FILE_ATTRIBUTE_READONLY;
     }
@@ -487,7 +487,7 @@ pub fn create_file(name: &str, access: u32, share: u32, disposition: u32, flags:
     } else {
         None
     };
-    let is_dir = st.is_some_and(|s| s.kind == osyx_abi::KIND_DIR);
+    let is_dir = st.is_some_and(|s| s.kind == fernt_abi::KIND_DIR);
     if is_dir && flags & FILE_FLAG_BACKUP_SEMANTICS == 0 {
         return Err(ERROR_ACCESS_DENIED);
     }
@@ -504,18 +504,18 @@ pub fn create_file(name: &str, access: u32, share: u32, disposition: u32, flags:
     };
     let mut oflags = 0;
     if rights.0 || !rights.1 {
-        oflags |= osyx_abi::OPEN_READ;
+        oflags |= fernt_abi::OPEN_READ;
     }
     if rights.1 && !is_dir {
-        oflags |= osyx_abi::OPEN_WRITE;
+        oflags |= fernt_abi::OPEN_WRITE;
     }
     if is_dir {
-        oflags = osyx_abi::OPEN_READ | osyx_abi::OPEN_DIRECTORY;
+        oflags = fernt_abi::OPEN_READ | fernt_abi::OPEN_DIRECTORY;
     }
     if !exists {
-        oflags |= osyx_abi::OPEN_CREATE | osyx_abi::OPEN_EXCLUSIVE | osyx_abi::OPEN_WRITE;
+        oflags |= fernt_abi::OPEN_CREATE | fernt_abi::OPEN_EXCLUSIVE | fernt_abi::OPEN_WRITE;
     } else if disposition == CREATE_ALWAYS || disposition == TRUNCATE_EXISTING {
-        oflags |= osyx_abi::OPEN_TRUNCATE | osyx_abi::OPEN_WRITE;
+        oflags |= fernt_abi::OPEN_TRUNCATE | fernt_abi::OPEN_WRITE;
     }
     let fd = match os_sys::open(&p, oflags, 0o644) {
         Ok(fd) => fd,
@@ -732,9 +732,9 @@ pub fn read_handle(h: u64, buf: *mut u8, n: u32, offset: Option<u64>) -> Result<
                 }
             }
             if let Some(o) = offset {
-                os_sys::seek(f.fd, o as i64, osyx_abi::SEEK_SET).map_err(errno_to_win32)?;
+                os_sys::seek(f.fd, o as i64, fernt_abi::SEEK_SET).map_err(errno_to_win32)?;
             }
-            let at = io_trace(&f.path).then(|| os_sys::seek(f.fd, 0, osyx_abi::SEEK_CUR).unwrap_or(u64::MAX));
+            let at = io_trace(&f.path).then(|| os_sys::seek(f.fd, 0, fernt_abi::SEEK_CUR).unwrap_or(u64::MAX));
             let r = read_all(f.fd, buf, n);
             if let Some(at) = at {
                 trace_io('R', &f.path, at, n, &r, buf);
@@ -745,14 +745,14 @@ pub fn read_handle(h: u64, buf: *mut u8, n: u32, offset: Option<u64>) -> Result<
     }
 }
 
-/// `OSYX_WINRUN_IOTRACE=<text>`: file reads and writes on paths containing
+/// `FERNT_WINRUN_IOTRACE=<text>`: file reads and writes on paths containing
 /// `<text>` (any path for `1`) are logged with their position, size,
 /// result and an FNV-1a hash of the bytes, to compare a program's file
 /// traffic with a reference.
 fn io_trace(path: &str) -> bool {
     static FILTER: Mutex<Option<Option<String>>> = Mutex::new(None);
     let mut filter = FILTER.lock().unwrap();
-    let filter = filter.get_or_insert_with(|| os_std::env::var("OSYX_WINRUN_IOTRACE").ok().filter(|v| !v.is_empty()));
+    let filter = filter.get_or_insert_with(|| os_std::env::var("FERNT_WINRUN_IOTRACE").ok().filter(|v| !v.is_empty()));
     match filter.as_deref() {
         None => false,
         Some("1") => true,
@@ -783,7 +783,7 @@ fn read_all(fd: u64, buf: *mut u8, n: u32) -> Result<u32, u32> {
     let mut done = 0;
     let mut regular = None;
     loop {
-        let want = (n - done).min(osyx_abi::MAX_READ);
+        let want = (n - done).min(fernt_abi::MAX_READ);
         match os_sys::read_raw(fd, buf as usize + done, want) {
             Ok(k) => {
                 done += k;
@@ -791,7 +791,8 @@ fn read_all(fd: u64, buf: *mut u8, n: u32) -> Result<u32, u32> {
                     return Ok(done as u32);
                 }
                 if k < want
-                    && !*regular.get_or_insert_with(|| os_sys::fstat(fd).is_ok_and(|st| st.kind == osyx_abi::KIND_FILE))
+                    && !*regular
+                        .get_or_insert_with(|| os_sys::fstat(fd).is_ok_and(|st| st.kind == fernt_abi::KIND_FILE))
                 {
                     return Ok(done as u32);
                 }
@@ -808,7 +809,7 @@ fn write_all(fd: u64, buf: *const u8, n: u32) -> Result<u32, u32> {
     let n = n as usize;
     let mut done = 0;
     loop {
-        let want = (n - done).min(osyx_abi::MAX_WRITE);
+        let want = (n - done).min(fernt_abi::MAX_WRITE);
         match os_sys::write_raw(fd, buf as usize + done, want) {
             Ok(k) => {
                 done += k;
@@ -835,12 +836,12 @@ pub fn write_handle(h: u64, buf: *const u8, n: u32, offset: Option<u64>) -> Resu
                 return Err(ERROR_ACCESS_DENIED);
             }
             if f.append {
-                os_sys::seek(f.fd, 0, osyx_abi::SEEK_END).map_err(errno_to_win32)?;
+                os_sys::seek(f.fd, 0, fernt_abi::SEEK_END).map_err(errno_to_win32)?;
             } else if let Some(o) = offset {
-                os_sys::seek(f.fd, o as i64, osyx_abi::SEEK_SET).map_err(errno_to_win32)?;
+                os_sys::seek(f.fd, o as i64, fernt_abi::SEEK_SET).map_err(errno_to_win32)?;
             }
             crate::path::note_write(&f.path, n as usize);
-            let at = io_trace(&f.path).then(|| os_sys::seek(f.fd, 0, osyx_abi::SEEK_CUR).unwrap_or(u64::MAX));
+            let at = io_trace(&f.path).then(|| os_sys::seek(f.fd, 0, fernt_abi::SEEK_CUR).unwrap_or(u64::MAX));
             let r = write_all(f.fd, buf, n);
             if let Some(at) = at {
                 trace_io('W', &f.path, at, n, &r, buf);
@@ -851,7 +852,7 @@ pub fn write_handle(h: u64, buf: *const u8, n: u32, offset: Option<u64>) -> Resu
     }
 }
 
-/// Every OSyx I/O completes synchronously. With an OVERLAPPED it is
+/// Every FerNT I/O completes synchronously. With an OVERLAPPED it is
 /// recorded there as completed (Internal = STATUS_SUCCESS, InternalHigh =
 /// bytes) and its event is signaled, as Windows does for I/O that
 /// finishes at once; GetOverlappedResult then reports it.
@@ -889,14 +890,14 @@ pub(crate) extern "win64" fn ReadFile(h: u64, buf: *mut u8, n: u32, read: *mut u
     }
 }
 
-/// OSYX_WINRUN_TRACE_FILES=<part>[;<part>...]: each ReadFile and WriteFile
+/// FERNT_WINRUN_TRACE_FILES=<part>[;<part>...]: each ReadFile and WriteFile
 /// on a file whose path contains one of the parts (ignoring case) is logged
 /// with its offset, size and result.
 fn trace_file_io(h: u64, what: &str, offset: Option<u64>, n: u32, r: &Result<u32, u32>) {
     static PARTS: Mutex<Option<Vec<String>>> = Mutex::new(None);
     let mut parts = PARTS.lock().unwrap();
     let parts = parts.get_or_insert_with(|| {
-        os_std::env::var("OSYX_WINRUN_TRACE_FILES")
+        os_std::env::var("FERNT_WINRUN_TRACE_FILES")
             .map(|v| v.split(';').filter(|p| !p.is_empty()).map(|p| p.to_ascii_lowercase()).collect())
             .unwrap_or_default()
     });
@@ -910,7 +911,7 @@ fn trace_file_io(h: u64, what: &str, offset: Option<u64>, n: u32, r: &Result<u32
     }
 }
 
-/// OSYX_WINRUN_ECHO_FILES=<part>[;<part>...]: what the program writes to a
+/// FERNT_WINRUN_ECHO_FILES=<part>[;<part>...]: what the program writes to a
 /// file whose path contains one of the parts (ignoring case) is copied to
 /// stderr, for logs a program keeps in files inside the guest (Chromium's
 /// --log-file, for one).
@@ -921,7 +922,7 @@ fn echo_write(h: u64, buf: *const u8, n: u32) {
     }
     let mut parts = PARTS.lock().unwrap();
     let parts = parts.get_or_insert_with(|| {
-        os_std::env::var("OSYX_WINRUN_ECHO_FILES")
+        os_std::env::var("FERNT_WINRUN_ECHO_FILES")
             .map(|v| v.split(';').filter(|p| !p.is_empty()).map(|p| p.to_ascii_lowercase()).collect())
             .unwrap_or_default()
     });
@@ -975,9 +976,9 @@ extern "win64" fn PeekNamedPipe(h: u64, buf: *mut u8, n: u32, read: *mut u32, av
             }
             let mut queued = f.peeked.lock().unwrap();
             if queued.is_empty() {
-                let mut items = [osyx_abi::ipc::WaitItem {
+                let mut items = [fernt_abi::ipc::WaitItem {
                     handle: f.fd,
-                    events: osyx_abi::ipc::WAIT_READABLE | osyx_abi::ipc::WAIT_HANGUP,
+                    events: fernt_abi::ipc::WAIT_READABLE | fernt_abi::ipc::WAIT_HANGUP,
                     revents: 0,
                 }];
                 let ready = matches!(os_sys::wait_handles(&mut items, 0), Ok(n) if n > 0 && items[0].revents != 0);
@@ -1070,7 +1071,7 @@ extern "win64" fn CancelIoEx(h: u64, ov: *const u8) -> Bool {
 }
 
 /// A thread blocked in a synchronous kernel call cannot be interrupted
-/// from another thread on OSyx.
+/// from another thread on FerNT.
 extern "win64" fn CancelSynchronousIo(h: u64) -> Bool {
     if GetThreadId(h) == 0 {
         return FALSE;
@@ -1078,7 +1079,7 @@ extern "win64" fn CancelSynchronousIo(h: u64) -> Bool {
     fail(ERROR_NOT_SUPPORTED, FALSE)
 }
 
-/// No device or file system control codes are implemented for OSyx's
+/// No device or file system control codes are implemented for FerNT's
 /// files; Windows reports such codes as ERROR_INVALID_FUNCTION.
 #[allow(clippy::too_many_arguments)]
 extern "win64" fn DeviceIoControl(
@@ -1152,7 +1153,7 @@ extern "win64" fn CreatePipe(read: *mut u64, write: *mut u64, attributes: u64, _
     TRUE
 }
 
-pub(crate) fn file_stat(h: u64) -> Result<osyx_abi::FileStat, u32> {
+pub(crate) fn file_stat(h: u64) -> Result<fernt_abi::FileStat, u32> {
     let f = objects::file(h)?;
     os_sys::fstat(f.fd).map_err(errno_to_win32)
 }
@@ -1186,9 +1187,9 @@ extern "win64" fn GetFileSizeEx(h: u64, size: *mut i64) -> Bool {
 fn seek_handle(h: u64, offset: i64, method: u32) -> Result<u64, u32> {
     let f = objects::file(h)?;
     let whence = match method {
-        0 => osyx_abi::SEEK_SET,
-        1 => osyx_abi::SEEK_CUR,
-        2 => osyx_abi::SEEK_END,
+        0 => fernt_abi::SEEK_SET,
+        1 => fernt_abi::SEEK_CUR,
+        2 => fernt_abi::SEEK_END,
         _ => return Err(ERROR_INVALID_PARAMETER),
     };
     os_sys::seek(f.fd, offset, whence).map_err(|e| if e == Errno::InvalidArgument { 131 } else { errno_to_win32(e) })
@@ -1233,9 +1234,9 @@ extern "win64" fn SetFilePointerEx(h: u64, off: i64, newpos: *mut i64, method: u
 extern "win64" fn SetEndOfFile(h: u64) -> Bool {
     let r = (|| {
         let f = objects::file(h)?;
-        let pos = os_sys::seek(f.fd, 0, osyx_abi::SEEK_CUR).map_err(errno_to_win32)?;
+        let pos = os_sys::seek(f.fd, 0, fernt_abi::SEEK_CUR).map_err(errno_to_win32)?;
         os_sys::ftruncate(f.fd, pos).map_err(|e| {
-            if e == osyx_abi::Errno::Busy {
+            if e == fernt_abi::Errno::Busy {
                 ERROR_USER_MAPPED_FILE
             } else {
                 errno_to_win32(e)
@@ -1421,7 +1422,7 @@ pub(crate) fn delete_file(name: Option<String>) -> Bool {
         Ok(s) => s,
         Err(e) => return fail(errno_to_win32(e), FALSE),
     };
-    if s.kind == osyx_abi::KIND_DIR {
+    if s.kind == fernt_abi::KIND_DIR {
         return fail(ERROR_ACCESS_DENIED, FALSE);
     }
     if objects::delete_blocked((s.dev, s.ino)) {
@@ -1516,7 +1517,7 @@ extern "win64" fn SetCurrentDirectoryW(name: *const u16) -> Bool {
 
 pub(crate) fn full_path(name: Option<String>) -> Result<String, u32> {
     let name = name.ok_or(ERROR_INVALID_PARAMETER)?;
-    Ok(path::to_windows(&path::to_osyx(&name, &cwd_win())?))
+    Ok(path::to_windows(&path::to_fernt(&name, &cwd_win())?))
 }
 
 extern "win64" fn GetFullPathNameA(name: *const u8, size: u32, buf: *mut u8, file_part: *mut *mut u8) -> u32 {
@@ -1735,7 +1736,7 @@ fn duplicate_handle(
                         exit_code: AtomicU32::new(259), // STILL_ACTIVE
                         suspended: AtomicU32::new(0),
                         teb: AtomicU64::new(teb::current()),
-                        created_ns: AtomicU64::new(os_sys::clock(osyx_abi::CLOCK_REALTIME).unwrap_or(0)),
+                        created_ns: AtomicU64::new(os_sys::clock(fernt_abi::CLOCK_REALTIME).unwrap_or(0)),
                         exited_ns: AtomicU64::new(0),
                         final_ticks: AtomicU64::new(0),
                     });
@@ -1980,7 +1981,7 @@ pub fn spawn_thread(start: u64, param: u64, stack_size: usize, suspended: bool) 
         exit_code: AtomicU32::new(259),
         suspended: AtomicU32::new(suspended as u32),
         teb: AtomicU64::new(0),
-        created_ns: AtomicU64::new(os_sys::clock(osyx_abi::CLOCK_REALTIME).unwrap_or(0)),
+        created_ns: AtomicU64::new(os_sys::clock(fernt_abi::CLOCK_REALTIME).unwrap_or(0)),
         exited_ns: AtomicU64::new(0),
         final_ticks: AtomicU64::new(0),
     });
@@ -2032,7 +2033,7 @@ pub fn spawn_thread(start: u64, param: u64, stack_size: usize, suspended: bool) 
             mem::free_pages(t, teb::TEB_SIZE);
             me.exit_code.store(code, Ordering::SeqCst);
             me.final_ticks.store(os_sys::thread_times(0).unwrap_or(0), Ordering::SeqCst);
-            me.exited_ns.store(os_sys::clock(osyx_abi::CLOCK_REALTIME).unwrap_or(1).max(1), Ordering::SeqCst);
+            me.exited_ns.store(os_sys::clock(fernt_abi::CLOCK_REALTIME).unwrap_or(1).max(1), Ordering::SeqCst);
             me.done.store(true, Ordering::SeqCst);
             objects::signal_all();
             THREADS.lock().unwrap().remove(&(tid as u32));
@@ -2079,7 +2080,7 @@ pub(crate) extern "win64" fn CreateThread(
 /// and SuspendThread (the kernel's per-thread count, which stops the thread
 /// at its next return to user mode).
 fn kernel_suspend_count(tid: u32) -> u64 {
-    os_sys::thread_suspend(tid as u64, osyx_abi::suspend::QUERY).unwrap_or(0)
+    os_sys::thread_suspend(tid as u64, fernt_abi::suspend::QUERY).unwrap_or(0)
 }
 
 const ERROR_SIGNAL_REFUSED_W: u32 = 156;
@@ -2091,7 +2092,7 @@ pub(crate) extern "win64" fn ResumeThread(h: u64) -> u32 {
             let created = t.suspended.load(Ordering::SeqCst);
             let held = if t.done.load(Ordering::SeqCst) { 0 } else { kernel_suspend_count(tid) };
             if held > 0 {
-                let _ = os_sys::thread_suspend(tid as u64, osyx_abi::suspend::RESUME);
+                let _ = os_sys::thread_suspend(tid as u64, fernt_abi::suspend::RESUME);
             } else if created > 0 {
                 t.suspended.fetch_sub(1, Ordering::SeqCst);
                 os_sys::futex_wake(t.suspended.as_ptr(), u32::MAX);
@@ -2132,10 +2133,10 @@ extern "win64" fn SuspendThread(h: u64) -> u32 {
     let me = tid == teb::current_tid() as u32;
     let started = os_std::time::Instant::now();
     loop {
-        let previous = match os_sys::thread_suspend(tid as u64, osyx_abi::suspend::SUSPEND) {
+        let previous = match os_sys::thread_suspend(tid as u64, fernt_abi::suspend::SUSPEND) {
             Ok(p) => p,
-            Err(osyx_abi::Errno::Busy) => return fail(ERROR_SIGNAL_REFUSED_W, u32::MAX),
-            Err(osyx_abi::Errno::NotFound) => return fail(ERROR_ACCESS_DENIED, u32::MAX),
+            Err(fernt_abi::Errno::Busy) => return fail(ERROR_SIGNAL_REFUSED_W, u32::MAX),
+            Err(fernt_abi::Errno::NotFound) => return fail(ERROR_ACCESS_DENIED, u32::MAX),
             Err(e) => return fail(errno_to_win32(e), u32::MAX),
         };
         // Already stopped (at such a point), or the caller itself (it stops
@@ -2144,7 +2145,7 @@ extern "win64" fn SuspendThread(h: u64) -> u32 {
         if me || previous > 0 || safe || started.elapsed() >= core::time::Duration::from_millis(500) {
             return (previous + created) as u32;
         }
-        let _ = os_sys::thread_suspend(tid as u64, osyx_abi::suspend::RESUME);
+        let _ = os_sys::thread_suspend(tid as u64, fernt_abi::suspend::RESUME);
         os_std::thread::sleep(core::time::Duration::from_millis(1));
     }
 }
@@ -2173,7 +2174,7 @@ pub(crate) extern "win64" fn GetThreadId(h: u64) -> u32 {
 }
 
 /// Thread priorities of the calling process, by thread id, as set (so
-/// GetThreadPriority reports exactly that). Each also goes to the OSyx
+/// GetThreadPriority reports exactly that). Each also goes to the FerNT
 /// scheduler through [`apply_priority`].
 static PRIORITIES: Mutex<alloc::collections::BTreeMap<u32, i32>> = Mutex::new(alloc::collections::BTreeMap::new());
 const THREAD_MODE_BACKGROUND_BEGIN: i32 = 0x10000;
@@ -2192,9 +2193,9 @@ extern "win64" fn SetThreadPriority(h: u64, priority: i32) -> Bool {
         }
         THREAD_MODE_BACKGROUND_BEGIN | THREAD_MODE_BACKGROUND_END if h == objects::CURRENT_THREAD => {
             let level = if priority == THREAD_MODE_BACKGROUND_BEGIN {
-                osyx_abi::priority::LOW
+                fernt_abi::priority::LOW
             } else {
-                osyx_abi::priority::NORMAL
+                fernt_abi::priority::NORMAL
             };
             let _ = os_sys::thread_priority(tid as u64, level);
             TRUE
@@ -2203,11 +2204,11 @@ extern "win64" fn SetThreadPriority(h: u64, priority: i32) -> Bool {
     }
 }
 
-/// Gives the OSyx scheduler the level of a Windows thread priority:
+/// Gives the FerNT scheduler the level of a Windows thread priority:
 /// IDLE, LOWEST, BELOW_NORMAL, NORMAL, ABOVE_NORMAL, HIGHEST, TIME_CRITICAL
-/// map one to one onto `osyx_abi::priority`.
+/// map one to one onto `fernt_abi::priority`.
 pub(crate) fn apply_priority(tid: u64, priority: i32) {
-    use osyx_abi::priority as p;
+    use fernt_abi::priority as p;
     let level = match priority {
         -15 => p::IDLE,
         -2 => p::LOW,
@@ -2220,12 +2221,12 @@ pub(crate) fn apply_priority(tid: u64, priority: i32) {
     let _ = os_sys::thread_priority(tid, level);
 }
 
-/// OSyx extension (not a Windows API): the scheduler's view of thread
-/// `tid` of this process, `osyx_abi::priority::INFO` (own priority, the
+/// FerNT extension (not a Windows API): the scheduler's view of thread
+/// `tid` of this process, `fernt_abi::priority::INFO` (own priority, the
 /// effective one, boost and inherited priority, one byte each); 0 if there
 /// is no such thread. Tests look it up with GetProcAddress.
-extern "win64" fn OsyxThreadPriorityInfo(tid: u32) -> u64 {
-    os_sys::thread_priority(tid as u64, osyx_abi::priority::INFO).unwrap_or(0)
+extern "win64" fn FerNTThreadPriorityInfo(tid: u32) -> u64 {
+    os_sys::thread_priority(tid as u64, fernt_abi::priority::INFO).unwrap_or(0)
 }
 
 pub(crate) extern "win64" fn GetThreadPriority(h: u64) -> i32 {
@@ -2236,7 +2237,7 @@ pub(crate) extern "win64" fn GetThreadPriority(h: u64) -> i32 {
     PRIORITIES.lock().unwrap().get(&tid).copied().unwrap_or(0)
 }
 
-/// Threads whose dynamic priority boost is disabled, by thread id. OSyx's
+/// Threads whose dynamic priority boost is disabled, by thread id. FerNT's
 /// scheduler boosts waking threads itself; the setting is kept so it reads
 /// back.
 static BOOST_DISABLED: Mutex<alloc::collections::BTreeSet<u32>> = Mutex::new(alloc::collections::BTreeSet::new());
@@ -2283,7 +2284,7 @@ extern "win64" fn Wow64GetThreadContext(h: u64, ctx: *mut u8) -> Bool {
 
 const ALL_PROCESSOR_GROUPS: u16 = 0xFFFF;
 
-/// The CPUs OSyx schedules on, all in group 0.
+/// The CPUs FerNT schedules on, all in group 0.
 fn processor_count() -> u32 {
     os_sys::cpu_info().map_or(1, |(count, _)| count as u32)
 }
@@ -2307,7 +2308,7 @@ extern "win64" fn GetMaximumProcessorGroupCount() -> u16 {
     1
 }
 
-/// OSyx boots through UEFI only.
+/// FerNT boots through UEFI only.
 extern "win64" fn GetFirmwareType(kind: *mut u32) -> Bool {
     if kind.is_null() {
         return fail(ERROR_INVALID_PARAMETER, FALSE);
@@ -2343,7 +2344,7 @@ extern "win64" fn DiscardVirtualMemory(addr: u64, size: usize) -> u32 {
     }
 }
 
-/// OSyx never pages memory out, so every committed page is resident and
+/// FerNT never pages memory out, so every committed page is resident and
 /// there is nothing to read ahead.
 extern "win64" fn PrefetchVirtualMemory(process: u64, count: usize, entries: *const u8, _flags: u32) -> Bool {
     if process != objects::CURRENT_PROCESS && !matches!(objects::get(process), Some(Object::Process(_))) {
@@ -2362,7 +2363,7 @@ const E_INVALIDARG: u32 = 0x8007_0057;
 const E_OUTOFMEMORY: u32 = 0x8007_000E;
 const E_HANDLE: u32 = 0x8007_0006; // HRESULT_FROM_WIN32(ERROR_INVALID_HANDLE)
 
-/// SetThreadDescription. With OSYX_WINRUN_MODULES=1 (profiling) the name
+/// SetThreadDescription. With FERNT_WINRUN_MODULES=1 (profiling) the name
 /// also goes to the log, so profiler samples by thread id get a name.
 /// The name SetThreadDescription gave thread `tid`, if any.
 pub(crate) fn thread_description(tid: u32) -> Option<String> {
@@ -2394,7 +2395,7 @@ extern "win64" fn SetThreadDescription(h: u64, desc: *const u16) -> u32 {
     if units.len() > 32767 {
         return E_INVALIDARG;
     }
-    if os_std::env::var("OSYX_WINRUN_MODULES").is_ok_and(|v| v == "1") {
+    if os_std::env::var("FERNT_WINRUN_MODULES").is_ok_and(|v| v == "1") {
         // One log line per name: line breaks are escaped.
         let name: String = char::decode_utf16(units.iter().copied())
             .map(|c| c.unwrap_or('\u{FFFD}'))
@@ -2690,7 +2691,7 @@ pub(crate) extern "win64" fn EnterCriticalSection(cs: u64) {
     let w = cs_word(cs);
     if w.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_err() {
         while w.swap(2, Ordering::Acquire) != 0 {
-            // The holder (an OSyx thread id, as in the TEB) inherits this
+            // The holder (an FerNT thread id, as in the TEB) inherits this
             // thread's priority while it waits.
             let _blocked = crate::stall::waiting("EnterCriticalSection", cs, cs_owner(cs) as u64);
             let _ = os_sys::futex_wait_owned(w.as_ptr(), 2, 0, cs_owner(cs));
@@ -3280,7 +3281,7 @@ pub fn write_mbi(out: *mut u8, i: &mem::Info) {
     }
 }
 
-/// Locked ranges (base, size): OSyx never pages memory out, so a lock
+/// Locked ranges (base, size): FerNT never pages memory out, so a lock
 /// only has to be remembered for VirtualUnlock's ERROR_NOT_LOCKED.
 static LOCKED: Mutex<Vec<(u64, usize)>> = Mutex::new(Vec::new());
 
@@ -3460,7 +3461,7 @@ extern "win64" fn HeapCompact(_h: u64, _flags: u32) -> usize {
 }
 
 // lstr* string calls. Like Windows they do not fault on bad pointers in
-// spirit, but OSyx has no SEH guard here: invalid pointers are the
+// spirit, but FerNT has no SEH guard here: invalid pointers are the
 // caller's error.
 
 fn wlen(p: *const u16) -> usize {
@@ -3696,7 +3697,7 @@ pub(crate) extern "win64" fn GetSystemInfo(out: *mut u8) {
 /// The user address range GetSystemInfo reports.
 const USER_VIRTUAL: u64 = 0x7FFF_FFFE_FFFF - 0x10000 + 1;
 
-/// MEMORYSTATUSEX (64 bytes) from the kernel's memory counters. OSyx does
+/// MEMORYSTATUSEX (64 bytes) from the kernel's memory counters. FerNT does
 /// not page, so the commit limit is physical memory; address-space use is
 /// not tracked, so all of the user range is reported available.
 extern "win64" fn GlobalMemoryStatusEx(out: *mut u8) -> Bool {
@@ -3750,7 +3751,7 @@ extern "win64" fn GetNativeSystemInfo(out: *mut u8) {
 // ---- time -------------------------------------------------------------------------
 
 pub(crate) fn now_ns() -> u64 {
-    os_sys::clock(osyx_abi::CLOCK_MONOTONIC).unwrap_or(0)
+    os_sys::clock(fernt_abi::CLOCK_MONOTONIC).unwrap_or(0)
 }
 
 pub(crate) fn tick_ms() -> u32 {
@@ -3784,7 +3785,7 @@ extern "win64" fn QueryPerformanceFrequency(out: *mut i64) -> Bool {
 }
 
 extern "win64" fn GetSystemTimeAsFileTime(out: *mut u64) {
-    let ns = os_sys::clock(osyx_abi::CLOCK_REALTIME).unwrap_or(0) as i64;
+    let ns = os_sys::clock(fernt_abi::CLOCK_REALTIME).unwrap_or(0) as i64;
     if !out.is_null() {
         // SAFETY: the caller's FILETIME.
         unsafe { core::ptr::write_unaligned(out, filetime(ns)) };
@@ -4014,7 +4015,7 @@ extern "win64" fn GetOEMCP() -> u32 {
     65001
 }
 
-/// CP_ACP / CP_OEMCP / CP_UTF8 are all UTF-8 on OSyx.
+/// CP_ACP / CP_OEMCP / CP_UTF8 are all UTF-8 on FerNT.
 extern "win64" fn MultiByteToWideChar(cp: u32, _flags: u32, src: *const u8, len: i32, dst: *mut u16, cap: i32) -> i32 {
     if !matches!(cp, 0 | 1 | 65001) {
         return fail(ERROR_INVALID_PARAMETER, 0);
@@ -4304,7 +4305,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         CreateSemaphoreA,
         OpenSemaphoreA,
         SetThreadPriority,
-        OsyxThreadPriorityInfo,
+        FerNTThreadPriorityInfo,
         GetThreadPriority,
         CreateSemaphoreW,
         ReleaseSemaphore,

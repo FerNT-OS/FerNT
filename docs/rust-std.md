@@ -1,13 +1,13 @@
-# OSyx Std and Rust `std`
+# FerNT Std and Rust `std`
 
 There are two different milestones:
 
-1. **OSyx Std (`runtime/os-std`)**: a convenience standard library crate.
-   *Partially implemented and running on OSyx.*
+1. **FerNT Std (`runtime/os-std`)**: a convenience standard library crate.
+   *Partially implemented and running on FerNT.*
 2. **A genuine target-specific `std`** (so that unmodified `fn main` programs
    compile with plain `std`). *Planned; not started.*
 
-## OSyx Std today
+## FerNT Std today
 
 Programs look like this (see `userspace/apps`):
 
@@ -26,46 +26,46 @@ fn main() {
 }
 ```
 
-`Vec`, `String`, `Box`, `BTreeMap`, `format!` are upstream `alloc`; OSyx Std
+`Vec`, `String`, `Box`, `BTreeMap`, `format!` are upstream `alloc`; FerNT Std
 supplies the platform parts:
 
 | Module | Status | Where it runs |
 |---|---|---|
-| `print!`/`println!`/`eprint!`/`eprintln!`, `io::Write`, `stdout`/`stderr` | Implemented | OSyx (tested), host back end (tested) |
-| `io::{Read, Seek, SeekFrom}` (`read_exact`, `read_to_end`, `read_to_string`, `rewind`) | Implemented | OSyx (through `fs`) + host |
-| `io::{BufRead, BufReader}` (`fill_buf`, `consume`, `read_until`, `read_line`) | Implemented | OSyx + host |
-| `fs::{File, OpenOptions, Metadata, FileType, Permissions, DirEntry, ReadDir}`, `read`, `read_to_string`, `write`, `copy`, `read_dir`, `metadata`, `symlink_metadata`, `exists`, `create_dir(_all)`, `remove_file`, `remove_dir(_all)`, `rename`, `symlink`, `read_link`, `set_permissions`; `OpenOptions::mode`, `case_insensitive` | Implemented on ext4 `/`, FAT32 `/boot`, tmpfs `/tmp` `/run`, devfs `/dev` | OSyx (19 checks in `init`; files verified on the host with mtools, e2fsck and debugfs) + host (mapped below a temp directory; no symlinks or owners there) |
-| `env::{current_dir, set_current_dir}` (relative paths everywhere) | Implemented; children inherit the directory | OSyx + host |
-| `time::SystemTime`, `UNIX_EPOCH`, `Metadata::{modified, accessed, changed}` | Implemented (RTC wall clock) | OSyx + host |
-| `os::{getuid, setuid, statfs, mount, unmount}` | Implemented (root-only where it matters) | OSyx |
-| `path::{Path, PathBuf}` (UTF-8 only: `join`, `parent`, `file_name`, `extension`, `components`, `exists`) | Implemented | host tests + OSyx |
-| global allocator | Implemented (heap on `map`) | OSyx (tested with 2 MiB + 10 000 allocations) |
+| `print!`/`println!`/`eprint!`/`eprintln!`, `io::Write`, `stdout`/`stderr` | Implemented | FerNT (tested), host back end (tested) |
+| `io::{Read, Seek, SeekFrom}` (`read_exact`, `read_to_end`, `read_to_string`, `rewind`) | Implemented | FerNT (through `fs`) + host |
+| `io::{BufRead, BufReader}` (`fill_buf`, `consume`, `read_until`, `read_line`) | Implemented | FerNT + host |
+| `fs::{File, OpenOptions, Metadata, FileType, Permissions, DirEntry, ReadDir}`, `read`, `read_to_string`, `write`, `copy`, `read_dir`, `metadata`, `symlink_metadata`, `exists`, `create_dir(_all)`, `remove_file`, `remove_dir(_all)`, `rename`, `symlink`, `read_link`, `set_permissions`; `OpenOptions::mode`, `case_insensitive` | Implemented on ext4 `/`, FAT32 `/boot`, tmpfs `/tmp` `/run`, devfs `/dev` | FerNT (19 checks in `init`; files verified on the host with mtools, e2fsck and debugfs) + host (mapped below a temp directory; no symlinks or owners there) |
+| `env::{current_dir, set_current_dir}` (relative paths everywhere) | Implemented; children inherit the directory | FerNT + host |
+| `time::SystemTime`, `UNIX_EPOCH`, `Metadata::{modified, accessed, changed}` | Implemented (RTC wall clock) | FerNT + host |
+| `os::{getuid, setuid, statfs, mount, unmount}` | Implemented (root-only where it matters) | FerNT |
+| `path::{Path, PathBuf}` (UTF-8 only: `join`, `parent`, `file_name`, `extension`, `components`, `exists`) | Implemented | host tests + FerNT |
+| global allocator | Implemented (heap on `map`) | FerNT (tested with 2 MiB + 10 000 allocations) |
 | `error::{Error, ErrorKind}`, errno mapping | Implemented | host tests |
-| `process::{exit, abort, id}` | Implemented | OSyx (tested) |
-| `process::{Command, Child, ExitStatus, wait_any}`; `Command::{env, envs, env_remove, env_clear, arg0, get_envs, exec}` | Implemented: programs are ELF files found in `/bin`, `/usr/bin` or by path; `exec` replaces the running program | OSyx (spawn, wait, exit codes, exceptions, nested, orphans, 13 loader checks incl. `exec` chains and refusals); host returns `Unsupported` |
-| `thread::{sleep, yield_now}` | Implemented | OSyx + host |
-| `thread::{spawn, Builder, JoinHandle, current, Thread, ThreadId}` | Implemented; a panicking thread ends the process (panic = abort) | OSyx (join values, ids/names, detached reaping, faults and panics in threads) + host |
-| `thread_local!`, `thread::LocalKey` | Implemented on the FS base (own TLS, not ELF TLS) with per-thread destructors | OSyx + host |
-| `sync::{Mutex, Condvar, RwLock, Once, OnceLock}` (futex based), `mpsc`, `Arc`, `Weak`, `atomic` | Implemented; never poisoned; the mutex is not fair; a queued writer keeps new readers out | OSyx (contention under preemption, producer/consumer, timeouts, readers/writers, once across threads, mpsc senders/bounded/timeout) + host (8 parallel threads) |
-| `time::{Instant, Duration}` | Implemented (1 ms resolution) | OSyx + host |
-| `env::args` | Implemented | OSyx (tested with `init.args`) + host |
-| `env::{var, vars, set_var, remove_var}` | Implemented: the `envp` block from the start-up stack, kept in a locked process-wide copy that children inherit | OSyx (inheritance, `env_clear`, exact `envp` in children) + host |
-| `env::current_exe` | Implemented (`AT_EXECFN`: canonical path the kernel loaded) | OSyx + host |
-| `os::{sysinfo, kernel_version, heap_stats, aux_value, raw}` | Implemented | OSyx |
-| `rt`: `_start` (argv, envp and auxv located with `osyx_abi::startup`), `entry!`, `Termination`, panic → status 101 | Implemented | OSyx (tested) |
-| `fs::canonicalize` | Implemented: symbolic links, `.` and `..`, at most 40 links | OSyx + host (lexical cases; the host has no symbolic links) |
-| `net`: `TcpStream`, `TcpListener`, `UdpSocket`, `PingSocket`, `lookup_host`, interfaces | Implemented on the native TCP/IP stack | OSyx (`net_checks` in `init`); no host tests |
+| `process::{exit, abort, id}` | Implemented | FerNT (tested) |
+| `process::{Command, Child, ExitStatus, wait_any}`; `Command::{env, envs, env_remove, env_clear, arg0, get_envs, exec}` | Implemented: programs are ELF files found in `/bin`, `/usr/bin` or by path; `exec` replaces the running program | FerNT (spawn, wait, exit codes, exceptions, nested, orphans, 13 loader checks incl. `exec` chains and refusals); host returns `Unsupported` |
+| `thread::{sleep, yield_now}` | Implemented | FerNT + host |
+| `thread::{spawn, Builder, JoinHandle, current, Thread, ThreadId}` | Implemented; a panicking thread ends the process (panic = abort) | FerNT (join values, ids/names, detached reaping, faults and panics in threads) + host |
+| `thread_local!`, `thread::LocalKey` | Implemented on the FS base (own TLS, not ELF TLS) with per-thread destructors | FerNT + host |
+| `sync::{Mutex, Condvar, RwLock, Once, OnceLock}` (futex based), `mpsc`, `Arc`, `Weak`, `atomic` | Implemented; never poisoned; the mutex is not fair; a queued writer keeps new readers out | FerNT (contention under preemption, producer/consumer, timeouts, readers/writers, once across threads, mpsc senders/bounded/timeout) + host (8 parallel threads) |
+| `time::{Instant, Duration}` | Implemented (1 ms resolution) | FerNT + host |
+| `env::args` | Implemented | FerNT (tested with `init.args`) + host |
+| `env::{var, vars, set_var, remove_var}` | Implemented: the `envp` block from the start-up stack, kept in a locked process-wide copy that children inherit | FerNT (inheritance, `env_clear`, exact `envp` in children) + host |
+| `env::current_exe` | Implemented (`AT_EXECFN`: canonical path the kernel loaded) | FerNT + host |
+| `os::{sysinfo, kernel_version, heap_stats, aux_value, raw}` | Implemented | FerNT |
+| `rt`: `_start` (argv, envp and auxv located with `fernt_abi::startup`), `entry!`, `Termination`, panic → status 101 | Implemented | FerNT (tested) |
+| `fs::canonicalize` | Implemented: symbolic links, `.` and `..`, at most 40 links | FerNT + host (lexical cases; the host has no symbolic links) |
+| `net`: `TcpStream`, `TcpListener`, `UdpSocket`, `PingSocket`, `lookup_host`, interfaces | Implemented on the native TCP/IP stack | FerNT (`net_checks` in `init`); no host tests |
 | `fs::hard_link` | Planned: needs a link system call | — |
 
 On the host back end, futexes are emulated (per-address wake generations on
 a global `std` condition variable) and threads are real host threads, so the
-OSyx Std `Mutex`, `Condvar`, `thread` and TLS code is unit-tested under true
-parallelism; the kernel side is tested by `init` on OSyx.
+FerNT Std `Mutex`, `Condvar`, `thread` and TLS code is unit-tested under true
+parallelism; the kernel side is tested by `init` on FerNT.
 
-Back ends are selected at compile time: `sys/osyx.rs` on
+Back ends are selected at compile time: `sys/fernt.rs` on
 `x86_64-unknown-none`, `sys/host.rs` elsewhere. The host back end exists only
 for unit tests and is built on the host's std; host test results are not
-evidence about OSyx.
+evidence about FerNT.
 
 ## Build notes
 
@@ -80,9 +80,9 @@ switching requires a custom target spec (see below).
 
 Requirements identified so far (not yet attempted):
 
-- a custom target (`x86_64-unknown-osyx`) with `target_os = "osyx"`, which
+- a custom target (`x86_64-unknown-fernt`) with `target_os = "fernt"`, which
   needs nightly `-Zbuild-std` until the target is upstream;
-- a `std::sys::pal::osyx` implementation (stdio, alloc, args, exit, time,
+- a `std::sys::pal::fernt` implementation (stdio, alloc, args, exit, time,
   thread-local storage, thread spawn, synchronisation, fs, net);
 - TLS: the kernel must set up FS base per thread;
 - unwinding: start with `panic=abort`; unwinding needs `.eh_frame` handling;
@@ -92,4 +92,4 @@ Requirements identified so far (not yet attempted):
   missing.
 
 No claim of `std` compatibility will be made before real `std` programs
-compile and run on OSyx.
+compile and run on FerNT.

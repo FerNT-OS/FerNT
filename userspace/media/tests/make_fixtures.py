@@ -7,7 +7,7 @@ LAME, mpg123, libvorbis and libFLAC) and `numpy`:
 
 Every `<name>.<ext>` gets a `<name>.ref.gz`: what libsndfile decodes from the
 file, as gzip-compressed signed 16-bit (rounded from floating point) little-endian interleaved samples. The
-tests compare the OSyx decoders against those references.
+tests compare the FerNT decoders against those references.
 """
 
 import gzip

@@ -7,7 +7,7 @@
 //! reset, MAC from IDR0..5, one receive and one transmit ring of 64
 //! descriptors (2 KiB buffers, one page each), broadcast + multicast +
 //! own address, MSI when the function has it (otherwise the network
-//! thread polls). PHY setup, ASPM and the link watchdog are OSyx's own
+//! thread polls). PHY setup, ASPM and the link watchdog are FerNT's own
 //! (`rtl8168_phy`); the vendor's per-revision PHY tuning tables and PHY
 //! firmware are not used. Link state comes from PHYstatus.
 
@@ -19,7 +19,7 @@ use crate::sync::IrqSpinLock;
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, AtomicU64, Ordering};
-use osyx_net::wire::MacAddr;
+use fernt_net::wire::MacAddr;
 
 /// (vendor, device) of the supported functions.
 pub const DEVICE_IDS: &[(u16, u16)] = &[

@@ -1,13 +1,13 @@
 /*
- * Operator checks for the AML interpreter OSyx runs firmware with, written
- * for the OSyx battery tests and compiled by the reference compiler, so the
+ * Operator checks for the AML interpreter FerNT runs firmware with, written
+ * for the FerNT battery tests and compiled by the reference compiler, so the
  * encodings are the ones real firmware contains. Every method Tnnn returns
  * One when the interpreter computed what the ACPI specification says, and
  * the number of the first failed check otherwise.
  * Compile with: iasl -oa operators.asl (no constant folding: the
  * interpreter does the arithmetic, not the compiler)
  */
-DefinitionBlock ("", "DSDT", 2, "OSYX  ", "OPERATOR", 0x00000001)
+DefinitionBlock ("", "DSDT", 2, "FERNT ", "OPERATOR", 0x00000001)
 {
     Name (GINT, 0x1234)
     Name (GSTR, "battery")

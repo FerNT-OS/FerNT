@@ -1,4 +1,4 @@
-# OSyx Win Parity Check: how much of the Windows API the Win32 layer implements.
+# FerNT Win Parity Check: how much of the Windows API the Win32 layer implements.
 #
 # Wraps scripts/winparity.py. By default it scans the sources and the last
 # `scripts/win-test.ps1` serial log (build/test/win.serial.log) and writes
@@ -12,7 +12,7 @@
 #   .\scripts\win-parity.ps1 -ExtractSteam        extract the NSIS plug-in DLLs of
 #                                                 SteamSetup.exe (needs 7-Zip) so
 #                                                 the Steam profile covers them
-#   .\scripts\win-parity.ps1 -Runtime             boot OSyx, dump the compiled
+#   .\scripts\win-parity.ps1 -Runtime             boot FerNT, dump the compiled
 #                                                 export tables (`winrun --exports`)
 #                                                 and cross-check the source scan
 #   .\scripts\win-parity.ps1 -FailOnRegression    exit 2 when a scan is worse

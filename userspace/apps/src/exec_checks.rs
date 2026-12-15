@@ -87,7 +87,7 @@ pub fn run(t: &mut Tests) {
     });
     t.check("exec: spawn finds probe in /usr/bin; exact argv and envp", || {
         let Some(r) = probe_report(|c| {
-            c.arg0("renamed-probe").args(["two words", "", "zażółć"]).env_clear().env("OSYX_A", "1").env("EMPTY", "");
+            c.arg0("renamed-probe").args(["two words", "", "zażółć"]).env_clear().env("FERNT_A", "1").env("EMPTY", "");
         }) else {
             return false;
         };
@@ -95,7 +95,7 @@ pub fn run(t: &mut Tests) {
         let envs = r.all("env");
         println!("probe argv {args:?} envp {envs:?}");
         args == ["renamed-probe", "report", REPORT, "two words", "", "zażółć"]
-            && envs == ["EMPTY=", "OSYX_A=1"]
+            && envs == ["EMPTY=", "FERNT_A=1"]
             && r.get("exe") == "/usr/bin/probe"
             && r.get("phdr") == "ok"
             && r.get("entry") == "ok"
@@ -104,14 +104,14 @@ pub fn run(t: &mut Tests) {
             && r.get("cwd") == "/"
     });
     t.check("exec: children inherit the environment and set_var changes", || {
-        env::set_var("OSYX_INHERIT", "from-init");
+        env::set_var("FERNT_INHERIT", "from-init");
         let r = probe_report(|c| {
             c.env_remove("HOME");
         });
-        env::remove_var("OSYX_INHERIT");
+        env::remove_var("FERNT_INHERIT");
         r.is_some_and(|r| {
             let envs = r.all("env");
-            envs.contains(&"OSYX_INHERIT=from-init")
+            envs.contains(&"FERNT_INHERIT=from-init")
                 && envs.contains(&"PATH=/bin:/usr/bin")
                 && !envs.iter().any(|e| e.starts_with("HOME="))
         })

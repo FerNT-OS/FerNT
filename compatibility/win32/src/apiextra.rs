@@ -57,7 +57,7 @@ pub(crate) static CTRL_HANDLERS: Mutex<(Vec<u64>, bool)> = Mutex::new((Vec::new(
 
 /// SetConsoleCtrlHandler: adds or removes a handler routine; NULL sets
 /// whether Ctrl+C is ignored. The handlers run for the console control
-/// events the program raises (GenerateConsoleCtrlEvent); OSyx's terminal
+/// events the program raises (GenerateConsoleCtrlEvent); FerNT's terminal
 /// sends Windows programs none of its own.
 extern "win64" fn SetConsoleCtrlHandler(handler: u64, add: Bool) -> Bool {
     let mut h = CTRL_HANDLERS.lock().unwrap();
@@ -86,7 +86,7 @@ extern "win64" fn IsValidCodePage(cp: u32) -> Bool {
     matches!(cp, 65001 | 1200 | 1201 | 20127 | 28591 | 1252 | 437 | 850) as Bool
 }
 
-/// LCMapStringW and CompareStringW: the LCID forms. OSyx has one locale
+/// LCMapStringW and CompareStringW: the LCID forms. FerNT has one locale
 /// (en-US), the user and system default.
 extern "win64" fn LCMapStringW(_lcid: u32, flags: u32, src: *const u16, n: i32, dst: *mut u16, cap: i32) -> i32 {
     crate::locale::LCMapStringEx(core::ptr::null(), flags, src, n, dst, cap, 0, 0, 0)
@@ -127,7 +127,7 @@ extern "win64" fn GetTimeFormatW(
 
 // ---- processor and process -----------------------------------------------------------
 
-/// IsProcessorFeaturePresent for the features of every x86-64 CPU OSyx
+/// IsProcessorFeaturePresent for the features of every x86-64 CPU FerNT
 /// runs on (SSE, SSE2, SSE3, RDTSC, NX, CMPXCHG8B/16B). __fastfail is
 /// reported absent, so runtimes take their documented fallback.
 extern "win64" fn IsProcessorFeaturePresent(feature: u32) -> Bool {
@@ -175,7 +175,7 @@ extern "win64" fn HeapQueryInformation(_heap: u64, class: u32, info: *mut u8, le
 }
 
 /// IsBadWritePtr: whether any byte of the range cannot be accessed (the
-/// readability probe of IsBadReadPtr; OSyx maps writable what it maps).
+/// readability probe of IsBadReadPtr; FerNT maps writable what it maps).
 extern "win64" fn IsBadWritePtr(p: u64, len: usize) -> Bool {
     crate::sysext::is_bad_read(p, len) as Bool
 }
@@ -562,7 +562,7 @@ pub fn wsock32_extra() -> (Vec<(&'static str, u64)>, Vec<(u16, u64)>) {
 }
 
 /// SetSystemPowerState: suspend (TRUE) or hibernate (FALSE). It needs
-/// SeShutdownPrivilege enabled; OSyx has no sleeping state to enter, so
+/// SeShutdownPrivilege enabled; FerNT has no sleeping state to enter, so
 /// a permitted request fails with ERROR_NOT_SUPPORTED.
 extern "win64" fn SetSystemPowerState(_suspend: Bool, _force: Bool) -> Bool {
     const SE_SHUTDOWN_PRIVILEGE: u32 = 19;

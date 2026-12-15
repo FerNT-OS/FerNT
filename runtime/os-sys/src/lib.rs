@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 v3nn7
 // SPDX-License-Identifier: MPL-2.0
-//! Raw OSyx system calls (ABI in `osyx_abi`).
+//! Raw FerNT system calls (ABI in `fernt_abi`).
 //!
-//! These wrappers are only compiled for the OSyx target
+//! These wrappers are only compiled for the FerNT target
 //! (`x86_64-unknown-none` user programs); on any other target the crate only
 //! re-exports the ABI definitions. Every wrapper is a safe function: the
 //! kernel validates all pointers and lengths, so passing a bad address yields
@@ -10,7 +10,7 @@
 
 #![no_std]
 
-pub use osyx_abi::{
+pub use fernt_abi::{
     auxv, nr, startup, DirRecord, Errno, ExecArgs, FileStat, FsStat, MountArgs, SystemInfo, ABI_VERSION,
     CLOCK_MONOTONIC, CLOCK_REALTIME, KIND_BLOCK_DEVICE, KIND_CHAR_DEVICE, KIND_DIR, KIND_FILE, KIND_SYMLINK,
     MOUNT_READ_ONLY, OPEN_APPEND, OPEN_CASE_INSENSITIVE, OPEN_CREATE, OPEN_DIRECTORY, OPEN_EXCLUSIVE, OPEN_NOFOLLOW,
@@ -18,13 +18,13 @@ pub use osyx_abi::{
     STDOUT,
 };
 
-pub use osyx_abi::{ipc, net, HANDLE_NONE, KILLED_STATUS, MAP_ALIGN_64K, MAP_FIXED, STDIN};
+pub use fernt_abi::{ipc, net, HANDLE_NONE, KILLED_STATUS, MAP_ALIGN_64K, MAP_FIXED, STDIN};
 
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 mod imp {
     use core::arch::asm;
-    use osyx_abi::ipc::{ChannelMsg, DisplayInfo, MountInfo, ProcInfo, WaitItem};
-    use osyx_abi::{decode, nr, Errno, FileStat, SystemInfo};
+    use fernt_abi::ipc::{ChannelMsg, DisplayInfo, MountInfo, ProcInfo, WaitItem};
+    use fernt_abi::{decode, nr, Errno, FileStat, SystemInfo};
 
     #[inline]
     fn syscall1(n: u64, a1: u64) -> u64 {
@@ -93,8 +93,8 @@ mod imp {
         ret
     }
 
-    fn exec_args(path: &str, argv: &[u8], envp: &[u8]) -> osyx_abi::ExecArgs {
-        osyx_abi::ExecArgs {
+    fn exec_args(path: &str, argv: &[u8], envp: &[u8]) -> fernt_abi::ExecArgs {
+        fernt_abi::ExecArgs {
             path: path.as_ptr() as u64,
             path_len: path.len() as u64,
             argv: argv.as_ptr() as u64,
@@ -109,14 +109,14 @@ mod imp {
     /// blocks of NUL-terminated strings back to back.
     pub fn spawn(path: &str, argv: &[u8], envp: &[u8]) -> Result<u64, Errno> {
         let a = exec_args(path, argv, envp);
-        decode(syscall1(nr::SPAWN, &a as *const osyx_abi::ExecArgs as u64))
+        decode(syscall1(nr::SPAWN, &a as *const fernt_abi::ExecArgs as u64))
     }
 
     /// Replaces the calling program (arguments as for [`spawn`]). Returns
     /// only if that failed, with the reason.
     pub fn execve(path: &str, argv: &[u8], envp: &[u8]) -> Errno {
         let a = exec_args(path, argv, envp);
-        match decode(syscall1(nr::EXECVE, &a as *const osyx_abi::ExecArgs as u64)) {
+        match decode(syscall1(nr::EXECVE, &a as *const fernt_abi::ExecArgs as u64)) {
             Err(e) => e,
             Ok(_) => Errno::NotSupported,
         }
@@ -195,7 +195,7 @@ mod imp {
         decode(syscall1(nr::SET_FS32_BASE, base as u64)).map(|_| ())
     }
 
-    /// The calling thread's kernel id. OSyx Std stores it in its TCB at
+    /// The calling thread's kernel id. FerNT Std stores it in its TCB at
     /// `fs:[8]` (after the self pointer at `fs:[0]`); the system call is only
     /// needed for threads whose TCB is missing or not filled in yet.
     pub fn gettid() -> u64 {
@@ -301,11 +301,11 @@ mod imp {
             let step = align.max(1 << 20);
             let mut at = (LOW_END - size - 4096) / step * step;
             while at >= LOW_WRAP + 4096 {
-                let span = decode(syscall4(nr::MAP_EX, at - 4096, size + 8192, prot, osyx_abi::MAP_FIXED));
+                let span = decode(syscall4(nr::MAP_EX, at - 4096, size + 8192, prot, fernt_abi::MAP_FIXED));
                 match span {
                     Ok(s) => {
                         let _ = decode(syscall2(nr::UNMAP, s, size + 8192));
-                        match decode(syscall4(nr::MAP_EX, at, size, prot, osyx_abi::MAP_FIXED)) {
+                        match decode(syscall4(nr::MAP_EX, at, size, prot, fernt_abi::MAP_FIXED)) {
                             Ok(a) => return Some(Ok(a as *mut u8)),
                             // Another thread took it in between.
                             Err(Errno::AlreadyExists) => at -= step,
@@ -328,7 +328,7 @@ mod imp {
                 at = LOW_WRAP.next_multiple_of(align);
                 continue;
             }
-            match decode(syscall4(nr::MAP_EX, at, size, prot, osyx_abi::MAP_FIXED)) {
+            match decode(syscall4(nr::MAP_EX, at, size, prot, fernt_abi::MAP_FIXED)) {
                 Ok(a) => {
                     // Leave a page free after each run, as the kernel does.
                     // A large block found here does not move the cursor.
@@ -374,7 +374,7 @@ mod imp {
         decode(syscall2(nr::THREAD_PRIORITY, tid, priority))
     }
     /// Changes or reads the suspend count of a thread of this process (tid 0
-    /// is the caller; `op` from `osyx_abi::suspend`); returns the previous count.
+    /// is the caller; `op` from `fernt_abi::suspend`); returns the previous count.
     pub fn thread_suspend(tid: u64, op: u64) -> Result<u64, Errno> {
         decode(syscall2(nr::THREAD_SUSPEND, tid, op))
     }
@@ -400,7 +400,7 @@ mod imp {
 
     /// Sets the access and/or modification time of the file behind `handle`,
     /// in nanoseconds since the Unix epoch; `mask` is from
-    /// `osyx_abi::futimes` (1: atime, 2: mtime).
+    /// `fernt_abi::futimes` (1: atime, 2: mtime).
     pub fn futimes(handle: u64, mask: u64, atime_ns: i64, mtime_ns: i64) -> Result<(), Errno> {
         decode(syscall4(nr::FUTIMES, handle, mask, atime_ns as u64, mtime_ns as u64)).map(|_| ())
     }
@@ -549,7 +549,7 @@ mod imp {
     }
 
     fn fast_clock(id: u64) -> Option<u64> {
-        if id != osyx_abi::CLOCK_REALTIME && id != osyx_abi::CLOCK_MONOTONIC {
+        if id != fernt_abi::CLOCK_REALTIME && id != fernt_abi::CLOCK_MONOTONIC {
             return None;
         }
         let mut ns = CAL_NS.load(Ordering::Relaxed).wrapping_add(tsc_delta_ns()?);
@@ -560,7 +560,7 @@ mod imp {
             RESYNCING.store(0, Ordering::Release);
             ns = CAL_NS.load(Ordering::Relaxed).wrapping_add(tsc_delta_ns()?);
         }
-        if id == osyx_abi::CLOCK_REALTIME {
+        if id == fernt_abi::CLOCK_REALTIME {
             return Some(ns.wrapping_add(CAL_RT_OFF.load(Ordering::Relaxed)));
         }
         let prev = LAST_NS.load(Ordering::Relaxed);
@@ -627,7 +627,7 @@ mod imp {
         Ok(st)
     }
 
-    /// Fills `buf` with directory records (see `osyx_abi::DirRecord`);
+    /// Fills `buf` with directory records (see `fernt_abi::DirRecord`);
     /// returns the bytes used, 0 when the listing is complete.
     pub fn readdir(handle: u64, buf: &mut [u8]) -> Result<usize, Errno> {
         decode(syscall3(nr::READDIR, handle, buf.as_mut_ptr() as u64, buf.len() as u64)).map(|n| n as usize)
@@ -696,7 +696,7 @@ mod imp {
     }
 
     pub fn mount(source: &str, target: &str, fstype: &str, flags: u64, size_limit: u64) -> Result<(), Errno> {
-        let a = osyx_abi::MountArgs {
+        let a = fernt_abi::MountArgs {
             source: source.as_ptr() as u64,
             source_len: source.len() as u64,
             target: target.as_ptr() as u64,
@@ -706,7 +706,7 @@ mod imp {
             flags,
             size_limit,
         };
-        decode(syscall1(nr::MOUNT, &a as *const osyx_abi::MountArgs as u64)).map(|_| ())
+        decode(syscall1(nr::MOUNT, &a as *const fernt_abi::MountArgs as u64)).map(|_| ())
     }
 
     pub fn umount(path: &str) -> Result<(), Errno> {
@@ -732,7 +732,7 @@ mod imp {
     /// # Safety
     /// The context must describe a valid continuation of this program,
     /// including its stack, register invariants and floating-point state.
-    pub unsafe fn fault_return(context: &osyx_abi::fault::Context) -> Result<(), Errno> {
+    pub unsafe fn fault_return(context: &fernt_abi::fault::Context) -> Result<(), Errno> {
         decode(syscall1(nr::FAULT_RETURN, context as *const _ as u64)).map(|_| ())
     }
 
@@ -747,14 +747,19 @@ mod imp {
     }
 
     /// Firmware access for the ACPI service (root only); see
-    /// `osyx_abi::firmware` for the operations.
+    /// `fernt_abi::firmware` for the operations.
     pub fn firmware(op: u64, a: u64, b: u64, c: u64, d: u64) -> Result<u64, Errno> {
         decode(syscall5(nr::FIRMWARE, op, a, b, c, d))
     }
 
-    pub fn statfs(path: &str) -> Result<osyx_abi::FsStat, Errno> {
-        let mut st = osyx_abi::FsStat::default();
-        decode(syscall3(nr::STATFS, path.as_ptr() as u64, path.len() as u64, &mut st as *mut osyx_abi::FsStat as u64))?;
+    pub fn statfs(path: &str) -> Result<fernt_abi::FsStat, Errno> {
+        let mut st = fernt_abi::FsStat::default();
+        decode(syscall3(
+            nr::STATFS,
+            path.as_ptr() as u64,
+            path.len() as u64,
+            &mut st as *mut fernt_abi::FsStat as u64,
+        ))?;
         Ok(st)
     }
 
@@ -799,12 +804,12 @@ mod imp {
     /// (`HANDLE_NONE` keeps the console).
     pub fn spawn_stdio(path: &str, argv: &[u8], envp: &[u8], stdio: [u64; 3]) -> Result<u64, Errno> {
         let a = exec_args(path, argv, envp);
-        decode(syscall2(nr::SPAWN_STDIO, &a as *const osyx_abi::ExecArgs as u64, stdio.as_ptr() as u64))
+        decode(syscall2(nr::SPAWN_STDIO, &a as *const fernt_abi::ExecArgs as u64, stdio.as_ptr() as u64))
     }
 
     pub fn spawn_stdio_suspended(path: &str, argv: &[u8], envp: &[u8], stdio: [u64; 3]) -> Result<u64, Errno> {
         let a = exec_args(path, argv, envp);
-        decode(syscall2(nr::SPAWN_STDIO_SUSPENDED, &a as *const osyx_abi::ExecArgs as u64, stdio.as_ptr() as u64))
+        decode(syscall2(nr::SPAWN_STDIO_SUSPENDED, &a as *const fernt_abi::ExecArgs as u64, stdio.as_ptr() as u64))
     }
 
     pub fn resume_child(pid: u64) -> Result<u64, Errno> {
@@ -824,10 +829,10 @@ mod imp {
         path: &str,
         argv: &[u8],
         envp: &[u8],
-        paths: &[osyx_abi::sandbox::PathRule],
+        paths: &[fernt_abi::sandbox::PathRule],
         syscalls: &[u64],
     ) -> Result<u64, Errno> {
-        spawn_restricted_with_broker(path, argv, envp, paths, syscalls, osyx_abi::HANDLE_NONE)
+        spawn_restricted_with_broker(path, argv, envp, paths, syscalls, fernt_abi::HANDLE_NONE)
     }
 
     /// As `spawn_restricted`, granting one existing channel as child handle 3.
@@ -835,7 +840,7 @@ mod imp {
         path: &str,
         argv: &[u8],
         envp: &[u8],
-        paths: &[osyx_abi::sandbox::PathRule],
+        paths: &[fernt_abi::sandbox::PathRule],
         syscalls: &[u64],
         broker: u64,
     ) -> Result<u64, Errno> {
@@ -846,7 +851,7 @@ mod imp {
         path: &str,
         argv: &[u8],
         envp: &[u8],
-        paths: &[osyx_abi::sandbox::PathRule],
+        paths: &[fernt_abi::sandbox::PathRule],
         syscalls: &[u64],
         broker: u64,
         flags: u64,
@@ -858,14 +863,14 @@ mod imp {
         path: &str,
         argv: &[u8],
         envp: &[u8],
-        paths: &[osyx_abi::sandbox::PathRule],
+        paths: &[fernt_abi::sandbox::PathRule],
         syscalls: &[u64],
         broker: u64,
         flags: u64,
         channels: &[u64],
     ) -> Result<u64, Errno> {
         let a = exec_args(path, argv, envp);
-        let policy = osyx_abi::sandbox::SpawnPolicy {
+        let policy = fernt_abi::sandbox::SpawnPolicy {
             paths: paths.as_ptr() as u64,
             path_count: paths.len() as u64,
             syscalls: syscalls.as_ptr() as u64,
@@ -926,7 +931,7 @@ mod imp {
 
     /// Maps a shared memory object (unmap with [`unmap`] and its size).
     pub fn shm_map(handle: u64, writable: bool) -> Result<*mut u8, Errno> {
-        let prot = osyx_abi::PROT_READ | if writable { osyx_abi::PROT_WRITE } else { 0 };
+        let prot = fernt_abi::PROT_READ | if writable { fernt_abi::PROT_WRITE } else { 0 };
         decode(syscall2(nr::SHM_MAP, handle, prot)).map(|a| a as *mut u8)
     }
 
@@ -1002,7 +1007,7 @@ mod imp {
     /// Shows `image` (`CURSOR_SIZE` squared ARGB pixels) as the hardware
     /// cursor with its hot spot at `hot`, or hides it (`None`).
     pub fn display_cursor(image: Option<&[u32]>, hot: (u32, u32)) -> Result<(), Errno> {
-        let n = (osyx_abi::ipc::CURSOR_SIZE * osyx_abi::ipc::CURSOR_SIZE) as usize;
+        let n = (fernt_abi::ipc::CURSOR_SIZE * fernt_abi::ipc::CURSOR_SIZE) as usize;
         if image.is_some_and(|i| i.len() < n) {
             return Err(Errno::InvalidArgument);
         }
@@ -1031,8 +1036,8 @@ mod imp {
     /// Anonymous zeroed memory, optionally at a fixed address
     /// (`MAP_FIXED`) or 64 KiB aligned (`MAP_ALIGN_64K`).
     pub fn map_ex(addr: usize, len: usize, prot: u64, flags: u64) -> Result<*mut u8, Errno> {
-        if flags & osyx_abi::MAP_FIXED == 0 {
-            let align = if flags & osyx_abi::MAP_ALIGN_64K != 0 { 0x10000 } else { 4096 };
+        if flags & fernt_abi::MAP_FIXED == 0 {
+            let align = if flags & fernt_abi::MAP_ALIGN_64K != 0 { 0x10000 } else { 4096 };
             if let Some(p) = map_low(len, prot, align) {
                 return p;
             }
@@ -1079,9 +1084,9 @@ mod imp {
             .map(|n| n as usize / core::mem::size_of::<MountInfo>())
     }
 
-    pub fn device_list(out: &mut [osyx_abi::ipc::DeviceInfo]) -> Result<usize, Errno> {
+    pub fn device_list(out: &mut [fernt_abi::ipc::DeviceInfo]) -> Result<usize, Errno> {
         decode(syscall2(nr::DEVICE_LIST, out.as_mut_ptr() as u64, core::mem::size_of_val(out) as u64))
-            .map(|n| n as usize / core::mem::size_of::<osyx_abi::ipc::DeviceInfo>())
+            .map(|n| n as usize / core::mem::size_of::<fernt_abi::ipc::DeviceInfo>())
     }
 
     /// `POWER_OFF` / `POWER_REBOOT`; returns only on failure.
@@ -1096,7 +1101,7 @@ mod imp {
         decode(syscall1(nr::KILL, pid)).map(|_| ())
     }
 
-    use osyx_abi::net::{NetConfig, SockAddr};
+    use fernt_abi::net::{NetConfig, SockAddr};
 
     pub fn socket(kind: u64) -> Result<u64, Errno> {
         decode(syscall1(nr::SOCKET, kind))

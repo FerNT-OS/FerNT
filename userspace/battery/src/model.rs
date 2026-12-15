@@ -3,7 +3,7 @@
 //! with readings that cannot be trusted.
 
 use alloc::vec::Vec;
-use osyx_abi::battery::{State, Status};
+use fernt_abi::battery::{State, Status};
 
 /// ACPI's "unknown" for capacity, rate and voltage fields.
 pub const UNKNOWN: u64 = 0xFFFF_FFFF;

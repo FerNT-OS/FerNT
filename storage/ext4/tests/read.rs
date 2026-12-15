@@ -1,6 +1,6 @@
 //! Read tests against images made by e2fsprogs (tests/gen-fixtures.sh).
 
-use osyx_ext4::{Error, Ext4, MountOptions, ROOT_INO};
+use fernt_ext4::{Error, Ext4, MountOptions, ROOT_INO};
 use std::path::PathBuf;
 
 fn fixture(name: &str) -> Vec<u8> {

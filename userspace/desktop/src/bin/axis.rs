@@ -1,4 +1,4 @@
-//! AXIS, the OSyx command shell (`/bin/axis`), first version.
+//! AXIS, the FerNT command shell (`/bin/axis`), first version.
 //!
 //! Reads commands from standard input (the AXIS Terminal connects it to
 //! pipes) or from a script file (`axis script.ax arguments...`; a script
@@ -6,8 +6,8 @@
 //! command or a small Python-flavoured statement:
 //!
 //! ```text
-//! ls -l /osyx-seed            # built-in commands work on the real file systems
-//! name = "OSyx"               # variables
+//! ls -l /fernt-seed            # built-in commands work on the real file systems
+//! name = "FerNT"               # variables
 //! count = 2 + 3
 //! print("Hello from", name, count)
 //! echo $name has $count       # $variables expand in command words; $? = last status
@@ -25,14 +25,14 @@
 #![no_std]
 #![no_main]
 
+use fernt_shell::block::{self, Stmt};
+use fernt_shell::{parse, Stage};
 use os_std::fs::{self, File};
 use os_std::os::raw::HANDLE_NONE;
 use os_std::prelude::*;
 use os_std::process::{Command, ExitStatus};
 use os_std::time::Instant;
 use os_std::{env, io, ipc, os, system};
-use osyx_shell::block::{self, Stmt};
-use osyx_shell::{parse, Stage};
 
 os_std::entry!(main);
 
@@ -52,9 +52,9 @@ fn main() -> i32 {
     let history = env::var("HOME")
         .ok()
         .and_then(|home| {
-            fs::read_to_string(format!("{}/.config/osyx/terminal_history", home.trim_end_matches('/'))).ok()
+            fs::read_to_string(format!("{}/.config/fernt/terminal_history", home.trim_end_matches('/'))).ok()
         })
-        .map(|text| osyx_shell::history::decode(&text))
+        .map(|text| fernt_shell::history::decode(&text))
         .unwrap_or_default();
     let mut sh = Shell { vars: BTreeMap::new(), last: 0, history, args: args.iter().skip(1).cloned().collect() };
     if let Some(script) = args.get(1) {
@@ -78,7 +78,7 @@ fn main() -> i32 {
             }
         };
     }
-    println!("AXIS shell on OSyx {} - type `help` for commands", kernel_version());
+    println!("AXIS shell on FerNT {} - type `help` for commands", kernel_version());
     let mut pending = Vec::new();
     let mut buf = [0u8; 512];
     loop {
@@ -87,7 +87,7 @@ fn main() -> i32 {
         loop {
             let Some(line) = read_line(&mut pending, &mut buf) else { return sh.last };
             let line = String::from(line.trim_end_matches('\r'));
-            osyx_shell::history::add(&mut sh.history, &line);
+            fernt_shell::history::add(&mut sh.history, &line);
             lines.push(line);
             let block_lines: Vec<&str> = lines.iter().map(String::as_str).collect();
             let d = match block::depth(&block_lines) {
@@ -145,7 +145,7 @@ fn prompt() {
     let shown = if !home.is_empty() && cwd.starts_with(&home) { format!("~{}", &cwd[home.len()..]) } else { cwd };
     let user = if os::getuid().0 == 0 { "root" } else { "user" };
     // ESC[...m colours are understood by the AXIS Terminal.
-    print!("\x1b[94m{user}@osyx\x1b[0m:\x1b[96m{shown}\x1b[0m> ");
+    print!("\x1b[94m{user}@fernt\x1b[0m:\x1b[96m{shown}\x1b[0m> ");
     let _ = io::Write::flush(&mut io::stdout());
 }
 
@@ -520,7 +520,7 @@ impl Shell {
                 Ok(0)
             }
             "uname" => {
-                println!("OSyx {} x86_64", kernel_version());
+                println!("FerNT {} x86_64", kernel_version());
                 Ok(0)
             }
             "whoami" => {
@@ -690,9 +690,9 @@ impl Shell {
         let mut c = Command::new(&path);
         c.arg0(cmd).args(&args);
         let stdio = [
-            input.as_ref().map_or(osyx_abi::STDIN, File::handle),
-            output.as_ref().map_or(osyx_abi::STDOUT, File::handle),
-            osyx_abi::STDERR,
+            input.as_ref().map_or(fernt_abi::STDIN, File::handle),
+            output.as_ref().map_or(fernt_abi::STDOUT, File::handle),
+            fernt_abi::STDERR,
         ];
         match c.spawn_stdio(stdio).and_then(|ch| ch.wait()) {
             Ok(st) => Ok(report(cmd, st)),
@@ -752,17 +752,17 @@ impl Shell {
             }
             let stdin = match inputs[i].as_ref() {
                 Some(f) => f.handle(),
-                None if i > 0 => links[i - 1].0.as_ref().map_or(osyx_abi::STDIN, |r| r.handle()),
-                None => osyx_abi::STDIN,
+                None if i > 0 => links[i - 1].0.as_ref().map_or(fernt_abi::STDIN, |r| r.handle()),
+                None => fernt_abi::STDIN,
             };
             let stdout = match outputs[i].as_ref() {
                 Some(f) => f.handle(),
-                None if i + 1 < cmds.len() => links[i].1.as_ref().map_or(osyx_abi::STDOUT, |w| w.handle()),
-                None => osyx_abi::STDOUT,
+                None if i + 1 < cmds.len() => links[i].1.as_ref().map_or(fernt_abi::STDOUT, |w| w.handle()),
+                None => fernt_abi::STDOUT,
             };
             let mut c = Command::new(&paths[i]);
             c.arg0(&words[0]).args(&words[1..]);
-            match c.spawn_stdio([stdin, stdout, osyx_abi::STDERR]) {
+            match c.spawn_stdio([stdin, stdout, fernt_abi::STDERR]) {
                 Ok(ch) => spawned.push((i, ch)),
                 Err(e) => {
                     eprintln!("axis: {}: {e}", words[0]);
@@ -792,13 +792,13 @@ impl Shell {
             }
             let stdin = match inputs[i].as_ref() {
                 Some(f) => f.handle(),
-                None if i > 0 => links[i - 1].0.as_ref().map_or(osyx_abi::STDIN, |r| r.handle()),
-                None => osyx_abi::STDIN,
+                None if i > 0 => links[i - 1].0.as_ref().map_or(fernt_abi::STDIN, |r| r.handle()),
+                None => fernt_abi::STDIN,
             };
             let stdout = match outputs[i].as_ref() {
                 Some(f) => f.handle(),
-                None if i + 1 < cmds.len() => links[i].1.as_ref().map_or(osyx_abi::STDOUT, |w| w.handle()),
-                None => osyx_abi::STDOUT,
+                None if i + 1 < cmds.len() => links[i].1.as_ref().map_or(fernt_abi::STDOUT, |w| w.handle()),
+                None => fernt_abi::STDOUT,
             };
             io::redirect_stdin(Some(stdin));
             io::redirect_stdout(Some(stdout));
@@ -1025,10 +1025,10 @@ fn cmd_mounts() -> os_std::error::Result<i32> {
 }
 
 /// Wi-Fi through the kernel's OpenBSD net80211 layer: it reads the
-/// network to join from `/etc/osyx/wifi.conf` and reports the state and
+/// network to join from `/etc/fernt/wifi.conf` and reports the state and
 /// scan results in `/run/wifi.status`.
 fn cmd_wifi(args: &[&str]) -> os_std::error::Result<i32> {
-    const CONF: &str = "/etc/osyx/wifi.conf";
+    const CONF: &str = "/etc/fernt/wifi.conf";
     const STATUS: &str = "/run/wifi.status";
     match args {
         ["connect", ssid] | ["connect", ssid, _] => {

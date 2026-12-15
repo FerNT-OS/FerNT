@@ -1,4 +1,4 @@
-//! OSyx back end: system calls, process start-up, heap and panic handling.
+//! FerNT back end: system calls, process start-up, heap and panic handling.
 
 use crate::error::{Error, Result};
 use crate::io::ChunkWriter;
@@ -8,17 +8,17 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::arch::global_asm;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use osyx_abi::{SystemInfo, PROT_READ, PROT_WRITE};
-use osyx_mm::heap::Heap;
+use fernt_abi::{SystemInfo, PROT_READ, PROT_WRITE};
+use fernt_mm::heap::Heap;
 
-pub const NAME: &str = "osyx";
+pub const NAME: &str = "fernt";
 
 pub fn write(fd: u64, buf: &[u8]) -> Result<usize> {
     os_sys::write(fd, buf).map_err(Error::from)
 }
 
 pub fn read_stdin(buf: &mut [u8]) -> Result<usize> {
-    os_sys::read(osyx_abi::STDIN, buf).map_err(Error::from)
+    os_sys::read(fernt_abi::STDIN, buf).map_err(Error::from)
 }
 
 pub fn read_handle(handle: u64, buf: &mut [u8]) -> Result<usize> {
@@ -30,7 +30,7 @@ pub fn exit(code: i32) -> ! {
 }
 
 pub fn monotonic_ns() -> Result<u64> {
-    os_sys::clock(osyx_abi::CLOCK_MONOTONIC).map_err(Error::from)
+    os_sys::clock(fernt_abi::CLOCK_MONOTONIC).map_err(Error::from)
 }
 
 pub fn sysinfo() -> Result<SystemInfo> {
@@ -58,7 +58,7 @@ pub fn yield_now() {
 }
 
 pub fn realtime_ns() -> Result<i64> {
-    os_sys::clock(osyx_abi::CLOCK_REALTIME).map(|v| v as i64).map_err(Error::from)
+    os_sys::clock(fernt_abi::CLOCK_REALTIME).map(|v| v as i64).map_err(Error::from)
 }
 
 // ---- files -------------------------------------------------------------------
@@ -67,19 +67,19 @@ pub mod fs {
     use crate::error::{Error, ErrorKind, Result};
     use alloc::string::String;
     use alloc::vec::Vec;
-    use osyx_abi::{DirRecord, FileStat, FsStat};
+    use fernt_abi::{DirRecord, FileStat, FsStat};
 
     /// A kernel file handle, closed on drop.
     pub struct RawFile(u64);
 
     impl RawFile {
         pub fn read(&self, buf: &mut [u8]) -> Result<usize> {
-            let n = buf.len().min(osyx_abi::MAX_READ);
+            let n = buf.len().min(fernt_abi::MAX_READ);
             os_sys::read(self.0, &mut buf[..n]).map_err(Error::from)
         }
 
         pub fn write(&self, buf: &[u8]) -> Result<usize> {
-            let n = buf.len().min(osyx_abi::MAX_WRITE);
+            let n = buf.len().min(fernt_abi::MAX_WRITE);
             os_sys::write(self.0, &buf[..n]).map_err(Error::from)
         }
 
@@ -124,7 +124,7 @@ pub mod fs {
 
     /// The whole listing of a directory: (name, ino, kind).
     pub fn read_dir(path: &str) -> Result<Vec<(String, u64, u32)>> {
-        let dir = open(path, osyx_abi::OPEN_READ | osyx_abi::OPEN_DIRECTORY, 0)?;
+        let dir = open(path, fernt_abi::OPEN_READ | fernt_abi::OPEN_DIRECTORY, 0)?;
         let mut buf = alloc::vec![0u8; 4096];
         let mut out = Vec::new();
         loop {
@@ -164,7 +164,7 @@ pub mod fs {
     }
 
     pub fn readlink(path: &str) -> Result<String> {
-        let mut buf = alloc::vec![0u8; osyx_abi::MAX_PATH];
+        let mut buf = alloc::vec![0u8; fernt_abi::MAX_PATH];
         let n = os_sys::readlink(path, &mut buf).map_err(Error::from)?;
         String::from_utf8(buf[..n].to_vec()).map_err(|_| Error::new(ErrorKind::InvalidData, "link target is not UTF-8"))
     }
@@ -178,7 +178,7 @@ pub mod fs {
     }
 
     pub fn getcwd() -> Result<String> {
-        let mut buf = alloc::vec![0u8; osyx_abi::MAX_PATH];
+        let mut buf = alloc::vec![0u8; fernt_abi::MAX_PATH];
         let n = os_sys::getcwd(&mut buf).map_err(Error::from)?;
         String::from_utf8(buf[..n].to_vec()).map_err(|_| Error::new(ErrorKind::InvalidData, "cwd is not UTF-8"))
     }
@@ -234,21 +234,21 @@ global_asm!(
     r#"
     .section .text
     // First instruction of every thread created by thread_spawn: rdi = Start.
-    .global osyx_rt_thread_entry
-osyx_rt_thread_entry:
+    .global fernt_rt_thread_entry
+fernt_rt_thread_entry:
     and rsp, -16
     xor ebp, ebp
-    call osyx_rt_thread_start
+    call fernt_rt_thread_start
     ud2
     "#
 );
 
 extern "C" {
-    fn osyx_rt_thread_entry();
+    fn fernt_rt_thread_entry();
 }
 
 #[no_mangle]
-unsafe extern "C" fn osyx_rt_thread_start(start: *mut Start) -> ! {
+unsafe extern "C" fn fernt_rt_thread_start(start: *mut Start) -> ! {
     // SAFETY: leaked by `thread_spawn` for exactly this thread.
     let s = alloc::boxed::Box::from_raw(start);
     let (entry, arg, done) = (s.entry, s.arg, s.done);
@@ -265,7 +265,7 @@ pub fn thread_spawn(entry: fn(usize), arg: usize, tcb: usize, done: &AtomicU32, 
     let base = os_sys::map(stack_len, PROT_READ | PROT_WRITE).map_err(Error::from)?;
     let start = alloc::boxed::Box::into_raw(alloc::boxed::Box::new(Start { entry, arg, done }));
     let top = base as usize + stack_len;
-    match os_sys::thread_spawn(osyx_rt_thread_entry as *const () as usize, top, start as usize, tcb) {
+    match os_sys::thread_spawn(fernt_rt_thread_entry as *const () as usize, top, start as usize, tcb) {
         Ok(_) => Ok(RawThread { stack: base, stack_len }),
         Err(e) => {
             // SAFETY: the thread was not created, so nothing else owns these.
@@ -287,7 +287,7 @@ pub fn thread_release(t: RawThread) {
 /// Blocks while `word == expected`; false if the timeout expired.
 pub fn futex_wait(word: &AtomicU32, expected: u32, timeout: Option<core::time::Duration>) -> bool {
     let ns = timeout.map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX).max(1));
-    !matches!(os_sys::futex_wait(word.as_ptr(), expected, ns), Err(osyx_abi::Errno::TimedOut))
+    !matches!(os_sys::futex_wait(word.as_ptr(), expected, ns), Err(fernt_abi::Errno::TimedOut))
 }
 
 /// Like [`futex_wait`] without a timeout, on a lock held by thread `owner`
@@ -304,7 +304,7 @@ pub fn futex_wake(word: *const AtomicU32, count: u32) {
 pub fn tcb() -> usize {
     let p: usize;
     // SAFETY: the runtime installs a TCB before any code can ask for it
-    // (main thread in `osyx_rt_start`, other threads in `thread::spawn`).
+    // (main thread in `fernt_rt_start`, other threads in `thread::spawn`).
     unsafe { core::arch::asm!("mov {}, fs:[0]", out(reg) p, options(nostack, readonly, preserves_flags)) };
     p
 }
@@ -333,7 +333,7 @@ static ENVP: AtomicUsize = AtomicUsize::new(0);
 static AUXV: AtomicUsize = AtomicUsize::new(0);
 
 /// Environment strings scanned at most (the kernel's own limit).
-const MAX_ENV: u64 = osyx_abi::MAX_EXEC_STRINGS as u64;
+const MAX_ENV: u64 = fernt_abi::MAX_EXEC_STRINGS as u64;
 /// Auxiliary pairs scanned at most.
 const MAX_AUX: u64 = 64;
 
@@ -352,22 +352,22 @@ _start:
     mov rdi, rsp        // -> argc, argv[], NULL, envp[], NULL, auxv
     and rsp, -16
     xor ebp, ebp        // terminate frame-pointer chains
-    call osyx_rt_start
+    call fernt_rt_start
     ud2
     "#
 );
 
 extern "Rust" {
     /// Defined by `os_std::entry!` in the program.
-    fn __osyx_user_main() -> i32;
+    fn __fernt_user_main() -> i32;
 }
 
 #[no_mangle]
-unsafe extern "C" fn osyx_rt_start(sp: *const usize) -> ! {
-    // The kernel builds the start-up stack described in `osyx_abi::startup`:
+unsafe extern "C" fn fernt_rt_start(sp: *const usize) -> ! {
+    // The kernel builds the start-up stack described in `fernt_abi::startup`:
     // pointers to NUL-terminated strings that live for the whole run.
-    let Some(l) = osyx_abi::startup::locate(sp as u64, MAX_ENV, word) else {
-        let _ = os_sys::write(osyx_abi::STDERR, b"OSyx Std: malformed start-up stack\n");
+    let Some(l) = fernt_abi::startup::locate(sp as u64, MAX_ENV, word) else {
+        let _ = os_sys::write(fernt_abi::STDERR, b"FerNT Std: malformed start-up stack\n");
         exit(127)
     };
     ARGC.store(l.argc as usize, Ordering::Relaxed);
@@ -376,7 +376,7 @@ unsafe extern "C" fn osyx_rt_start(sp: *const usize) -> ! {
     ENVP.store(l.envp as usize, Ordering::Relaxed);
     AUXV.store(l.auxv as usize, Ordering::Relaxed);
     crate::tls::init_main_thread();
-    let code = __osyx_user_main();
+    let code = __fernt_user_main();
     // Returning from main ends the whole process (other threads included).
     exit(code)
 }
@@ -410,17 +410,17 @@ pub fn initial_env() -> Vec<String> {
     strings(ENVP.load(Ordering::Relaxed), ENVC.load(Ordering::Relaxed))
 }
 
-/// Value of auxiliary vector entry `key` (`osyx_abi::auxv`).
+/// Value of auxiliary vector entry `key` (`fernt_abi::auxv`).
 pub fn aux_value(key: u64) -> Option<u64> {
     match AUXV.load(Ordering::Relaxed) {
         0 => None,
-        a => osyx_abi::startup::aux_value(a as u64, key, MAX_AUX, word),
+        a => fernt_abi::startup::aux_value(a as u64, key, MAX_AUX, word),
     }
 }
 
 /// The program path the kernel loaded (`AT_EXECFN`).
 pub fn current_exe() -> Result<String> {
-    let p = aux_value(osyx_abi::auxv::AT_EXECFN).ok_or_else(|| Error::unsupported("no AT_EXECFN entry"))?;
+    let p = aux_value(fernt_abi::auxv::AT_EXECFN).ok_or_else(|| Error::unsupported("no AT_EXECFN entry"))?;
     // SAFETY: AT_EXECFN points to a NUL-terminated string on the start-up stack.
     Ok(String::from_utf8_lossy(unsafe { c_str(p as *const u8) }).into_owned())
 }
@@ -527,7 +527,7 @@ unsafe impl GlobalAlloc for UserHeap {
 }
 
 /// Heap statistics, for diagnostics.
-pub fn heap_stats() -> osyx_mm::heap::HeapStats {
+pub fn heap_stats() -> fernt_mm::heap::HeapStats {
     HEAP.with(|h| h.stats())
 }
 
@@ -541,10 +541,21 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
         exit(101); // panic while panicking: do not try to print again
     }
     let mut w = ChunkWriter::<256, _>::new(|c: &[u8]| {
-        let _ = os_sys::write(osyx_abi::STDERR, c);
+        let _ = os_sys::write(fernt_abi::STDERR, c);
         Ok(())
     });
     let _ = core::fmt::write(&mut w, format_args!("program panicked: {}\n", info));
+    #[cfg(any(fernt_channel_full_diagnostics, fernt_channel_crash_dumps))]
+    let _ = core::fmt::write(
+        &mut w,
+        format_args!(
+            "crash-dump: userspace panic channel={} tag={}\n",
+            env!("FERNT_CHANNEL_ID"),
+            env!("FERNT_BUILD_TAG")
+        ),
+    );
+    #[cfg(fernt_channel_full_diagnostics)]
+    let _ = core::fmt::write(&mut w, format_args!("crash-dump: full diagnostics enabled\n"));
     let _ = w.finish();
     exit(101)
 }

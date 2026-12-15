@@ -5,8 +5,8 @@ use crate::layout::{contains, split_right, split_top};
 use crate::paint::{Align, FontKind, Painter};
 use alloc::string::String;
 use alloc::vec::Vec;
-use osyx_gfx::Rect;
-use osyx_input::{button, key};
+use fernt_gfx::Rect;
+use fernt_input::{button, key};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Column {
@@ -326,7 +326,7 @@ impl ListView {
                 p.rounded(
                     row,
                     t.radius_small,
-                    if focused { t.selection } else { osyx_gfx::lerp(t.raised, t.selection, 100) },
+                    if focused { t.selection } else { fernt_gfx::lerp(t.raised, t.selection, 100) },
                     255,
                 );
             } else if self.hovered == Some(i) {

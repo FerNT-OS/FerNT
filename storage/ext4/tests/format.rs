@@ -1,7 +1,7 @@
 //! mkfs: new volumes of several sizes pass e2fsck, mount writable, keep
 //! files across a remount and pass e2fsck again with data on them.
 
-use osyx_ext4::{format, Ext4, FormatOptions, MountOptions, NewKind, ROOT_INO};
+use fernt_ext4::{format, Ext4, FormatOptions, MountOptions, NewKind, ROOT_INO};
 use std::process::Command;
 
 fn clock() -> (i64, u32) {
@@ -9,8 +9,8 @@ fn clock() -> (i64, u32) {
 }
 
 fn wsl_e2fsck(name: &str, img: &[u8]) {
-    // OSYX_TEST_IMAGES=<dir> keeps the images for checking outside the test.
-    if let Ok(dir) = std::env::var("OSYX_TEST_IMAGES") {
+    // FERNT_TEST_IMAGES=<dir> keeps the images for checking outside the test.
+    if let Ok(dir) = std::env::var("FERNT_TEST_IMAGES") {
         std::fs::write(std::path::Path::new(&dir).join(format!("{name}.img")), img).unwrap();
     }
     let ok = Command::new("wsl.exe")
@@ -22,7 +22,7 @@ fn wsl_e2fsck(name: &str, img: &[u8]) {
         eprintln!("SKIPPED e2fsck for {name}: WSL with e2fsprogs not available");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("osyx-mkfs-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fernt-mkfs-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join(format!("{name}.img"));
     std::fs::write(&p, img).unwrap();
@@ -37,7 +37,7 @@ fn wsl_e2fsck(name: &str, img: &[u8]) {
 
 fn new_volume(mib: usize) -> Vec<u8> {
     let mut img = vec![0xA5u8; mib << 20];
-    let opts = FormatOptions { label: "OSyx root", uuid: *b"0123456789abcdef", time: 1_761_200_000 };
+    let opts = FormatOptions { label: "FerNT root", uuid: *b"0123456789abcdef", time: 1_761_200_000 };
     let f = format(&mut img, &opts).unwrap();
     assert!(f.journal_blocks >= 1024);
     img
@@ -51,10 +51,10 @@ fn fresh_volumes_are_clean_and_writable() {
         wsl_e2fsck(&format!("fresh-{mib}"), &img);
         let mut fs = Ext4::mount(img, MountOptions { read_only: false, clock: Some(clock) }).unwrap();
         assert_eq!(fs.write_refusal(), None, "{mib} MiB volume must be writable");
-        assert_eq!(fs.label(), "OSyx root");
+        assert_eq!(fs.label(), "FerNT root");
         let etc = fs.create(ROOT_INO, "etc", NewKind::Dir, 0o755, 0, 0).unwrap();
         let host = fs.create(etc, "hostname", NewKind::File, 0o644, 0, 0).unwrap();
-        fs.write(host, 0, b"osyx-test\n").unwrap();
+        fs.write(host, 0, b"fernt-test\n").unwrap();
         let big = fs.create(ROOT_INO, "big.bin", NewKind::File, 0o644, 1000, 1000).unwrap();
         let data: Vec<u8> = (0..3_000_000).map(|i| (i % 251) as u8).collect();
         for (i, c) in data.chunks(65536).enumerate() {

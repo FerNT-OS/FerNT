@@ -15,10 +15,10 @@ use core::arch::global_asm;
 #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
 global_asm!(
     r#"
-    .section .text.osyx_prism_mask_xrgb4,"ax",@progbits
-    .globl osyx_prism_mask_xrgb4
-    .type osyx_prism_mask_xrgb4,@function
-osyx_prism_mask_xrgb4:
+    .section .text.fernt_prism_mask_xrgb4,"ax",@progbits
+    .globl fernt_prism_mask_xrgb4
+    .type fernt_prism_mask_xrgb4,@function
+fernt_prism_mask_xrgb4:
     mov eax, 0x00FFFFFF
     movd xmm1, eax
     pshufd xmm1, xmm1, 0
@@ -34,12 +34,12 @@ osyx_prism_mask_xrgb4:
     jmp 1b
 2:
     ret
-    .size osyx_prism_mask_xrgb4, . - osyx_prism_mask_xrgb4
+    .size fernt_prism_mask_xrgb4, . - fernt_prism_mask_xrgb4
 
-    .section .text.osyx_prism_convert_rgbx4,"ax",@progbits
-    .globl osyx_prism_convert_rgbx4
-    .type osyx_prism_convert_rgbx4,@function
-osyx_prism_convert_rgbx4:
+    .section .text.fernt_prism_convert_rgbx4,"ax",@progbits
+    .globl fernt_prism_convert_rgbx4
+    .type fernt_prism_convert_rgbx4,@function
+fernt_prism_convert_rgbx4:
     mov eax, 0x00FF00FF
     movd xmm4, eax
     pshufd xmm4, xmm4, 0
@@ -68,10 +68,10 @@ osyx_prism_convert_rgbx4:
     sub rdx, 4
     jmp 1b
 
-    .section .text.osyx_prism_tint4,"ax",@progbits
-    .globl osyx_prism_tint4
-    .type osyx_prism_tint4,@function
-osyx_prism_tint4:
+    .section .text.fernt_prism_tint4,"ax",@progbits
+    .globl fernt_prism_tint4
+    .type fernt_prism_tint4,@function
+fernt_prism_tint4:
     mov eax, ecx
     shl eax, 16
     or eax, ecx
@@ -118,12 +118,12 @@ osyx_prism_tint4:
     jmp 1b
 2:
     ret
-    .size osyx_prism_tint4, . - osyx_prism_tint4
+    .size fernt_prism_tint4, . - fernt_prism_tint4
 
-    .section .text.osyx_prism_tint_solid4,"ax",@progbits
-    .globl osyx_prism_tint_solid4
-    .type osyx_prism_tint_solid4,@function
-osyx_prism_tint_solid4:
+    .section .text.fernt_prism_tint_solid4,"ax",@progbits
+    .globl fernt_prism_tint_solid4
+    .type fernt_prism_tint_solid4,@function
+fernt_prism_tint_solid4:
     mov eax, ecx
     shl eax, 16
     or eax, ecx
@@ -166,12 +166,12 @@ osyx_prism_tint_solid4:
     jmp 1b
 2:
     ret
-    .size osyx_prism_tint_solid4, . - osyx_prism_tint_solid4
+    .size fernt_prism_tint_solid4, . - fernt_prism_tint_solid4
 
-    .section .text.osyx_prism_over4,"ax",@progbits
-    .globl osyx_prism_over4
-    .type osyx_prism_over4,@function
-osyx_prism_over4:
+    .section .text.fernt_prism_over4,"ax",@progbits
+    .globl fernt_prism_over4
+    .type fernt_prism_over4,@function
+fernt_prism_over4:
     mov eax, ecx
     shl eax, 16
     or eax, ecx
@@ -236,17 +236,17 @@ osyx_prism_over4:
     jmp 1b
 2:
     ret
-    .size osyx_prism_over4, . - osyx_prism_over4
+    .size fernt_prism_over4, . - fernt_prism_over4
 "#
 );
 
 #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
 extern "C" {
-    fn osyx_prism_mask_xrgb4(dst: *mut u32, src: *const u32, pixels: usize);
-    fn osyx_prism_convert_rgbx4(dst: *mut u32, src: *const u32, pixels: usize);
-    fn osyx_prism_tint4(dst: *mut u32, src: *const u32, pixels: usize, alpha: u32);
-    fn osyx_prism_tint_solid4(dst: *mut u32, pixels: usize, c: u32, alpha: u32);
-    fn osyx_prism_over4(dst: *mut u32, src: *const u32, pixels: usize, alpha: u32);
+    fn fernt_prism_mask_xrgb4(dst: *mut u32, src: *const u32, pixels: usize);
+    fn fernt_prism_convert_rgbx4(dst: *mut u32, src: *const u32, pixels: usize);
+    fn fernt_prism_tint4(dst: *mut u32, src: *const u32, pixels: usize, alpha: u32);
+    fn fernt_prism_tint_solid4(dst: *mut u32, pixels: usize, c: u32, alpha: u32);
+    fn fernt_prism_over4(dst: *mut u32, src: *const u32, pixels: usize, alpha: u32);
 }
 
 /// Copies `src` to `dst`, clearing the ignored top byte of every pixel.
@@ -263,7 +263,7 @@ pub fn mask_xrgb(dst: &mut [u32], src: &[u32]) {
             // SAFETY: both slices contain at least `chunks` u32 words; the
             // assembly reads/writes only those words and clobbers only
             // caller-saved registers.
-            unsafe { osyx_prism_mask_xrgb4(dst.as_mut_ptr(), src.as_ptr(), chunks) };
+            unsafe { fernt_prism_mask_xrgb4(dst.as_mut_ptr(), src.as_ptr(), chunks) };
             done = chunks;
         }
     }
@@ -288,7 +288,7 @@ pub fn convert_bgrx_to_rgbx(dst: &mut [u32], src: &[u32]) {
             // SAFETY: both slices contain at least `chunks` u32 words; the
             // assembly reads/writes only those words and clobbers only
             // caller-saved registers.
-            unsafe { osyx_prism_convert_rgbx4(dst.as_mut_ptr(), src.as_ptr(), chunks) };
+            unsafe { fernt_prism_convert_rgbx4(dst.as_mut_ptr(), src.as_ptr(), chunks) };
             done = chunks;
         }
     }
@@ -322,7 +322,7 @@ pub fn tint(dst: &mut [u32], src: &[u32], alpha: u32) {
             // SAFETY: both slices contain at least `chunks` u32 words; the
             // assembly reads/writes only those words and clobbers only
             // caller-saved registers.
-            unsafe { osyx_prism_tint4(dst.as_mut_ptr(), src.as_ptr(), chunks, alpha) };
+            unsafe { fernt_prism_tint4(dst.as_mut_ptr(), src.as_ptr(), chunks, alpha) };
             done = chunks;
         }
     }
@@ -355,7 +355,7 @@ pub fn tint_solid(dst: &mut [u32], c: u32, alpha: u32) {
             // SAFETY: `dst` contains at least `chunks` u32 words; the
             // assembly writes only those words and clobbers only
             // caller-saved registers.
-            unsafe { osyx_prism_tint_solid4(dst.as_mut_ptr(), chunks, c, alpha) };
+            unsafe { fernt_prism_tint_solid4(dst.as_mut_ptr(), chunks, c, alpha) };
             done = chunks;
         }
     }
@@ -388,7 +388,7 @@ pub fn over(dst: &mut [u32], src: &[u32], alpha: u32) {
             // SAFETY: both slices contain at least `chunks` u32 words; the
             // assembly reads/writes only those words and clobbers only
             // caller-saved registers.
-            unsafe { osyx_prism_over4(dst.as_mut_ptr(), src.as_ptr(), chunks, alpha) };
+            unsafe { fernt_prism_over4(dst.as_mut_ptr(), src.as_ptr(), chunks, alpha) };
             done = chunks;
         }
     }

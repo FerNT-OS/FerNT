@@ -11,7 +11,7 @@
 //! the cache lock, and the disk is never touched while holding it.
 use crate::{mem, shm::SharedMemory, sync::KMutex};
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
-use osyx_abi::Errno;
+use fernt_abi::Errno;
 
 type Key = (u64, u64);
 pub(crate) type Page = (Arc<SharedMemory>, usize);

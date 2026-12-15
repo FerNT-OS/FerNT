@@ -1,15 +1,15 @@
 //! ucrtbase.dll: an original implementation of the Universal C Runtime on
-//! OSyx, behind the `api-ms-win-crt-*` API set contracts. It follows the
+//! FerNT, behind the `api-ms-win-crt-*` API set contracts. It follows the
 //! documented UCRT behaviour (errno values, the invalid-parameter handler,
 //! the `__stdio_common_*` option flags, the FILE buffer protocol used by
-//! msvcp140) and calls the OSyx kernel32 for files, processes and the
+//! msvcp140) and calls the FerNT kernel32 for files, processes and the
 //! environment, as the real UCRT calls Win32. Requests it cannot honour
 //! fail with the documented errno and return value; nothing reports
 //! success without doing the work.
 //!
 //! Locales: the "C" locale and the C locale with the UTF-8 code page
-//! (`C.UTF-8`, selected by "", ".UTF-8" or ".65001": OSyx's ANSI code
-//! page is UTF-8). OSyx has no national locale data, so other names fail
+//! (`C.UTF-8`, selected by "", ".UTF-8" or ".65001": FerNT's ANSI code
+//! page is UTF-8). FerNT has no national locale data, so other names fail
 //! as unknown locales.
 
 #![allow(non_snake_case, non_upper_case_globals)]

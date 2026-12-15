@@ -21,8 +21,8 @@ const AVX_PATTERN: [u64; 4] =
 global_asm!(
     r#"
 .section .text
-.global osyx_fault_register_probe
-osyx_fault_register_probe:
+.global fernt_fault_register_probe
+fernt_fault_register_probe:
     mov rcx,0x11223344
     mov r11,0x55667788
     mov r9,0x12345678
@@ -46,15 +46,15 @@ osyx_fault_register_probe:
     ret
 2:  xor eax,eax
     ret
-.global osyx_fault_bad_stack_probe
-osyx_fault_bad_stack_probe:
+.global fernt_fault_bad_stack_probe
+fernt_fault_bad_stack_probe:
     mov rsp,0x10000
     ud2
-.global osyx_fault_avx_probe
-osyx_fault_avx_probe:
-    vmovdqu ymm7, [rip+osyx_fault_avx_pattern]
+.global fernt_fault_avx_probe
+fernt_fault_avx_probe:
+    vmovdqu ymm7, [rip+fernt_fault_avx_pattern]
     ud2
-    vmovdqu ymm6, [rip+osyx_fault_avx_pattern]
+    vmovdqu ymm6, [rip+fernt_fault_avx_pattern]
     vpcmpeqb ymm6, ymm6, ymm7
     vpmovmskb eax, ymm6
     cmp eax, -1
@@ -64,7 +64,7 @@ osyx_fault_avx_probe:
     ret
 .section .rodata
 .balign 32
-osyx_fault_avx_pattern:
+fernt_fault_avx_pattern:
     .quad 0x1122334455667788
     .quad 0x99aabbccddeeff00
     .quad 0x0f1e2d3c4b5a6978
@@ -72,9 +72,9 @@ osyx_fault_avx_pattern:
 "#
 );
 extern "C" {
-    fn osyx_fault_register_probe() -> u64;
-    fn osyx_fault_bad_stack_probe() -> !;
-    fn osyx_fault_avx_probe() -> u64;
+    fn fernt_fault_register_probe() -> u64;
+    fn fernt_fault_bad_stack_probe() -> !;
+    fn fernt_fault_avx_probe() -> u64;
 }
 extern "C" fn entry(p: *mut Context) -> ! {
     if NESTED.load(Ordering::Relaxed) {
@@ -148,7 +148,7 @@ pub fn helper(mode: &str) -> i32 {
             }
             if mode == "fault-bad-stack" {
                 unsafe {
-                    osyx_fault_bad_stack_probe();
+                    fernt_fault_bad_stack_probe();
                 }
             }
             NESTED.store(true, Ordering::Relaxed);
@@ -185,7 +185,7 @@ pub fn run() -> i32 {
         unsafe { os_sys::fault_return(&c) } == Err(Errno::InvalidArgument),
     );
     check("register user CPU exception handler", unsafe { os_sys::fault_handler(entry as *const () as u64) }.is_ok());
-    check("UD2 resumes with caller registers SSE and safe flags", unsafe { osyx_fault_register_probe() } == 1);
+    check("UD2 resumes with caller registers SSE and safe flags", unsafe { fernt_fault_register_probe() } == 1);
     let avx = avx_enabled();
     // One delivery for the register probe on this thread, one for each
     // helper thread, and one more for the AVX probe when it runs.
@@ -193,14 +193,14 @@ pub fn run() -> i32 {
     if avx {
         AVX_GOOD.store(false, Ordering::SeqCst);
         AVX_FAULT.store(true, Ordering::SeqCst);
-        let restored = unsafe { osyx_fault_avx_probe() } == 1;
+        let restored = unsafe { fernt_fault_avx_probe() } == 1;
         AVX_FAULT.store(false, Ordering::SeqCst);
         check("YMM upper halves survive exception delivery", restored && AVX_GOOD.load(Ordering::SeqCst));
     } else {
         println!("native fault: YMM upper halves ... skipped (CPU has no AVX)");
     }
-    let a = os_std::thread::spawn(|| unsafe { osyx_fault_register_probe() });
-    let b = os_std::thread::spawn(|| unsafe { osyx_fault_register_probe() });
+    let a = os_std::thread::spawn(|| unsafe { fernt_fault_register_probe() });
+    let b = os_std::thread::spawn(|| unsafe { fernt_fault_register_probe() });
     check("independent threads resume their own contexts", a.join() == Ok(1) && b.join() == Ok(1));
     let (callbacks, rejected, good) =
         (CALLBACKS.load(Ordering::SeqCst), REJECTED.load(Ordering::SeqCst), GOOD.load(Ordering::SeqCst));

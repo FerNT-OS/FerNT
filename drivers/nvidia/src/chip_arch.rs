@@ -1,7 +1,7 @@
 // Ported from nvdriver `src/nvidia/src/gpu/chip_arch.rs` (MIT,
 // https://github.com/nvdriver/nvdriver, commit ac1dd0bb; Copyright (c) 2026
-// QuixiAI / Eric Hartford). See README.md and OSYX-CHANGES.md. Changes for
-// OSYX: standalone `BootId`, `ArchFamily` and `MmuFormat` subset with tests.
+// QuixiAI / Eric Hartford). See README.md and FERNT-CHANGES.md. Changes for
+// FERNT: standalone `BootId`, `ArchFamily` and `MmuFormat` subset with tests.
 
 //! NVIDIA `PMC_BOOT_0` / `PMC_BOOT_42` decoding and architecture families.
 //!

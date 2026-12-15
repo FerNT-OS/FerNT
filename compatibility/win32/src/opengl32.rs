@@ -603,9 +603,9 @@ extern "win64" fn glGetError() -> Enum {
 
 extern "win64" fn glGetString(name: Enum) -> *const u8 {
     let s: &'static [u8] = match name {
-        0x1F00 => b"OSyx\0",
-        0x1F01 => b"OSyx software rasterizer\0",
-        0x1F02 => b"1.1.0 OSyx\0",
+        0x1F00 => b"FerNT\0",
+        0x1F01 => b"FerNT software rasterizer\0",
+        0x1F02 => b"1.1.0 FerNT\0",
         0x1F03 => b"GL_EXT_bgra\0",
         _ => {
             with(|c| c.set_error(GL_INVALID_ENUM));

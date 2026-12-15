@@ -480,7 +480,7 @@ fn wait_completion(ctrl: &Nvme, q: &mut Queue, cid: u16) -> Result<(), NvmeError
             // deadline above, rather than reuse buffers the device may write.
             match result {
                 Ok(()) => {}
-                Err(osyx_abi::Errno::Interrupted) => crate::sched::yield_now(),
+                Err(fernt_abi::Errno::Interrupted) => crate::sched::yield_now(),
                 Err(_) => continue,
             }
             // block_on checks twice before scheduling; a third check proves

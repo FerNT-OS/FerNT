@@ -1,12 +1,12 @@
 # Resumable user exceptions
 
-OSyx 0.1.0 provides optional `FAULT_HANDLER` (77) and `FAULT_RETURN` (78)
+FerNT 0.1.0 provides optional `FAULT_HANDLER` (77) and `FAULT_RETURN` (78)
 calls alongside the existing ABI 10 calls. Existing numbers, structures and
 version checks are unchanged. A kernel without this extension returns
 NotSupported; registering a Win32 vectored callback then fails explicitly.
 
 `fault_handler(entry)` installs one process-wide System V
-`fn(*mut osyx_abi::fault::Context) -> !`. Zero disables it. Threads share
+`fn(*mut fernt_abi::fault::Context) -> !`. Zero disables it. Threads share
 the registration, but each has its own outstanding fault. Spawned processes
 start without it; successful execve resets it. Thread/process exit releases
 outstanding kernel records.
@@ -64,7 +64,7 @@ and sanitization of IOPL/NT/VM. Children verify no-handler termination,
 exec reset, nested-fault termination and an unusable fault stack. It has
 11 checks, including assertions performed by each actual fault callback.
 
-`exceptions.exe` is built from the same C source for Windows and OSyx. Its
+`exceptions.exe` is built from the same C source for Windows and FerNT. Its
 16 assertions cover UD2 CONTEXT edits, handler order, real read/write faults,
 division, INT3, software RaiseException arguments, independent threads,
 continue callbacks and the top-level filter. It passed on Windows and in

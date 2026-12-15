@@ -1,4 +1,4 @@
-//! C: maps to the OSyx root; mounted volumes remain accessible below it.
+//! C: maps to the FerNT root; mounted volumes remain accessible below it.
 //! Volume information and directory enumeration use the real VFS.
 #![allow(non_snake_case)]
 use crate::{
@@ -8,13 +8,13 @@ use crate::{
 };
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use core::sync::atomic::{AtomicU64, Ordering};
+use fernt_abi::{FileStat, FsStat};
 use os_std::{fs, sync::Mutex};
-use osyx_abi::{FileStat, FsStat};
 
 fn locate(p: *const u16) -> Result<String, u32> {
     let win = unsafe { path::wide_to_string(p) }.unwrap_or_else(|| String::from("C:\\"));
     let cwd = path::to_windows(os_std::env::current_dir().map_err(|_| ERROR_PATH_NOT_FOUND)?.as_str());
-    path::resolve(&path::to_osyx(&win, &cwd)?)
+    path::resolve(&path::to_fernt(&win, &cwd)?)
         .and_then(|(p, exists)| if exists { Ok(p) } else { Err(ERROR_PATH_NOT_FOUND) })
 }
 fn usage(p: *const u16) -> Result<FsStat, u32> {
@@ -36,7 +36,7 @@ extern "win64" fn GetLogicalDrives() -> u32 {
 pub(crate) extern "win64" fn GetDriveTypeW(root: *const u16) -> u32 {
     match usage(root) {
         Ok(s) => {
-            if osyx_abi::ipc::field_str(&s.fstype) == "tmpfs" {
+            if fernt_abi::ipc::field_str(&s.fstype) == "tmpfs" {
                 6
             } else {
                 3
@@ -153,10 +153,10 @@ extern "win64" fn GetVolumeInformationW(
         Ok(s) => s,
         Err(e) => return fail(e, 0),
     };
-    let fstype = osyx_abi::ipc::field_str(&s.fstype);
-    // A mount's source is its display label. The serial is OSyx's volume id.
+    let fstype = fernt_abi::ipc::field_str(&s.fstype);
+    // A mount's source is its display label. The serial is FerNT's volume id.
     let mount = os_std::system::mounts().unwrap_or_default().into_iter().find(|m| m.dev == s.dev);
-    let name = mount.as_ref().map_or("OSyx", |m| os_std::system::field_str(&m.source));
+    let name = mount.as_ref().map_or("FerNT", |m| os_std::system::field_str(&m.source));
     if (!label.is_null() && label_cap <= name.encode_utf16().count() as u32)
         || (!fsname.is_null() && fs_cap <= fstype.encode_utf16().count() as u32)
     {
@@ -170,7 +170,7 @@ extern "win64" fn GetVolumeInformationW(
             *max_component = 255;
         }
         if !flags.is_null() {
-            *flags = 2 | 4 | if s.flags & osyx_abi::MOUNT_READ_ONLY != 0 { 0x80000 } else { 0 };
+            *flags = 2 | 4 | if s.flags & fernt_abi::MOUNT_READ_ONLY != 0 { 0x80000 } else { 0 };
         }
     }
     out_w(name, label, label_cap);
@@ -224,7 +224,7 @@ fn write_find(out: u64, name: &str, st: &FileStat) -> i32 {
     // WIN32_FIND_DATAW: DWORDs/FILETIMEs followed by 260 WCHARs + 14 WCHARs.
     unsafe {
         core::ptr::write_bytes(out as *mut u8, 0, 592);
-        teb::put(out, 0, kernel32::attributes(st) | if st.kind == osyx_abi::KIND_SYMLINK { 0x400 } else { 0 });
+        teb::put(out, 0, kernel32::attributes(st) | if st.kind == fernt_abi::KIND_SYMLINK { 0x400 } else { 0 });
         for (off, ns) in [(4, st.ctime_ns), (12, st.atime_ns), (20, st.mtime_ns)] {
             teb::put(out, off, kernel32::filetime(ns));
         }
@@ -288,7 +288,7 @@ pub(crate) fn find_first(pattern: *const u16, out: u64, case_sensitive: bool) ->
     let cwd = path::to_windows(
         os_std::env::current_dir().map(|p| String::from(p.as_str())).unwrap_or_else(|_| String::from("/")).as_str(),
     );
-    let dir = match path::to_osyx(if dir.is_empty() { "\\" } else { dir }, &cwd)
+    let dir = match path::to_fernt(if dir.is_empty() { "\\" } else { dir }, &cwd)
         .and_then(|p| path::resolve(&p).map(|(p, _)| p))
     {
         Ok(p) => p,

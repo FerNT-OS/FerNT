@@ -1,7 +1,7 @@
 /* shell32 known folders and the ole32 task allocator. The profile
  * folders lie below the profile, CSIDL and FOLDERID lookups agree, a
  * missing folder is reported unless created or not verified (checked on
- * OSyx, where a fresh profile has no Videos folder). The same PE runs on
+ * FerNT, where a fresh profile has no Videos folder). The same PE runs on
  * Windows. */
 #include "common.h"
 #include <shlobj.h>
@@ -53,9 +53,9 @@ static int is_dir(const WCHAR *p) {
 static DWORD WINAPI app_id_thread(void *unused) {
     (void)unused;
     WCHAR *id=NULL;
-    if (get_app_id(&id)!=S_OK || !id || !wide_eq(id,L"OSyx.Shell.Parent")) return 1;
+    if (get_app_id(&id)!=S_OK || !id || !wide_eq(id,L"FerNT.Shell.Parent")) return 1;
     CoTaskMemFree(id);
-    return set_app_id(L"OSyx.Shell.Worker")==S_OK ? 0 : 2;
+    return set_app_id(L"FerNT.Shell.Worker")==S_OK ? 0 : 2;
 }
 
 static void app_ids(void) {
@@ -64,10 +64,10 @@ static void app_ids(void) {
     check_eq("no explicit process AppUserModelID",(DWORD)get_app_id(&a),(DWORD)E_FAIL);
     check("missing AppUserModelID clears output",a==NULL);
     check_eq("AppUserModelID query preserves last error",GetLastError(),777);
-    WCHAR name[]=L"OSyx.Shell.Case\u017b\U0001f680";
+    WCHAR name[]=L"FerNT.Shell.Case\u017b\U0001f680";
     check_eq("SetCurrentProcessExplicitAppUserModelID",set_app_id(name),S_OK);
     name[0]='X';
-    check("setter copies UTF-16 input",get_app_id(&a)==S_OK && a && wide_eq(a,L"OSyx.Shell.Case\u017b\U0001f680"));
+    check("setter copies UTF-16 input",get_app_id(&a)==S_OK && a && wide_eq(a,L"FerNT.Shell.Case\u017b\U0001f680"));
     check("each AppUserModelID query allocates independently",get_app_id(&b)==S_OK && b && a!=b && wide_eq(a,b));
     if (a) a[0]='Y';
     check("returned AppUserModelID does not alias another result",b && b[0]=='O');
@@ -88,11 +88,11 @@ static void app_ids(void) {
     check_eq("NULL AppUserModelID returns E_INVALIDARG",(DWORD)set_app_id(NULL),(DWORD)E_INVALIDARG);
     a=(WCHAR *)1;
     check("NULL setter clears old identity despite failure",get_app_id(&a)==E_FAIL && a==NULL);
-    check_eq("set parent AppUserModelID",set_app_id(L"OSyx.Shell.Parent"),S_OK);
+    check_eq("set parent AppUserModelID",set_app_id(L"FerNT.Shell.Parent"),S_OK);
     HANDLE thread=CreateThread(NULL,0,app_id_thread,NULL,0,NULL); DWORD code=99;
     check("process AppUserModelID is shared across threads",thread && WaitForSingleObject(thread,5000)==WAIT_OBJECT_0 && GetExitCodeThread(thread,&code) && code==0);
     if(thread)CloseHandle(thread);
-    check("worker updates process AppUserModelID",get_app_id(&a)==S_OK && a && wide_eq(a,L"OSyx.Shell.Worker"));
+    check("worker updates process AppUserModelID",get_app_id(&a)==S_OK && a && wide_eq(a,L"FerNT.Shell.Worker"));
     CoTaskMemFree(a); a=NULL;
     WCHAR exe[MAX_PATH],cmd[MAX_PATH+32];
     GetModuleFileNameW(NULL,exe,MAX_PATH);
@@ -102,7 +102,7 @@ static void app_ids(void) {
     BOOL child=CreateProcessW(exe,cmd,NULL,NULL,FALSE,0,NULL,NULL,&si,&pi);code=99;
     check("explicit AppUserModelID is process-local",child && WaitForSingleObject(pi.hProcess,10000)==WAIT_OBJECT_0 && GetExitCodeProcess(pi.hProcess,&code) && code==0);
     if(child){CloseHandle(pi.hThread);CloseHandle(pi.hProcess);}
-    check("child does not alter parent's AppUserModelID",get_app_id(&a)==S_OK && a && wide_eq(a,L"OSyx.Shell.Worker"));
+    check("child does not alter parent's AppUserModelID",get_app_id(&a)==S_OK && a && wide_eq(a,L"FerNT.Shell.Worker"));
     CoTaskMemFree(a);
     check_eq("clear explicit AppUserModelID",set_app_id(L""),S_OK);
 }
@@ -116,12 +116,12 @@ void __stdcall start(void) {
     if (wide_ends(GetCommandLineW(),L" --appid-child")) {
         WCHAR *id=(WCHAR *)1;
         check("child starts without an explicit AppUserModelID",get_app_id(&id)==E_FAIL && id==NULL);
-        check("child can set its own AppUserModelID",set_app_id(L"OSyx.Shell.Child")==S_OK);
+        check("child can set its own AppUserModelID",set_app_id(L"FerNT.Shell.Child")==S_OK);
         finish("shell-child");
     }
     app_ids();
     char marker[8];
-    int native = GetEnvironmentVariableA("OSYX", marker, sizeof marker) > 0;
+    int native = GetEnvironmentVariableA("FERNT", marker, sizeof marker) > 0;
 
     WCHAR *profile = NULL, *roaming = NULL, *local = NULL, *sys = NULL;
     check("profile folder", SHGetKnownFolderPath(&ID_Profile, 0, NULL, &profile) == S_OK && profile && profile[1] == L':' && is_dir(profile));
@@ -152,7 +152,7 @@ void __stdcall start(void) {
     check_eq("an unknown CSIDL", (DWORD)SHGetFolderPathW(NULL, 0x7f, NULL, SHGFP_TYPE_CURRENT, buf), (DWORD)E_INVALIDARG);
 
     if (native) {
-        /* A fresh OSyx profile has no Videos folder. */
+        /* A fresh FerNT profile has no Videos folder. */
         WCHAR *v = (WCHAR *)1;
         check_eq("a missing folder", (DWORD)SHGetKnownFolderPath(&ID_Videos, 0, NULL, &v), 0x80070002);
         check("no path for a missing folder", v == NULL);
@@ -179,7 +179,7 @@ void __stdcall start(void) {
     ei.cbSize = sizeof ei;
     ei.fMask = SEE_MASK_NOCLOSEPROCESS;
     ei.lpVerb = L"open";
-    ei.lpFile = L"C:\\osyx-no-such-program.exe";
+    ei.lpFile = L"C:\\fernt-no-such-program.exe";
     BOOL launched = ShellExecuteExW(&ei);
     check("ShellExecuteExW reports a missing file", !launched && (INT_PTR)ei.hInstApp == SE_ERR_FNF);
     finish("shell");

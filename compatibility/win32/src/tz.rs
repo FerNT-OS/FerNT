@@ -1,16 +1,16 @@
-//! The time zone Windows programs see: the system zone of OSyx, a POSIX
+//! The time zone Windows programs see: the system zone of FerNT, a POSIX
 //! rule string in /etc/TZ (as the desktop clock uses), or UTC without one.
 //! The C runtime lets the TZ variable override it, as the UCRT does; TZ's
 //! Windows form ("PST8PDT", "XXX[+|-]h[:mm[:ss]][YYY]") is a POSIX string
 //! whose daylight rules default to the US ones, which is also what the
 //! UCRT applies.
 use alloc::string::String;
+pub use fernt_ui::time::Tz;
 use os_std::sync::Mutex;
-pub use osyx_ui::time::Tz;
 
 static SYSTEM: Mutex<Option<Tz>> = Mutex::new(None);
 
-/// The OSyx system zone (/etc/TZ), read once.
+/// The FerNT system zone (/etc/TZ), read once.
 pub fn system() -> Tz {
     let mut s = SYSTEM.lock().unwrap();
     s.get_or_insert_with(|| {

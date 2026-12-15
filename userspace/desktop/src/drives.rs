@@ -1,16 +1,16 @@
 //! The removable drives popup of the desktop shell: every USB stick or disk
-//! the kernel's media manager lists (`osyx_abi::media`), its volumes with
+//! the kernel's media manager lists (`fernt_abi::media`), its volumes with
 //! label, file system, size and use, an Open button (file manager) and an
 //! Eject button (safe removal) per disk.
 //!
 //! [`rows`] places everything from the list alone, so drawing and hit
 //! testing always agree.
 
+use fernt_abi::media::{fs_name, Disk, DiskState, Size, Volume};
+use fernt_gfx::Rect;
+use fernt_ui::layout::contains;
+use fernt_ui::{icon, Align, FontKind, Icon, Painter};
 use os_std::prelude::*;
-use osyx_abi::media::{fs_name, Disk, DiskState, Size, Volume};
-use osyx_gfx::Rect;
-use osyx_ui::layout::contains;
-use osyx_ui::{icon, Align, FontKind, Icon, Painter};
 
 pub const WIDTH: u32 = 400;
 const HEADER: i32 = 52;
@@ -204,7 +204,7 @@ pub fn draw(p: &mut Painter, view: &View) {
     if !view.message.is_empty() {
         let y = end.max(HEADER + 60);
         p.hline(12, y, WIDTH - 24, t.border);
-        let lines = osyx_ui::widget::wrap_text(p.fonts, FontKind::Ui, &view.message, WIDTH - 2 * PAD as u32);
+        let lines = fernt_ui::widget::wrap_text(p.fonts, FontKind::Ui, &view.message, WIDTH - 2 * PAD as u32);
         for (i, l) in lines.iter().take(2).enumerate() {
             p.text(FontKind::Ui, PAD, y + 10 + i as i32 * ul, l, t.warning);
         }

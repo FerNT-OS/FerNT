@@ -1,6 +1,6 @@
-use osyx_abi::{Errno, KIND_DIR, KIND_FILE, KIND_SYMLINK};
-use osyx_tmpfs::{TmpFs, NODE_COST, PAGE, ROOT};
-use osyx_vfs::{Cred, NewNode};
+use fernt_abi::{Errno, KIND_DIR, KIND_FILE, KIND_SYMLINK};
+use fernt_tmpfs::{TmpFs, NODE_COST, PAGE, ROOT};
+use fernt_vfs::{Cred, NewNode};
 use std::collections::BTreeMap;
 
 const ME: Cred = Cred { uid: 1000, gid: 100 };
@@ -72,7 +72,7 @@ fn empty_sparse_and_large_files() {
     assert_eq!(&buf, b"\0\0\0\0tail");
     assert_eq!(t.read(s, 12345, &mut buf).unwrap(), 8);
     assert_eq!(buf, [0; 8]);
-    assert_eq!(t.write(s, osyx_tmpfs::MAX_FILE_SIZE, b"x"), Err(Errno::FileTooLarge));
+    assert_eq!(t.write(s, fernt_tmpfs::MAX_FILE_SIZE, b"x"), Err(Errno::FileTooLarge));
     assert_eq!(t.write(s, u64::MAX, b"x"), Err(Errno::FileTooLarge));
     t.check().unwrap();
 }

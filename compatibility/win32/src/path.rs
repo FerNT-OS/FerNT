@@ -1,6 +1,6 @@
-//! Windows path names on the OSyx VFS.
+//! Windows path names on the FerNT VFS.
 //!
-//! `C:` is the OSyx root (`C:\home\user` is `/home/user`); `\` and `/`
+//! `C:` is the FerNT root (`C:\home\user` is `/home/user`); `\` and `/`
 //! both separate components; `\\?\` prefixes are accepted; `NUL` is
 //! `/dev/null`. Names are matched ASCII case-insensitively, component by
 //! component, keeping each file's canonical spelling (an exact match
@@ -73,9 +73,9 @@ pub enum Special {
     ConsoleIn,
 }
 
-/// Translates a Windows path to an absolute OSyx path (not yet matched
+/// Translates a Windows path to an absolute FerNT path (not yet matched
 /// case-insensitively). Errors are Win32 codes.
-pub fn to_osyx(win: &str, cwd: &str) -> Result<String, u32> {
+pub fn to_fernt(win: &str, cwd: &str) -> Result<String, u32> {
     if win.is_empty() || win.len() > MAX_PATH_CHARS || win.contains('\0') {
         return Err(if win.len() > MAX_PATH_CHARS { ERROR_FILENAME_EXCED_RANGE } else { ERROR_INVALID_NAME });
     }
@@ -142,13 +142,13 @@ pub fn special(win: &str) -> Option<Special> {
     }
 }
 
-/// The OSyx path back as a Windows path.
-pub fn to_windows(osyx: &str) -> String {
+/// The FerNT path back as a Windows path.
+pub fn to_windows(fernt: &str) -> String {
     let mut s = String::from("C:");
-    if osyx == "/" {
+    if fernt == "/" {
         s.push('\\');
     } else {
-        s.push_str(&osyx.replace('/', "\\"));
+        s.push_str(&fernt.replace('/', "\\"));
     }
     s
 }

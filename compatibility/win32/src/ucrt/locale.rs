@@ -68,13 +68,13 @@ pub fn ctype_utf8() -> bool {
     current().utf8(LC_CTYPE)
 }
 
-/// One locale name (not composite): Some(utf8?) when OSyx can provide it.
+/// One locale name (not composite): Some(utf8?) when FerNT can provide it.
 fn parse_one(name: &str) -> Option<bool> {
     let n = name.trim();
     if n == "C" {
         return Some(false);
     }
-    // "" is the user default: OSyx's ANSI code page is UTF-8 and it has
+    // "" is the user default: FerNT's ANSI code page is UTF-8 and it has
     // no national conventions beyond C.
     if n.is_empty() {
         return Some(true);

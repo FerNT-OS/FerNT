@@ -9,7 +9,7 @@ Windows API the Win32 layer in `compatibility/win32` implements, for x64 and for
 .\scripts\win-test.ps1 -Parity             # run the Windows tests, then scan their log
 .\scripts\win-parity.ps1 -Test             # unit tests of the tool
 .\scripts\win-parity.ps1 -FailOnRegression # exit 2 if a scan is worse than the previous one
-.\scripts\win-parity.ps1 -Runtime          # boot OSyx and cross-check the source scan against
+.\scripts\win-parity.ps1 -Runtime          # boot FerNT and cross-check the source scan against
                                            # the compiled export tables (winrun --exports)
 .\scripts\win-parity.ps1 -ExtractSteam     # add the NSIS plug-ins of SteamSetup.exe (needs 7-Zip)
 .\scripts\win-parity.ps1 -Reference        # rebuild the reference dataset (see below)
@@ -22,7 +22,7 @@ Windows API the Win32 layer in `compatibility/win32` implements, for x64 and for
   `System32`, x86 from `SysWOW64`). `MANIFEST.json` records the Windows build; every DLL
   file carries its file version and SHA-256. Percentages are only meaningful against that
   build. Ordinal-only exports are recorded but not scored.
-* **OSyx exports** - found by reading the sources: `builtins()` in `loader.rs` and the
+* **FerNT exports** - found by reading the sources: `builtins()` in `loader.rs` and the
   `exports()` functions it reaches. `-Runtime` compares that with the compiled tables.
 * **Classes** (static heuristic over each exported function body, delegations followed):
 

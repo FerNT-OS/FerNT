@@ -4,8 +4,8 @@
 //! (objsec.rs) evaluates. The process token is root: High integrity with
 //! the administrator's privileges; other users: Medium.
 //!
-//! OSyx enforces file and process access by uid alone, so code can only
-//! *run* with a token whose restrictions OSyx would honour: one equivalent
+//! FerNT enforces file and process access by uid alone, so code can only
+//! *run* with a token whose restrictions FerNT would honour: one equivalent
 //! to the process token. Impersonating or starting a process with a
 //! restricted, deny-only, lower-integrity or privilege-reduced token fails
 //! with ERROR_NOT_SUPPORTED, and the process token's own integrity level
@@ -227,7 +227,7 @@ fn need(t: &Token, access: u32) -> Result<(), u32> {
     }
 }
 
-/// Whether code may run with this token on OSyx: it must grant and deny
+/// Whether code may run with this token on FerNT: it must grant and deny
 /// exactly what the process token does.
 fn runnable(t: &Token, d: &TokenData) -> bool {
     let (uid, gid) = os_sys::getuid();
@@ -307,8 +307,8 @@ fn token_info(t: &Token, d: &TokenData, class: u32, base: u64, ptr: usize) -> Re
         8 => data = u32b(if d.impersonation.is_some() { 2 } else { 1 }),
         9 => data = u32b(d.impersonation.ok_or(ERROR_INVALID_PARAMETER)?),
         11 => data = sid_groups(&d.restricting.iter().map(|s| (s.clone(), GROUP_ON)).collect::<Vec<_>>(), base, ptr),
-        12 => data = u32b(1), // OSyx has one interactive session
-        // TokenElevationType: OSyx has no split (filtered) admin tokens.
+        12 => data = u32b(1), // FerNT has one interactive session
+        // TokenElevationType: FerNT has no split (filtered) admin tokens.
         18 => data = u32b(1),
         20 => data = u32b(u32::from(t.uid == 0)),
         25 => {
@@ -674,7 +674,7 @@ fn set_info(t: &Token, class: u32, info: *const u8, len: u32) -> Result<(), u32>
                 return Err(ERROR_PRIVILEGE_NOT_HELD); // raising needs SeTcbPrivilege
             }
             if is_process && level != d.integrity {
-                // OSyx cannot confine this process to a lower integrity level.
+                // FerNT cannot confine this process to a lower integrity level.
                 return Err(ERROR_NOT_SUPPORTED);
             }
             d.integrity = level;

@@ -11,7 +11,7 @@
 use crate::simd;
 use alloc::vec;
 use alloc::vec::Vec;
-use osyx_gfx::{isqrt, Color, Rect, Surface};
+use fernt_gfx::{isqrt, Color, Rect, Surface};
 
 /// Read-only view of client pixels (`0xAARRGGBB`, premultiplied alpha
 /// when `alpha` is set).

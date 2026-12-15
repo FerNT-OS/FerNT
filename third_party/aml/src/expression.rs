@@ -596,7 +596,7 @@ where
             DebugVerbosity::AllScopes,
             "DefObjectType",
             choice!(
-                // OSyx: any SuperName, so also `DerefOf (Index (...))`.
+                // FerNT: any SuperName, so also `DerefOf (Index (...))`.
                 super_name().map_with_context(|target, context| {
                     if matches!(target, crate::name_object::Target::Debug) {
                         return (Ok(AmlValue::Integer(16)), context);
@@ -665,7 +665,7 @@ where
                     }
 
                     /*
-                     * OSyx: NumElements may be larger than the initializer
+                     * FerNT: NumElements may be larger than the initializer
                      * list (`Package (0x04) {}`, the usual way firmware
                      * declares a package it fills later); the rest of the
                      * elements are uninitialized, here zero. Only a list
@@ -683,7 +683,7 @@ where
         .map(|((), package)| Ok(package))
 }
 
-/// OSyx: `DefVarPackage`, whose element count is computed at run time.
+/// FerNT: `DefVarPackage`, whose element count is computed at run time.
 pub fn def_var_package<'a, 'c>() -> impl Parser<'a, 'c, AmlValue>
 where
     'c: 'a,
@@ -733,7 +733,7 @@ pub fn package_element<'a, 'c>() -> impl Parser<'a, 'c, AmlValue>
 where
     'c: 'a,
 {
-    // OSyx: firmware builds the `_BST` package from locals and arguments
+    // FerNT: firmware builds the `_BST` package from locals and arguments
     // (`Package () { Local0, Local1, ... }`); they are taken by value.
     choice!(
         data_ref_object(),
@@ -747,7 +747,7 @@ where
     )
 }
 
-/// OSyx: the arithmetic and logic operators of ACPI 19.6 that firmware
+/// FerNT: the arithmetic and logic operators of ACPI 19.6 that firmware
 /// battery and EC methods use (the interpreter had Add, And and the shifts).
 macro_rules! binary_operator {
     ($fn_name:ident, $opcode:expr, $label:literal, |$l:ident, $r:ident| $body:expr) => {
@@ -957,7 +957,7 @@ where
         .map_with_context(|((), ((operand, shift_count), target)), context| {
             let operand = try_with_context!(context, operand.as_integer(context));
             let shift_count = try_with_context!(context, shift_count.as_integer(context));
-            // OSyx: shifting by the integer width or more leaves zero.
+            // FerNT: shifting by the integer width or more leaves zero.
             let result = AmlValue::Integer(TryInto::<u32>::try_into(shift_count).ok().and_then(|n| operand.checked_shl(n)).unwrap_or(0));
 
             try_with_context!(context, context.store(target, result.clone()));
@@ -1049,7 +1049,7 @@ where
         })
 }
 
-/// OSyx: the bytes `DefToBuffer` produces. An integer is copied as its
+/// FerNT: the bytes `DefToBuffer` produces. An integer is copied as its
 /// eight little-endian bytes; a string keeps its terminating null.
 fn to_buffer_bytes(value: &AmlValue, context: &AmlContext) -> Result<Vec<u8>, AmlError> {
     match value {
@@ -1212,7 +1212,7 @@ where
         .then(comment_scope(
             DebugVerbosity::Scopes,
             "DefAcquire",
-            // OSyx: the timeout is a WordData (`0xFFFF` in nearly every
+            // FerNT: the timeout is a WordData (`0xFFFF` in nearly every
             // firmware), not a TermArg: read as one it left a stray byte.
             super_name().then(take_u16()).map(|(_mutex, _timeout)| Ok(AmlValue::Integer(0))),
         ))
@@ -1239,7 +1239,7 @@ where
         .map(|((), result)| Ok(result))
 }
 
-/// OSyx: `RefOf`. The interpreter has no reference objects; the object
+/// FerNT: `RefOf`. The interpreter has no reference objects; the object
 /// itself stands in for a reference to it, and `DerefOf` passes it through.
 fn def_ref_of<'a, 'c>() -> impl Parser<'a, 'c, AmlValue>
 where
@@ -1260,7 +1260,7 @@ where
         .map(|((), result)| Ok(result))
 }
 
-/// OSyx: one-operand integer operators with a target.
+/// FerNT: one-operand integer operators with a target.
 macro_rules! unary_operator {
     ($fn_name:ident, $opcode:expr, $label:literal, |$v:ident| $body:expr) => {
         fn $fn_name<'a, 'c>() -> impl Parser<'a, 'c, AmlValue>
@@ -1303,7 +1303,7 @@ unary_operator!(def_to_bcd, ext_opcode(opcode::EXT_DEF_TO_BCD_OP), "DefToBCD", |
     bcd
 });
 
-/// OSyx: `Match`: the index of the first package element, from `StartIndex`
+/// FerNT: `Match`: the index of the first package element, from `StartIndex`
 /// on, that satisfies both comparisons; `Ones` when there is none.
 fn def_match<'a, 'c>() -> impl Parser<'a, 'c, AmlValue>
 where
@@ -1354,7 +1354,7 @@ where
         .map(|((), result)| Ok(result))
 }
 
-/// OSyx: `Timer`: a monotonic count of 100 ns units.
+/// FerNT: `Timer`: a monotonic count of 100 ns units.
 fn def_timer<'a, 'c>() -> impl Parser<'a, 'c, AmlValue>
 where
     'c: 'a,
@@ -1363,7 +1363,7 @@ where
         .map_with_context(|(), context| (Ok(AmlValue::Integer(context.handler.timer_100ns())), context))
 }
 
-/// OSyx: `LoadTable` names a table for the host to load; none is loaded
+/// FerNT: `LoadTable` names a table for the host to load; none is loaded
 /// from inside a method, and zero ("no table") is the documented result.
 fn def_load_table<'a, 'c>() -> impl Parser<'a, 'c, AmlValue>
 where
@@ -1414,7 +1414,7 @@ where
             .feed(|(path, num_args)| {
                 move |mut input: &'a [u8], mut context: &'c mut AmlContext| -> ParseResult<'a, 'c, AmlValue> {
                     let Some(num_args) = num_args else {
-                        // OSyx: not a method: the object's value (a field is read now).
+                        // FerNT: not a method: the object's value (a field is read now).
                         let value = match context.namespace.get_by_path(&path).cloned().and_then(|v| v.resolved(context)) {
                             Ok(value) => value,
                             Err(err) => return Err((input, context, Propagate::Err(err))),
@@ -1422,7 +1422,7 @@ where
                         return Ok((input, context, value));
                     };
                     /*
-                     * OSyx: the arguments, each with where it came from: a
+                     * FerNT: the arguments, each with where it came from: a
                      * package argument is the caller's package (see
                      * `ArgSource`), so the callee's element stores must
                      * reach it.

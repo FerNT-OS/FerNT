@@ -1,6 +1,6 @@
 {
   "date": "2026-10-23",
-  "osyx_version": "0.1.0",
+  "fernt_version": "0.1.0",
   "status": "blocked_before_entry_point",
   "browser_functional_tests": "not reached",
   "launcher_registered": false,
@@ -236,7 +236,7 @@
     "unresolved_import_occurrences": 4314,
     "startup_unresolved_occurrences": 428,
     "windows_fixture_checks": 40,
-    "osyx_security_checks_per_uid": 46,
+    "fernt_security_checks_per_uid": 46,
     "tested_uids": [
       0,
       1000

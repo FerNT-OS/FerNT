@@ -111,20 +111,20 @@ fn snapshot(text: &mut alloc::vec::Vec<u8>) -> u64 {
 /// Log bytes already on the stick; also serialises the writers of the copy.
 static ON_STICK: KMutex<u64> = KMutex::new(u64::MAX);
 
-/// Writes the log to the live stick's EFI partition (`osyx-kernel.log` in
+/// Writes the log to the live stick's EFI partition (`fernt-kernel.log` in
 /// its root folder, readable on another computer) or, on an installed
-/// system, to `/var/log/osyx-kernel.log`, now, from the calling thread. Called before
+/// system, to `/var/log/fernt-kernel.log`, now, from the calling thread. Called before
 /// steps that can hang a real machine (driver attach, firmware start), so
 /// the copy ends just before them; the klog thread refreshes it as well.
 pub fn sync_log_file() {
-    use osyx_abi::{OPEN_CREATE, OPEN_TRUNCATE, OPEN_WRITE};
+    use fernt_abi::{OPEN_CREATE, OPEN_TRUNCATE, OPEN_WRITE};
     let mut on_stick = ON_STICK.lock();
     let cx = crate::vfs::Lookup::kernel();
     // The live stick's EFI partition, or the installed system's /var/log.
-    let path = if crate::vfs::stat(&cx, "/boot/EFI/OSYX/BIN/rootfs.z").is_ok() {
-        "/boot/osyx-kernel.log"
-    } else if crate::vfs::stat(&cx, "/etc/osyx/installed").is_ok() && crate::vfs::stat(&cx, "/var/log").is_ok() {
-        "/var/log/osyx-kernel.log"
+    let path = if crate::vfs::stat(&cx, "/boot/EFI/FERNT/BIN/rootfs.z").is_ok() {
+        "/boot/fernt-kernel.log"
+    } else if crate::vfs::stat(&cx, "/etc/fernt/installed").is_ok() && crate::vfs::stat(&cx, "/var/log").is_ok() {
+        "/var/log/fernt-kernel.log"
     } else {
         return;
     };
@@ -143,7 +143,7 @@ pub fn sync_log_file() {
 }
 
 fn log_file_thread(_: u64, _: u64) {
-    use osyx_abi::{OPEN_CREATE, OPEN_TRUNCATE, OPEN_WRITE};
+    use fernt_abi::{OPEN_CREATE, OPEN_TRUNCATE, OPEN_WRITE};
     let mut saved = u64::MAX;
     let mut text = alloc::vec::Vec::with_capacity(LOG_MAX);
     loop {

@@ -12,7 +12,7 @@ _Static_assert(sizeof(FIXED_INFO) == 600, "network layout");
 _Static_assert(sizeof(ICMP_ECHO_REPLY) == 40, "icmp layout");
 _Static_assert(sizeof(WIN32_FIND_DATAW) == 592, "find layout");
 
-/* The interface-change callback OSyx registers but never calls. The types
+/* The interface-change callback FerNT registers but never calls. The types
  * are spelled out here because mingw's netioapi.h needs a newer target
  * version than this program sets. */
 typedef void(WINAPI *ip_change_cb)(PVOID context, PVOID row, int type);
@@ -37,8 +37,8 @@ void __stdcall start(void) {
     check("volume capacity from root filesystem", GetDiskFreeSpaceExW(L"C:\\", NULL, &total, &freeb) && total.QuadPart > 0 && freeb.QuadPart <= total.QuadPart);
     check("volume filesystem name and source label", GetVolumeInformationW(L"C:\\", label, 128, &serial, &maxname, &flags, fs, 32) && fs[0] && maxname == 255);
     WIN32_FIND_DATAW fd;
-    HANDLE search = FindFirstFileW(L"C:\\osyx-seed\\HELLO.*", &fd);
-    check("directory search matches case-insensitive wildcard and size", search != INVALID_HANDLE_VALUE && fd.nFileSizeLow == sizeof("Hello from the OSyx root file system!\n") - 1 && fd.cFileName[0] == 'h');
+    HANDLE search = FindFirstFileW(L"C:\\fernt-seed\\HELLO.*", &fd);
+    check("directory search matches case-insensitive wildcard and size", search != INVALID_HANDLE_VALUE && fd.nFileSizeLow == sizeof("Hello from the FerNT root file system!\n") - 1 && fd.cFileName[0] == 'h');
     check("directory enumeration reaches end", !FindNextFileW(search, &fd) && GetLastError() == ERROR_NO_MORE_FILES);
     check("find handle closed once", FindClose(search) && !FindClose(search) && GetLastError() == ERROR_INVALID_HANDLE);
     check("change directory before root drive search", SetCurrentDirectoryW(L"C:\\home\\user"));
@@ -72,7 +72,7 @@ void __stdcall start(void) {
           watched == NO_ERROR && change != NULL && cancel(change) == NO_ERROR &&
               cancel(change) == ERROR_INVALID_PARAMETER);
     HANDLE ping = IcmpCreateFile();
-    char reply[128], payload[] = "OSyx echo";
+    char reply[128], payload[] = "FerNT echo";
     DWORD replies = IcmpSendEcho(ping, 0x0100007f, payload, sizeof payload, NULL, reply, sizeof reply, 2000);
     ICMP_ECHO_REPLY *echo = (ICMP_ECHO_REPLY *)reply;
     check("native ICMP echo preserves payload", replies == 1 && echo->Status == 0 && echo->DataSize == sizeof payload && mem_eq(echo->Data, payload, sizeof payload));

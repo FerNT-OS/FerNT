@@ -1,9 +1,9 @@
 //! Interrupt Descriptor Table, entry stubs and the common dispatcher.
 //!
-//! Every vector has a 16-byte stub in `osyx_isr_table` that normalises the
+//! Every vector has a 16-byte stub in `fernt_isr_table` that normalises the
 //! stack (pushes a zero error code where the CPU does not), pushes the vector
-//! number and jumps to `osyx_isr_common`, which saves all general purpose
-//! registers into a [`TrapFrame`] and calls [`osyx_interrupt_dispatch`].
+//! number and jumps to `fernt_isr_common`, which saves all general purpose
+//! registers into a [`TrapFrame`] and calls [`fernt_interrupt_dispatch`].
 
 use super::gdt::{self, KERNEL_CS};
 use core::arch::{asm, global_asm};
@@ -13,8 +13,8 @@ global_asm!(
     r#"
     .section .text
     .balign 16
-    .global osyx_isr_table
-osyx_isr_table:
+    .global fernt_isr_table
+fernt_isr_table:
     .set vec, 0
     .rept 256
     .balign 16
@@ -23,11 +23,11 @@ osyx_isr_table:
     pushq $0
     .endif
     pushq $vec
-    jmp osyx_isr_common
+    jmp fernt_isr_common
     .set vec, vec + 1
     .endr
 
-osyx_isr_common:
+fernt_isr_common:
     testb $3,24(%rsp)
     jz 1f
     swapgs
@@ -52,11 +52,11 @@ osyx_isr_common:
     // An interrupt keeps RFLAGS.AC: user code may have set it, and a kernel
     // copy may be inside its user access window. Handlers run with SMAP in
     // force; iretq restores the interrupted flags.
-    cmpb $0, osyx_smap_on(%rip)
+    cmpb $0, fernt_smap_on(%rip)
     je 3f
     clac
 3:
-    call osyx_interrupt_dispatch
+    call fernt_interrupt_dispatch
     popq %r15
     popq %r14
     popq %r13
@@ -83,7 +83,7 @@ osyx_isr_common:
 );
 
 extern "C" {
-    static osyx_isr_table: [u8; 256 * 16];
+    static fernt_isr_table: [u8; 256 * 16];
 }
 
 /// Register state saved on interrupt entry (lowest address first).
@@ -140,7 +140,7 @@ struct Pointer {
 /// # Safety
 /// Must run once after `gdt::init` (the gates reference KERNEL_CS and the IST).
 pub unsafe fn init() {
-    let table = &raw const osyx_isr_table as u64;
+    let table = &raw const fernt_isr_table as u64;
     let idt = &raw mut IDT;
     for v in 0..256usize {
         let handler = table + v as u64 * 16;

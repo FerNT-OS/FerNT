@@ -1,4 +1,4 @@
-//! The OSyx desktop shell (`/system/bin/desktop`), started by PRISM and
+//! The FerNT desktop shell (`/system/bin/desktop`), started by PRISM and
 //! granted the shell role. A separate process from the compositor: if it
 //! crashes, PRISM keeps every application window and starts it again.
 //!
@@ -20,63 +20,65 @@ mod drives;
 mod elevate;
 
 use common::{load_apps, system_tz, unix_now, AppEntry};
+use fernt_abi::battery::Status as Battery;
+use fernt_abi::media::{self, Change, Disk, DiskState};
+use fernt_gfx::{lerp, rgb, Color, Rect, Surface};
+use fernt_input::{button, key, modifier};
+use fernt_ui::layout::{contains, inset};
+use fernt_ui::options::{BatteryWarning, BatteryWatch, ClockOptions, PowerOptions};
+use fernt_ui::time::Tz;
+use fernt_ui::widget::{Button, ButtonStyle, Checkbox, Column, Dialog, ListItem, ListView, Menu, MenuItem, TextField};
+use fernt_ui::{icon, Align, Event as Ui, FontKind, Fonts, Icon, Painter, Response, Theme};
 use os_std::prelude::*;
 use os_std::process::{self, Command};
 use os_std::time::{Duration, Instant};
 use os_std::{system, thread};
-use osyx_abi::battery::Status as Battery;
-use osyx_abi::media::{self, Change, Disk, DiskState};
-use osyx_gfx::{lerp, rgb, Color, Rect, Surface};
-use osyx_input::{button, key, modifier};
-use osyx_ui::layout::{contains, inset};
-use osyx_ui::options::{BatteryWarning, BatteryWatch, ClockOptions, PowerOptions};
-use osyx_ui::time::Tz;
-use osyx_ui::widget::{Button, ButtonStyle, Checkbox, Column, Dialog, ListItem, ListView, Menu, MenuItem, TextField};
-use osyx_ui::{icon, Align, Event as Ui, FontKind, Fonts, Icon, Painter, Response, Theme};
 use prism_client::ui::Adapter;
 use prism_client::{proto, Action, Connection, Event, Role, Window, WindowSpec};
 use prism_proto::{state, WindowInfo};
 
 os_std::entry!(main);
 
-/// Top status bar and floating dock geometry.
-const PANEL_H: u32 = 28;
-const DOCK_H: u32 = 56;
-const DOCK_MARGIN: u32 = 10;
-/// The dock window extends into the bottom margin so the pointer can move
-/// between the bottom edge and the icons without leaving the dock.
+/// Auto-hiding Windows 11 style taskbar along the bottom edge.
+const DOCK_H: u32 = 44;
+const DOCK_MARGIN: u32 = 0;
 const DOCK_WINDOW_H: u32 = DOCK_H + DOCK_MARGIN;
-/// How much of the dock stays visible at the bottom edge while hidden.
-const DOCK_PEEK: u32 = 8;
-const DOCK_RADIUS: u32 = 18;
+/// How much of the taskbar stays visible at the bottom edge while hidden.
+const DOCK_PEEK: u32 = 4;
+const DOCK_RADIUS: u32 = 0;
 const DOCK_ANIM_MS: u64 = 180;
 const DOCK_FRAME_MS: u64 = 16;
 const DOCK_HIDE_DELAY_MS: u64 = 650;
 const DOCK_GRACE_MS: u64 = 2500;
-const POPUP_RADIUS: u32 = 14;
-const NOTE_RADIUS: u32 = 12;
-const PANEL_GLASS: u32 = 222;
-const DOCK_GLASS: u32 = 226;
-const POPUP_GLASS: u32 = 236;
-const NOTE_GLASS: u32 = 232;
-/// Build watermark edition label.
-const EDITION: &str = "Preview";
+const POPUP_RADIUS: u32 = 8;
+const NOTE_RADIUS: u32 = 8;
+const DOCK_GLASS: u32 = 244;
+const POPUP_GLASS: u32 = 242;
+const NOTE_GLASS: u32 = 240;
 const NOTE_W: u32 = 360;
 const NOTE_H: u32 = 84;
 const NOTE_MS: u64 = 6000;
 const MAX_NOTES: usize = 4;
-const LAUNCHER_W: u32 = 620;
+const LAUNCHER_W: u32 = 640;
 const LAUNCHER_H: u32 = 600;
-const CLOCK_W: u32 = 78;
-/// The launcher's tile grid.
-const TILE_W: u32 = 132;
-const TILE_H: u32 = 92;
-const TILE_GAP: u32 = 12;
-const GRID_COLS: usize = 4;
-const GRID_X: i32 = 28;
-const GRID_Y: i32 = 120;
+const TASKVIEW_W: u32 = 760;
+const TASKVIEW_H: u32 = 460;
+const TASKVIEW_COLS: usize = 3;
+const TASKVIEW_TILE_W: u32 = 226;
+const TASKVIEW_TILE_H: u32 = 124;
+const TASKVIEW_GAP: u32 = 16;
+const TASKVIEW_X: i32 = 24;
+const TASKVIEW_Y: i32 = 24;
+const CLOCK_W: u32 = 84;
+/// The Start menu's pinned tile grid.
+const TILE_W: u32 = 92;
+const TILE_H: u32 = 88;
+const TILE_GAP: u32 = 8;
+const GRID_COLS: usize = 6;
+const GRID_X: i32 = 24;
+const GRID_Y: i32 = 104;
 /// Quick settings button (network and sound icons) and its panel.
-const QUICK_W: u32 = 64;
+const QUICK_W: u32 = 56;
 const QUICK_PANEL_W: u32 = 360;
 const QUICK_PANEL_H: u32 = 316;
 const WIFI_PANEL_H: u32 = 400;
@@ -179,6 +181,10 @@ enum PopupKind {
     Drives {
         view: drives::View,
     },
+    /// Open windows in a grid, for the taskbar's Task View button.
+    TaskView {
+        items: Vec<WindowInfo>,
+    },
 }
 
 /// Battery indicator width on the top bar, with and without the percentage.
@@ -188,16 +194,16 @@ const BATTERY_W_ICON: u32 = 38;
 /// Drives button width on the top bar.
 const DRIVES_W: u32 = 36;
 
-/// The battery state `batteryd` publishes (see `osyx_abi::battery`); `None`
+/// The battery state `batteryd` publishes (see `fernt_abi::battery`); `None`
 /// without a battery.
 fn read_battery() -> Option<Battery> {
-    let text = os_std::fs::read_to_string(osyx_abi::BATTERY_STATUS_PATH).ok()?;
+    let text = os_std::fs::read_to_string(fernt_abi::BATTERY_STATUS_PATH).ok()?;
     Battery::parse(&text).filter(Battery::present)
 }
 
 /// The notification shown when the battery indicator is clicked.
 fn battery_note(b: &Battery) -> (String, String) {
-    use osyx_abi::battery::State;
+    use fernt_abi::battery::State;
     let level = if b.state == State::Unknown && b.percent == 0 {
         String::from("Battery")
     } else {
@@ -264,11 +270,11 @@ impl Sound {
     }
 
     /// Applies the default output and input cards chosen in Settings
-    /// (`/etc/osyx/audio`: `output=card` and `input=card` lines). A card
+    /// (`/etc/fernt/audio`: `output=card` and `input=card` lines). A card
     /// that is gone is left out; the kernel's own choice stays.
     fn restore_cards() {
         use os_std::io::Write;
-        let Ok(saved) = os_std::fs::read_to_string("/etc/osyx/audio") else { return };
+        let Ok(saved) = os_std::fs::read_to_string("/etc/fernt/audio") else { return };
         for line in saved.lines().map(str::trim).filter(|l| l.starts_with("output=") || l.starts_with("input=")) {
             let applied = os_std::fs::OpenOptions::new()
                 .write(true)
@@ -493,6 +499,7 @@ impl Popup {
             PopupKind::Menu { purpose: MenuPurpose::Power, .. } => PopupTag::PowerMenu,
             PopupKind::Quick { .. } => PopupTag::Quick,
             PopupKind::Drives { .. } => PopupTag::Drives,
+            PopupKind::TaskView { .. } => PopupTag::TaskView,
             _ => PopupTag::Other,
         }
     }
@@ -504,6 +511,7 @@ enum PopupTag {
     PowerMenu,
     Quick,
     Drives,
+    TaskView,
     Other,
 }
 
@@ -545,7 +553,8 @@ impl DockReveal {
 
 enum PanelAction {
     Launcher,
-    Power,
+    Search,
+    TaskView,
     Task(usize),
     Pinned(usize),
     PinnedMenu(usize, i32),
@@ -565,7 +574,7 @@ static EXITS: os_std::sync::Mutex<Vec<(u64, i32)>> = os_std::sync::Mutex::new(Ve
 struct Shell {
     conn: Connection,
     fonts: Fonts,
-    clipboard: osyx_ui::Clipboard,
+    clipboard: fernt_ui::Clipboard,
     theme: Theme,
     adapter: Adapter,
     start: Instant,
@@ -576,16 +585,16 @@ struct Shell {
     /// The default wallpaper image file, if installed.
     image: Option<Vec<u8>>,
     style: usize,
-    /// Full-width top status bar.
-    panel: Window,
-    /// Centered floating glass dock.
+    watermark: bool,
+    /// Full-width bottom taskbar (auto-hides).
     dock: Window,
     dock_x: i32,
     dock_w: u32,
     dock_reveal: DockReveal,
     dock_sent: Option<(i32, i32, u32, u32)>,
     launcher_btn: Button,
-    power_btn: Button,
+    search_btn: Button,
+    taskview_btn: Button,
     tasks: Vec<Button>,
     dock_tip: Option<DockTip>,
     /// Applications pinned to the taskbar, and their buttons.
@@ -621,8 +630,8 @@ struct Shell {
     /// last read (ms).
     battery: Option<Battery>,
     battery_checked: u64,
-    /// Settings > Power (`/etc/osyx/power`) and Date & Time
-    /// (`/etc/osyx/clock`), read along with the battery.
+    /// Settings > Power (`/etc/fernt/power`) and Date & Time
+    /// (`/etc/fernt/clock`), read along with the battery.
     power: PowerOptions,
     clock_options: ClockOptions,
     /// Which low-battery warnings were shown for this discharge.
@@ -649,6 +658,8 @@ struct Shell {
     lock: Option<LockScreen>,
     /// A key was pressed while Super was held (no launcher on release).
     super_used: bool,
+    /// Windows minimized by Super+D, restored by pressing it again.
+    show_desktop: Vec<u32>,
 }
 
 /// The lock screen: a full-screen window above everything with a
@@ -681,7 +692,7 @@ fn password_ok(entered: &str) -> bool {
             Err(_) => return false,
         }
     }
-    osyx_install::hash_password(entered, &salt) == secret
+    fernt_install::hash_password(entered, &salt) == secret
 }
 
 fn main() -> i32 {
@@ -700,22 +711,17 @@ fn main() -> i32 {
         return 1;
     }
     let (w, h) = (conn.screen_width, conn.screen_height);
-    let initial_dock_w = (w / 3).clamp(320, (w / 2).saturating_sub(16));
-    let initial_dock_x = (w.saturating_sub(initial_dock_w) / 2) as i32;
+    let initial_dock_w = w;
+    let initial_dock_x = 0;
     let initial_dock_y = (h.saturating_sub(DOCK_WINDOW_H)) as i32;
     let windows = conn.create_window(WindowSpec::with_role(Role::Desktop, 0, 0, w, h)).and_then(|d| {
-        let mut top = WindowSpec::with_role(Role::Panel, 0, 0, w, PANEL_H);
-        top.alpha = true;
-        top.title = String::from("top bar");
-        conn.create_window(top).and_then(|p| {
-            let mut dock =
-                WindowSpec::with_role(Role::Panel, initial_dock_x, initial_dock_y, initial_dock_w, DOCK_WINDOW_H);
-            dock.alpha = true;
-            dock.title = String::from("dock");
-            conn.create_window(dock).map(|dock| (d, p, dock))
-        })
+        let mut dock = WindowSpec::with_role(Role::Panel, 0, initial_dock_y, w, DOCK_WINDOW_H);
+        dock.alpha = true;
+        dock.title = String::from("taskbar");
+        dock.flags |= proto::window_flags::SKIP_TASKBAR;
+        conn.create_window(dock).map(|dock| (d, dock))
     });
-    let (desktop, panel, dock) = match windows {
+    let (desktop, dock) = match windows {
         Ok(v) => v,
         Err(e) => {
             eprintln!("desktop: cannot create the desktop windows: {e}");
@@ -727,7 +733,7 @@ fn main() -> i32 {
     let mut shell = Shell {
         conn,
         fonts,
-        clipboard: osyx_ui::Clipboard::default(),
+        clipboard: fernt_ui::Clipboard::default(),
         theme: common::configured_theme(),
         adapter: Adapter::default(),
         start: Instant::now(),
@@ -735,20 +741,21 @@ fn main() -> i32 {
         h,
         desktop,
         wallpaper: vec![0; (w * h) as usize],
-        image: os_std::fs::read(DEFAULT_WALLPAPER).ok().filter(|d| osyx_gfx::Image::parse(d).is_ok()),
-        style: os_std::fs::read_to_string("/etc/osyx/wallpaper")
+        image: os_std::fs::read(DEFAULT_WALLPAPER).ok().filter(|d| fernt_gfx::Image::parse(d).is_ok()),
+        style: os_std::fs::read_to_string("/etc/fernt/wallpaper")
             .ok()
             .and_then(|s| s.trim().parse::<usize>().ok())
             .unwrap_or(0)
             % WALLPAPERS,
-        panel,
+        watermark: common::watermark_enabled(),
         dock,
         dock_x: initial_dock_x,
         dock_w: initial_dock_w,
         dock_reveal: DockReveal::shown(),
         dock_sent: Some((initial_dock_x, initial_dock_y, initial_dock_w, DOCK_WINDOW_H)),
-        launcher_btn: Button::new(0, "", ButtonStyle::Flat).with_icon(Icon::Apps),
-        power_btn: Button::new(0, "", ButtonStyle::Flat).with_icon(Icon::Power),
+        launcher_btn: Button::new(0, "", ButtonStyle::Flat).with_icon(Icon::Start),
+        search_btn: Button::new(0, "", ButtonStyle::Flat).with_icon(Icon::Search),
+        taskview_btn: Button::new(0, "", ButtonStyle::Flat).with_icon(Icon::TaskView),
         tasks: Vec::new(),
         dock_tip: None,
         pinned: common::load_pins(),
@@ -790,6 +797,7 @@ fn main() -> i32 {
         elevated: Vec::new(),
         lock: None,
         super_used: false,
+        show_desktop: Vec::new(),
     };
     let t0 = Instant::now();
     if shell.image.is_none() {
@@ -978,7 +986,6 @@ impl Shell {
                 if theme != self.theme {
                     self.theme = theme;
                     self.desktop.dirty = true;
-                    self.panel.dirty = true;
                     self.dock.dirty = true;
                     if let Some(p) = &mut self.popup {
                         p.win.dirty = true;
@@ -1048,6 +1055,12 @@ impl Shell {
                     })
                     .collect();
                 self.windows = prism_core::taskbar::group(windows, &families);
+                if let Some(p) = &mut self.popup {
+                    if let PopupKind::TaskView { items } = &mut p.kind {
+                        *items = self.windows.clone();
+                        p.win.dirty = true;
+                    }
+                }
                 self.layout_panel();
                 return;
             }
@@ -1064,7 +1077,6 @@ impl Shell {
             _ => {}
         }
         self.desktop.on_event(&ev);
-        self.panel.on_event(&ev);
         self.dock.on_event(&ev);
         if let Some(p) = &mut self.popup {
             p.win.on_event(&ev);
@@ -1084,9 +1096,17 @@ impl Shell {
             return;
         }
         if let Event::Key { window, usage, state: s, modifiers, .. } = ev {
-            // Super and Super+key shortcuts reach the panel wherever the
-            // focus is. Super alone opens the launcher when released.
-            if window == self.panel.id {
+            // Super and Super+key shortcuts reach the taskbar wherever the
+            // focus is. Super alone opens the Start menu when released.
+            if window == self.dock.id {
+                if s == proto::key_state::DOWN
+                    && usage == key::ESCAPE
+                    && modifiers & modifier::CTRL != 0
+                    && modifiers & modifier::SHIFT != 0
+                {
+                    self.launch("Task Manager", "/system/bin/taskmgr");
+                    return;
+                }
                 if matches!(usage, key::MUTE | key::VOLUME_UP | key::VOLUME_DOWN) {
                     if s != proto::key_state::UP {
                         self.volume_key(usage);
@@ -1114,8 +1134,6 @@ impl Shell {
         let Some((win, ui)) = self.adapter.translate(&ev) else { return };
         if win == self.desktop.id {
             self.desktop_input(ui);
-        } else if win == self.panel.id {
-            self.panel_input(ui);
         } else if win == self.dock.id {
             self.dock_input(ui);
         } else if self.popup.as_ref().is_some_and(|p| p.win.id == win) {
@@ -1137,8 +1155,45 @@ impl Shell {
 
     /// Super+key shortcuts.
     fn super_shortcut(&mut self, usage: u16) {
-        if usage == key::L {
-            self.lock_screen();
+        match usage {
+            key::L => self.lock_screen(),
+            key::E => self.launch("Files", "/system/bin/files"),
+            key::D => self.toggle_show_desktop(),
+            key::LEFT => self.snap_active(Action::SnapLeft),
+            key::RIGHT => self.snap_active(Action::SnapRight),
+            key::UP => self.snap_active(Action::SnapUp),
+            key::DOWN => self.snap_active(Action::SnapDown),
+            _ => {}
+        }
+    }
+
+    fn snap_active(&mut self, action: Action) {
+        if let Some(w) = self
+            .windows
+            .iter()
+            .find(|w| w.flags & state::ACTIVATED != 0 && w.flags & state::MINIMIZED == 0)
+            .or_else(|| self.windows.iter().find(|w| w.flags & state::MINIMIZED == 0))
+        {
+            let _ = self.conn.window_action(w.id, action, true);
+        }
+    }
+
+    fn toggle_show_desktop(&mut self) {
+        if self.show_desktop.is_empty() {
+            let visible: Vec<u32> =
+                self.windows.iter().filter(|w| w.flags & state::MINIMIZED == 0).map(|w| w.id).collect();
+            if visible.is_empty() {
+                return;
+            }
+            for &id in &visible {
+                let _ = self.conn.window_action(id, Action::Minimize, true);
+            }
+            self.show_desktop = visible;
+        } else {
+            let ids = core::mem::take(&mut self.show_desktop);
+            for id in ids {
+                let _ = self.conn.window_action(id, Action::Activate, true);
+            }
         }
     }
 
@@ -1180,7 +1235,6 @@ impl Shell {
                     let _ = l.win.destroy(&mut self.conn);
                     println!("desktop: screen unlocked");
                     self.desktop.dirty = true;
-                    self.panel.dirty = true;
                     self.dock.dirty = true;
                     self.show_dock_briefly(now);
                 } else {
@@ -1209,7 +1263,7 @@ impl Shell {
                 let rows = shortcut_rows(self.h);
                 let columns = (self.w.saturating_sub(32) / 116).max(1) as usize;
                 let col = ((x - 16).max(0) as usize / 116).min(columns - 1);
-                let row = ((y - PANEL_H as i32 - 16).max(0) as usize / 100).min(rows - 1);
+                let row = ((y - 16).max(0) as usize / 100).min(rows - 1);
                 let cell = col * rows + row;
                 let old = self.shortcut_cells[drag.index];
                 if let Some(other) = self.shortcut_cells.iter().position(|&c| c == cell) {
@@ -1280,77 +1334,12 @@ impl Shell {
                     MenuItem::new("Open Files", Some(Icon::Folder)),
                     MenuItem::new("System Information", Some(Icon::Info)),
                     MenuItem::new("Next wallpaper", Some(Icon::Refresh)).separated(),
-                    MenuItem::new("About OSyx", Some(Icon::Bell)),
+                    MenuItem::new("About FerNT", Some(Icon::Bell)),
                     MenuItem::new("Add application shortcut...", Some(Icon::Apps)).separated(),
                     MenuItem::new("Refresh desktop", Some(Icon::Refresh)),
                 ];
                 self.open_menu(items, MenuPurpose::Desktop, x, y);
             }
-        }
-    }
-
-    fn panel_input(&mut self, ui: Ui) {
-        let mut action = None;
-        let mut redraw = false;
-        let clock = self.clock_rect();
-        let quick = self.quick_rect();
-        let drives = self.drives_rect();
-        let battery = self.battery_rect();
-        match ui {
-            Ui::PointerMove { x, y } => {
-                let h = contains(&clock, x, y);
-                redraw |= h != self.clock_hover;
-                self.clock_hover = h;
-                let q = contains(&quick, x, y);
-                redraw |= q != self.quick_hover;
-                self.quick_hover = q;
-                let d = drives.is_some_and(|r| contains(&r, x, y));
-                redraw |= d != self.drives_hover;
-                self.drives_hover = d;
-            }
-            Ui::PointerLeave => {
-                redraw |= self.clock_hover || self.quick_hover || self.drives_hover;
-                self.clock_hover = false;
-                self.quick_hover = false;
-                self.drives_hover = false;
-            }
-            Ui::PointerDown { x, y, button: b, .. }
-                if b == button::LEFT && drives.is_some_and(|r| contains(&r, x, y)) =>
-            {
-                action = Some(PanelAction::Drives)
-            }
-            Ui::PointerDown { x, y, button: b, .. }
-                if b == button::LEFT && battery.is_some_and(|r| contains(&r, x, y)) =>
-            {
-                action = Some(PanelAction::Battery)
-            }
-            Ui::PointerDown { x, y, button: b, .. } if b == button::LEFT && contains(&clock, x, y) => {
-                action = Some(PanelAction::Clock)
-            }
-            Ui::PointerDown { x, y, button: b, .. } if b == button::LEFT && contains(&quick, x, y) => {
-                action = Some(PanelAction::Quick)
-            }
-            _ => {}
-        }
-        self.panel.dirty |= redraw;
-        match action {
-            Some(PanelAction::Quick) => self.toggle_quick(),
-            Some(PanelAction::Drives) => self.toggle_drives(),
-            Some(PanelAction::Battery) => {
-                if let Some(b) = self.battery {
-                    let (title, body) = battery_note(&b);
-                    self.show_note(&title, &body);
-                }
-            }
-            Some(PanelAction::Clock) => {
-                let l = self.tz.local(unix_now());
-                let off = l.offset.abs();
-                let sign = if l.offset < 0 { '-' } else { '+' };
-                let body = format!("{} {} (UTC{}{:02}:{:02})", l.iso(), l.zone, sign, off / 3600, off / 60 % 60);
-                let title = l.long_date();
-                self.show_note(&title, &body);
-            }
-            _ => {}
         }
     }
 
@@ -1378,12 +1367,56 @@ impl Shell {
         }
         let mut action = None;
         let mut redraw = false;
+        let clock = self.clock_rect();
+        let quick = self.quick_rect();
+        let drives = self.drives_rect();
+        let battery = self.battery_rect();
+        match &ui {
+            Ui::PointerMove { x, y } => {
+                let h = contains(&clock, *x, *y);
+                redraw |= h != self.clock_hover;
+                self.clock_hover = h;
+                let q = contains(&quick, *x, *y);
+                redraw |= q != self.quick_hover;
+                self.quick_hover = q;
+                let d = drives.is_some_and(|r| contains(&r, *x, *y));
+                redraw |= d != self.drives_hover;
+                self.drives_hover = d;
+            }
+            Ui::PointerLeave => {
+                redraw |= self.clock_hover || self.quick_hover || self.drives_hover;
+                self.clock_hover = false;
+                self.quick_hover = false;
+                self.drives_hover = false;
+            }
+            Ui::PointerDown { x, y, button: b, .. }
+                if *b == button::LEFT && drives.is_some_and(|r| contains(&r, *x, *y)) =>
+            {
+                action = Some(PanelAction::Drives)
+            }
+            Ui::PointerDown { x, y, button: b, .. }
+                if *b == button::LEFT && battery.is_some_and(|r| contains(&r, *x, *y)) =>
+            {
+                action = Some(PanelAction::Battery)
+            }
+            Ui::PointerDown { x, y, button: b, .. } if *b == button::LEFT && contains(&clock, *x, *y) => {
+                action = Some(PanelAction::Clock)
+            }
+            Ui::PointerDown { x, y, button: b, .. } if *b == button::LEFT && contains(&quick, *x, *y) => {
+                action = Some(PanelAction::Quick)
+            }
+            _ => {}
+        }
         match self.launcher_btn.event(&ui, false) {
             Response::Activated(_) => action = Some(PanelAction::Launcher),
             r => redraw |= r.needs_redraw(),
         }
-        match self.power_btn.event(&ui, false) {
-            Response::Activated(_) => action = Some(PanelAction::Power),
+        match self.search_btn.event(&ui, false) {
+            Response::Activated(_) => action = Some(PanelAction::Search),
+            r => redraw |= r.needs_redraw(),
+        }
+        match self.taskview_btn.event(&ui, false) {
+            Response::Activated(_) => action = Some(PanelAction::TaskView),
             r => redraw |= r.needs_redraw(),
         }
         for b in &mut self.tasks {
@@ -1406,20 +1439,14 @@ impl Shell {
         self.dock.dirty |= redraw;
         match action {
             Some(PanelAction::Launcher) => self.toggle_launcher(),
-            Some(PanelAction::Power) => {
-                if self.recently_closed(PopupTag::PowerMenu) {
-                    return;
+            Some(PanelAction::Search) => {
+                if self.popup.as_ref().is_some_and(|p| p.tag() == PopupTag::Launcher) {
+                    self.close_popup();
+                } else {
+                    self.toggle_launcher();
                 }
-                let items = vec![
-                    MenuItem::new("Lock", Some(Icon::Lock)),
-                    MenuItem::new("Restart", Some(Icon::Restart)),
-                    MenuItem::new("Shut down", Some(Icon::Power)).danger(),
-                ];
-                let (mw, mh) = Menu::new(items.clone()).size(&self.fonts);
-                let x = self.dock_x + self.power_btn.rect.right() as i32 - mw as i32;
-                let y = self.h as i32 - (DOCK_H + DOCK_MARGIN) as i32 - mh as i32 - 10;
-                self.open_menu(items, MenuPurpose::Power, x, y);
             }
+            Some(PanelAction::TaskView) => self.toggle_taskview(),
             Some(PanelAction::Pinned(i)) => {
                 if let Some(app) = self.pinned.get(i).cloned() {
                     self.launch_entry(&app);
@@ -1432,7 +1459,7 @@ impl Shell {
                         .map(|(_, label, icon)| MenuItem::new(label, Some(icon)))
                         .collect();
                     let (_, mh) = Menu::new(items.clone()).size(&self.fonts);
-                    let top = self.h as i32 - (DOCK_H + DOCK_MARGIN) as i32 - mh as i32 - 10;
+                    let top = self.h as i32 - DOCK_H as i32 - mh as i32 - 8;
                     self.open_menu(items, MenuPurpose::Pinned(i), x, top);
                 }
             }
@@ -1444,7 +1471,23 @@ impl Shell {
                     let _ = self.conn.window_action(info.id, a, true);
                 }
             }
-            _ => {}
+            Some(PanelAction::Quick) => self.toggle_quick(),
+            Some(PanelAction::Drives) => self.toggle_drives(),
+            Some(PanelAction::Battery) => {
+                if let Some(b) = self.battery {
+                    let (title, body) = battery_note(&b);
+                    self.show_note(&title, &body);
+                }
+            }
+            Some(PanelAction::Clock) => {
+                let l = self.tz.local(unix_now());
+                let off = l.offset.abs();
+                let sign = if l.offset < 0 { '-' } else { '+' };
+                let body = format!("{} {} (UTC{}{:02}:{:02})", l.iso(), l.zone, sign, off / 3600, off / 60 % 60);
+                let title = l.long_date();
+                self.show_note(&title, &body);
+            }
+            None => {}
         }
     }
 
@@ -1464,6 +1507,7 @@ impl Shell {
         let mut wifi_forget: Option<String> = None;
         let mut wifi_reconnect = false;
         let mut drive_action: Option<drives::Hit> = None;
+        let mut start_power: Option<(i32, i32)> = None;
         match &mut p.kind {
             PopupKind::Launcher { search, shown, found, selected, list_focus, top_row } => {
                 let visible = launcher_visible_rows();
@@ -1542,6 +1586,8 @@ impl Shell {
                     if contains(&search.rect, x, y) {
                         *list_focus = false;
                         p.win.dirty = true;
+                    } else if contains(&launcher_power_rect(), x, y) {
+                        start_power = Some((p.x + LAUNCHER_W as i32 - 8, p.y + LAUNCHER_H as i32 - 50));
                     } else if let Some(row) = launcher_tile_at(*top_row, x, y).filter(|&r| r < shown.len()) {
                         if app_at(shown, row).is_some() {
                             *selected = Some(row);
@@ -1656,6 +1702,19 @@ impl Shell {
                 Ui::Key(k) if k.down && k.key == key::ESCAPE => close = true,
                 _ => {}
             },
+            PopupKind::TaskView { items } => match ui {
+                Ui::PointerDown { x, y, button: button::LEFT, .. } => {
+                    if let Some(i) = taskview_tile_at(items.len(), x, y) {
+                        if let Some(w) = items.get(i) {
+                            let id = w.id;
+                            let _ = self.conn.window_action(id, Action::Activate, true);
+                            close = true;
+                        }
+                    }
+                }
+                Ui::Key(k) if k.down && k.key == key::ESCAPE => close = true,
+                _ => {}
+            },
             PopupKind::Quick { net, radios, sound, dragging, hover } => match ui {
                 Ui::PointerMove { x, y } => {
                     let h = QuickItem::at(x, y);
@@ -1720,8 +1779,12 @@ impl Shell {
             || wifi_join.is_some()
             || wifi_forget.is_some()
             || wifi_reconnect
+            || start_power.is_some()
         {
             self.close_popup();
+        }
+        if let Some((right, bottom)) = start_power {
+            self.open_power_menu(right, bottom - 8);
         }
         if let Some(w) = wifi_open {
             self.open_wifi(w);
@@ -1729,7 +1792,7 @@ impl Shell {
         if let Some((ssid, pass)) = wifi_join {
             let joins_before = WifiState::read().map_or(0, |w| w.join);
             // The kernel rereads this file and joins (bsd::wifi_housekeeping).
-            match os_std::fs::write("/etc/osyx/wifi.conf", format!("ssid={ssid}\npsk={pass}\n")) {
+            match os_std::fs::write("/etc/fernt/wifi.conf", format!("ssid={ssid}\npsk={pass}\n")) {
                 Ok(()) => {
                     println!("desktop: joining Wi-Fi network {ssid}");
                     self.show_note("Wi-Fi", &format!("Joining {ssid}..."));
@@ -1747,7 +1810,7 @@ impl Shell {
         }
         if let Some(ssid) = wifi_forget {
             // The kernel drops the saved network and its passphrase.
-            match os_std::fs::write("/etc/osyx/wifi.conf", format!("forget={ssid}\n")) {
+            match os_std::fs::write("/etc/fernt/wifi.conf", format!("forget={ssid}\n")) {
                 Ok(()) => self.show_note("Wi-Fi", &format!("{ssid} forgotten")),
                 Err(e) => self.show_note("Wi-Fi", &format!("Cannot forget the network: {e}")),
             }
@@ -1829,24 +1892,24 @@ impl Shell {
                 paint_wallpaper(&mut self.wallpaper, self.w, self.h, self.style, self.image.as_deref(), &self.fonts);
                 self.desktop.dirty = true;
                 println!("desktop: wallpaper {}", self.style);
-                let _ = os_std::fs::write("/etc/osyx/wallpaper", format!("{}\n", self.style));
+                let _ = os_std::fs::write("/etc/fernt/wallpaper", format!("{}\n", self.style));
             }
             (MenuPurpose::Desktop, 4) => {
                 let info = os_std::os::sysinfo().ok();
                 let version = info.as_ref().map_or("?", os_std::os::kernel_version);
                 let body = format!("Kernel {version}, PRISM compositor, AXIS shell. Many surfaces. One vision.");
-                self.show_note("OSyx", &body);
+                self.show_note("FerNT", &body);
             }
             (MenuPurpose::Power, 0) => self.lock_screen(),
             (MenuPurpose::Power, 1) => self.confirm(
                 CONFIRM_REBOOT,
-                "Restart OSyx?",
+                "Restart FerNT?",
                 "All applications will be closed and the computer restarts.",
                 "Restart",
             ),
             (MenuPurpose::Power, 2) => self.confirm(
                 CONFIRM_OFF,
-                "Shut down OSyx?",
+                "Shut down FerNT?",
                 "All applications will be closed, file systems unmounted and the computer switched off.",
                 "Shut down",
             ),
@@ -1875,7 +1938,7 @@ impl Shell {
         match args {
             [section]
                 if exec == SETTINGS_APP
-                    && osyx_filekit::search::SETTINGS.iter().any(|s| s.section == section.as_str()) =>
+                    && fernt_filekit::search::SETTINGS.iter().any(|s| s.section == section.as_str()) =>
             {
                 args
             }
@@ -1911,10 +1974,10 @@ impl Shell {
             let mut c = Command::new("/system/bin/run-app");
             c.arg(exec).args(args);
             if !workdir.is_empty() {
-                c.env("OSYX_WINRUN_CWD", workdir);
+                c.env("FERNT_WINRUN_CWD", workdir);
             }
             if elevate {
-                c.env("OSYX_ELEVATE", "1");
+                c.env("FERNT_ELEVATE", "1");
             }
             c
         };
@@ -2155,7 +2218,8 @@ impl Shell {
             let _ = p.win.destroy(&mut self.conn);
         }
         self.launcher_btn.active = false;
-        self.panel.dirty = true;
+        self.search_btn.active = false;
+        self.taskview_btn.active = false;
         self.dock.dirty = true;
     }
 
@@ -2178,6 +2242,21 @@ impl Shell {
         self.open_popup(x, y, w, h, PopupKind::Menu { menu, purpose });
     }
 
+    fn open_power_menu(&mut self, right: i32, bottom: i32) {
+        if self.recently_closed(PopupTag::PowerMenu) {
+            return;
+        }
+        let items = vec![
+            MenuItem::new("Lock", Some(Icon::Lock)),
+            MenuItem::new("Restart", Some(Icon::Restart)),
+            MenuItem::new("Shut down", Some(Icon::Power)).danger(),
+        ];
+        let (mw, mh) = Menu::new(items.clone()).size(&self.fonts);
+        let x = (right - mw as i32).clamp(8, (self.w as i32 - mw as i32 - 8).max(8));
+        let y = (bottom - mh as i32).clamp(8, (self.h as i32 - mh as i32 - 8).max(8));
+        self.open_menu(items, MenuPurpose::Power, x, y);
+    }
+
     fn toggle_launcher(&mut self) {
         if self.popup.as_ref().is_some_and(|p| p.tag() == PopupTag::Launcher) {
             self.close_popup();
@@ -2187,17 +2266,16 @@ impl Shell {
             return;
         }
         let mut search = TextField::new("");
-        search.placeholder = String::from("Search applications, settings and files");
-        search.rect = Rect::new(24, 64, LAUNCHER_W - 48, 40);
+        search.placeholder = String::from("Search apps, settings and files");
+        search.rect = Rect::new(24, 20, LAUNCHER_W - 48, 36);
         // Programs installed while the session runs appear at once.
         self.apps = load_apps();
         // The files a search can find: listed once, when the launcher opens.
         self.file_index = index_files(common::USER_HOME);
         let shown = filter_apps(&self.apps, "");
         let selected = first_app_row(&shown);
-        let avail_h = self.h.saturating_sub(PANEL_H + DOCK_H + DOCK_MARGIN) as i32;
         let x = ((self.w as i32 - LAUNCHER_W as i32) / 2).max(8);
-        let y = (PANEL_H as i32 + (avail_h - LAUNCHER_H as i32) / 2).max(PANEL_H as i32 + 8);
+        let y = self.above_taskbar(LAUNCHER_H);
         println!("desktop: launcher opened ({} applications, {} files indexed)", shown.len(), self.file_index.len());
         self.open_popup(
             x,
@@ -2207,7 +2285,22 @@ impl Shell {
             PopupKind::Launcher { search, shown, found: Vec::new(), selected, list_focus: false, top_row: 0 },
         );
         self.launcher_btn.active = true;
-        self.panel.dirty = true;
+        self.search_btn.active = true;
+        self.dock.dirty = true;
+    }
+
+    fn toggle_taskview(&mut self) {
+        if self.popup.as_ref().is_some_and(|p| p.tag() == PopupTag::TaskView) {
+            self.close_popup();
+            return;
+        }
+        if self.recently_closed(PopupTag::TaskView) {
+            return;
+        }
+        let x = ((self.w as i32 - TASKVIEW_W as i32) / 2).max(8);
+        let y = ((self.h as i32 - TASKVIEW_H as i32) / 2).max(8);
+        self.open_popup(x, y, TASKVIEW_W, TASKVIEW_H, PopupKind::TaskView { items: self.windows.clone() });
+        self.taskview_btn.active = true;
         self.dock.dirty = true;
     }
 
@@ -2217,8 +2310,8 @@ impl Shell {
         if self.media.is_empty() {
             return None;
         }
-        let r = self.battery_rect().unwrap_or(self.quick_rect());
-        Some(Rect::new(r.x - 2 - DRIVES_W as i32, 2, DRIVES_W, PANEL_H - 4))
+        let r = self.battery_rect().unwrap_or_else(|| self.quick_rect());
+        Some(Rect::new(r.x - 2 - DRIVES_W as i32, 4, DRIVES_W, DOCK_H - 8))
     }
 
     /// (mount point, total, free bytes) of every mounted volume.
@@ -2256,10 +2349,10 @@ impl Shell {
         let h = drives::height(&view.disks, !view.message.is_empty());
         let right = self.drives_rect().map_or(self.w as i32 - 8, |r| r.right() as i32);
         let x = (right - drives::WIDTH as i32).clamp(8, (self.w as i32 - drives::WIDTH as i32 - 8).max(8));
-        let y = PANEL_H as i32 + 8;
+        let y = self.above_taskbar(h);
         println!("desktop: drives list opened ({} disks)", view.disks.len());
         self.open_popup(x, y, drives::WIDTH, h, PopupKind::Drives { view });
-        self.panel.dirty = true;
+        self.dock.dirty = true;
     }
 
     /// Reads `/run/media.status`; announces drives that came or went and
@@ -2305,7 +2398,7 @@ impl Shell {
             if had != !self.media.is_empty() {
                 self.layout_panel();
             }
-            self.panel.dirty = true;
+            self.dock.dirty = true;
         }
         let usage = Self::drive_usage(&self.media);
         let (disks, message, ejecting) = (self.media.clone(), self.drives_message.clone(), self.ejecting.clone());
@@ -2324,7 +2417,7 @@ impl Shell {
         }
         if let Some(h) = resize {
             if let Some(p) = self.popup.as_mut() {
-                let y = PANEL_H as i32 + 8;
+                let y = self.h as i32 - DOCK_H as i32 - h as i32 - 8;
                 p.y = y;
                 let _ = p.win.set_geometry(&mut self.conn, p.x, y, drives::WIDTH, h);
             }
@@ -2388,7 +2481,7 @@ impl Shell {
             }
             self.drives_message = message;
             self.media_checked = 0;
-            self.panel.dirty = true;
+            self.dock.dirty = true;
         }
     }
 
@@ -2426,7 +2519,7 @@ impl Shell {
             .collect();
         list.set_items(items);
         let x = self.w as i32 - QUICK_PANEL_W as i32 - 8;
-        let y = PANEL_H as i32 + 8;
+        let y = self.above_taskbar(WIFI_PANEL_H);
         println!("desktop: Wi-Fi picker opened ({} networks)", state.networks.len());
         self.open_popup(
             x,
@@ -2449,7 +2542,7 @@ impl Shell {
         let radios = Radios::read();
         let sound = Sound::read();
         let x = self.w as i32 - QUICK_PANEL_W as i32 - 8;
-        let y = PANEL_H as i32 + 8;
+        let y = self.above_taskbar(QUICK_PANEL_H);
         println!(
             "desktop: quick settings opened (network: {}, sound: {})",
             net.detail,
@@ -2462,7 +2555,7 @@ impl Shell {
             QUICK_PANEL_H,
             PopupKind::Quick { net, radios, sound, dragging: false, hover: None },
         );
-        self.panel.dirty = true;
+        self.dock.dirty = true;
     }
 
     fn confirm(&mut self, tag: u32, title: &str, message: &str, action: &str) {
@@ -2497,13 +2590,13 @@ impl Shell {
         self.show_note("Volume", &level);
     }
 
-    /// Announces a system update that /bin/osyx-update installed.
+    /// Announces a system update that /bin/fernt-update installed.
     fn check_update(&mut self) {
         let Ok(text) = os_std::fs::read_to_string("/run/update.status") else { return };
         if text.lines().any(|l| l == "state installed") {
             let version = text.lines().find_map(|l| l.strip_prefix("version ")).unwrap_or("");
             println!("desktop: system update {version} installed");
-            self.show_note("System update", &format!("OSyx {version} is installed. Restart the computer to finish."));
+            self.show_note("System update", &format!("FerNT {version} is installed. Restart the computer to finish."));
             self.update_announced = true;
         }
     }
@@ -2547,7 +2640,7 @@ impl Shell {
         }
         let i = self.notes.len() as i32;
         let x = (self.w - NOTE_W - 16) as i32;
-        let y = PANEL_H as i32 + 12 + i * (NOTE_H as i32 + 10);
+        let y = self.h as i32 - DOCK_H as i32 - 12 - NOTE_H as i32 - i * (NOTE_H as i32 + 10);
         let mut spec = WindowSpec::with_role(Role::Notification, x, y, NOTE_W, NOTE_H);
         spec.alpha = true;
         match self.conn.create_window(spec) {
@@ -2579,20 +2672,24 @@ impl Shell {
     fn restack_notes(&mut self) {
         let x = (self.w - NOTE_W - 16) as i32;
         for (i, n) in self.notes.iter_mut().enumerate() {
-            let y = PANEL_H as i32 + 12 + i as i32 * (NOTE_H as i32 + 10);
+            let y = self.h as i32 - DOCK_H as i32 - 12 - NOTE_H as i32 - i as i32 * (NOTE_H as i32 + 10);
             let _ = n.win.set_geometry(&mut self.conn, x, y, NOTE_W, NOTE_H);
         }
     }
 
-    // ---- panel ---------------------------------------------------------------
+    // ---- taskbar -------------------------------------------------------------
+
+    fn above_taskbar(&self, height: u32) -> i32 {
+        (self.h as i32 - DOCK_H as i32 - height as i32 - 8).max(8)
+    }
 
     fn clock_rect(&self) -> Rect {
-        Rect::new(self.w as i32 - 10 - CLOCK_W as i32, 3, CLOCK_W, PANEL_H - 6)
+        Rect::new(self.w as i32 - 8 - CLOCK_W as i32, 0, CLOCK_W, DOCK_H)
     }
 
     fn quick_rect(&self) -> Rect {
         let c = self.clock_rect();
-        Rect::new(c.x - 2 - QUICK_W as i32, 2, QUICK_W, PANEL_H - 4)
+        Rect::new(c.x - 4 - QUICK_W as i32, 4, QUICK_W, DOCK_H - 8)
     }
 
     /// The battery indicator left of quick settings, when there is a battery.
@@ -2600,7 +2697,19 @@ impl Shell {
         self.battery?;
         let r = self.quick_rect();
         let w = if self.power.show_percent { BATTERY_W } else { BATTERY_W_ICON };
-        Some(Rect::new(r.x - 2 - w as i32, 2, w, PANEL_H - 4))
+        Some(Rect::new(r.x - 2 - w as i32, 4, w, DOCK_H - 8))
+    }
+
+    /// Left edge of the system tray, which the centered buttons stay clear of.
+    fn tray_left(&self) -> i32 {
+        let mut left = self.clock_rect().x.min(self.quick_rect().x);
+        if let Some(b) = self.battery_rect() {
+            left = left.min(b.x);
+        }
+        if let Some(d) = self.drives_rect() {
+            left = left.min(d.x);
+        }
+        left
     }
 
     fn update_battery(&mut self) {
@@ -2617,12 +2726,12 @@ impl Shell {
             if moved {
                 self.layout_panel();
             }
-            self.panel.dirty = true;
+            self.dock.dirty = true;
         }
         // A battery running down: say so once at the low threshold and
         // once more when it is nearly empty (Settings > Power).
         if let Some(b) = self.battery {
-            use osyx_abi::battery::State;
+            use fernt_abi::battery::State;
             let discharging = b.state == State::Discharging;
             if let Some(warning) = self.battery_watch.update(b.percent, discharging, &self.power) {
                 let left = b.time_text().map_or(String::new(), |t| format!(", about {t} left"));
@@ -2643,7 +2752,7 @@ impl Shell {
 
     fn update_clock(&mut self) {
         self.tz = system_tz();
-        if let Some(style) = os_std::fs::read_to_string("/etc/osyx/wallpaper")
+        if let Some(style) = os_std::fs::read_to_string("/etc/fernt/wallpaper")
             .ok()
             .and_then(|s| s.trim().parse::<usize>().ok())
             .filter(|&s| s < WALLPAPERS)
@@ -2655,19 +2764,31 @@ impl Shell {
                 println!("desktop: wallpaper {style}");
             }
         }
+        let watermark = common::watermark_enabled();
+        if watermark != self.watermark {
+            self.watermark = watermark;
+            self.desktop.dirty = true;
+            println!("desktop: watermark {}", if watermark { "on" } else { "off" });
+        }
         let l = self.tz.local(unix_now());
         let o = self.clock_options;
-        let c = (l.clock(o.twelve_hour, o.seconds), if o.date { l.short_date() } else { String::new() });
+        let c = (l.clock(o.twelve_hour, o.seconds), if o.date { l.numeric_date() } else { String::new() });
         if c != self.clock {
             self.clock = c;
-            self.panel.dirty = true;
+            self.dock.dirty = true;
         }
     }
 
     fn dock_tip_target(&self, x: i32, y: i32) -> Option<(String, i32)> {
         let center = |r: Rect| r.x + r.w as i32 / 2;
         if contains(&self.launcher_btn.rect, x, y) {
-            return Some((String::from("Applications"), center(self.launcher_btn.rect)));
+            return Some((String::from("Start"), center(self.launcher_btn.rect)));
+        }
+        if contains(&self.search_btn.rect, x, y) {
+            return Some((String::from("Search"), center(self.search_btn.rect)));
+        }
+        if contains(&self.taskview_btn.rect, x, y) {
+            return Some((String::from("Task View"), center(self.taskview_btn.rect)));
         }
         if let Some(i) = self.pin_buttons.iter().position(|b| contains(&b.rect, x, y)) {
             if let Some(app) = self.pinned.get(i) {
@@ -2678,9 +2799,6 @@ impl Shell {
             if let Some(w) = self.windows.get(i) {
                 return Some((w.title.clone(), center(self.tasks[i].rect)));
             }
-        }
-        if contains(&self.power_btn.rect, x, y) {
-            return Some((String::from("Power"), center(self.power_btn.rect)));
         }
         None
     }
@@ -2710,52 +2828,44 @@ impl Shell {
     }
 
     fn layout_panel(&mut self) {
-        let gap = 8u32;
-        let groups = 2 + usize::from(!self.pinned.is_empty()) + usize::from(!self.windows.is_empty());
-        let gaps = gap * (groups.saturating_sub(1)) as u32;
-        let n_items = (2 + self.pinned.len() + self.windows.len()) as u32;
-        let max_w = (self.w / 2).saturating_sub(16).max(160).min(self.w.saturating_sub(32));
-        let item = ((max_w.saturating_sub(16 + gaps)) / n_items.max(1)).clamp(24, 44);
-        let total = (16 + gaps + item * n_items).min(max_w);
-        let dock_x = ((self.w.saturating_sub(total)) / 2) as i32;
-        self.dock_x = dock_x;
-        self.dock_w = total;
+        let item = 40u32;
+        let gap = 4u32;
+        let n_items = (3 + self.pinned.len() + self.windows.len()) as u32;
+        let group_w = n_items * item + n_items.saturating_sub(1) * gap;
+        let tray_left = self.tray_left();
+        let avail = (tray_left - 16).max(64) as u32;
+        let start = 8 + avail.saturating_sub(group_w) as i32 / 2;
+        self.dock_x = 0;
+        self.dock_w = self.w;
         self.sync_dock_geometry();
-        let bh = 44u32;
-        let by = ((DOCK_H - bh) / 2) as i32;
-        let mut left = 8i32;
-        self.launcher_btn.rect = Rect::new(left, by, item, bh);
-        left += item as i32;
-        if !self.pinned.is_empty() {
-            left += gap as i32;
-        }
+        let by = ((DOCK_H - item) / 2) as i32;
+        let at = |slot: u32| Rect::new(start + (slot * (item + gap)) as i32, by, item, item);
+        self.launcher_btn.rect = at(0);
+        self.search_btn.rect = at(1);
+        self.taskview_btn.rect = at(2);
+        let mut slot = 3u32;
         self.pin_buttons = self
             .pinned
             .iter()
             .enumerate()
             .map(|(i, app)| {
                 let mut b = Button::new(i, "", ButtonStyle::Flat).with_icon(app.icon);
-                b.rect = Rect::new(left + i as i32 * item as i32, by, item, bh);
+                b.rect = at(slot + i as u32);
                 b
             })
             .collect();
-        left += self.pinned.len() as i32 * item as i32;
-        if !self.windows.is_empty() {
-            left += gap as i32;
-        }
+        slot += self.pinned.len() as u32;
         self.tasks = self
             .windows
             .iter()
             .enumerate()
             .map(|(i, w)| {
                 let mut b = Button::new(i, &w.title, ButtonStyle::Flat).with_icon(task_icon(&w.title));
-                b.rect = Rect::new(left + i as i32 * item as i32, by, item, bh);
+                b.rect = at(slot + i as u32);
                 b.active = w.flags & state::ACTIVATED != 0 && w.flags & state::MINIMIZED == 0;
                 b
             })
             .collect();
-        self.power_btn.rect = Rect::new((total.saturating_sub(8 + item)) as i32, by, item, bh);
-        self.panel.dirty = true;
         self.dock.dirty = true;
     }
 
@@ -2766,6 +2876,7 @@ impl Shell {
         if self.desktop.dirty && self.desktop.can_draw() {
             let (w, h) = (self.desktop.width, self.desktop.height);
             if (w, h) == (self.w, self.h) {
+                let watermark = self.watermark;
                 let mut s = self.desktop.surface()?;
                 for y in 0..h {
                     let row = &self.wallpaper[(y * w) as usize..][..w as usize];
@@ -2784,9 +2895,8 @@ impl Shell {
                         if r.right() > w as i64 {
                             continue;
                         }
-                        p.rounded(r, 12, rgb(10, 16, 28), if self.selected_shortcut == Some(i) { 210 } else { 96 });
                         if self.selected_shortcut == Some(i) {
-                            p.rounded(r, 12, theme.accent, 70);
+                            p.rounded(r, 4, theme.accent, 60);
                         }
                         icon::draw(&mut p, app.icon, Rect::new(r.x + 32, r.y + 8, 40, 40), rgb(235, 240, 255));
                         icon::draw(&mut p, Icon::Link, Rect::new(r.x + 28, r.y + 36, 16, 16), theme.accent);
@@ -2798,14 +2908,15 @@ impl Shell {
                             Align::Center,
                         );
                     }
-                    draw_watermark(&mut p);
+                    if watermark {
+                        draw_watermark(&mut p);
+                    }
                 }
             }
             self.desktop.present(&mut self.conn, None)?;
         }
-        let panel_dirty = self.panel.dirty;
-        let dock_dirty = self.dock.dirty || panel_dirty;
-        if panel_dirty && self.panel.can_draw() {
+        let dock_dirty = self.dock.dirty;
+        if dock_dirty && self.dock.can_draw() {
             let clock = self.clock_rect();
             let quick =
                 (self.quick_rect(), self.quick_hover, self.popup.as_ref().is_some_and(|p| p.tag() == PopupTag::Quick));
@@ -2818,29 +2929,25 @@ impl Shell {
                     self.popup.as_ref().is_some_and(|p| p.tag() == PopupTag::Drives),
                 )
             });
-            let active = self
-                .windows
-                .iter()
-                .find(|w| w.flags & state::ACTIVATED != 0 && w.flags & state::MINIMIZED == 0)
-                .map_or("", |w| w.title.as_str());
-            let mut s = self.panel.surface()?;
-            {
-                let mut p = Painter::new(&mut s, &theme, &fonts);
-                draw_top_bar(&mut p, active, &self.clock, clock, self.clock_hover, quick, battery, drives);
-            }
-            finish_glass(&mut s, PANEL_GLASS, 0);
-            self.panel.present(&mut self.conn, None)?;
-        }
-        if dock_dirty && self.dock.can_draw() {
-            let collapsed = self.dock_reveal.progress < 256;
             let mut s = self.dock.surface()?;
             {
                 let mut p = Painter::new(&mut s, &theme, &fonts);
-                draw_dock(&mut p, &self.launcher_btn, &self.power_btn, &self.pin_buttons, &self.tasks, collapsed);
+                draw_dock(
+                    &mut p,
+                    &self.launcher_btn,
+                    &self.search_btn,
+                    &self.taskview_btn,
+                    &self.pin_buttons,
+                    &self.tasks,
+                    &self.clock,
+                    (clock, self.clock_hover),
+                    quick,
+                    battery,
+                    drives,
+                );
             }
-            let bar_h = DOCK_H.min(s.height());
-            finish_glass_rows(&mut s, bar_h, DOCK_GLASS, DOCK_RADIUS);
-            for y in bar_h..s.height() {
+            finish_glass_rows(&mut s, DOCK_H, DOCK_GLASS, DOCK_RADIUS);
+            for y in DOCK_H..s.height() {
                 s.row_mut(y).fill(0);
             }
             self.dock.present(&mut self.conn, None)?;
@@ -2929,7 +3036,7 @@ fn finish_glass_rows(s: &mut Surface, h: u32, alpha: u32, radius: u32) {
                 if cx > 0 {
                     let dx = ((cx as i64) << 8) - 128;
                     let dy = ((cy as i64) << 8) - 128;
-                    let dist = osyx_gfx::isqrt((dx * dx + dy * dy) as u64) as i64;
+                    let dist = fernt_gfx::isqrt((dx * dx + dy * dy) as u64) as i64;
                     cov = (reach - dist).clamp(0, 256);
                 }
             }
@@ -2943,32 +3050,19 @@ fn finish_glass_rows(s: &mut Surface, h: u32, alpha: u32, radius: u32) {
     }
 }
 
-fn top_bg(t: &Theme) -> Color {
-    if t.is_light() {
-        t.surface
-    } else {
-        rgb(13, 18, 28)
-    }
-}
-
 fn dock_bg(t: &Theme) -> Color {
     if t.is_light() {
-        t.surface
+        rgb(243, 243, 243)
     } else {
-        rgb(17, 23, 35)
+        rgb(32, 32, 32)
     }
 }
 
 /// Subtle bottom-right build watermark on the desktop layer.
 fn draw_watermark(p: &mut Painter) {
     let full = p.s.bounds();
-    let line1 = format!("OSyx {EDITION}");
-    let line2 = format!(
-        "Build {} ({} / {} • x86_64)",
-        env!("CARGO_PKG_VERSION"),
-        env!("OSYX_GIT_HASH"),
-        env!("OSYX_BUILD_DATE")
-    );
+    let line1 = String::from(env!("FERNT_EDITION_TITLE"));
+    let line2 = String::from(env!("FERNT_BUILD_TAG"));
     let lh1 = p.fonts.line_height(FontKind::Bold);
     let lh2 = p.fonts.line_height(FontKind::Ui);
     let w1 = p.fonts.measure(FontKind::Bold, &line1);
@@ -2988,6 +3082,10 @@ fn draw_watermark(p: &mut Painter) {
 }
 
 /// Rounded app tile position in the launcher grid for a row offset.
+fn launcher_power_rect() -> Rect {
+    Rect::new(LAUNCHER_W as i32 - 24 - 36, LAUNCHER_H as i32 - 46 + 7, 36, 32)
+}
+
 fn launcher_tile_rect(slot: usize, top_row: usize) -> Rect {
     let col = slot % GRID_COLS;
     let row = slot / GRID_COLS;
@@ -3027,28 +3125,28 @@ fn first_app_row(shown: &[usize]) -> Option<usize> {
 fn draw_lock(p: &mut Painter, field: &TextField, message: &str, clock: &(String, String)) {
     let t = *p.theme;
     let full = p.s.bounds();
-    p.blend(full, rgb(4, 8, 18), 150);
+    p.blend(full, rgb(0, 0, 0), 150);
     let cx = full.w as i32 / 2;
     let cy = full.h as i32 / 2;
     let big = p.fonts.line_height(FontKind::Display);
-    p.text_in(FontKind::Display, Rect::new(0, cy - 150, full.w, big), &clock.0, rgb(245, 248, 255), Align::Center);
+    p.text_in(FontKind::Display, Rect::new(0, cy - 150, full.w, big), &clock.0, rgb(255, 255, 255), Align::Center);
     let lh = p.fonts.line_height(FontKind::Large);
     p.text_in(
         FontKind::Large,
         Rect::new(0, cy - 150 + big as i32 + 4, full.w, lh),
         &clock.1,
-        rgb(210, 220, 240),
+        rgb(222, 222, 222),
         Align::Center,
     );
-    icon::draw(p, Icon::Lock, Rect::new(cx - 14, cy - 10, 28, 28), rgb(230, 236, 250));
+    icon::draw(p, Icon::Lock, Rect::new(cx - 14, cy - 10, 28, 28), rgb(240, 240, 240));
     let r = field.rect;
     let card = Rect::new(r.x - 6, r.y - 6, r.w + 12, r.h + 12);
-    p.rounded(card, t.radius, rgb(10, 14, 24), 200);
+    p.rounded(card, t.radius, rgb(32, 32, 32), 220);
     field.draw(p, true);
     let ul = p.fonts.line_height(FontKind::Ui);
     let below = field.rect.bottom() as i32 + 14;
     let (msg, color) = if message.is_empty() {
-        ("Type your password and press Enter", rgb(190, 200, 220))
+        ("Type your password and press Enter", rgb(210, 210, 210))
     } else {
         (message, t.danger)
     };
@@ -3070,12 +3168,12 @@ fn task_icon(title: &str) -> Icon {
 }
 
 fn shortcut_rows(h: u32) -> usize {
-    (h.saturating_sub(PANEL_H + DOCK_H + DOCK_MARGIN + 32) / 100).max(1) as usize
+    (h.saturating_sub(DOCK_H + 32) / 100).max(1) as usize
 }
 
 fn shortcut_rect(i: usize, h: u32) -> Rect {
     let rows = shortcut_rows(h);
-    Rect::new(16 + (i / rows) as i32 * 116, PANEL_H as i32 + 16 + (i % rows) as i32 * 100, 104, 92)
+    Rect::new(16 + (i / rows) as i32 * 116, 16 + (i % rows) as i32 * 100, 104, 92)
 }
 
 /// The row of a Start Menu folder's name in the launcher list.
@@ -3111,7 +3209,7 @@ fn filter_apps(apps: &[AppEntry], q: &str) -> Vec<usize> {
 /// a setting opens its section of Settings, a file opens in Files as a
 /// double click would. Nothing for fewer than two characters.
 fn find_more(file_index: &[String], q: &str) -> Vec<AppEntry> {
-    use osyx_filekit::search;
+    use fernt_filekit::search;
     if q.trim().chars().count() < 2 {
         return Vec::new();
     }
@@ -3201,71 +3299,84 @@ fn index_files(root: &str) -> Vec<String> {
     out
 }
 
-/// The top bar and dock surfaces are tinted a shade darker than windows
-/// in the dark theme and use the toolkit surface in the light one.
-fn panel_bg(t: &Theme) -> Color {
-    top_bg(t)
-}
-
 fn panel_line(t: &Theme) -> Color {
     if t.is_light() {
-        t.border
+        rgb(214, 214, 214)
     } else {
-        rgb(38, 48, 66)
+        rgb(45, 45, 45)
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_top_bar(
+fn draw_dock(
     p: &mut Painter,
-    active_title: &str,
+    launcher: &Button,
+    search: &Button,
+    taskview: &Button,
+    pins: &[Button],
+    tasks: &[Button],
     clock: &(String, String),
-    clock_rect: Rect,
-    clock_hover: bool,
+    (clock_rect, clock_hover): (Rect, bool),
     (quick_rect, quick_hover, quick_open): (Rect, bool, bool),
     battery: Option<(Rect, Battery)>,
     drives: Option<(Rect, usize, bool, bool)>,
 ) {
     let t = *p.theme;
     let full = p.s.bounds();
-    p.fill(full, top_bg(&t));
-    p.hline(0, full.h as i32 - 1, full.w, panel_line(&t));
-    // Brand mark.
-    let mark = Rect::new(10, 6, 16, 16);
-    p.rounded(mark, 4, t.accent, 255);
-    icon::draw(p, Icon::Apps, Rect::new(12, 8, 12, 12), t.on_accent);
-    p.text_in(FontKind::Bold, Rect::new(32, 0, 52, full.h), "OSyx", t.text, Align::Left);
-    // Active window title.
-    let controls_left = drives.map(|d| d.0.x).or_else(|| battery.map(|b| b.0.x)).unwrap_or(quick_rect.x);
-    let title_x = 92;
-    let title_w = (controls_left - 12 - title_x).max(0) as u32;
-    if !active_title.is_empty() && title_w > 8 {
-        p.text_in(FontKind::Ui, Rect::new(title_x, 0, title_w, full.h), active_title, t.text_dim, Align::Left);
+    let bar = Rect::new(0, 0, full.w, DOCK_H.min(full.h));
+    p.fill(bar, dock_bg(&t));
+    p.hline(0, 0, full.w, panel_line(&t));
+    draw_dock_icon(p, launcher, Icon::Start, true);
+    draw_dock_icon(p, search, Icon::Search, false);
+    draw_dock_icon(p, taskview, Icon::TaskView, false);
+    for b in pins {
+        draw_dock_button(p, b, false);
     }
-    // Clock (HH:MM).
+    for b in tasks {
+        draw_dock_button(p, b, true);
+    }
     if clock_hover {
-        p.rounded(clock_rect, t.radius_small, t.raised, 255);
+        p.rounded(clock_rect, 4, t.raised, 255);
     }
-    p.text_in(
-        FontKind::Bold,
-        Rect::new(clock_rect.x, clock_rect.y, clock_rect.w - 8, clock_rect.h),
-        &clock.0,
-        t.text,
-        Align::Right,
-    );
-    // Quick settings: network and sound.
+    if clock.1.is_empty() {
+        p.text_in(
+            FontKind::Ui,
+            Rect::new(clock_rect.x, clock_rect.y, clock_rect.w - 8, clock_rect.h),
+            &clock.0,
+            t.text,
+            Align::Right,
+        );
+    } else {
+        let time_lh = p.fonts.line_height(FontKind::Bold);
+        let date_lh = p.fonts.line_height(FontKind::Ui);
+        let top = clock_rect.y + (clock_rect.h as i32 - (time_lh + date_lh) as i32) / 2;
+        p.text_in(
+            FontKind::Bold,
+            Rect::new(clock_rect.x, top, clock_rect.w - 8, time_lh),
+            &clock.0,
+            t.text,
+            Align::Right,
+        );
+        p.text_in(
+            FontKind::Ui,
+            Rect::new(clock_rect.x, top + time_lh as i32, clock_rect.w - 8, date_lh),
+            &clock.1,
+            t.text_dim,
+            Align::Right,
+        );
+    }
     if quick_hover || quick_open {
-        p.rounded(quick_rect, t.radius_small, if quick_open { t.selection } else { t.raised }, 255);
+        p.rounded(quick_rect, 4, if quick_open { t.selection } else { t.raised }, 255);
     }
     let icon_y = quick_rect.y + (quick_rect.h as i32 - 18) / 2;
-    icon::draw(p, Icon::Network, Rect::new(quick_rect.x + 11, icon_y, 18, 18), t.text);
-    icon::draw(p, Icon::Volume, Rect::new(quick_rect.x + 36, icon_y, 18, 18), t.text);
+    icon::draw(p, Icon::Network, Rect::new(quick_rect.x + 9, icon_y, 18, 18), t.text);
+    icon::draw(p, Icon::Volume, Rect::new(quick_rect.x + 31, icon_y, 18, 18), t.text);
     if let Some((r, b)) = battery {
         draw_battery(p, r, b);
     }
     if let Some((r, count, hover, open)) = drives {
         if hover || open {
-            p.rounded(r, t.radius_small, if open { t.selection } else { t.raised }, 255);
+            p.rounded(r, 4, if open { t.selection } else { t.raised }, 255);
         }
         icon::draw(p, Icon::Drive, Rect::new(r.x + (r.w as i32 - 18) / 2, r.y + (r.h as i32 - 18) / 2, 18, 18), t.text);
         if count > 1 {
@@ -3274,82 +3385,53 @@ fn draw_top_bar(
     }
 }
 
-fn draw_dock_button(p: &mut Painter, b: &Button) {
+fn draw_dock_icon(p: &mut Painter, b: &Button, icon: Icon, accent: bool) {
     let t = *p.theme;
     let r = b.rect;
     if b.is_pressed() {
-        p.rounded(r, t.radius_small, t.border, 255);
+        p.rounded(r, 4, t.border, 255);
     } else if b.is_hovered() {
-        p.rounded(r, t.radius_small, t.raised, 255);
+        p.rounded(r, 4, t.raised, 255);
     } else if b.active {
-        p.rounded(r, t.radius_small, lerp(t.surface, t.raised, 170), 255);
+        p.rounded(r, 4, lerp(t.surface, t.raised, 150), 255);
     }
-    if let Some(ic) = b.icon {
-        let size = 22u32.min(r.w).min(r.h);
-        let ir = Rect::new(r.x + (r.w as i32 - size as i32) / 2, r.y + (r.h as i32 - size as i32) / 2 - 1, size, size);
-        let fg = if !b.enabled {
-            t.text_faint
-        } else if b.active {
-            t.accent
-        } else {
-            t.text
-        };
-        icon::draw(p, ic, ir, fg);
-    }
-    if b.active {
-        let cx = r.x + r.w as i32 / 2;
-        let cy = DOCK_H as i32 - 5;
-        p.disc(cx, cy, 2, t.accent, 255);
-    }
+    let size = 24u32.min(r.w).min(r.h);
+    let ir = Rect::new(r.x + (r.w as i32 - size as i32) / 2, r.y + (r.h as i32 - size as i32) / 2, size, size);
+    icon::draw(p, icon, ir, if accent { t.accent } else { t.text });
 }
 
-fn draw_dock(p: &mut Painter, launcher: &Button, power: &Button, pins: &[Button], tasks: &[Button], collapsed: bool) {
+fn draw_dock_button(p: &mut Painter, b: &Button, running: bool) {
     let t = *p.theme;
-    let full = p.s.bounds();
-    let bar = Rect::new(0, 0, full.w, DOCK_H.min(full.h));
-    p.rounded(bar, DOCK_RADIUS, t.border, 255);
-    p.rounded(inset(bar, 1), DOCK_RADIUS.saturating_sub(1), dock_bg(&t), 255);
-    let mut seps: Vec<(i32, i32)> = Vec::new();
-    if let Some(first) = pins.first() {
-        seps.push((launcher.rect.right() as i32, first.rect.x));
+    let r = b.rect;
+    if b.is_pressed() {
+        p.rounded(r, 4, t.border, 255);
+    } else if b.is_hovered() {
+        p.rounded(r, 4, t.raised, 255);
+    } else if b.active {
+        p.rounded(r, 4, lerp(t.surface, t.raised, 140), 255);
     }
-    if let Some(first) = tasks.first() {
-        let prev = pins.last().map_or(launcher.rect.right() as i32, |b| b.rect.right() as i32);
-        seps.push((prev, first.rect.x));
+    if let Some(ic) = b.icon {
+        let size = 24u32.min(r.w).min(r.h);
+        let ir = Rect::new(r.x + (r.w as i32 - size as i32) / 2, r.y + (r.h as i32 - size as i32) / 2 - 1, size, size);
+        let fg = if !b.enabled { t.text_faint } else { t.text };
+        icon::draw(p, ic, ir, fg);
     }
-    if !pins.is_empty() || !tasks.is_empty() {
-        let prev = if let Some(b) = tasks.last() {
-            b.rect.right() as i32
-        } else if let Some(b) = pins.last() {
-            b.rect.right() as i32
+    if running {
+        let cx = r.x + r.w as i32 / 2;
+        let y = DOCK_H as i32 - 4;
+        if b.active {
+            p.rounded(Rect::new(cx - 8, y, 16, 3), 1, t.accent, 255);
         } else {
-            launcher.rect.right() as i32
-        };
-        seps.push((prev, power.rect.x));
-    }
-    for (a, b) in seps {
-        let x = (a + b) / 2;
-        p.vline(x, 14, DOCK_H.saturating_sub(28), panel_line(&t));
-    }
-    draw_dock_button(p, launcher);
-    for b in pins {
-        draw_dock_button(p, b);
-    }
-    for b in tasks {
-        draw_dock_button(p, b);
-    }
-    draw_dock_button(p, power);
-    if collapsed {
-        let cx = bar.w as i32 / 2;
-        p.rounded(Rect::new(cx - 18, 2, 36, 4), 2, t.text_faint, 220);
+            p.rounded(Rect::new(cx - 3, y, 6, 3), 1, t.text_faint, 255);
+        }
     }
 }
 
 fn draw_tooltip(p: &mut Painter, label: &str) {
     let t = *p.theme;
     let full = p.s.bounds();
-    p.rounded(full, 8, panel_line(&t), 255);
-    p.rounded(inset(full, 1), 7, if t.is_light() { t.surface } else { rgb(24, 31, 45) }, 255);
+    p.rounded(full, 4, panel_line(&t), 255);
+    p.rounded(inset(full, 1), 3, if t.is_light() { t.surface } else { rgb(44, 44, 44) }, 255);
     p.text_in(FontKind::Ui, full, label, t.text, Align::Center);
 }
 
@@ -3357,7 +3439,7 @@ fn draw_tooltip(p: &mut Painter, label: &str) {
 /// the percentage beside it.
 fn draw_battery(p: &mut Painter, r: Rect, b: Battery) {
     let t = *p.theme;
-    let unknown = b.state == osyx_abi::battery::State::Unknown && b.percent == 0;
+    let unknown = b.state == fernt_abi::battery::State::Unknown && b.percent == 0;
     let percent = b.percent as u32;
     let charging = b.charging();
     let (body_w, body_h) = (26u32, 14u32);
@@ -3386,9 +3468,9 @@ fn draw_battery(p: &mut Painter, r: Rect, b: Battery) {
         // A bolt across the cell: down-left stroke, short bar, down-left stroke.
         let (cx, cy) = (x + body_w as i32 / 2, y + body_h as i32 / 2);
         for dx in 0..2 {
-            p.line(cx + 3 + dx, y - 3, cx - 2 + dx, cy + 1, panel_bg(p.theme));
-            p.line(cx - 2 + dx, cy, cx + 3 + dx, cy, panel_bg(p.theme));
-            p.line(cx + 2 + dx, cy - 1, cx - 3 + dx, y + body_h as i32 + 2, panel_bg(p.theme));
+            p.line(cx + 3 + dx, y - 3, cx - 2 + dx, cy + 1, dock_bg(p.theme));
+            p.line(cx - 2 + dx, cy, cx + 3 + dx, cy, dock_bg(p.theme));
+            p.line(cx + 2 + dx, cy - 1, cx - 3 + dx, y + body_h as i32 + 2, dock_bg(p.theme));
         }
         p.line(cx + 4, y - 2, cx - 1, cy, rgb(255, 214, 64));
         p.line(cx - 1, cy, cx + 4, cy, rgb(255, 214, 64));
@@ -3530,15 +3612,8 @@ fn draw_popup(p: &mut Painter, kind: &PopupKind, apps: &[AppEntry]) {
     p.rounded(inset(full, 1), POPUP_RADIUS.saturating_sub(1), t.surface, 255);
     match kind {
         PopupKind::Launcher { search, shown, found, selected, list_focus, top_row } => {
-            p.text_in(FontKind::Large, Rect::new(24, 16, LAUNCHER_W - 140, 32), "Applications", t.text, Align::Left);
-            p.text_in(
-                FontKind::Ui,
-                Rect::new(LAUNCHER_W as i32 - 124, 20, 100, 24),
-                "Alt+Space",
-                t.text_faint,
-                Align::Right,
-            );
             search.draw(p, !*list_focus);
+            p.text_in(FontKind::Bold, Rect::new(24, 68, 200, 24), "Pinned", t.text, Align::Left);
             let visible = launcher_visible_rows();
             if shown.is_empty() {
                 let r = Rect::new(GRID_X, GRID_Y, LAUNCHER_W - 2 * GRID_X as u32, (TILE_H + TILE_GAP) * 2);
@@ -3557,10 +3632,7 @@ fn draw_popup(p: &mut Painter, kind: &PopupKind, apps: &[AppEntry]) {
                     let tile = launcher_tile_rect(slot, *top_row);
                     let sel = *selected == Some(slot);
                     if sel {
-                        p.rounded(tile, 12, t.selection, 255);
-                        p.rounded(inset(tile, 1), 11, osyx_gfx::lerp(t.selection, t.accent, 28), 255);
-                    } else {
-                        p.rounded(tile, 12, t.raised, 200);
+                        p.rounded(tile, 4, t.raised, 255);
                     }
                     let (icon, name, dim) = match app_at(shown, slot) {
                         Some(i) if i >= apps.len() => match found.get(i - apps.len()) {
@@ -3573,14 +3645,8 @@ fn draw_popup(p: &mut Painter, kind: &PopupKind, apps: &[AppEntry]) {
                             (Icon::Folder, g, true)
                         }
                     };
-                    let fg = if dim {
-                        t.text_faint
-                    } else if sel {
-                        t.text
-                    } else {
-                        t.text_dim
-                    };
-                    let ir = Rect::new(tile.x + (tile.w as i32 - 32) / 2, tile.y + 14, 32, 32);
+                    let fg = if dim { t.text_faint } else { t.text };
+                    let ir = Rect::new(tile.x + (tile.w as i32 - 32) / 2, tile.y + 12, 32, 32);
                     icon::draw(
                         p,
                         icon,
@@ -3595,7 +3661,7 @@ fn draw_popup(p: &mut Painter, kind: &PopupKind, apps: &[AppEntry]) {
                     );
                     p.text_in(
                         if sel { FontKind::Bold } else { FontKind::Ui },
-                        Rect::new(tile.x + 6, tile.y + 54, tile.w - 12, 32),
+                        Rect::new(tile.x + 4, tile.y + 52, tile.w - 8, 32),
                         name,
                         fg,
                         Align::Center,
@@ -3609,26 +3675,85 @@ fn draw_popup(p: &mut Painter, kind: &PopupKind, apps: &[AppEntry]) {
                 .and_then(|i| app_at(shown, i))
                 .and_then(|i| apps.get(i).or_else(|| found.get(i - apps.len())))
                 .map_or("", |a| a.comment.as_str());
+            p.text_in(FontKind::Ui, Rect::new(24, footer_y + 7, 430, 32), comment, t.text_dim, Align::Left);
             p.text_in(
                 FontKind::Ui,
-                Rect::new(24, footer_y + 6, LAUNCHER_W - 150, 32),
-                comment,
-                t.text_dim,
-                Align::Left,
-            );
-            p.text_in(
-                FontKind::Ui,
-                Rect::new(LAUNCHER_W as i32 - 122, footer_y + 6, 98, 32),
+                Rect::new(LAUNCHER_W as i32 - 24 - 36 - 112, footer_y + 7, 100, 32),
                 &format!("{} apps", apps.len()),
                 t.text_faint,
                 Align::Right,
             );
+            let power = launcher_power_rect();
+            icon::draw(p, Icon::Power, Rect::new(power.x + 9, power.y + 7, 18, 18), t.text);
         }
         PopupKind::Menu { menu, .. } => menu.draw(p),
         PopupKind::Confirm { dialog } => dialog.draw(p),
         PopupKind::Quick { net, radios, sound, hover, .. } => draw_quick(p, net, radios, sound.as_ref(), *hover),
         PopupKind::Wifi { state, list, pass, message } => draw_wifi(p, state, list, pass.as_ref(), message),
         PopupKind::Drives { view } => drives::draw(p, view),
+        PopupKind::TaskView { items } => draw_taskview(p, items),
+    }
+}
+
+fn taskview_tile_rect(i: usize) -> Rect {
+    let col = (i % TASKVIEW_COLS) as i32;
+    let row = (i / TASKVIEW_COLS) as i32;
+    Rect::new(
+        TASKVIEW_X + col * (TASKVIEW_TILE_W as i32 + TASKVIEW_GAP as i32),
+        TASKVIEW_Y + row * (TASKVIEW_TILE_H as i32 + TASKVIEW_GAP as i32),
+        TASKVIEW_TILE_W,
+        TASKVIEW_TILE_H,
+    )
+}
+
+fn taskview_tile_at(count: usize, x: i32, y: i32) -> Option<usize> {
+    let gx = x - TASKVIEW_X;
+    let gy = y - TASKVIEW_Y;
+    if gx < 0 || gy < 0 {
+        return None;
+    }
+    let sw = TASKVIEW_TILE_W as i32 + TASKVIEW_GAP as i32;
+    let sh = TASKVIEW_TILE_H as i32 + TASKVIEW_GAP as i32;
+    let col = (gx / sw) as usize;
+    let row = (gy / sh) as usize;
+    if col >= TASKVIEW_COLS || gx % sw >= TASKVIEW_TILE_W as i32 || gy % sh >= TASKVIEW_TILE_H as i32 {
+        return None;
+    }
+    let i = row * TASKVIEW_COLS + col;
+    (i < count).then_some(i)
+}
+
+fn draw_taskview(p: &mut Painter, items: &[WindowInfo]) {
+    let t = *p.theme;
+    if items.is_empty() {
+        p.text_in(
+            FontKind::Ui,
+            Rect::new(TASKVIEW_X, TASKVIEW_Y, TASKVIEW_W - 2 * TASKVIEW_X as u32, TASKVIEW_H - 2 * TASKVIEW_Y as u32),
+            "No open windows",
+            t.text_faint,
+            Align::Center,
+        );
+        return;
+    }
+    let max_rows = ((TASKVIEW_H - 2 * TASKVIEW_Y as u32 + TASKVIEW_GAP) / (TASKVIEW_TILE_H + TASKVIEW_GAP)) as usize;
+    let max_tiles = max_rows * TASKVIEW_COLS;
+    for (i, w) in items.iter().take(max_tiles).enumerate() {
+        let tile = taskview_tile_rect(i);
+        p.rounded(tile, 6, t.raised, 255);
+        p.rounded(inset(tile, 1), 5, t.surface, 255);
+        let active = w.flags & state::ACTIVATED != 0 && w.flags & state::MINIMIZED == 0;
+        p.rounded(inset(tile, 1), 5, if active { t.selection } else { t.surface }, 255);
+        let icon_size = 28u32;
+        icon::draw(
+            p,
+            task_icon(&w.title),
+            Rect::new(tile.x + 16, tile.y + 16, icon_size, icon_size),
+            if active { t.accent } else { t.text_dim },
+        );
+        p.text_in(FontKind::Bold, Rect::new(tile.x + 54, tile.y + 16, tile.w - 68, 28), &w.title, t.text, Align::Left);
+        let preview = Rect::new(tile.x + 16, tile.y + 58, tile.w - 32, tile.h - 76);
+        p.rounded(preview, 4, t.window, 255);
+        p.rounded(preview, 4, t.border, 120);
     }
 }
 
@@ -3637,18 +3762,17 @@ fn draw_note(p: &mut Painter, title: &str, body: &str) {
     let full = p.s.bounds();
     p.rounded(full, NOTE_RADIUS, t.border, 255);
     p.rounded(inset(full, 1), NOTE_RADIUS.saturating_sub(1), t.surface, 255);
-    p.rounded(Rect::new(12, 16, 3, full.h.saturating_sub(32)), 2, t.accent, 255);
-    icon::draw(p, Icon::Bell, Rect::new(24, 16, 20, 20), t.accent);
+    icon::draw(p, Icon::Bell, Rect::new(16, 16, 20, 20), t.accent);
     let lh = p.fonts.line_height(FontKind::Bold);
-    p.text_in(FontKind::Bold, Rect::new(52, 12, full.w - 68, lh), title, t.text, Align::Left);
-    let lines = osyx_ui::widget::wrap_text(p.fonts, FontKind::Ui, body, full.w - 68);
+    p.text_in(FontKind::Bold, Rect::new(46, 12, full.w - 62, lh), title, t.text, Align::Left);
+    let lines = fernt_ui::widget::wrap_text(p.fonts, FontKind::Ui, body, full.w - 62);
     let ul = p.fonts.line_height(FontKind::Ui);
     for (i, l) in lines.iter().take(2).enumerate() {
-        p.text(FontKind::Ui, 52, 14 + lh as i32 + 4 + i as i32 * ul as i32, l, t.text_dim);
+        p.text(FontKind::Ui, 46, 14 + lh as i32 + 4 + i as i32 * ul as i32, l, t.text_dim);
     }
 }
 
-/// Draws one of the desktop backgrounds. Style 0 is the OSyx wallpaper
+/// Draws one of the desktop backgrounds. Style 0 is the FerNT wallpaper
 /// image, scaled to cover the screen; styles 1..=3 are drawn: a deep
 /// midnight gradient lit by soft glows and a prism refracting a beam of
 /// light into restrained blues and violets.
@@ -3656,7 +3780,7 @@ fn paint_wallpaper(buf: &mut [u32], w: u32, h: u32, style: usize, image: Option<
     let theme = Theme::default();
     let Ok(mut s) = Surface::new(buf, w, h, w) else { return };
     if style == 0 {
-        if let Some(img) = image.and_then(|d| osyx_gfx::Image::parse(d).ok()) {
+        if let Some(img) = image.and_then(|d| fernt_gfx::Image::parse(d).ok()) {
             // Cover: fill the screen keeping the aspect ratio, centred.
             let (iw, ih) = (img.width() as u64, img.height() as u64);
             let (dw, dh) = if w as u64 * ih > h as u64 * iw {
@@ -3671,49 +3795,95 @@ fn paint_wallpaper(buf: &mut [u32], w: u32, h: u32, style: usize, image: Option<
         }
     }
     let (top, bottom, glow_a, glow_b) = match style {
-        2 => (rgb(22, 16, 34), rgb(8, 7, 14), rgb(99, 102, 241), rgb(30, 70, 140)),
-        3 => (rgb(9, 16, 22), rgb(4, 7, 10), rgb(20, 90, 110), rgb(56, 189, 248)),
-        _ => (rgb(11, 15, 23), rgb(20, 27, 41), rgb(99, 102, 241), rgb(56, 189, 248)),
+        2 => (rgb(26, 18, 48), rgb(8, 8, 22), rgb(108, 92, 255), rgb(0, 120, 212)),
+        3 => (rgb(8, 22, 40), rgb(4, 8, 20), rgb(0, 153, 255), rgb(96, 205, 255)),
+        _ => (rgb(10, 28, 58), rgb(4, 10, 24), rgb(0, 120, 212), rgb(96, 205, 255)),
     };
     s.gradient_v(Rect::new(0, 0, w, h), top, bottom);
     let (fw, fh) = (w as i32, h as i32);
-    s.radial_glow(fw * 18 / 100, fh * 12 / 100, w * 55 / 100, glow_a, 80);
-    s.radial_glow(fw * 88 / 100, fh * 92 / 100, w * 45 / 100, glow_b, 55);
+    s.radial_glow(fw * 50 / 100, fh * 46 / 100, w * 58 / 100, glow_a, 80);
+    s.radial_glow(fw * 30 / 100, fh * 32 / 100, w * 34 / 100, glow_b, 85);
+    s.radial_glow(fw * 72 / 100, fh * 66 / 100, w * 38 / 100, glow_a, 45);
     let mut p = Painter::new(&mut s, &theme, fonts);
-    if style != 3 {
-        // The prism: an equilateral-ish triangle right of centre.
-        let cx = fw * 60 / 100;
-        let cy = fh * 46 / 100;
-        let size = fh * 30 / 100;
-        let apex = (cx, cy - size / 2);
-        let left = (cx - size * 58 / 100, cy + size / 2);
-        let right = (cx + size * 58 / 100, cy + size / 2);
-        let fx = |(x, y): (i32, i32)| (x << 8, y << 8);
-        // Incoming white beam hitting the left face.
-        let hit = ((apex.0 + left.0) / 2, (apex.1 + left.1) / 2);
-        let beam_from = (0, cy + size / 6);
-        p.segment(fx(beam_from), fx(hit), 8 << 8, rgb(190, 205, 235), 18);
-        p.segment(fx(beam_from), fx(hit), 2 << 8, rgb(220, 228, 245), 90);
-        // Refracted fan leaving the right face.
-        let exit = ((apex.0 + right.0) / 2 + 4, (apex.1 + right.1) / 2 + 6);
-        let colors = [rgb(120, 140, 255), rgb(96, 170, 245), rgb(88, 200, 210), rgb(150, 130, 240), rgb(196, 128, 220)];
-        for (i, c) in colors.iter().enumerate() {
-            let spread = (i as i32 - 2) * fh * 7 / 100;
-            let to = (fw + 40, cy + size / 3 + spread + fh * 8 / 100);
-            p.segment(fx(exit), fx(to), 14 << 8, *c, 14);
-            p.segment(fx(exit), fx(to), 3 << 8, *c, if style == 2 { 70 } else { 55 });
-        }
-        // Glass body: faint fill by horizontal spans, bright edges.
-        for y in apex.1..left.1 {
-            let t = (y - apex.1) * 256 / (left.1 - apex.1).max(1);
-            let x0 = apex.0 + (left.0 - apex.0) * t / 256;
-            let x1 = apex.0 + (right.0 - apex.0) * t / 256;
-            p.blend(Rect::new(x0, y, (x1 - x0).max(0) as u32, 1), rgb(120, 150, 220), 14 + (t as u32 * 10 / 256));
-        }
-        for (a, b) in [(apex, left), (left, right), (right, apex)] {
-            p.segment(fx(a), fx(b), 6 << 8, rgb(150, 178, 240), 22);
-            p.segment(fx(a), fx(b), 3 << 7, rgb(200, 215, 248), 150);
-        }
+    let ribbons = [
+        (
+            (fw * -10 / 100, fh * 84 / 100),
+            (fw * 30 / 100, fh * 10 / 100),
+            (fw * 76 / 100, fh * 70 / 100),
+            120,
+            rgb(0, 92, 180),
+            54,
+        ),
+        (
+            (fw * 8 / 100, fh * 104 / 100),
+            (fw * 44 / 100, fh * 32 / 100),
+            (fw * 105 / 100, fh * 52 / 100),
+            96,
+            rgb(22, 132, 224),
+            58,
+        ),
+        (
+            (fw * 22 / 100, fh * 18 / 100),
+            (fw * 74 / 100, fh * 4 / 100),
+            (fw * 56 / 100, fh * 78 / 100),
+            70,
+            rgb(78, 178, 255),
+            40,
+        ),
+        (
+            (fw * 44 / 100, fh * 96 / 100),
+            (fw * 64 / 100, fh * 48 / 100),
+            (fw * 98 / 100, fh * 22 / 100),
+            46,
+            rgb(140, 216, 255),
+            52,
+        ),
+    ];
+    for (p0, p1, p2, width, color, alpha) in ribbons {
+        draw_bloom_ribbon(&mut p, p0, p1, p2, width, color, alpha);
+    }
+    let highlights = [
+        (
+            (fw * 4 / 100, fh * 74 / 100),
+            (fw * 34 / 100, fh * 20 / 100),
+            (fw * 70 / 100, fh * 60 / 100),
+            4,
+            rgb(170, 225, 255),
+            95,
+        ),
+        (
+            (fw * 26 / 100, fh * 86 / 100),
+            (fw * 52 / 100, fh * 42 / 100),
+            (fw * 94 / 100, fh * 42 / 100),
+            3,
+            rgb(200, 238, 255),
+            85,
+        ),
+    ];
+    for (p0, p1, p2, width, color, alpha) in highlights {
+        draw_bloom_ribbon(&mut p, p0, p1, p2, width, color, alpha);
     }
     let _ = fonts;
+}
+
+/// Draws a quadratic curve as a thick translucent ribbon for the bloom wallpaper.
+fn draw_bloom_ribbon(
+    p: &mut Painter,
+    p0: (i32, i32),
+    p1: (i32, i32),
+    p2: (i32, i32),
+    width: i32,
+    color: Color,
+    alpha: u32,
+) {
+    let (mut prev_x, mut prev_y) = p0;
+    for i in 1..=24 {
+        let t = i as i64;
+        let u = 24 - t;
+        let x = ((u * u * p0.0 as i64 + 2 * u * t * p1.0 as i64 + t * t * p2.0 as i64) / 576) as i32;
+        let y = ((u * u * p0.1 as i64 + 2 * u * t * p1.1 as i64 + t * t * p2.1 as i64) / 576) as i32;
+        p.segment((prev_x << 8, prev_y << 8), (x << 8, y << 8), width << 8, color, alpha);
+        prev_x = x;
+        prev_y = y;
+    }
 }

@@ -1,22 +1,22 @@
-//! OSyx Settings (`/system/bin/settings`): a sidebar of categories and a
+//! FerNT Settings (`/system/bin/settings`): a sidebar of categories and a
 //! panel of grouped options, in the style of a modern desktop settings
 //! app. Every option writes real system configuration:
 //!
-//! * Appearance: colour scheme (`/etc/osyx/theme`: dark, light or by the
-//!   sun), accent colour (`/etc/osyx/accent`, read by every OSyx
+//! * Appearance: colour scheme (`/etc/fernt/theme`: dark, light or by the
+//!   sun), accent colour (`/etc/fernt/accent`, read by every FerNT
 //!   application when it starts) and the desktop background
-//!   (`/etc/osyx/wallpaper`, applied by the desktop shell within seconds);
-//! * Keyboard: layout (`/etc/osyx/keyboard`, followed by PRISM);
+//!   (`/etc/fernt/wallpaper`, applied by the desktop shell within seconds);
+//! * Keyboard: layout (`/etc/fernt/keyboard`, followed by PRISM);
 //! * Mouse & Touchpad: pointer speed, natural scrolling, left-handed
-//!   buttons (`/etc/osyx/pointer`, followed by PRISM);
+//!   buttons (`/etc/fernt/pointer`, followed by PRISM);
 //! * Sound: output volume and mute (the kernel mixer), the default output
-//!   and input card (the mixer, and `/etc/osyx/audio`, which the desktop
+//!   and input card (the mixer, and `/etc/fernt/audio`, which the desktop
 //!   shell applies when it starts);
 //! * Power: the battery as `batteryd` reads it from the firmware, its
 //!   identity, the AC adapter, the lid and the thermal zones; whether the
-//!   task bar shows the percentage and when it warns (`/etc/osyx/power`);
+//!   task bar shows the percentage and when it warns (`/etc/fernt/power`);
 //! * Date & Time: time zone (`/etc/TZ`, a POSIX TZ string) and how the
-//!   task bar shows the time (`/etc/osyx/clock`);
+//!   task bar shows the time (`/etc/fernt/clock`);
 //! * Network: DHCP or a static IPv4 address for each interface (the
 //!   kernel's network configuration, `net_config`);
 //! * General: host name (`/etc/hostname`);
@@ -36,17 +36,17 @@
 mod common;
 
 use common::{human_size, installed_programs, run_app, App, Ctx, InstalledProgram};
+use fernt_abi::battery::{Info as BatteryInfo, State as BatteryState, Status as Battery};
+use fernt_gfx::{Color, Rect};
+use fernt_input::layout::Layout;
+use fernt_ui::options::{ClockOptions, PowerOptions};
+use fernt_ui::theme::SchemeChoice;
+use fernt_ui::time::ZONES;
+use fernt_ui::widget::{Button, ButtonStyle, TextField};
+use fernt_ui::{icon, Align, Event as Ui, FontKind, Icon, Painter, Response};
 use os_std::prelude::*;
 use os_std::process::Command;
 use os_std::{fs, os, system};
-use osyx_abi::battery::{Info as BatteryInfo, State as BatteryState, Status as Battery};
-use osyx_gfx::{Color, Rect};
-use osyx_input::layout::Layout;
-use osyx_ui::options::{ClockOptions, PowerOptions};
-use osyx_ui::theme::SchemeChoice;
-use osyx_ui::time::ZONES;
-use osyx_ui::widget::{Button, ButtonStyle, TextField};
-use osyx_ui::{icon, Align, Event as Ui, FontKind, Icon, Painter, Response};
 use prism_client::WindowSpec;
 use prism_core::PointerSettings;
 
@@ -57,9 +57,9 @@ const SIDEBAR: u32 = 240;
 const PROGRAM_ROWS: usize = 8;
 /// Written by the update daemon (root) and read here.
 const UPDATE_STATUS: &str = "/run/update.status";
-/// Where Settings asks the daemon (`osyx-update --daemon`, root) for a check
+/// Where Settings asks the daemon (`fernt-update --daemon`, root) for a check
 /// (`check`) or an installation (`install`); the daemon removes it.
-const UPDATE_REQUEST: &str = "/etc/osyx/update.request";
+const UPDATE_REQUEST: &str = "/etc/fernt/update.request";
 
 /// State of the system update service: (state, version, detail).
 fn update_state() -> (String, String, String) {
@@ -71,16 +71,16 @@ fn update_state() -> (String, String, String) {
 
 /// What to tell the user about the update service.
 fn update_text() -> String {
-    if fs::metadata("/etc/osyx/installed").is_err() {
+    if fs::metadata("/etc/fernt/installed").is_err() {
         return String::from("Updates are only available on an installed system");
     }
-    if fs::metadata("/etc/osyx/update.conf").is_err() {
-        return String::from("Updates are not configured (no /etc/osyx/update.conf)");
+    if fs::metadata("/etc/fernt/update.conf").is_err() {
+        return String::from("Updates are not configured (no /etc/fernt/update.conf)");
     }
     let (state, version, detail) = update_state();
     match state.as_str() {
         "checking" => String::from("Checking for updates..."),
-        "up-to-date" => String::from("OSyx is up to date"),
+        "up-to-date" => String::from("FerNT is up to date"),
         "available" => format!("Version {version} is available"),
         "downloading" => format!("Downloading {version} {detail}"),
         "installing" => format!("Installing {version}..."),
@@ -122,17 +122,17 @@ const SECTIONS: [(Section, &str, Icon); 12] = [
 ];
 
 pub const ACCENTS: [(&str, Color); 8] = [
-    ("Blue", osyx_gfx::rgb(76, 141, 255)),
-    ("Purple", osyx_gfx::rgb(160, 110, 240)),
-    ("Pink", osyx_gfx::rgb(236, 92, 160)),
-    ("Red", osyx_gfx::rgb(240, 84, 84)),
-    ("Orange", osyx_gfx::rgb(245, 150, 60)),
-    ("Yellow", osyx_gfx::rgb(240, 200, 60)),
-    ("Green", osyx_gfx::rgb(80, 196, 120)),
-    ("Graphite", osyx_gfx::rgb(140, 146, 160)),
+    ("Blue", fernt_gfx::rgb(76, 141, 255)),
+    ("Purple", fernt_gfx::rgb(160, 110, 240)),
+    ("Pink", fernt_gfx::rgb(236, 92, 160)),
+    ("Red", fernt_gfx::rgb(240, 84, 84)),
+    ("Orange", fernt_gfx::rgb(245, 150, 60)),
+    ("Yellow", fernt_gfx::rgb(240, 200, 60)),
+    ("Green", fernt_gfx::rgb(80, 196, 120)),
+    ("Graphite", fernt_gfx::rgb(140, 146, 160)),
 ];
 
-const WALLPAPERS: [&str; 4] = ["OSyx", "Deep blue", "Aurora", "Graphite"];
+const WALLPAPERS: [&str; 4] = ["FerNT", "Deep blue", "Aurora", "Graphite"];
 /// The pointer speeds the slider snaps to (percent of the device's motion).
 const SPEED_STEP: u32 = 25;
 
@@ -270,6 +270,7 @@ struct Settings {
     /// The colour scheme: dark, light, or by the sun.
     scheme: SchemeChoice,
     wallpaper: usize,
+    watermark: bool,
     /// Pixels the model sections are scrolled down.
     scroll: i32,
     /// The slider being dragged.
@@ -311,7 +312,7 @@ fn read_raw(path: &str) -> String {
 }
 
 fn write(path: &str, value: &str) -> String {
-    let _ = fs::create_dir("/etc/osyx");
+    let _ = fs::create_dir("/etc/fernt");
     match fs::write(path, format!("{value}\n").as_bytes()) {
         Ok(()) => {
             println!("settings: saved {path}={value}");
@@ -323,7 +324,7 @@ fn write(path: &str, value: &str) -> String {
 
 /// Writes `contents` to `path`; `done` on success, the reason otherwise.
 fn save(path: &str, contents: &str, done: &str) -> String {
-    let _ = fs::create_dir("/etc/osyx");
+    let _ = fs::create_dir("/etc/fernt");
     match fs::write(path, contents.as_bytes()) {
         Ok(()) => {
             println!("settings: saved {path}={}", contents.trim_end().replace('\n', " "));
@@ -364,7 +365,7 @@ impl Cards {
 
 /// Makes `card` the default output or input (`key` "output" or "input"):
 /// now through the kernel mixer, and at the next start through
-/// `/etc/osyx/audio`, which keeps one line per direction.
+/// `/etc/fernt/audio`, which keeps one line per direction.
 fn choose_card(key: &str, card: &str) -> String {
     let line = format!("{key}={card}\n");
     if let Err(e) = fs::OpenOptions::new().write(true).open("/dev/mixer").and_then(|mut f| {
@@ -374,16 +375,16 @@ fn choose_card(key: &str, card: &str) -> String {
         return format!("Cannot switch to {card}: {e}");
     }
     let prefix = format!("{key}=");
-    let mut saved: Vec<String> = read("/etc/osyx/audio")
+    let mut saved: Vec<String> = read("/etc/fernt/audio")
         .lines()
         .filter(|l| !l.starts_with(prefix.as_str()) && !l.trim().is_empty())
         .map(String::from)
         .collect();
     saved.push(format!("{key}={card}"));
-    let _ = fs::create_dir("/etc/osyx");
-    match fs::write("/etc/osyx/audio", format!("{}\n", saved.join("\n")).as_bytes()) {
+    let _ = fs::create_dir("/etc/fernt");
+    match fs::write("/etc/fernt/audio", format!("{}\n", saved.join("\n")).as_bytes()) {
         Ok(()) => format!("{card} is now the default {key}"),
-        Err(e) => format!("Switched to {card}, but cannot save /etc/osyx/audio: {e}"),
+        Err(e) => format!("Switched to {card}, but cannot save /etc/fernt/audio: {e}"),
     }
 }
 
@@ -458,7 +459,7 @@ impl Settings {
         }
     }
 
-    fn net_iface() -> Option<osyx_abi::net::NetIface> {
+    fn net_iface() -> Option<fernt_abi::net::NetIface> {
         os_std::net::preferred_ethernet(&os_std::net::interfaces().ok()?)
     }
 
@@ -474,7 +475,7 @@ impl Settings {
     fn model(&self) -> Option<Vec<Group>> {
         Some(match self.section {
             Section::Keyboard => {
-                let current = Layout::from_name(&read("/etc/osyx/keyboard")).unwrap_or(Layout::Us);
+                let current = Layout::from_name(&read("/etc/fernt/keyboard")).unwrap_or(Layout::Us);
                 let layouts = Layout::ALL
                     .iter()
                     .map(|l| Row::Radio(Act::Layout(*l), String::from(l.label()), *l == current))
@@ -492,7 +493,7 @@ impl Settings {
                 ]
             }
             Section::Mouse => {
-                let s = PointerSettings::parse(&read_raw("/etc/osyx/pointer"));
+                let s = PointerSettings::parse(&read_raw("/etc/fernt/pointer"));
                 vec![
                     Group::new(
                         "Pointer",
@@ -591,7 +592,7 @@ impl Settings {
     /// Power: what `batteryd` publishes, and the options of the task bar.
     fn power_model(&self) -> Vec<Group> {
         let options = PowerOptions::parse(&read_raw(PowerOptions::PATH));
-        let battery = fs::read_to_string(osyx_abi::BATTERY_STATUS_PATH).ok().and_then(|t| Battery::parse(&t));
+        let battery = fs::read_to_string(fernt_abi::BATTERY_STATUS_PATH).ok().and_then(|t| Battery::parse(&t));
         let mut groups = Vec::new();
         match battery.filter(Battery::present) {
             Some(b) => {
@@ -610,11 +611,11 @@ impl Settings {
                     });
                 }
                 let colour = if b.charging() {
-                    osyx_gfx::rgb(80, 200, 120)
+                    fernt_gfx::rgb(80, 200, 120)
                 } else if b.percent <= options.low.max(5) {
-                    osyx_gfx::rgb(232, 72, 72)
+                    fernt_gfx::rgb(232, 72, 72)
                 } else {
-                    osyx_gfx::rgb(76, 141, 255)
+                    fernt_gfx::rgb(76, 141, 255)
                 };
                 let mut rows = vec![
                     Row::Meter(
@@ -657,7 +658,7 @@ impl Settings {
                     )));
                 }
                 groups.push(Group::new("Battery", rows));
-                for info in BatteryInfo::parse(&read_raw(osyx_abi::BATTERY_INFO_PATH)) {
+                for info in BatteryInfo::parse(&read_raw(fernt_abi::BATTERY_INFO_PATH)) {
                     let mut rows = Vec::new();
                     for (label, value) in [
                         ("Model", &info.model),
@@ -711,12 +712,12 @@ impl Settings {
                 String::from(if b.ac { "Connected" } else { "Not connected" }),
             ));
         }
-        match read(osyx_abi::LID_STATUS_PATH).as_str() {
+        match read(fernt_abi::LID_STATUS_PATH).as_str() {
             "open" => machine.push(Row::Info(String::from("Lid"), String::from("Open"))),
             "closed" => machine.push(Row::Info(String::from("Lid"), String::from("Closed"))),
             _ => {}
         }
-        for (zone, tenths) in osyx_abi::battery::parse_thermal(&read_raw(osyx_abi::THERMAL_STATUS_PATH)) {
+        for (zone, tenths) in fernt_abi::battery::parse_thermal(&read_raw(fernt_abi::THERMAL_STATUS_PATH)) {
             let sign = if tenths < 0 { "-" } else { "" };
             machine.push(Row::Info(
                 format!("Temperature ({zone})"),
@@ -795,13 +796,13 @@ impl Settings {
                 };
             }
             Slide::PointerSpeed => {
-                let mut s = PointerSettings::parse(&read_raw("/etc/osyx/pointer"));
+                let mut s = PointerSettings::parse(&read_raw("/etc/fernt/pointer"));
                 // Steps of 25 %: the difference between 137 % and 138 % is not felt.
                 let speed = ((value + SPEED_STEP / 2) / SPEED_STEP * SPEED_STEP)
                     .clamp(PointerSettings::MIN_SPEED, PointerSettings::MAX_SPEED);
                 if speed != s.speed {
                     s.speed = speed;
-                    self.status = save("/etc/osyx/pointer", &s.to_text(), &format!("Pointer speed {speed} %"));
+                    self.status = save("/etc/fernt/pointer", &s.to_text(), &format!("Pointer speed {speed} %"));
                 }
             }
         }
@@ -810,9 +811,9 @@ impl Settings {
     /// A switch or a choice was clicked.
     fn apply(&mut self, act: Act) {
         let pointer = |change: &dyn Fn(&mut PointerSettings), done: &str| {
-            let mut s = PointerSettings::parse(&read_raw("/etc/osyx/pointer"));
+            let mut s = PointerSettings::parse(&read_raw("/etc/fernt/pointer"));
             change(&mut s);
-            save("/etc/osyx/pointer", &s.to_text(), done)
+            save("/etc/fernt/pointer", &s.to_text(), done)
         };
         let clock = |change: &dyn Fn(&mut ClockOptions)| {
             let mut o = ClockOptions::parse(&read_raw(ClockOptions::PATH));
@@ -826,7 +827,7 @@ impl Settings {
         };
         self.status = match act {
             Act::Layout(l) => save(
-                "/etc/osyx/keyboard",
+                "/etc/fernt/keyboard",
                 &format!("{}\n", l.name()),
                 &format!("{}: applies within seconds", l.label()),
             ),
@@ -888,7 +889,7 @@ impl Settings {
                         let pill = Rect::new(r.x + r.w as i32 - 54, r.y + 9, 44, 22);
                         p.rounded(pill, 11, if *on { t.accent } else { t.field }, 255);
                         let knob = if *on { pill.x + 33 } else { pill.x + 11 };
-                        p.disc(knob, pill.y + 11, 8, osyx_gfx::rgb(255, 255, 255), 255);
+                        p.disc(knob, pill.y + 11, 8, fernt_gfx::rgb(255, 255, 255), 255);
                     }
                     Row::Radio(_, label, selected) => {
                         if *selected {
@@ -909,7 +910,7 @@ impl Settings {
                         if filled > 0 {
                             p.rounded(Rect::new(track.x, track.y, filled.max(8), 8), 4, t.accent, 255);
                         }
-                        p.disc(track.x + filled as i32, track.y + 4, 9, osyx_gfx::rgb(255, 255, 255), 255);
+                        p.disc(track.x + filled as i32, track.y + 4, 9, fernt_gfx::rgb(255, 255, 255), 255);
                         let room = Rect::new(track.x + track.w as i32 + 12, r.y + 16, 74, 20);
                         p.text_in(FontKind::Ui, room, text, t.text_dim, Align::Right);
                     }
@@ -956,8 +957,8 @@ impl App for Settings {
         self.addr.rect = Rect::new(c.x + 160, c.y + 262, 220, 34);
         self.gateway.rect = Rect::new(c.x + 160, c.y + 306, 220, 34);
         self.apply_net.rect = Rect::new(c.x + 390, c.y + 306, 120, 34);
-        self.check_update.rect = Rect::new(c.x + 16, c.y + 419, 180, 34);
-        self.install_update.rect = Rect::new(c.x + 206, c.y + 419, 160, 34);
+        self.check_update.rect = Rect::new(c.x + 16, c.y + 579, 180, 34);
+        self.install_update.rect = Rect::new(c.x + 206, c.y + 579, 160, 34);
         self.uninstall.rect = Rect::new(c.x + c.w as i32 - 150, c.y + c.h as i32 - 56, 130, 34);
     }
 
@@ -1017,7 +1018,7 @@ impl App for Settings {
                         let r = Rect::new(c.x + 20 + i as i32 * 52, c.y + 80, 40, 40);
                         if inside(r, x, y) {
                             self.accent = i;
-                            self.status = write("/etc/osyx/accent", accent.0);
+                            self.status = write("/etc/fernt/accent", accent.0);
                             return true;
                         }
                     }
@@ -1031,9 +1032,14 @@ impl App for Settings {
                     for (i, r) in option_rows(c, WALLPAPERS.len(), c.y + 300).into_iter().enumerate() {
                         if inside(r, x, y) {
                             self.wallpaper = i;
-                            self.status = write("/etc/osyx/wallpaper", &format!("{i}"));
+                            self.status = write("/etc/fernt/wallpaper", &format!("{i}"));
                             return true;
                         }
+                    }
+                    if inside(Rect::new(c.x + 20, c.y + 508, c.w.saturating_sub(40), 36), x, y) {
+                        self.watermark = !self.watermark;
+                        self.status = write(common::WATERMARK_FILE, if self.watermark { "on" } else { "off" });
+                        return true;
                     }
                 }
                 Section::Apps => {
@@ -1083,7 +1089,7 @@ impl App for Settings {
                 }
             }
             Section::About => {
-                let can_ask = fs::metadata("/etc/osyx/installed").is_ok();
+                let can_ask = fs::metadata("/etc/fernt/installed").is_ok();
                 let available = update_state().0 == "available";
                 if matches!(self.check_update.event(&ev, cx.focused), Response::Activated(_)) {
                     self.status = if !can_ask {
@@ -1180,10 +1186,10 @@ impl App for Settings {
             p.rounded(
                 Rect::new(r.x + 8, r.y + 6, 24, 24),
                 6,
-                if *s == self.section { osyx_gfx::rgb(255, 255, 255) } else { t.accent },
+                if *s == self.section { fernt_gfx::rgb(255, 255, 255) } else { t.accent },
                 if *s == self.section { 60 } else { 255 },
             );
-            icon::draw(p, *ic, Rect::new(r.x + 11, r.y + 9, 18, 18), osyx_gfx::rgb(255, 255, 255));
+            icon::draw(p, *ic, Rect::new(r.x + 11, r.y + 9, 18, 18), fernt_gfx::rgb(255, 255, 255));
             p.text(FontKind::Ui, r.x + 44, r.y + 9, label, if *s == self.section { t.on_accent } else { t.text });
         }
         let c = self.content();
@@ -1242,6 +1248,13 @@ impl App for Settings {
                     "Desktop background",
                 );
                 Self::choices(p, &rows, &WALLPAPERS, self.wallpaper);
+                let _ = Self::group(p, Rect::new(c.x, c.y + 478, c.w, 76), "Desktop watermark");
+                let wr = Rect::new(c.x + 20, c.y + 512, c.w.saturating_sub(40), 32);
+                p.text(FontKind::Ui, wr.x + 10, wr.y + 6, "Show edition and build tag watermark", t.text);
+                let pill = Rect::new(wr.x + wr.w as i32 - 54, wr.y + 5, 44, 22);
+                p.rounded(pill, 11, if self.watermark { t.accent } else { t.field }, 255);
+                let knob = if self.watermark { pill.x + 33 } else { pill.x + 11 };
+                p.disc(knob, pill.y + 11, 8, fernt_gfx::rgb(255, 255, 255), 255);
             }
             Section::Display => {
                 let d = system::display_info().ok();
@@ -1310,8 +1323,8 @@ impl App for Settings {
                     format!("{}.{}.{}.{}/{}", i.addr[0], i.addr[1], i.addr[2], i.addr[3], i.prefix)
                 });
                 let method = i.as_ref().map_or("", |i| match i.method {
-                    osyx_abi::net::CONFIG_DHCP => "DHCP",
-                    osyx_abi::net::CONFIG_STATIC => "Static",
+                    fernt_abi::net::CONFIG_DHCP => "DHCP",
+                    fernt_abi::net::CONFIG_STATIC => "Static",
                     _ => "Not configured",
                 });
                 Self::row(p, Rect::new(g.x, g.y, g.w, 40), "Adapter", &name);
@@ -1406,10 +1419,13 @@ impl App for Settings {
             }
             Section::About => {
                 let si = os::sysinfo().ok();
-                p.text(FontKind::Display, c.x + 4, c.y + 40, "OSyx", t.text);
-                let g = Self::group(p, Rect::new(c.x, c.y + 110, c.w, 26 + 5 * 40), "Software");
+                p.text(FontKind::Display, c.x + 4, c.y + 40, "FerNT", t.text);
+                let g = Self::group(p, Rect::new(c.x, c.y + 110, c.w, 26 + 8 * 40), "Software");
                 let rows = [
-                    ("Version", read("/etc/osyx-release")),
+                    ("Version", read("/etc/fernt-release")),
+                    ("Edition", String::from(env!("FERNT_EDITION_TITLE"))),
+                    ("Channel", String::from(env!("FERNT_CHANNEL_ID"))),
+                    ("Build", String::from(env!("FERNT_BUILD_TAG"))),
                     ("Kernel", si.as_ref().map_or(String::new(), |i| String::from(os::kernel_version(i)))),
                     ("System call ABI", si.as_ref().map_or(String::new(), |i| format!("{}", i.abi_version))),
                     ("Compositor", String::from("PRISM")),
@@ -1425,7 +1441,7 @@ impl App for Settings {
                 for (i, (k, v)) in rows.iter().enumerate() {
                     Self::row(p, Rect::new(g.x, g.y + i as i32 * 40, g.w, 40), k, v);
                 }
-                let u = Self::group(p, Rect::new(c.x, c.y + 350, c.w, 26 + 2 * 40), "System update");
+                let u = Self::group(p, Rect::new(c.x, c.y + 510, c.w, 26 + 2 * 40), "System update");
                 Self::row(p, Rect::new(u.x, u.y, u.w, 40), "Status", &update_text());
                 self.check_update.draw(p, cx.focused);
                 if update_state().0 == "available" {
@@ -1446,8 +1462,8 @@ impl App for Settings {
 }
 
 fn main() -> i32 {
-    let accent = read("/etc/osyx/accent");
-    let wallpaper: usize = read("/etc/osyx/wallpaper").parse().unwrap_or(0);
+    let accent = read("/etc/fernt/accent");
+    let wallpaper: usize = read("/etc/fernt/wallpaper").parse().unwrap_or(0);
     let host = read("/etc/hostname");
     let mut hostname = TextField::new("");
     hostname.set_text(&host);
@@ -1472,6 +1488,7 @@ fn main() -> i32 {
         scheme: common::scheme::choice(),
         accent: ACCENTS.iter().position(|(n, _)| n.eq_ignore_ascii_case(&accent)).unwrap_or(0),
         wallpaper: wallpaper.min(WALLPAPERS.len() - 1),
+        watermark: common::watermark_enabled(),
         scroll: 0,
         drag: None,
         hostname,

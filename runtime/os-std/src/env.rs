@@ -163,15 +163,15 @@ mod tests {
 
     #[test]
     fn set_get_remove_variables() {
-        assert_eq!(var("OSYX_TEST_NOT_SET").unwrap_err().kind(), ErrorKind::NotFound);
-        set_var("OSYX_TEST_VAR", "one");
-        assert_eq!(var("OSYX_TEST_VAR").unwrap(), "one");
-        set_var("OSYX_TEST_VAR", "two=2");
-        assert_eq!(var("OSYX_TEST_VAR").unwrap(), "two=2");
-        assert_eq!(vars().filter(|(k, _)| k == "OSYX_TEST_VAR").count(), 1);
-        remove_var("OSYX_TEST_VAR");
-        assert!(var("OSYX_TEST_VAR").is_err());
-        remove_var("OSYX_TEST_VAR");
+        assert_eq!(var("FERNT_TEST_NOT_SET").unwrap_err().kind(), ErrorKind::NotFound);
+        set_var("FERNT_TEST_VAR", "one");
+        assert_eq!(var("FERNT_TEST_VAR").unwrap(), "one");
+        set_var("FERNT_TEST_VAR", "two=2");
+        assert_eq!(var("FERNT_TEST_VAR").unwrap(), "two=2");
+        assert_eq!(vars().filter(|(k, _)| k == "FERNT_TEST_VAR").count(), 1);
+        remove_var("FERNT_TEST_VAR");
+        assert!(var("FERNT_TEST_VAR").is_err());
+        remove_var("FERNT_TEST_VAR");
     }
 
     #[test]

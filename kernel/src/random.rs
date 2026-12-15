@@ -6,7 +6,7 @@
 //! * a virtio-rng device (QEMU forwards the host's random source).
 //!
 //! 64 bytes from every available source are condensed with SHA-256 into
-//! the seed of a ChaCha20 DRBG with fast key erasure (`osyx-crypto`).
+//! the seed of a ChaCha20 DRBG with fast key erasure (`fernt-crypto`).
 //! Every request mixes in fresh `RDRAND` output when available, and the
 //! virtio device reseeds the generator every [`RESEED_INTERVAL`] requests.
 //! Without any source the generator stays unseeded and reads fail with
@@ -18,8 +18,8 @@ use crate::sync::{IrqSpinLock, KMutex};
 use crate::{kprintln, pci};
 use alloc::string::String;
 use alloc::vec::Vec;
-use osyx_abi::Errno;
-use osyx_crypto::{Drbg, Sha256};
+use fernt_abi::Errno;
+use fernt_crypto::{Drbg, Sha256};
 
 const RESEED_INTERVAL: u64 = 64;
 
@@ -143,7 +143,7 @@ pub fn fill(out: &mut [u8]) -> Result<(), Errno> {
     if mixed {
         g.reseed(&fresh);
     }
-    for chunk in out.chunks_mut(osyx_crypto::MAX_REQUEST) {
+    for chunk in out.chunks_mut(fernt_crypto::MAX_REQUEST) {
         g.fill(chunk).ok_or(Errno::WouldBlock)?;
     }
     Ok(())

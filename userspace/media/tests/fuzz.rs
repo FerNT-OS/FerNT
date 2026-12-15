@@ -47,7 +47,7 @@ fn run(dir: &str, ext: &str, decode: fn(&[u8])) {
 #[ignore]
 fn jpx() {
     run("jpx", "jp2", |d| {
-        let _ = osyx_media::jpx::decode(d);
+        let _ = fernt_media::jpx::decode(d);
     });
 }
 
@@ -55,7 +55,7 @@ fn jpx() {
 #[ignore]
 fn jbig2() {
     run("jbig2", "jbig2", |d| {
-        let _ = osyx_media::jbig2::decode(d, None, false);
+        let _ = fernt_media::jbig2::decode(d, None, false);
     });
 }
 
@@ -63,7 +63,7 @@ fn jbig2() {
 #[ignore]
 fn webp() {
     run("webp", "webp", |d| {
-        let _ = osyx_media::image::decode(d);
+        let _ = fernt_media::image::decode(d);
     });
 }
 
@@ -71,7 +71,7 @@ fn webp() {
 #[ignore]
 fn vp8() {
     run("video", "ivf", |d| {
-        let mut dec = osyx_media::vp8::Decoder::new();
+        let mut dec = fernt_media::vp8::Decoder::new();
         let mut p = 32;
         while p + 12 <= d.len() {
             let len = u32::from_le_bytes(d[p..p + 4].try_into().unwrap()) as usize;

@@ -1,5 +1,5 @@
 [package]
-name = "osyx-part"
+name = "fernt-part"
 description = "GUID partition table (GPT) parser and writer"
 version.workspace = true
 edition.workspace = true

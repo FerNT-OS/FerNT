@@ -345,6 +345,14 @@ fn elem_size_and_features(vt: u16) -> Option<(u32, u16)> {
 /// SAFEARRAY (32 bytes on x64): cDims(2), fFeatures(2), cbElements(4),
 /// cLocks(4), pad(4), pvData(8), rgsabound[0]{cElements(4), lLbound(4)}.
 /// A 16-byte prefix before the header stores the VARTYPE at `psa - 4`.
+extern "win64" fn SafeArrayCreate(vt: u16, dims: u32, bounds: *const [i32; 2]) -> u64 {
+    if dims != 1 || bounds.is_null() {
+        return 0;
+    }
+    let b = unsafe { *bounds };
+    SafeArrayCreateVector(vt, b[1], b[0] as u32)
+}
+
 extern "win64" fn SafeArrayCreateVector(vt: u16, lbound: i32, count: u32) -> u64 {
     let Some((cb, feat)) = elem_size_and_features(vt) else { return 0 };
     let Some(data_bytes) = (count as usize).checked_mul(cb as usize) else { return 0 };
@@ -631,6 +639,58 @@ extern "win64" fn OleCreatePropertyFrame(
     E_NOTIMPL
 }
 
+pub(crate) fn sys_alloc_string(p: *const u16) -> u64 {
+    SysAllocString(p)
+}
+
+pub(crate) fn sys_alloc_string_len(p: *const u16, len: u32) -> u64 {
+    SysAllocStringLen(p, len)
+}
+
+pub(crate) fn sys_free_string(b: u64) {
+    SysFreeString(b);
+}
+
+pub(crate) fn sys_string_len(b: u64) -> u32 {
+    SysStringLen(b)
+}
+
+pub(crate) fn variant_clear(v: *mut u8) -> u32 {
+    VariantClear(v)
+}
+
+pub(crate) fn safe_array_create_vector(vt: u16, lbound: i32, count: u32) -> u64 {
+    SafeArrayCreateVector(vt, lbound, count)
+}
+
+pub(crate) fn safe_array_destroy(psa: u64) -> u32 {
+    SafeArrayDestroy(psa)
+}
+
+pub(crate) fn safe_array_access_data(psa: u64, out: *mut u64) -> u32 {
+    SafeArrayAccessData(psa, out)
+}
+
+pub(crate) fn safe_array_unaccess_data(psa: u64) -> u32 {
+    SafeArrayUnaccessData(psa)
+}
+
+pub(crate) fn safe_array_get_element(psa: u64, indices: *const i32, pv: *mut u8) -> u32 {
+    SafeArrayGetElement(psa, indices, pv)
+}
+
+pub(crate) fn safe_array_get_lbound(psa: u64, dim: u32, out: *mut i32) -> u32 {
+    SafeArrayGetLBound(psa, dim, out)
+}
+
+pub(crate) fn safe_array_get_ubound(psa: u64, dim: u32, out: *mut i32) -> u32 {
+    SafeArrayGetUBound(psa, dim, out)
+}
+
+pub(crate) fn safe_array_get_dim(psa: u64) -> u32 {
+    SafeArrayGetDim(psa)
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         VariantChangeType,
@@ -649,6 +709,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         VariantCopy,
         GetErrorInfo,
         SetErrorInfo,
+        SafeArrayCreate,
         SafeArrayCreateVector,
         SafeArrayDestroy,
         SafeArrayAccessData,
@@ -665,6 +726,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         SafeArrayGetDim,
         LoadTypeLib,
         VariantTimeToSystemTime,
+        SystemTimeToVariantTime,
         VarUI4FromStr,
         VarBstrCmp,
     ]
@@ -704,9 +766,9 @@ extern "win64" fn VariantTimeToSystemTime(date: f64, out: *mut [u16; 8]) -> i32 
         secs -= 86_400;
         days += if date < 0.0 { -1 } else { 1 };
     }
-    let day = osyx_ui::time::days_from_civil(1899, 12, 30) + days;
-    let (y, m, d) = osyx_ui::time::civil_from_days(day);
-    let weekday = osyx_ui::time::weekday(day) as u16;
+    let day = fernt_ui::time::days_from_civil(1899, 12, 30) + days;
+    let (y, m, d) = fernt_ui::time::civil_from_days(day);
+    let weekday = fernt_ui::time::weekday(day) as u16;
     // SAFETY: the caller's SYSTEMTIME.
     unsafe {
         *out = [
@@ -728,10 +790,38 @@ pub(crate) extern "win64" fn VariantTimeToSystemTime32(date: u64, out: *mut [u16
     VariantTimeToSystemTime(f64::from_bits(date), out)
 }
 
+/// A SYSTEMTIME as its DATE (days since 1899-12-30), to the nearest second.
+extern "win64" fn SystemTimeToVariantTime(st: *const [u16; 8], out: *mut f64) -> i32 {
+    if st.is_null() || out.is_null() {
+        return 0;
+    }
+    let s = unsafe { *st };
+    let (year, month, day) = (s[0] as i64, s[1] as u32, s[3] as u32);
+    let (hour, minute, second) = (s[4] as i64, s[5] as i64, s[6] as i64);
+    if !(100..=9999).contains(&year) || month == 0 || month > 12 || day == 0 || day > 31 {
+        return 0;
+    }
+    if hour > 23 || minute > 59 || second > 59 {
+        return 0;
+    }
+    let days = fernt_ui::time::days_from_civil(year, month, day) as i64;
+    let base = fernt_ui::time::days_from_civil(1899, 12, 30) as i64;
+    // Reject dates that normalize to a different calendar day.
+    let (cy, cm, cd) = fernt_ui::time::civil_from_days(days);
+    if cy != year || cm != month || cd != day {
+        return 0;
+    }
+    let secs = hour * 3600 + minute * 60 + second;
+    let date = (days - base) as f64 + secs as f64 / 86_400.0;
+    // SAFETY: the caller's out pointer.
+    unsafe { *out = date };
+    1
+}
+
 const DISP_E_TYPEMISMATCH: u32 = 0x8002_0005;
 const DISP_E_OVERFLOW: u32 = 0x8002_000A;
 
-/// The locales OSyx has formats for: en-US (also the user and system
+/// The locales FerNT has formats for: en-US (also the user and system
 /// default) and the invariant locale, both with "." decimals and ","
 /// thousands. Any other LCID has no data here.
 fn known_lcid(lcid: u32) -> bool {
@@ -739,7 +829,7 @@ fn known_lcid(lcid: u32) -> bool {
 }
 
 /// VarUI4FromStr: number text in the locale's format, rounded half to
-/// even. An LCID OSyx has no formats for is E_INVALIDARG rather than a
+/// even. An LCID FerNT has no formats for is E_INVALIDARG rather than a
 /// guess at its separators.
 extern "win64" fn VarUI4FromStr(s: *const u16, lcid: u32, _flags: u32, out: *mut u32) -> u32 {
     if s.is_null() || out.is_null() || !known_lcid(lcid) {

@@ -262,26 +262,26 @@ pub enum Stream {
 
 /// Handles that standard input and output go to. A shell points them at a
 /// file or pipe end while it runs a built-in command with redirections.
-static STDIN_HANDLE: AtomicU64 = AtomicU64::new(osyx_abi::STDIN);
-static STDOUT_HANDLE: AtomicU64 = AtomicU64::new(osyx_abi::STDOUT);
+static STDIN_HANDLE: AtomicU64 = AtomicU64::new(fernt_abi::STDIN);
+static STDOUT_HANDLE: AtomicU64 = AtomicU64::new(fernt_abi::STDOUT);
 
 /// Sends standard output (`print!`, `println!`) to `handle`, a file or pipe
 /// end of this process; `None` restores the real standard output.
 pub fn redirect_stdout(handle: Option<u64>) {
-    STDOUT_HANDLE.store(handle.unwrap_or(osyx_abi::STDOUT), Ordering::Relaxed);
+    STDOUT_HANDLE.store(handle.unwrap_or(fernt_abi::STDOUT), Ordering::Relaxed);
 }
 
 /// Reads standard input from `handle`, a file or pipe end of this process;
 /// `None` restores the real standard input.
 pub fn redirect_stdin(handle: Option<u64>) {
-    STDIN_HANDLE.store(handle.unwrap_or(osyx_abi::STDIN), Ordering::Relaxed);
+    STDIN_HANDLE.store(handle.unwrap_or(fernt_abi::STDIN), Ordering::Relaxed);
 }
 
 impl Stream {
     fn fd(self) -> u64 {
         match self {
             Stream::Stdout => STDOUT_HANDLE.load(Ordering::Relaxed),
-            Stream::Stderr => osyx_abi::STDERR,
+            Stream::Stderr => fernt_abi::STDERR,
         }
     }
 }
@@ -298,7 +298,7 @@ impl Read for Stdin {
     /// Blocks until input arrives; 0 at end of input.
     fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
         match STDIN_HANDLE.load(Ordering::Relaxed) {
-            osyx_abi::STDIN => sys::read_stdin(buf),
+            fernt_abi::STDIN => sys::read_stdin(buf),
             handle => sys::read_handle(handle, buf),
         }
     }
@@ -407,9 +407,9 @@ mod tests {
     #[test]
     fn write_all_and_write_fmt_on_vec() {
         let mut v: Vec<u8> = Vec::new();
-        v.write_all(b"OSyx ").unwrap();
+        v.write_all(b"FerNT ").unwrap();
         Write::write_fmt(&mut v, format_args!("{}-{:04}", "std", 7)).unwrap();
-        assert_eq!(v, b"OSyx std-0007");
+        assert_eq!(v, b"FerNT std-0007");
     }
 
     #[test]
@@ -518,7 +518,7 @@ mod tests {
 
     #[test]
     fn chunk_writer_reports_sink_errors() {
-        let w = ChunkWriter::<4, _>::new(|_: &[u8]| Err(crate::error::Error::from(osyx_abi::Errno::Fault)));
+        let w = ChunkWriter::<4, _>::new(|_: &[u8]| Err(crate::error::Error::from(fernt_abi::Errno::Fault)));
         let mut w = w;
         write!(w, "hello").unwrap();
         assert_eq!(w.finish().unwrap_err().kind(), ErrorKind::BadAddress);

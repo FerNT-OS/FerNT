@@ -17,7 +17,7 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
-use osyx_abi::Errno;
+use fernt_abi::Errno;
 
 pub trait CharDevice: Send + Sync {
     fn read(&self, buf: &mut [u8]) -> Result<usize, Errno>;
@@ -25,7 +25,7 @@ pub trait CharDevice: Send + Sync {
     /// `wait_handles` readiness (`WAIT_*`); devices that never block are
     /// always ready.
     fn poll(&self) -> u32 {
-        osyx_abi::ipc::WAIT_READABLE | osyx_abi::ipc::WAIT_WRITABLE
+        fernt_abi::ipc::WAIT_READABLE | fernt_abi::ipc::WAIT_WRITABLE
     }
     /// Signalled when `poll` may have changed.
     fn wait_queue(&self) -> Option<&crate::waitq::WaitQueue> {
@@ -73,7 +73,7 @@ pub fn register(path: &str, kind: DeviceKind, mode: u32, rdev: u32) -> Result<Ar
         return Err(Errno::InvalidArgument);
     }
     for c in path.split('/') {
-        osyx_vfs::path::validate_name(c)?;
+        fernt_vfs::path::validate_name(c)?;
     }
     let mut nodes = NODES.lock();
     let clash =
@@ -84,7 +84,7 @@ pub fn register(path: &str, kind: DeviceKind, mode: u32, rdev: u32) -> Result<Ar
     let node = Arc::new(DeviceNode {
         path: String::from(path),
         kind,
-        mode: mode & osyx_abi::MODE_PERMS,
+        mode: mode & fernt_abi::MODE_PERMS,
         uid: 0,
         gid: 0,
         rdev,
@@ -190,7 +190,7 @@ impl DeviceFile {
     pub fn poll(&self) -> u32 {
         match &self.0.kind {
             DeviceKind::Char(c) => c.poll(),
-            DeviceKind::Block(_) => osyx_abi::ipc::WAIT_READABLE | osyx_abi::ipc::WAIT_WRITABLE,
+            DeviceKind::Block(_) => fernt_abi::ipc::WAIT_READABLE | fernt_abi::ipc::WAIT_WRITABLE,
         }
     }
 

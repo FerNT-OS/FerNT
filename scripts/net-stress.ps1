@@ -1,6 +1,6 @@
 # Network overload and recovery test.
 #
-# Boots OSyx with a NIC on QEMU's user-mode network and runs
+# Boots FerNT with a NIC on QEMU's user-mode network and runs
 # `init netstress,<tcp>,<udp>` (userspace/apps/src/net_stress.rs) against
 # scripts/net-bench-host.py: the network is checked, overloaded (hundreds of
 # connections the host never closes, full buffers both ways, UDP floods),
@@ -10,7 +10,7 @@ param(
     [switch]$SkipBuild,
     [ValidateSet('virtio', 'e1000', 'e1000e', 'rtl8139')][string]$Nic = 'virtio',
     [ValidateRange(1, 16)][int]$Cpus = 1,
-    # Boot this disk image instead of build/osyx.img (implies -SkipBuild).
+    # Boot this disk image instead of build/fernt.img (implies -SkipBuild).
     [string]$Image = '',
     # Record the guest's traffic to build/test/netstress.pcap.
     [switch]$Pcap,
@@ -45,7 +45,7 @@ $server = Start-Process -FilePath $py -ArgumentList @((Join-Path $PSScriptRoot '
 Start-Sleep -Milliseconds 800
 try {
     $nicDevice = @{ virtio = 'virtio-net-pci'; e1000 = 'e1000'; e1000e = 'e1000e'; rtl8139 = 'rtl8139' }[$Nic]
-    $disk = if ($Image) { $Image } else { Join-Path $BuildDir 'osyx.img' }
+    $disk = if ($Image) { $Image } else { Join-Path $BuildDir 'fernt.img' }
     $qargs = Get-QemuArgs -SerialLog $log -Headless -MemoryMiB 1024 -Nic $nicDevice -CpuCount $Cpus -DiskFile $disk
     if ($Pcap) { $qargs += @('-object', "filter-dump,id=dump0,netdev=n0,file=$(Join-Path $testDir 'netstress.pcap')") }
     $qemu = Start-Qemu $qargs

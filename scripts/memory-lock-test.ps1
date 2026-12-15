@@ -14,21 +14,21 @@ $previousFlags = $env:RUSTFLAGS
 Push-Location $Root
 try {
     if (-not $SkipBuild) {
-        Invoke-Checked 'kernel build' { cargo build -p osyx-kernel --target x86_64-unknown-none --release } | Out-Null
+        Invoke-Checked 'kernel build' { cargo build -p fernt-kernel --target x86_64-unknown-none --release } | Out-Null
         $env:RUSTFLAGS = '-C relocation-model=static -C code-model=small --cfg polyval_force_soft --cfg poly1305_force_soft --cfg aes_force_soft --cfg chacha20_force_soft --cfg curve25519_dalek_backend="serial"'
-        Invoke-Checked 'userspace build' { cargo build -p osyx-apps --bin init --bin worker --target x86_64-unknown-none --target-dir target/user --release } | Out-Null
+        Invoke-Checked 'userspace build' { cargo build -p fernt-apps --bin init --bin worker --target x86_64-unknown-none --target-dir target/user --release } | Out-Null
         $env:RUSTFLAGS = $previousFlags
     }
     $name = 'memory-lock-' + [guid]::NewGuid().ToString('N')
     $stage = Join-Path $BuildDir $name
     New-Item -ItemType Directory -Path $stage | Out-Null
     Copy-Item -LiteralPath (Join-Path $BuildDir 'esp/EFI') -Destination $stage -Recurse
-    $kernel = if ($BaselineKernel) { $BaselineKernel } else { 'target/x86_64-unknown-none/release/osyx-kernel' }
-    Copy-Item -LiteralPath $kernel -Destination (Join-Path $stage 'EFI/OSYX/KERNEL.ELF') -Force
+    $kernel = if ($BaselineKernel) { $BaselineKernel } else { 'target/x86_64-unknown-none/release/fernt-kernel' }
+    Copy-Item -LiteralPath $kernel -Destination (Join-Path $stage 'EFI/FERNT/KERNEL.ELF') -Force
     foreach ($binary in @('init', 'worker')) {
-        Copy-Item -LiteralPath "target/user/x86_64-unknown-none/release/$binary" -Destination (Join-Path $stage "EFI/OSYX/BIN/$binary") -Force
+        Copy-Item -LiteralPath "target/user/x86_64-unknown-none/release/$binary" -Destination (Join-Path $stage "EFI/FERNT/BIN/$binary") -Force
     }
-    Set-Content -LiteralPath (Join-Path $stage 'EFI/OSYX/CMDLINE.TXT') -Value 'test.exit boot.fast init.args=tests,memory-locks prof=4' -NoNewline
+    Set-Content -LiteralPath (Join-Path $stage 'EFI/FERNT/CMDLINE.TXT') -Value 'test.exit boot.fast init.args=tests,memory-locks prof=4' -NoNewline
     $log = Join-Path $stage 'serial.log'
     $qemuArgs = Get-QemuArgs -SerialLog $log -Headless -NoDisk -NoNet -NoUsb -Accel tcg -CpuCount $CpuCount -MemoryMiB 1024
     $qemuArgs += @('-drive', "if=virtio,format=raw,file=fat:rw:build/$name")

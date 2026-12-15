@@ -1,6 +1,6 @@
 [package]
-name = "osyx-elf"
-description = "Bounds-checked ELF64 kernel image validation for the OSyx bootloader"
+name = "fernt-elf"
+description = "Bounds-checked ELF64 kernel image validation for the FerNT bootloader"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

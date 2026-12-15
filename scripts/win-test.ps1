@@ -1,6 +1,6 @@
 # Windows compatibility integration test.
 #
-# Boots OSyx with `init win,<tcp>,<udp>`: init runs the PE32+ and PE32 test
+# Boots FerNT with `init win,<tcp>,<udp>`: init runs the PE32+ and PE32 test
 # programs of compatibility/win32/tests under /bin/winrun (minimal, hello,
 # hello32, fileio, threads + windll.dll, winsock against the host echo servers
 # of scripts/net-host.py, and the Win32 GUI program inside a PRISM session).

@@ -2,9 +2,9 @@
 # live USB image and a blank target disk under build/test (never a
 # physical disk).
 #
-#  1. Live phase: QEMU boots build/osyx-live-usb.img as a USB stick (xHCI
+#  1. Live phase: QEMU boots the channel live USB image as a USB stick (xHCI
 #     usb-storage) with a blank virtio disk. init starts the session with
-#     OSyx Setup in unattended mode (`--auto`, confirmed with
+#     FerNT Setup in unattended mode (`--auto`, confirmed with
 #     `--confirm-erase vda`), which partitions, formats and fills the disk,
 #     then restarts (QEMU runs with -no-reboot, so it exits).
 #  2. The target disk is checked on the host: GPT (sgdisk -v), the ESP
@@ -20,6 +20,7 @@ param(
     [switch]$Zen
 )
 . (Join-Path $PSScriptRoot 'common.ps1')
+$channel = Get-FerntChannel
 $testDir = Join-Path $BuildDir 'test'
 New-Item -ItemType Directory -Force $testDir | Out-Null
 $results = New-Object System.Collections.Generic.List[object]
@@ -43,9 +44,9 @@ function Wait-Pattern([string]$Log, [string]$Pattern, [int]$Seconds, $Proc) {
     return $null
 }
 
-$usb = Join-Path $BuildDir 'osyx-live-usb.img'
+$usb = Join-Path $BuildDir $channel.UsbImage
 # init.args is one kernel option: no spaces in these values.
-$auto = 'setup,--auto,--disk,vda,--confirm-erase,vda,--hostname,osyx-test,--user,tester,--full-name,Tester,--password,secret1,--reboot'
+$auto = 'setup,--auto,--disk,vda,--confirm-erase,vda,--hostname,fernt-test,--user,tester,--full-name,Tester,--password,secret1,--reboot'
 if ($Zen) { $auto += ',--zen' }
 if (-not $SkipBuild) {
     & (Join-Path $PSScriptRoot 'build.ps1') -Live -Cmdline "live init.args=$auto" | Out-Host
@@ -66,7 +67,7 @@ Push-Location $Root
 try { $vm = Start-Qemu $args1 } finally { Pop-Location }
 try {
     $m = Wait-Pattern $liveLog 'setup: started' 120 $vm
-    Record 'live system starts OSyx Setup' ($null -ne $m -and $m.Success) ''
+    Record 'live system starts FerNT Setup' ($null -ne $m -and $m.Success) ''
     Start-Sleep -Seconds 4
     Save-Screenshot $qmp (Join-Path $testDir 'install-progress.png') | Out-Null
     $m = Wait-Pattern $liveLog 'SETUP_RESULT (\w+)(.*)' $TimeoutSec $vm
@@ -93,9 +94,9 @@ $rootStart = [regex]::Match($parts, '(?m)^\s+2\s+(\d+)\s+\d+').Groups[1].Value
 $espStart = [regex]::Match($parts, '(?m)^\s+1\s+(\d+)\s+(\d+)')
 if ($rootStart) {
     $fsck = (wsl.exe -d Ubuntu-24.04 -- e2fsck -fn "$($wslImg)?offset=$([int64]$rootStart * 512)" 2>&1) -join "`n"
-    Record 'root ext4 clean (e2fsck -fn)' ($LASTEXITCODE -eq 0) ([regex]::Match($fsck, 'OSyx: .*').Value)
+    Record 'root ext4 clean (e2fsck -fn)' ($LASTEXITCODE -eq 0) ([regex]::Match($fsck, 'FerNT: .*').Value)
     $host_ = (wsl.exe -d Ubuntu-24.04 -- debugfs -R 'cat /etc/hostname' "$($wslImg)?offset=$([int64]$rootStart * 512)" 2>$null) -join ''
-    Record 'host name written' ($host_.Trim() -eq 'osyx-test') $host_.Trim()
+    Record 'host name written' ($host_.Trim() -eq 'fernt-test') $host_.Trim()
     $passwd = (wsl.exe -d Ubuntu-24.04 -- debugfs -R 'cat /etc/passwd' "$($wslImg)?offset=$([int64]$rootStart * 512)" 2>$null) -join "`n"
     Record 'user account written' ($passwd -match 'tester:x:1000:1000:Tester:/home/user') ''
     $desk = (wsl.exe -d Ubuntu-24.04 -- debugfs -R 'ls /home/user/Desktop' "$($wslImg)?offset=$([int64]$rootStart * 512)" 2>$null) -join ' '
@@ -110,7 +111,7 @@ if ($espStart.Success) {
         $buf = New-Object byte[] (4MB)
         while ($left -gt 0) { $n = $src.Read($buf, 0, [int][math]::Min($buf.Length, $left)); $dst.Write($buf, 0, $n); $left -= $n }
     } finally { $src.Close(); $dst.Close() }
-    $fc = (cargo run -q -p osyx-fat --example fatcheck -- $esp 2>&1) -join ' '
+    $fc = (cargo run -q -p fernt-fat --example fatcheck -- $esp 2>&1) -join ' '
     Record 'ESP FAT32 consistent (fatcheck)' ($LASTEXITCODE -eq 0) $fc
     Remove-Item $esp
 }

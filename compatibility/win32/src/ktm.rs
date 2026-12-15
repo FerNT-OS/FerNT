@@ -161,11 +161,11 @@ fn aside(win: &str) -> String {
     alloc::format!("{dir}\\.~tx{}-{n}-{file}", crate::kernel32::pid())
 }
 
-/// Whether an existing OSyx path is a directory: transactions delete and
+/// Whether an existing FerNT path is a directory: transactions delete and
 /// replace files only, and Windows refuses a directory with
 /// ERROR_ACCESS_DENIED.
 fn is_dir(path: &str) -> bool {
-    os_sys::stat(path).is_ok_and(|st| st.kind == osyx_abi::KIND_DIR)
+    os_sys::stat(path).is_ok_and(|st| st.kind == fernt_abi::KIND_DIR)
 }
 
 fn win_name(p: *const u16) -> Option<String> {

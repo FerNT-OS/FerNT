@@ -186,7 +186,7 @@ void __stdcall start(void) {
         check("VirtualProtect(PAGE_READONLY)", VirtualProtect(p, 4096, PAGE_READONLY, &old) && old == PAGE_READWRITE);
         MEMORY_BASIC_INFORMATION mbi;
         check("VirtualQuery reports the protection", VirtualQuery(p, &mbi, sizeof mbi) == sizeof mbi && mbi.Protect == PAGE_READONLY && mbi.State == MEM_COMMIT);
-        /* OSyx emulates private RWX pages using W^X permission switches. */
+        /* FerNT emulates private RWX pages using W^X permission switches. */
         BOOL rwx = VirtualProtect(p, 4096, PAGE_EXECUTE_READWRITE, &old);
         check("PAGE_EXECUTE_READWRITE private memory", rwx);
         if (rwx) {

@@ -33,8 +33,8 @@ static void temp_name(WCHAR *out, const WCHAR *leaf) {
 
 static void files(void) {
     WCHAR a[MAX_PATH], b[MAX_PATH];
-    temp_name(a, L"osyx-platform-a.bin");
-    temp_name(b, L"osyx-platform-b.bin");
+    temp_name(a, L"fernt-platform-a.bin");
+    temp_name(b, L"fernt-platform-b.bin");
     DeleteFileW(a);
     DeleteFileW(b);
     check("AreFileApisANSI", AreFileApisANSI());
@@ -58,7 +58,7 @@ static void files(void) {
     struct { DWORD len; WCHAR name[MAX_PATH]; } nameinfo;
     int got = GetFileInformationByHandleEx(f, FileNameInfo, &nameinfo, sizeof nameinfo);
     if (got) nameinfo.name[nameinfo.len / 2] = 0;
-    check("FileNameInfo: path without the drive", got && nameinfo.name[0] == L'\\' && wide_ends(nameinfo.name, L"\\osyx-platform-a.bin"));
+    check("FileNameInfo: path without the drive", got && nameinfo.name[0] == L'\\' && wide_ends(nameinfo.name, L"\\fernt-platform-a.bin"));
     SetLastError(0);
     check("too small a buffer is ERROR_BAD_LENGTH",
           !GetFileInformationByHandleEx(f, FileStandardInfo, &std, 8) && GetLastError() == ERROR_BAD_LENGTH);
@@ -91,7 +91,7 @@ static void files(void) {
     check("CopyFileW fail-if-exists", !CopyFileW(a, b, TRUE) && GetLastError() == ERROR_FILE_EXISTS);
 
     WCHAR pattern[MAX_PATH];
-    temp_name(pattern, L"osyx-platform-*.bin");
+    temp_name(pattern, L"fernt-platform-*.bin");
     WIN32_FIND_DATAW fd;
     HANDLE find = FindFirstFileExW(pattern, FindExInfoBasic, &fd, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
     int found = 0;
@@ -270,7 +270,7 @@ static void processes(void) {
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     SetLastError(0);
-    check("a missing program", !CreateProcessW(L"C:\\osyx-no-such.exe", NULL, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi) &&
+    check("a missing program", !CreateProcessW(L"C:\\fernt-no-such.exe", NULL, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi) &&
                                    GetLastError() == ERROR_FILE_NOT_FOUND);
 
     HANDLE job = CreateJobObjectW(NULL, NULL);
@@ -315,8 +315,8 @@ static void processes(void) {
     WCHAR dir[MAX_PATH];
     check("GetSystemDirectoryW", GetSystemDirectoryW(dir, MAX_PATH) > 3 && dir[1] == L':');
     check("GetWindowsDirectoryW", GetWindowsDirectoryW(dir, MAX_PATH) > 3 && dir[1] == L':');
-    SetEnvironmentVariableW(L"OSYX_PLATFORM_X", L"value");
-    check("ExpandEnvironmentStringsW", ExpandEnvironmentStringsW(L"<%OSYX_PLATFORM_X%>", dir, MAX_PATH) == 8 && wide_eq(dir, L"<value>"));
+    SetEnvironmentVariableW(L"FERNT_PLATFORM_X", L"value");
+    check("ExpandEnvironmentStringsW", ExpandEnvironmentStringsW(L"<%FERNT_PLATFORM_X%>", dir, MAX_PATH) == 8 && wide_eq(dir, L"<value>"));
     SYSTEM_INFO sys;
     GetSystemInfo(&sys);
     check("GetCurrentProcessorNumber", GetCurrentProcessorNumber() < sys.dwNumberOfProcessors);
@@ -347,7 +347,7 @@ static void winrt(void) {
     check("empty string is NULL", WindowsCreateString(L"", 0, &s) == S_OK && s == NULL && WindowsGetStringLen(NULL) == 0);
     HSTRING cls = NULL;
     void *factory = (void *)1;
-    WindowsCreateStringReference(L"OSyx.NoSuchClass", 16, &header, &cls);
+    WindowsCreateStringReference(L"FerNT.NoSuchClass", 16, &header, &cls);
     static const GUID iid = {0x00000035, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}}; /* IActivationFactory */
     check("an unknown runtime class fails", FAILED(RoGetActivationFactory(cls, &iid, &factory)) && factory == NULL);
 }

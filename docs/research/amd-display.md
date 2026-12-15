@@ -10,7 +10,7 @@ step that programs the device needs hardware validation.
 
 ## Implemented
 
-- `drivers/display` (host-tested `osyx-display`): EDID 1.3/1.4 base blocks
+- `drivers/display` (host-tested `fernt-display`): EDID 1.3/1.4 base blocks
   and CEA-861 extension blocks, checksums, detailed timing descriptors,
   established and standard timings, CEA video descriptors, mode
   de-duplication and preferred-mode selection.
@@ -18,7 +18,7 @@ step that programs the device needs hardware validation.
   scanout; the scanout's own size is retried if the device refuses it, and
   `display.mode=WxH` overrides both.
 - `kernel/src/drivers/amdgpu.rs`: finds AMD display functions, logs the
-  product/family from the host-tested `drivers/amdgpu` crate (`osyx-amdgpu`,
+  product/family from the host-tested `drivers/amdgpu` crate (`fernt-amdgpu`,
   ported from TrustOS; see [gpu-drivers.md](gpu-drivers.md)), logs the PCIe
   link and BAR sizes, maps known device IDs to a DCN generation, and locates
   the matching VBIOS in ACPI `VFCT` or the PCI expansion ROM. It identifies
@@ -35,12 +35,12 @@ step that programs the device needs hardware validation.
 2. **GPU bring-up.** Before display programming the driver needs stable
    frame-buffer (VRAM) and GTT access, at least the display-related clock and
    power state, and the display microcontroller firmware. Firmware loading
-   is not implemented anywhere in OSyx yet.
+   is not implemented anywhere in FerNT yet.
 3. **DCN blocks in order.** DCCG (display clock generator, DP DTO),
    HUBP/HUBB (surface fetch and address), DPP (format, scaler), MPC
    (blending, output), OPTC (timing generator), and the link encoder.
    The timing generator takes the values already produced by
-   `osyx_display::Timing` (active, blank, front porch, sync width, totals).
+   `fernt_display::Timing` (active, blank, front porch, sync width, totals).
 4. **The link.** On a laptop panel this is eDP: transmitter setup, link-rate
    and lane-count selection, link training over AUX, and backlight control.
    External outputs add HPD and DP/HDMI encoder selection.

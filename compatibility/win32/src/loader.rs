@@ -1,9 +1,9 @@
 //! The Windows process: loading the program and its DLLs (through
-//! `osyx_pe_loader`), the built-in system DLLs, the PEB/TEB/TLS set-up, DLL
+//! `fernt_pe_loader`), the built-in system DLLs, the PEB/TEB/TLS set-up, DLL
 //! and TLS-callback notifications, and the run-time loader API behind
 //! `LoadLibrary`, `GetProcAddress`, `GetModuleHandle` and `FreeLibrary`.
 //!
-//! Search order for a DLL name: the OSyx built-in system DLLs (ntdll,
+//! Search order for a DLL name: the FerNT built-in system DLLs (ntdll,
 //! kernel32, kernelbase, user32, gdi32, ws2_32: like Windows' KnownDLLs,
 //! they cannot be replaced by a file), then the program's directory, then
 //! the current directory (names matched case-insensitively).
@@ -19,13 +19,13 @@ use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::arch::global_asm;
+use fernt_pe::PeFile;
+use fernt_pe_loader::apiset::{Schema, SchemaBuilder};
+use fernt_pe_loader::image::{self, Protection};
+use fernt_pe_loader::link::{normalize, BuiltinModule, Host, Kind, LinkError, Linker, PeMapping, Source, Symbol};
 use os_std::ipc::{Mapping, OwnedHandle};
 use os_std::sync::Mutex;
 use os_std::time::Instant;
-use osyx_pe::PeFile;
-use osyx_pe_loader::apiset::{Schema, SchemaBuilder};
-use osyx_pe_loader::image::{self, Protection};
-use osyx_pe_loader::link::{normalize, BuiltinModule, Host, Kind, LinkError, Linker, PeMapping, Source, Symbol};
 
 pub const DLL_PROCESS_DETACH: u32 = 0;
 pub const DLL_PROCESS_ATTACH: u32 = 1;
@@ -42,8 +42,8 @@ pub const DLL_THREAD_DETACH: u32 = 3;
 // and returns `code` from win_call_on_stack.
 global_asm!(
     r#"
-    .global osyx_win_call_on_stack
-osyx_win_call_on_stack:
+    .global fernt_win_call_on_stack
+fernt_win_call_on_stack:
     push rbp
     push rbx
     push r12
@@ -68,8 +68,8 @@ osyx_win_call_on_stack:
     pop rbp
     ret
 
-    .global osyx_win_exit_to
-osyx_win_exit_to:
+    .global fernt_win_exit_to
+fernt_win_exit_to:
     mov rax, rsi
     mov rsp, [rdi]
     add rsp, 8
@@ -84,8 +84,8 @@ osyx_win_exit_to:
 );
 
 extern "sysv64" {
-    fn osyx_win_call_on_stack(func: u64, arg: u64, stack_top: u64, frame: *mut u64) -> u64;
-    fn osyx_win_exit_to(frame: *const u64, code: u64) -> !;
+    fn fernt_win_call_on_stack(func: u64, arg: u64, stack_top: u64, frame: *mut u64) -> u64;
+    fn fernt_win_exit_to(frame: *const u64, code: u64) -> !;
 }
 
 /// Per thread: where `exit_thread` returns to.
@@ -100,7 +100,7 @@ pub fn run_on_stack(func: u64, arg: u64, stack_top: u64) -> u64 {
     // SAFETY: `func` is Windows code from a mapped image (its entry point
     // or a thread start routine); the stack is a fresh mapping owned by
     // this thread; `frame` lives until after the call.
-    let r = unsafe { osyx_win_call_on_stack(func, arg, stack_top, frame) };
+    let r = unsafe { fernt_win_call_on_stack(func, arg, stack_top, frame) };
     EXIT_FRAMES.lock().unwrap().remove(&tid);
     // SAFETY: allocated above, no longer referenced.
     drop(unsafe { Box::from_raw(frame) });
@@ -155,7 +155,7 @@ pub fn exit_thread(code: u32) -> ! {
     match frame {
         // SAFETY: the frame belongs to the run_on_stack call that is still
         // active on this thread below the current Windows frames.
-        Some(f) => unsafe { osyx_win_exit_to(f as *const u64, code as u64) },
+        Some(f) => unsafe { fernt_win_exit_to(f as *const u64, code as u64) },
         None => os_sys::thread_exit(code as i32, core::ptr::null()),
     }
 }
@@ -344,8 +344,8 @@ fn builtins() -> Vec<Arc<Builtin>> {
     ]
 }
 
-/// The API set contracts OSyx implements, mapped to its built-in DLLs.
-/// (A real Windows schema maps hundreds more to DLLs OSyx does not have;
+/// The API set contracts FerNT implements, mapped to its built-in DLLs.
+/// (A real Windows schema maps hundreds more to DLLs FerNT does not have;
 /// imports through those fail with "no host".)
 fn schema() -> Vec<u8> {
     let mut b = SchemaBuilder::new();
@@ -472,14 +472,14 @@ impl AsMut<[u8]> for WritableImage {
 
 struct WinHost {
     builtins: Vec<Arc<Builtin>>,
-    /// OSyx directories searched for DLL files.
+    /// FerNT directories searched for DLL files.
     search: Vec<String>,
-    /// LoadLibrary with a path: (normalised name, OSyx path).
+    /// LoadLibrary with a path: (normalised name, FerNT path).
     explicit: Option<(String, String)>,
     images: Vec<Image>,
     /// When each reservation was made, by base, to time image layout.
     starts: Vec<(u64, Instant)>,
-    /// OSyx paths of the DLL files loaded, by module name.
+    /// FerNT paths of the DLL files loaded, by module name.
     paths: BTreeMap<String, String>,
     /// The 32-bit bridge, which turns 64-bit addresses into stubs that
     /// 32-bit code can call. None when it could not be created: PE32+
@@ -555,7 +555,7 @@ impl WinHost {
 
     /// The Windows path of a module (built-ins: the system directory).
     fn file_name(&self, name: &str) -> String {
-        self.paths.get(name).map_or_else(|| alloc::format!("C:\\Windows\\OSyx\\{name}"), |p| path::to_windows(p))
+        self.paths.get(name).map_or_else(|| alloc::format!("C:\\Windows\\FerNT\\{name}"), |p| path::to_windows(p))
     }
 }
 
@@ -709,7 +709,7 @@ impl Host for WinHost {
     fn prepare(&mut self, name: &str, base: u64, image: &mut [u8]) -> bool {
         let size = image.len() as u64;
         // `prof` runs: where each module sits, for the profiler's user samples.
-        if os_std::env::var("OSYX_WINRUN_MODULES").is_ok_and(|v| v == "1") {
+        if os_std::env::var("FERNT_WINRUN_MODULES").is_ok_and(|v| v == "1") {
             os_std::eprintln!("winrun: module {name} base={base:#x} size={size:#x}");
         }
         if self.image_file(name).is_some_and(|f| os_sys::image_map(f.handle(), base, size).is_ok()) {
@@ -1184,7 +1184,7 @@ pub struct Started {
     pub peb: u64,
 }
 
-/// Loads `exe_path` (an OSyx path) and everything it imports, builds the
+/// Loads `exe_path` (an FerNT path) and everything it imports, builds the
 /// process environment and the main thread's TEB, and runs the DLL
 /// initialisation. Returns where to start the program.
 pub fn start(exe_path: &str, command_line: &str, environment: &[String]) -> Result<Started, String> {
@@ -1257,13 +1257,13 @@ pub fn run_pe32(bytes: Vec<u8>, args: &[String], cmd: &str, env: &[String]) -> R
     // path maps, relocates and binds imports, then enters compatibility mode.
     let cwd = os_std::env::current_dir().map(|p| p.as_str().to_string()).unwrap_or_else(|_| String::from("/"));
     let program = args.first().cloned().unwrap_or_else(|| String::from("program.exe"));
-    let osyx = if program.starts_with('/') {
+    let fernt = if program.starts_with('/') {
         program.clone()
     } else {
-        path::to_osyx(&program, &cwd).unwrap_or(program.clone())
+        path::to_fernt(&program, &cwd).unwrap_or(program.clone())
     };
-    let name = osyx.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("program.exe").to_string();
-    let dir = osyx
+    let name = fernt.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("program.exe").to_string();
+    let dir = fernt
         .rsplit_once('/')
         .map_or_else(|| String::from("/"), |(d, _)| if d.is_empty() { String::from("/") } else { String::from(d) });
     let schema_bytes: &'static [u8] = Vec::leak(schema());
@@ -1271,9 +1271,9 @@ pub fn run_pe32(bytes: Vec<u8>, args: &[String], cmd: &str, env: &[String]) -> R
     let bridge = wow64::Bridge::new().map_err(|e| alloc::format!("32-bit bridge: {e}"))?;
     let mut linker = Linker::new(WinHost::new(alloc::vec![dir, cwd.clone()], Some(bridge)), Some(schema));
     // Known before loading so the image can be shared with other processes.
-    linker.host.paths.insert(normalize(&name), osyx.clone());
+    linker.host.paths.insert(normalize(&name), fernt.clone());
     let exe = linker.load_executable(&name, bytes).map_err(|e| alloc::format!("cannot load {name}: {e}"))?;
-    linker.host.paths.insert(linker.modules[exe].name.clone(), osyx.clone());
+    linker.host.paths.insert(linker.modules[exe].name.clone(), fernt.clone());
     let entry = linker.modules[exe].entry();
     if entry == 0 {
         return Err(alloc::format!("{name} has no entry point"));
@@ -1325,7 +1325,7 @@ pub fn run_pe32(bytes: Vec<u8>, args: &[String], cmd: &str, env: &[String]) -> R
     let (limit, top) = bridge.stack();
     teb::create_peb(&teb::ProcessInfo {
         image_base: base,
-        image_path: &path::to_windows(&osyx),
+        image_path: &path::to_windows(&fernt),
         command_line: cmd,
         current_dir: &path::to_windows(&cwd),
         environment: env,
@@ -1424,7 +1424,7 @@ pub fn modules() -> Vec<ModuleInfo> {
                                 let names: BTreeMap<u16, &str> =
                                     e.names().filter_map(|r| r.ok()).map(|(n, o)| (o, n)).collect();
                                 for (ordinal, target) in e.functions().filter_map(|r| r.ok()) {
-                                    if let osyx_pe::ExportTarget::Rva(rva) = target {
+                                    if let fernt_pe::ExportTarget::Rva(rva) = target {
                                         let name = names
                                             .get(&ordinal)
                                             .map_or_else(|| alloc::format!("Ordinal{ordinal}"), |n| String::from(*n));
@@ -1613,7 +1613,7 @@ pub fn load_library(name: &str) -> Result<u64, u32> {
             let cwd = os_std::env::current_dir()
                 .map(|p| path::to_windows(p.as_str()))
                 .unwrap_or_else(|_| String::from("C:\\"));
-            let p = path::to_osyx(name, &cwd)?;
+            let p = path::to_fernt(name, &cwd)?;
             l.linker.host.explicit = Some((n.clone(), p));
         }
         let importer = l.linker.modules[l.exe].name.clone();
@@ -1843,7 +1843,7 @@ pub fn free_library(h: u64) -> Result<(), u32> {
 }
 
 /// DLL file search after the application directory: an optional
-/// SetDllDirectory directory (OSyx path), then the current directory when
+/// SetDllDirectory directory (FerNT path), then the current directory when
 /// `include_cwd`. Built-in DLLs (the "system" directory) always resolve.
 pub fn set_dll_search(dll_dir: Option<String>, include_cwd: bool) {
     let mut g = LOADER.lock().unwrap();

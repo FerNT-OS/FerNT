@@ -1,14 +1,14 @@
 //! The Opus test vectors of RFC 8251 (opus_testvectors-rfc8251.tar.gz from
-//! opus-codec.org), when OSYX_OPUS_VECTORS names the folder that holds
+//! opus-codec.org), when FERNT_OPUS_VECTORS names the folder that holds
 //! them: every packet's final range must match the encoder's, and the
 //! output must stay within one step of the reference decoding.
 
-use osyx_media::audio::opus::{OpusDecoder, MAX_PACKET_SAMPLES};
+use fernt_media::audio::opus::{OpusDecoder, MAX_PACKET_SAMPLES};
 
 #[test]
 fn rfc8251_vectors() {
-    let Ok(dir) = std::env::var("OSYX_OPUS_VECTORS") else {
-        eprintln!("OSYX_OPUS_VECTORS not set; skipping the RFC 8251 vectors");
+    let Ok(dir) = std::env::var("FERNT_OPUS_VECTORS") else {
+        eprintln!("FERNT_OPUS_VECTORS not set; skipping the RFC 8251 vectors");
         return;
     };
     for v in 1..=12 {

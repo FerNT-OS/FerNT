@@ -49,7 +49,7 @@ Earlier runs on an already used profile (no crash) reached the title after
 4. **Zeroing pages that are overwritten.** `SharedMemory::new` cleared every
    file-cache and file-mapping page before copying file data into it
    (2.7 s on the main thread). `SharedMemory::page_from` fills the page once.
-5. `osyx_net::wire::sum` (flagged by the CodSpeed flame graph as 93 % self
+5. `fernt_net::wire::sum` (flagged by the CodSpeed flame graph as 93 % self
    time of `internet_checksum[65535]`) adds 64-bit words with end-around carry;
    a test compares it with the old 16-bit loop.
 
@@ -67,11 +67,11 @@ Earlier runs on an already used profile (no crash) reached the title after
   `vcruntime140`, 5-6 s over 40 s); prism recomposes about 27 frames/s while
   the page animates.
 * No GPU acceleration beyond XSAVE/AVX state: Gecko runs software WebRender
-  (`gfx.webrender.software`) because OSyx has no Direct3D/OpenGL driver;
+  (`gfx.webrender.software`) because FerNT has no Direct3D/OpenGL driver;
   VirtIO-GPU is used as a 2D scan-out only.
 * Gecko's own Windows sandbox remains disabled (`MOZ_DISABLE_*` switches),
   while the installed Zen launcher enables remote content processes under
-  OSyx's kernel content sandbox (see `browser-sandbox-design.md`). Real Zen
+  FerNT's kernel content sandbox (see `browser-sandbox-design.md`). Real Zen
   timing with sandboxed content processes has not been measured yet.
 
 
@@ -80,13 +80,13 @@ Earlier runs on an already used profile (no crash) reached the title after
 Changes for the browser's software-rendering and window path:
 
 - `shared/fastmem.rs`: SSE2 `memcpy`/`memmove`/`memset`/`memcmp` override
-  the target's scalar `compiler_builtins` routines in every OSyx user
+  the target's scalar `compiler_builtins` routines in every FerNT user
   program (`os-std`), plus Win64 ABI wrappers for winrun's ntdll memory
   exports. Large copies use a 64-byte unrolled `movdqu` loop.
 - `draw_dc` (`compatibility/win32/src/user32/gdi.rs`): 32-bpp memory DCs draw
   directly into their DIB storage instead of converting every pixel of the
   whole bitmap out to a top-down `Vec<u32>` and writing it all back on every
-  GDI call. `osyx_gfx::Surface` now supports bottom-up (flipped) views so both
+  GDI call. `fernt_gfx::Surface` now supports bottom-up (flipped) views so both
   DIB orientations use the same drawing primitives.
 - `StretchDIBits`: 1:1 32-bpp `SRCCOPY` copies contiguous source rows in
   bulk rather than computing two divisions and converting every pixel;

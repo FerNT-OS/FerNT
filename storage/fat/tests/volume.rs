@@ -1,7 +1,7 @@
 //! End-to-end scenarios on in-memory volumes; every test finishes with the
 //! consistency check (cluster accounting, chain lengths, FSInfo).
 
-use osyx_fat::{format, BlockDevice, FileSystem, FsError, OpenOptions};
+use fernt_fat::{format, BlockDevice, FileSystem, FsError, OpenOptions};
 
 const MIB: usize = 1024 * 1024;
 
@@ -39,7 +39,7 @@ fn pattern(len: usize, seed: u32) -> Vec<u8> {
         .collect()
 }
 
-fn check(fs: &mut FileSystem<Vec<u8>>) -> osyx_fat::CheckReport {
+fn check(fs: &mut FileSystem<Vec<u8>>) -> fernt_fat::CheckReport {
     fs.flush().unwrap();
     let r = fs.check().unwrap();
     assert!(r.fsinfo_accurate, "this driver must keep FSInfo exact");

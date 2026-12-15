@@ -1,7 +1,7 @@
 //! HID input reports as key, button, motion and wheel changes.
 //!
 //! The report descriptor is parsed with the same parser as USB HID
-//! (`osyx_usb::hid`). Three kinds of input are recognised, in any
+//! (`fernt_usb::hid`). Three kinds of input are recognised, in any
 //! combination and with report ids:
 //!
 //! * keyboards: modifier bits, key arrays and key bitmaps (usage page 7);
@@ -17,7 +17,7 @@
 //! core has no absolute events.
 
 use alloc::vec::Vec;
-use osyx_usb::hid::{
+use fernt_usb::hid::{
     self, Field, MouseLayout, ParseError, ReportError, PAGE_BUTTON, PAGE_GENERIC_DESKTOP, PAGE_KEYBOARD, USAGE_X,
     USAGE_Y,
 };

@@ -32,15 +32,15 @@ use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::time::Duration;
+use fernt_gfx::Surface;
 use os_std::error::{Error, ErrorKind, Result};
 use os_std::ipc::{self, Channel, Mapping, SharedMemory, WaitItem, WAIT_HANGUP, WAIT_READABLE, WAIT_WRITABLE};
 use os_std::time::Instant;
-use osyx_gfx::Surface;
 pub use prism_proto::{self as proto, window_flags, Action, Event, Rect, Request, Role};
 
 /// How long [`Connection::connect`] retries while PRISM is starting.
 const CONNECT_PATIENCE: Duration = Duration::from_secs(10);
-/// Largest shared memory object the kernel creates (`osyx_abi::ipc::MAX_SHM`).
+/// Largest shared memory object the kernel creates (`fernt_abi::ipc::MAX_SHM`).
 const MAX_BUFFER: u64 = 64 * 1024 * 1024;
 
 pub struct Connection {

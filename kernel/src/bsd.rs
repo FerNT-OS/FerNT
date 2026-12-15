@@ -2,7 +2,7 @@
 //!
 //! OpenBSD's own network drivers (C, compiled by `build.rs` with clang)
 //! run on top of `drivers/bsd/compat/compat.c`, which implements the
-//! OpenBSD kernel interfaces they use with the `osyx_bsd_*` services
+//! OpenBSD kernel interfaces they use with the `fernt_bsd_*` services
 //! below. Currently built in: re(4) (RTL8111/8168/8101/8169), rl(4)
 //! (RTL8139), the MII PHY drivers rgephy, rlphy and ukphy, and Wi-Fi:
 //! iwm(4) (Intel 7260 .. 9560, including the Wireless-AC 9260) on the
@@ -10,7 +10,7 @@
 //! (Intel High Definition Audio), used by [`crate::audio`].
 //!
 //! Wi-Fi is configured through files, without new system calls: the bsd
-//! thread rereads `/etc/osyx/wifi.conf` (`ssid=` and `psk=` lines) when
+//! thread rereads `/etc/fernt/wifi.conf` (`ssid=` and `psk=` lines) when
 //! it changes and writes the state and the scan results to
 //! `/run/wifi.status` every two seconds.
 //!
@@ -27,43 +27,43 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicBool, Ordering};
-use osyx_net::wire::MacAddr;
+use fernt_net::wire::MacAddr;
 
 /// Serialises every call into the C drivers.
 pub(crate) static BIG_LOCK: KMutex<()> = KMutex::new(());
-/// Interfaces by the handle `osyx_bsd_ether_attach` returned.
+/// Interfaces by the handle `fernt_bsd_ether_attach` returned.
 static NICS: IrqSpinLock<Vec<Arc<BsdNic>>> = IrqSpinLock::new(Vec::new());
 /// Receive queue bound so a stalled stack cannot exhaust memory.
 const RX_QUEUE_MAX: usize = 512;
 /// DMA memory for drivers that only address 32 bits.
 const DMA_LIMIT: u64 = 1 << 32;
 
-#[cfg(osyx_bsd)]
+#[cfg(fernt_bsd)]
 extern "C" {
-    fn osyx_bsd_service();
-    fn osyx_bsd_pci_attach(tag: u32, bus: u32, dev: u32, func: u32) -> i32;
-    fn osyx_bsd_ifup(ifp: *mut c_void) -> i32;
-    fn osyx_bsd_output(ifp: *mut c_void, frame: *const u8, len: usize) -> i32;
-    fn osyx_bsd_link_is_up(ifp: *mut c_void) -> i32;
-    fn osyx_bsd_counters(ifp: *mut c_void, out: *mut u64);
-    fn osyx_bsd_media(ifp: *mut c_void, active: *mut u64) -> u64;
-    fn osyx_bsd_is_wireless(ifp: *mut c_void) -> i32;
-    fn osyx_bsd_mountroot();
-    fn osyx_bsd_wifi_join(ifp: *mut c_void, ssid: *const u8, ssid_len: usize, pass: *const u8) -> i32;
-    fn osyx_bsd_wifi_status(ifp: *mut c_void, buf: *mut u8, cap: usize) -> usize;
-    fn osyx_bsd_mac_address(ifp: *mut c_void, mac: *mut u8);
-    fn osyx_bsd_audio_count() -> i32;
+    fn fernt_bsd_service();
+    fn fernt_bsd_pci_attach(tag: u32, bus: u32, dev: u32, func: u32) -> i32;
+    fn fernt_bsd_ifup(ifp: *mut c_void) -> i32;
+    fn fernt_bsd_output(ifp: *mut c_void, frame: *const u8, len: usize) -> i32;
+    fn fernt_bsd_link_is_up(ifp: *mut c_void) -> i32;
+    fn fernt_bsd_counters(ifp: *mut c_void, out: *mut u64);
+    fn fernt_bsd_media(ifp: *mut c_void, active: *mut u64) -> u64;
+    fn fernt_bsd_is_wireless(ifp: *mut c_void) -> i32;
+    fn fernt_bsd_mountroot();
+    fn fernt_bsd_wifi_join(ifp: *mut c_void, ssid: *const u8, ssid_len: usize, pass: *const u8) -> i32;
+    fn fernt_bsd_wifi_status(ifp: *mut c_void, buf: *mut u8, cap: usize) -> usize;
+    fn fernt_bsd_mac_address(ifp: *mut c_void, mac: *mut u8);
+    fn fernt_bsd_audio_count() -> i32;
 }
 
-const WIFI_CONF: &str = "/etc/osyx/wifi.conf";
+const WIFI_CONF: &str = "/etc/fernt/wifi.conf";
 const WIFI_STATUS: &str = "/run/wifi.status";
-#[cfg(osyx_bsd)]
+#[cfg(fernt_bsd)]
 const WIFI_RECONNECT: &str = "/run/wifi.reconnect";
 /// Networks that connected once: `ssid<TAB>passphrase` lines, most recent
 /// first. Written by the kernel only, readable by root only.
-const WIFI_KNOWN: &str = "/etc/osyx/wifi-known.conf";
+const WIFI_KNOWN: &str = "/etc/fernt/wifi-known.conf";
 /// The Wi-Fi firmware is loaded and the interface started.
-#[cfg(osyx_bsd)]
+#[cfg(fernt_bsd)]
 static WIFI_READY: AtomicBool = AtomicBool::new(false);
 
 /// One interface of a C driver.
@@ -83,15 +83,15 @@ impl BsdNic {
     }
 
     pub fn mac_address(&self) -> MacAddr {
-        #[cfg(osyx_bsd)]
+        #[cfg(fernt_bsd)]
         {
             let mut mac = [0; 6];
             let _g = BIG_LOCK.lock();
             // SAFETY: the interface remains attached and mac has six bytes.
-            unsafe { osyx_bsd_mac_address(self.ifp as *mut c_void, mac.as_mut_ptr()) };
+            unsafe { fernt_bsd_mac_address(self.ifp as *mut c_void, mac.as_mut_ptr()) };
             MacAddr(mac)
         }
-        #[cfg(not(osyx_bsd))]
+        #[cfg(not(fernt_bsd))]
         {
             self.mac
         }
@@ -109,11 +109,11 @@ impl BsdNic {
 
     pub fn counters(&self) -> crate::drivers::virtio_net::Counters {
         let mut c = [0u64; 4];
-        #[cfg(osyx_bsd)]
+        #[cfg(fernt_bsd)]
         {
             let _g = BIG_LOCK.lock();
             // SAFETY: `ifp` is a live ifnet of an attached driver; the lock is held.
-            unsafe { osyx_bsd_counters(self.ifp as *mut c_void, c.as_mut_ptr()) };
+            unsafe { fernt_bsd_counters(self.ifp as *mut c_void, c.as_mut_ptr()) };
         }
         crate::drivers::virtio_net::Counters { rx_frames: c[0], tx_frames: c[1], rx_errors: c[2], ..Default::default() }
     }
@@ -124,27 +124,27 @@ impl BsdNic {
 
     pub fn transmit(&self, frames: &[Vec<u8>]) -> usize {
         let mut sent = 0;
-        #[cfg(osyx_bsd)]
+        #[cfg(fernt_bsd)]
         {
             let _g = BIG_LOCK.lock();
             for f in frames {
                 // SAFETY: as in `counters`; the frame outlives the call (copied into an mbuf).
-                if unsafe { osyx_bsd_output(self.ifp as *mut c_void, f.as_ptr(), f.len()) } == 0 {
+                if unsafe { fernt_bsd_output(self.ifp as *mut c_void, f.as_ptr(), f.len()) } == 0 {
                     sent += 1;
                 }
             }
         }
-        #[cfg(not(osyx_bsd))]
+        #[cfg(not(fernt_bsd))]
         let _ = frames;
         sent
     }
 
     pub fn recover(&self) -> bool {
-        #[cfg(osyx_bsd)]
+        #[cfg(fernt_bsd)]
         {
             let _g = BIG_LOCK.lock();
             // SAFETY: as in `counters`.
-            let up = unsafe { osyx_bsd_link_is_up(self.ifp as *mut c_void) } != 0;
+            let up = unsafe { fernt_bsd_link_is_up(self.ifp as *mut c_void) } != 0;
             self.link.store(up, Ordering::Release);
         }
         false
@@ -158,12 +158,12 @@ static LOCATION: IrqSpinLock<Option<pci::Address>> = IrqSpinLock::new(None);
 /// Offers each PCI function to the OpenBSD drivers. Returns the attached
 /// interfaces and the functions they took.
 pub fn probe(devices: &[pci::Device]) -> Vec<Arc<BsdNic>> {
-    #[cfg(not(osyx_bsd))]
+    #[cfg(not(fernt_bsd))]
     {
         let _ = devices;
         Vec::new()
     }
-    #[cfg(osyx_bsd)]
+    #[cfg(fernt_bsd)]
     {
         let mut all = Vec::new();
         {
@@ -177,16 +177,16 @@ pub fn probe(devices: &[pci::Device]) -> Vec<Arc<BsdNic>> {
                 crate::serial::sync_log_file();
                 let tag = (d.addr.bus as u32) << 16 | (d.addr.device as u32) << 11 | (d.addr.function as u32) << 8;
                 // SAFETY: the lock is held; C only reads the arguments.
-                unsafe { osyx_bsd_pci_attach(tag, d.addr.bus as u32, d.addr.device as u32, d.addr.function as u32) };
+                unsafe { fernt_bsd_pci_attach(tag, d.addr.bus as u32, d.addr.device as u32, d.addr.function as u32) };
                 for nic in PENDING.lock().drain(..) {
                     // SAFETY: a freshly attached ifnet; the lock is held.
-                    let wireless = unsafe { osyx_bsd_is_wireless(nic.ifp as *mut c_void) } != 0;
+                    let wireless = unsafe { fernt_bsd_is_wireless(nic.ifp as *mut c_void) } != 0;
                     nic.wireless.store(wireless, Ordering::Relaxed);
                     // Wi-Fi needs its firmware from the root file system:
                     // it comes up in `after_mount`.
                     if !wireless {
                         // SAFETY: as above.
-                        let e = unsafe { osyx_bsd_ifup(nic.ifp as *mut c_void) };
+                        let e = unsafe { fernt_bsd_ifup(nic.ifp as *mut c_void) };
                         if e != 0 {
                             kprintln!("bsd: {}: bringing the interface up failed (error {})", nic.name, e);
                         }
@@ -196,7 +196,7 @@ pub fn probe(devices: &[pci::Device]) -> Vec<Arc<BsdNic>> {
             }
         }
         // SAFETY: the C side only reads its table.
-        let sound = unsafe { osyx_bsd_audio_count() } > 0;
+        let sound = unsafe { fernt_bsd_audio_count() } > 0;
         if !all.is_empty() || sound {
             crate::sched::spawn_kernel("bsd", service_thread, 0, 0);
         }
@@ -207,7 +207,7 @@ pub fn probe(devices: &[pci::Device]) -> Vec<Arc<BsdNic>> {
 /// Runs the deferred attach steps that need the root file system (iwm
 /// reads its firmware there) and brings the Wi-Fi interfaces up.
 pub fn after_mount() {
-    #[cfg(osyx_bsd)]
+    #[cfg(fernt_bsd)]
     {
         let wifi: Vec<Arc<BsdNic>> =
             NICS.lock().iter().filter(|n| n.wireless.load(Ordering::Relaxed)).cloned().collect();
@@ -215,12 +215,12 @@ pub fn after_mount() {
         kprintln!("bsd: deferred attach steps (Wi-Fi firmware)");
         crate::serial::sync_log_file();
         // SAFETY: the lock is held.
-        unsafe { osyx_bsd_mountroot() };
+        unsafe { fernt_bsd_mountroot() };
         for nic in wifi {
             kprintln!("bsd: {}: bringing Wi-Fi up", nic.name);
             crate::serial::sync_log_file();
             // SAFETY: an attached ifnet; the lock is held.
-            let e = unsafe { osyx_bsd_ifup(nic.ifp as *mut c_void) };
+            let e = unsafe { fernt_bsd_ifup(nic.ifp as *mut c_void) };
             if e != 0 {
                 kprintln!("bsd: {}: Wi-Fi did not come up (error {}): is /etc/firmware complete?", nic.name, e);
             } else {
@@ -234,7 +234,7 @@ pub fn after_mount() {
     crate::audio::init();
 }
 
-#[cfg(osyx_bsd)]
+#[cfg(fernt_bsd)]
 fn service_thread(_: u64, _: u64) {
     let mut last_conf: Option<(i64, u64)> = None;
     let mut last_state = String::new();
@@ -247,7 +247,7 @@ fn service_thread(_: u64, _: u64) {
         {
             let _g = BIG_LOCK.lock();
             // SAFETY: the lock is held.
-            unsafe { osyx_bsd_service() };
+            unsafe { fernt_bsd_service() };
         }
         let now = interrupts::ticks();
         if now >= next_wifi {
@@ -262,7 +262,7 @@ fn service_thread(_: u64, _: u64) {
 /// Logs what the PHY of each wired interface reports whenever it changes
 /// (`last`: status and media per interface): tells a PHY that sees no cable
 /// from a link that does not reach the network stack.
-#[cfg(osyx_bsd)]
+#[cfg(fernt_bsd)]
 fn log_wired_media(last: &mut Vec<(u64, u64)>) {
     const IFM_AVALID: u64 = 1;
     const IFM_ACTIVE: u64 = 2;
@@ -273,7 +273,7 @@ fn log_wired_media(last: &mut Vec<(u64, u64)>) {
         let status = {
             let _g = BIG_LOCK.lock();
             // SAFETY: an attached ifnet; `active` outlives the call; the lock is held.
-            unsafe { osyx_bsd_media(nic.ifp as *mut c_void, &mut active) }
+            unsafe { fernt_bsd_media(nic.ifp as *mut c_void, &mut active) }
         };
         if (status, active) != *seen {
             let cable = match (status & IFM_AVALID != 0, status & IFM_ACTIVE != 0) {
@@ -291,11 +291,11 @@ fn log_wired_media(last: &mut Vec<(u64, u64)>) {
 /// taken to be wrong. The access point repeats message 1 of the 4-way
 /// handshake while it rejects message 2; a correct key needs well under a
 /// second.
-#[cfg(osyx_bsd)]
+#[cfg(fernt_bsd)]
 const HANDSHAKE_LIMIT_MS: u64 = 8000;
 
 /// The network last joined and how its WPA handshake goes.
-#[cfg(osyx_bsd)]
+#[cfg(fernt_bsd)]
 #[derive(Default)]
 struct JoinWatch {
     /// When the association without keys began (ticks).
@@ -317,7 +317,7 @@ struct JoinWatch {
 }
 
 /// Saved networks and the attempt in progress (across joins).
-#[cfg(osyx_bsd)]
+#[cfg(fernt_bsd)]
 #[derive(Default)]
 struct WifiMemory {
     /// (SSID, passphrase; empty for an open network), most recent first.
@@ -336,10 +336,10 @@ struct WifiMemory {
 }
 
 /// How long an attempt may take before a saved network is tried instead.
-#[cfg(osyx_bsd)]
+#[cfg(fernt_bsd)]
 const AUTO_JOIN_AFTER_MS: u64 = 30_000;
 
-#[cfg(osyx_bsd)]
+#[cfg(fernt_bsd)]
 impl WifiMemory {
     fn load(&mut self) {
         if self.loaded {
@@ -357,7 +357,7 @@ impl WifiMemory {
     }
 
     fn save(&self) {
-        use osyx_abi::{OPEN_CREATE, OPEN_TRUNCATE, OPEN_WRITE};
+        use fernt_abi::{OPEN_CREATE, OPEN_TRUNCATE, OPEN_WRITE};
         let mut text = String::new();
         for (ssid, pass) in &self.known {
             text.push_str(ssid);
@@ -382,14 +382,14 @@ impl WifiMemory {
 }
 
 /// Starts joining `ssid` (an empty passphrase: an open network).
-#[cfg(osyx_bsd)]
+#[cfg(fernt_bsd)]
 fn wifi_join(nic: &BsdNic, ssid: &str, pass: &str, watch: &mut JoinWatch, memory: &mut WifiMemory, why: &str) {
     let mut p = pass.as_bytes().to_vec();
     p.push(0);
     let e = {
         let _g = BIG_LOCK.lock();
         // SAFETY: an attached ifnet; the strings outlive the call; the lock is held.
-        unsafe { osyx_bsd_wifi_join(nic.ifp as *mut c_void, ssid.as_ptr(), ssid.len(), p.as_ptr()) }
+        unsafe { fernt_bsd_wifi_join(nic.ifp as *mut c_void, ssid.as_ptr(), ssid.len(), p.as_ptr()) }
     };
     p.fill(0);
     let trusted = memory.passphrase(ssid) == Some(pass);
@@ -406,12 +406,12 @@ fn wifi_join(nic: &BsdNic, ssid: &str, pass: &str, watch: &mut JoinWatch, memory
     }
 }
 
-/// Applies a changed `/etc/osyx/wifi.conf` (`ssid=` and `psk=` to join, a
+/// Applies a changed `/etc/fernt/wifi.conf` (`ssid=` and `psk=` to join, a
 /// saved network's passphrase when `psk=` is left out; `forget=` to drop a
 /// saved network), saves networks that connect, joins the strongest saved
 /// network in range when nothing is connected, and refreshes
 /// `/run/wifi.status`; changes of the association state go to the log.
-#[cfg(osyx_bsd)]
+#[cfg(fernt_bsd)]
 fn wifi_housekeeping(
     last_conf: &mut Option<(i64, u64)>,
     last_reconnect: &mut Option<(i64, u64)>,
@@ -464,7 +464,7 @@ fn wifi_housekeeping(
     let n = {
         let _g = BIG_LOCK.lock();
         // SAFETY: as above; `buf` has the given capacity.
-        unsafe { osyx_bsd_wifi_status(nic.ifp as *mut c_void, buf.as_mut_ptr(), buf.len()) }
+        unsafe { fernt_bsd_wifi_status(nic.ifp as *mut c_void, buf.as_mut_ptr(), buf.len()) }
     };
     buf.truncate(n);
     // The association lines come before the scan results ("net\t...").
@@ -579,7 +579,7 @@ fn wifi_housekeeping(
         {
             let _g = BIG_LOCK.lock();
             // SAFETY: an attached ifnet; `c` has room for the four counters.
-            unsafe { osyx_bsd_counters(nic.ifp as *mut c_void, c.as_mut_ptr()) };
+            unsafe { fernt_bsd_counters(nic.ifp as *mut c_void, c.as_mut_ptr()) };
         }
         if c != watch.counters {
             kprintln!("bsd: {}: frames in {} out {}, errors in {} out {}", nic.name, c[0], c[1], c[2], c[3]);
@@ -589,7 +589,7 @@ fn wifi_housekeeping(
 }
 
 pub(crate) fn read_file(path: &str) -> Option<Vec<u8>> {
-    use osyx_abi::OPEN_READ;
+    use fernt_abi::OPEN_READ;
     let cx = crate::vfs::Lookup::kernel();
     let mut f = crate::vfs::open(&cx, path, OPEN_READ, 0).ok()?;
     let mut out = Vec::new();
@@ -610,7 +610,7 @@ pub(crate) fn read_file(path: &str) -> Option<Vec<u8>> {
 }
 
 pub(crate) fn write_file(path: &str, data: &[u8]) {
-    use osyx_abi::{OPEN_CREATE, OPEN_TRUNCATE, OPEN_WRITE};
+    use fernt_abi::{OPEN_CREATE, OPEN_TRUNCATE, OPEN_WRITE};
     let cx = crate::vfs::Lookup::kernel();
     if let Ok(mut f) = crate::vfs::open(&cx, path, OPEN_WRITE | OPEN_CREATE | OPEN_TRUNCATE, 0o644) {
         let _ = f.write(data);
@@ -618,7 +618,7 @@ pub(crate) fn write_file(path: &str, data: &[u8]) {
 }
 
 #[no_mangle]
-extern "C" fn osyx_bsd_file_size(path: *const u8) -> i64 {
+extern "C" fn fernt_bsd_file_size(path: *const u8) -> i64 {
     // SAFETY: C passes a NUL-terminated path.
     let p = unsafe { core::ffi::CStr::from_ptr(path as *const core::ffi::c_char) };
     let Ok(p) = p.to_str() else { return -1 };
@@ -626,7 +626,7 @@ extern "C" fn osyx_bsd_file_size(path: *const u8) -> i64 {
 }
 
 #[no_mangle]
-extern "C" fn osyx_bsd_file_read(path: *const u8, buf: *mut u8, len: usize) -> i64 {
+extern "C" fn fernt_bsd_file_read(path: *const u8, buf: *mut u8, len: usize) -> i64 {
     // SAFETY: C passes a NUL-terminated path and `len` writable bytes.
     let (p, out) = unsafe {
         (core::ffi::CStr::from_ptr(path as *const core::ffi::c_char), core::slice::from_raw_parts_mut(buf, len))
@@ -640,7 +640,7 @@ extern "C" fn osyx_bsd_file_read(path: *const u8, buf: *mut u8, len: usize) -> i
 // ---- services for the C side ------------------------------------------------------------
 
 #[no_mangle]
-extern "C" fn osyx_bsd_alloc(size: usize, align: usize) -> *mut c_void {
+extern "C" fn fernt_bsd_alloc(size: usize, align: usize) -> *mut c_void {
     let Ok(layout) = core::alloc::Layout::from_size_align(size.max(1), align.max(8)) else {
         return core::ptr::null_mut();
     };
@@ -649,24 +649,24 @@ extern "C" fn osyx_bsd_alloc(size: usize, align: usize) -> *mut c_void {
 }
 
 #[no_mangle]
-extern "C" fn osyx_bsd_free(p: *mut c_void, size: usize, align: usize) {
+extern "C" fn fernt_bsd_free(p: *mut c_void, size: usize, align: usize) {
     if p.is_null() {
         return;
     }
     let layout =
         core::alloc::Layout::from_size_align(size.max(1), align.max(8)).expect("layout used for the allocation");
-    // SAFETY: allocated by `osyx_bsd_alloc` with the same layout.
+    // SAFETY: allocated by `fernt_bsd_alloc` with the same layout.
     unsafe { alloc::alloc::dealloc(p as *mut u8, layout) }
 }
 
 #[no_mangle]
-extern "C" fn osyx_bsd_dma_alloc(size: usize, align: usize) -> u64 {
+extern "C" fn fernt_bsd_dma_alloc(size: usize, align: usize) -> u64 {
     let pages = (size as u64).div_ceil(PAGE_SIZE).max(1);
     mem::alloc_frames_contiguous(pages, (align as u64).max(PAGE_SIZE), DMA_LIMIT).unwrap_or(0)
 }
 
 #[no_mangle]
-extern "C" fn osyx_bsd_dma_free(pa: u64, size: usize) {
+extern "C" fn fernt_bsd_dma_free(pa: u64, size: usize) {
     let pages = (size as u64).div_ceil(PAGE_SIZE).max(1);
     for i in 0..pages {
         if let Err(e) = mem::free_frame(pa + i * PAGE_SIZE) {
@@ -676,12 +676,12 @@ extern "C" fn osyx_bsd_dma_free(pa: u64, size: usize) {
 }
 
 #[no_mangle]
-extern "C" fn osyx_bsd_phys_to_virt(pa: u64) -> u64 {
+extern "C" fn fernt_bsd_phys_to_virt(pa: u64) -> u64 {
     mem::phys_to_virt(pa)
 }
 
 #[no_mangle]
-extern "C" fn osyx_bsd_virt_to_phys(va: u64) -> u64 {
+extern "C" fn fernt_bsd_virt_to_phys(va: u64) -> u64 {
     let (base, size) = (mem::hhdm_offset(), mem::hhdm_size());
     if va >= base && va < base + size {
         return va - base;
@@ -690,14 +690,14 @@ extern "C" fn osyx_bsd_virt_to_phys(va: u64) -> u64 {
 }
 
 #[no_mangle]
-extern "C" fn osyx_bsd_log(s: *const u8, len: usize) {
+extern "C" fn fernt_bsd_log(s: *const u8, len: usize) {
     // SAFETY: C passes `len` readable bytes.
     let b = unsafe { core::slice::from_raw_parts(s, len) };
     kprintln!("bsd: {}", core::str::from_utf8(b).unwrap_or("<invalid utf-8>"));
 }
 
 #[no_mangle]
-extern "C" fn osyx_bsd_delay_us(us: u64) {
+extern "C" fn fernt_bsd_delay_us(us: u64) {
     let t = crate::arch::timer::tsc;
     let end = t().saturating_add(crate::arch::timer::tsc_khz().saturating_mul(us) / 1000);
     while t() < end {
@@ -709,19 +709,19 @@ extern "C" fn osyx_bsd_delay_us(us: u64) {
 /// only after taking the kernel entry lock, so a BSD sleeper holding it on
 /// another CPU would wait for a deadline that never comes.
 #[no_mangle]
-extern "C" fn osyx_bsd_ticks() -> u64 {
+extern "C" fn fernt_bsd_ticks() -> u64 {
     crate::arch::timer::tsc() / crate::arch::timer::tsc_khz().max(1)
 }
 
 /// Gives the CPU away for about a tick (and with it the kernel entry lock),
 /// so the rest of the system runs while a BSD driver sleeps.
 #[no_mangle]
-extern "C" fn osyx_bsd_yield() {
+extern "C" fn fernt_bsd_yield() {
     crate::arch::timer::sleep_ms(1);
 }
 
 #[no_mangle]
-extern "C" fn osyx_bsd_panic(msg: *const u8) -> ! {
+extern "C" fn fernt_bsd_panic(msg: *const u8) -> ! {
     // SAFETY: C passes a NUL-terminated string.
     let s = unsafe { core::ffi::CStr::from_ptr(msg as *const core::ffi::c_char) };
     panic!("OpenBSD driver: {}", s.to_str().unwrap_or("<invalid utf-8>"));
@@ -732,7 +732,7 @@ fn tag_address(tag: u32) -> pci::Address {
 }
 
 #[no_mangle]
-extern "C" fn osyx_bsd_pci_read(tag: u32, reg: i32) -> u32 {
+extern "C" fn fernt_bsd_pci_read(tag: u32, reg: i32) -> u32 {
     if !(0..256).contains(&reg) {
         return u32::MAX;
     }
@@ -740,26 +740,26 @@ extern "C" fn osyx_bsd_pci_read(tag: u32, reg: i32) -> u32 {
 }
 
 #[no_mangle]
-extern "C" fn osyx_bsd_pci_write(tag: u32, reg: i32, v: u32) {
+extern "C" fn fernt_bsd_pci_write(tag: u32, reg: i32, v: u32) {
     if (0..256).contains(&reg) {
         tag_address(tag).write32(reg as u8, v);
     }
 }
 
 #[no_mangle]
-extern "C" fn osyx_bsd_map_mmio(pa: u64, size: u64) -> u64 {
+extern "C" fn fernt_bsd_map_mmio(pa: u64, size: u64) -> u64 {
     mem::map_mmio(pa, size).unwrap_or(0)
 }
 
 #[no_mangle]
-extern "C" fn osyx_bsd_random(buf: *mut u8, len: usize) {
+extern "C" fn fernt_bsd_random(buf: *mut u8, len: usize) {
     // SAFETY: C passes `len` writable bytes.
     let b = unsafe { core::slice::from_raw_parts_mut(buf, len) };
     let _ = crate::random::fill(b);
 }
 
 #[no_mangle]
-extern "C" fn osyx_bsd_ether_attach(ifp: *mut c_void, mac: *const u8, name: *const u8) -> i32 {
+extern "C" fn fernt_bsd_ether_attach(ifp: *mut c_void, mac: *const u8, name: *const u8) -> i32 {
     // SAFETY: C passes a 6-byte address and a NUL-terminated name.
     let (mac, name) = unsafe {
         let mut m = [0u8; 6];
@@ -782,7 +782,7 @@ extern "C" fn osyx_bsd_ether_attach(ifp: *mut c_void, mac: *const u8, name: *con
 }
 
 #[no_mangle]
-extern "C" fn osyx_bsd_ether_input(handle: i32, frame: *const u8, len: usize) {
+extern "C" fn fernt_bsd_ether_input(handle: i32, frame: *const u8, len: usize) {
     let Some(nic) = NICS.lock().get(handle as usize).cloned() else { return };
     // SAFETY: C passes `len` readable bytes.
     let f = unsafe { core::slice::from_raw_parts(frame, len) }.to_vec();
@@ -795,7 +795,7 @@ extern "C" fn osyx_bsd_ether_input(handle: i32, frame: *const u8, len: usize) {
 }
 
 #[no_mangle]
-extern "C" fn osyx_bsd_link_state(handle: i32, up: i32) {
+extern "C" fn fernt_bsd_link_state(handle: i32, up: i32) {
     let Some(nic) = NICS.lock().get(handle as usize).cloned() else { return };
     let up = up != 0;
     if nic.link.swap(up, Ordering::AcqRel) != up {

@@ -23,7 +23,7 @@ pub(crate) fn process_start_ns() -> u64 {
 }
 
 pub fn mark_start() {
-    START_NS.store(os_sys::clock(osyx_abi::CLOCK_REALTIME).unwrap_or(0), Ordering::Relaxed);
+    START_NS.store(os_sys::clock(fernt_abi::CLOCK_REALTIME).unwrap_or(0), Ordering::Relaxed);
 }
 
 // ---- calendar time ----------------------------------------------------------------
@@ -71,7 +71,7 @@ pub(crate) fn system_time(ft: u64) -> [u16; 8] {
 }
 
 pub(crate) fn now_filetime() -> u64 {
-    kernel32::filetime(os_sys::clock(osyx_abi::CLOCK_REALTIME).unwrap_or(0) as i64)
+    kernel32::filetime(os_sys::clock(fernt_abi::CLOCK_REALTIME).unwrap_or(0) as i64)
 }
 
 extern "win64" fn GetSystemTime(out: *mut [u16; 8]) {
@@ -107,26 +107,26 @@ pub(crate) extern "win64" fn SystemTimeToFileTime(st: *const [u16; 8], out: *mut
     1
 }
 
-/// Interrupt time in 100 ns units. OSyx's monotonic clock does not advance
+/// Interrupt time in 100 ns units. FerNT's monotonic clock does not advance
 /// while the machine is suspended, so it is already unbiased.
 extern "win64" fn QueryUnbiasedInterruptTime(out: *mut u64) -> i32 {
     if out.is_null() {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
     // SAFETY: the caller's out pointer.
-    unsafe { *out = os_sys::clock(osyx_abi::CLOCK_MONOTONIC).unwrap_or(0) / 100 };
+    unsafe { *out = os_sys::clock(fernt_abi::CLOCK_MONOTONIC).unwrap_or(0) / 100 };
     1
 }
 
 extern "win64" fn QueryUnbiasedInterruptTimePrecise(out: *mut u64) {
     if !out.is_null() {
         // SAFETY: as above.
-        unsafe { *out = os_sys::clock(osyx_abi::CLOCK_MONOTONIC).unwrap_or(0) / 100 };
+        unsafe { *out = os_sys::clock(fernt_abi::CLOCK_MONOTONIC).unwrap_or(0) / 100 };
     }
 }
 
 /// Creation time is when winrun started the process. CPU time comes from
-/// the kernel's per-process scheduler samples (1 kHz); OSyx does not
+/// the kernel's per-process scheduler samples (1 kHz); FerNT does not
 /// separate kernel from user time, so it is all reported as user time.
 /// GetProcessTimes of this or another process: the CPU time from the
 /// kernel's process record (all of it user time: the scheduler samples
@@ -340,7 +340,7 @@ pub fn is_bad_read(p: u64, len: usize) -> bool {
         return true;
     }
     let Some(last) = p.checked_add(len as u64 - 1) else { return true };
-    // PAGE_NOACCESS memory is mapped readable on OSyx (mem.rs): consult
+    // PAGE_NOACCESS memory is mapped readable on FerNT (mem.rs): consult
     // the recorded protection first.
     let mut page = p & !(mem::PAGE as u64 - 1);
     while page <= last {
@@ -361,7 +361,7 @@ pub fn is_bad_read(p: u64, len: usize) -> bool {
 //
 // WerRegisterRuntimeExceptionModule records a (module path, context) pair
 // for the process; WerUnregisterRuntimeExceptionModule removes the same
-// pair. The list is what Windows keeps: OSyx has no out-of-process crash
+// pair. The list is what Windows keeps: FerNT has no out-of-process crash
 // handler, so a registered module is never loaded after a crash.
 
 const E_INVALIDARG_HR: u32 = 0x8007_0057;
@@ -393,8 +393,8 @@ extern "win64" fn WerUnregisterRuntimeExceptionModule(dll: *const u16, context: 
 
 fn exists(win: &str) -> Option<String> {
     let cwd = os_std::env::current_dir().map(|p| path::to_windows(p.as_str())).unwrap_or_else(|_| String::from("C:\\"));
-    let osyx = path::to_osyx(win, &cwd).ok()?;
-    match path::resolve(&osyx) {
+    let fernt = path::to_fernt(win, &cwd).ok()?;
+    match path::resolve(&fernt) {
         Ok((p, true)) => Some(path::to_windows(&p)),
         _ => None,
     }
@@ -470,7 +470,7 @@ const FROM_SYSTEM: u32 = 0x1000;
 const ARGUMENT_ARRAY: u32 = 0x2000;
 const ERROR_MR_MID_NOT_FOUND: u32 = 317;
 
-/// The system message table entries for the errors OSyx's runtime reports.
+/// The system message table entries for the errors FerNT's runtime reports.
 fn system_message(id: u32) -> Option<&'static str> {
     Some(match id {
         0 => "The operation completed successfully.\r\n",
@@ -792,7 +792,7 @@ extern "win64" fn FormatMessageW(flags: u32, source: u64, id: u32, lang: u32, bu
 
 // ---- processors ---------------------------------------------------------------------
 //
-// OSyx reports online logical CPUs and supports native thread affinity.
+// FerNT reports online logical CPUs and supports native thread affinity.
 
 extern "win64" fn GetCurrentProcessorNumber() -> u32 {
     os_sys::cpu_info().map_or(0, |(_, cpu)| cpu)
@@ -1065,7 +1065,7 @@ extern "win64" fn GetHandleInformation(h: u64, flags: *mut u32) -> i32 {
 // ---- thread information ----------------------------------------------------------------------
 //
 // SetThreadInformation / GetThreadInformation keep the values per thread id
-// and answer a query with what was set. The OSyx scheduler has no page
+// and answer a query with what was set. The FerNT scheduler has no page
 // priority, absolute CPU priority or power throttling to apply them to;
 // that is the same position as a Windows machine ignoring a hint.
 
@@ -1176,12 +1176,12 @@ extern "win64" fn GetThreadInformation(thread: u64, class: u32, info: u64, len: 
     1
 }
 
-// PROCESS_MITIGATION_POLICY classes reported as they are on OSyx: data
+// PROCESS_MITIGATION_POLICY classes reported as they are on FerNT: data
 // execution prevention is always on (NX and W^X); the others are not
 // enforced and read as all-zero flags.
 const PROCESS_DEP_POLICY: u32 = 0;
 
-/// Every OSyx process has the same kernel mitigations, so a handle to any
+/// Every FerNT process has the same kernel mitigations, so a handle to any
 /// process answers with the same policy data as the caller's own.
 extern "win64" fn GetProcessMitigationPolicy(process: u64, policy: u32, buf: *mut u8, len: usize) -> i32 {
     if process != objects::CURRENT_PROCESS && !matches!(objects::get(process), Some(objects::Object::Process(_))) {
@@ -1205,8 +1205,8 @@ extern "win64" fn GetProcessMitigationPolicy(process: u64, policy: u32, buf: *mu
 const PROCESS_EXTENSION_POINT_DISABLE_POLICY: u32 = 6;
 const PROCESS_IMAGE_LOAD_POLICY: u32 = 10;
 
-/// Policies OSyx already satisfies are accepted: DEP; disabled extension
-/// points (OSyx loads no AppInit, shim or IME DLLs into processes); and the
+/// Policies FerNT already satisfies are accepted: DEP; disabled extension
+/// points (FerNT loads no AppInit, shim or IME DLLs into processes); and the
 /// image load policy's NoRemoteImages, NoLowMandatoryLabelImages and
 /// PreferSystem32Images (no network images or integrity labels exist, and
 /// system DLL names resolve to winrun's own before any folder). Others
@@ -1236,7 +1236,7 @@ const APPMODEL_ERROR_NO_PACKAGE: u32 = 15700;
 
 const APPMODEL_ERROR_NO_APPLICATION: u32 = 15703;
 
-// OSyx processes are unpackaged desktop programs: the package queries say
+// FerNT processes are unpackaged desktop programs: the package queries say
 // so with the error Windows gives such a process, and the AppPolicy
 // answers are those of a classic desktop process (probed on Windows 11).
 
@@ -1325,7 +1325,7 @@ extern "win64" fn AppPolicyGetLifecycleManagement(token: u64, out: *mut i32) -> 
     app_policy(token, out, 0)
 }
 
-/// PRODUCT_UNDEFINED: OSyx is not a Windows edition.
+/// PRODUCT_UNDEFINED: FerNT is not a Windows edition.
 extern "win64" fn GetProductInfo(_major: u32, _minor: u32, _sp_major: u32, _sp_minor: u32, out: *mut u32) -> i32 {
     if out.is_null() {
         return 0;
@@ -1372,7 +1372,7 @@ extern "win64" fn DebugBreak() {
 
 const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
 
-/// Every winrun process already has the OSyx console as its standard
+/// Every winrun process already has the FerNT console as its standard
 /// handles, which Windows reports as "already attached".
 extern "win64" fn AttachConsole(pid: u32) -> i32 {
     let _ = ATTACH_PARENT_PROCESS;
@@ -1422,7 +1422,7 @@ extern "win64" fn SetDllDirectoryW(dir: *const u16) -> i32 {
             SAFE_SEARCH.fetch_or(1 << 32, Ordering::Relaxed);
             None
         }
-        Some(s) => match path::to_osyx(&s, &kernel32::cwd_win()).and_then(|p| path::resolve(&p)) {
+        Some(s) => match path::to_fernt(&s, &kernel32::cwd_win()).and_then(|p| path::resolve(&p)) {
             Ok((p, true)) => Some(p),
             _ => return fail(ERROR_PATH_NOT_FOUND, 0),
         },

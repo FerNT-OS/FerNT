@@ -1,7 +1,7 @@
 //! The decoders against libsndfile's decodings of the same files
 //! (`make_fixtures.py`).
 
-use osyx_media::audio::{self, Decoder};
+use fernt_media::audio::{self, Decoder};
 
 fn data(name: &str) -> Vec<u8> {
     std::fs::read(format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()

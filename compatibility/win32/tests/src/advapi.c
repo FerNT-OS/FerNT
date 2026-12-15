@@ -13,7 +13,7 @@ static int wstr_eq(const WCHAR *a, const WCHAR *b) {
     return *a == *b;
 }
 
-static const WCHAR *const KEY = L"Software\\OSyx-wintest";
+static const WCHAR *const KEY = L"Software\\FerNT-wintest";
 
 void __stdcall start(void) {
     /* Registry */
@@ -88,18 +88,18 @@ void __stdcall start(void) {
     /* Credentials */
     CREDENTIALA c = {0};
     c.Type = CRED_TYPE_GENERIC;
-    c.TargetName = "osyx-wintest-credential";
+    c.TargetName = "fernt-wintest-credential";
     c.UserName = "tester";
     c.CredentialBlob = (BYTE *)"s3cret";
     c.CredentialBlobSize = 6;
     c.Persist = CRED_PERSIST_LOCAL_MACHINE;
     check("CredWriteA", CredWriteA(&c, 0));
     PCREDENTIALA got = NULL;
-    check("CredReadA", CredReadA("osyx-wintest-credential", CRED_TYPE_GENERIC, 0, &got) && got->CredentialBlobSize == 6 &&
+    check("CredReadA", CredReadA("fernt-wintest-credential", CRED_TYPE_GENERIC, 0, &got) && got->CredentialBlobSize == 6 &&
                            mem_eq(got->CredentialBlob, "s3cret", 6) && got->UserName && got->UserName[0] == 't');
     CredFree(got);
-    check("CredDeleteA", CredDeleteA("osyx-wintest-credential", CRED_TYPE_GENERIC, 0));
-    check("... and it is gone", !CredReadA("osyx-wintest-credential", CRED_TYPE_GENERIC, 0, &got) && GetLastError() == ERROR_NOT_FOUND);
+    check("CredDeleteA", CredDeleteA("fernt-wintest-credential", CRED_TYPE_GENERIC, 0));
+    check("... and it is gone", !CredReadA("fernt-wintest-credential", CRED_TYPE_GENERIC, 0, &got) && GetLastError() == ERROR_NOT_FOUND);
 
     /* Event tracing */
     static const GUID provider = {0x6f0c1a2b, 0x1234, 0x4abc, {0x80, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07}};
@@ -131,7 +131,7 @@ void __stdcall start(void) {
                                           (a.LowPart != b.LowPart || a.HighPart != b.HighPart));
     SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
     check("OpenSCManagerW", scm != NULL);
-    check("OpenServiceW of an unknown service", OpenServiceW(scm, L"osyx-no-such-service", SERVICE_QUERY_STATUS) == NULL &&
+    check("OpenServiceW of an unknown service", OpenServiceW(scm, L"fernt-no-such-service", SERVICE_QUERY_STATUS) == NULL &&
                                                    GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST);
     check("CloseServiceHandle", CloseServiceHandle(scm));
     check("LsaNtStatusToWinError", LsaNtStatusToWinError(0xC0000022) == ERROR_ACCESS_DENIED);

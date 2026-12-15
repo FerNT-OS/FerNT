@@ -1,4 +1,4 @@
-# OSyx changes to the nvdriver material
+# FerNT changes to the nvdriver material
 
 Source: <https://github.com/nvdriver/nvdriver>, commit
 `ac1dd0bbb00263890f507cda1f340e8ddedc342b`, MIT, copyright (c) 2026 QuixiAI /
@@ -21,6 +21,6 @@ Files:
 Not ported: Linux PCI/C shim, GSP-RM, RMAPI, MMU, UVM, FIFO, display/KMS,
 DMA and power management.
 
-Kernel glue in `kernel/src/drivers/nvidia.rs` uses OSyx `pci`/`mem` APIs to
+Kernel glue in `kernel/src/drivers/nvidia.rs` uses FerNT `pci`/`mem` APIs to
 map BAR0 and read `PMC_BOOT_0`, `PMC_BOOT_1` and `PMC_BOOT_42`. It only
 identifies the GPU.

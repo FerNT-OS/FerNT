@@ -1,4 +1,4 @@
-//! OSyx Std: the standard library for native OSyx programs.
+//! FerNT Std: the standard library for native FerNT programs.
 //!
 //! ```ignore
 //! #![no_std]
@@ -8,7 +8,7 @@
 //! os_std::entry!(main);
 //!
 //! fn main() {
-//!     println!("Hello from OSyx!");
+//!     println!("Hello from FerNT!");
 //!     let mut values = Vec::new();
 //!     values.push(10);
 //!     println!("Values: {:?}", values);
@@ -17,15 +17,15 @@
 //!
 //! This crate is the *convenience* standard library: it builds on upstream
 //! `core` and `alloc` (so `Vec`, `String`, `Box`, `BTreeMap`, `format!` are the
-//! real ones) and adds OSyx platform services. It is not yet a target-specific
+//! real ones) and adds FerNT platform services. It is not yet a target-specific
 //! implementation of Rust's `std` (see docs/rust-std.md), which is why
 //! programs still declare `#![no_std]` / `#![no_main]` and use [`entry!`].
 //!
 //! Platform back ends (exactly one is compiled):
-//! * `osyx`: the real one, on `x86_64-unknown-none` user programs. System
+//! * `fernt`: the real one, on `x86_64-unknown-none` user programs. System
 //!   calls via `os-sys`, heap on anonymous `map` memory, `_start`, panic handler.
 //! * `host`: only for unit-testing this crate on the development host. It is
-//!   implemented with the host's Rust std and proves nothing about OSyx itself.
+//!   implemented with the host's Rust std and proves nothing about FerNT itself.
 
 #![no_std]
 
@@ -34,7 +34,7 @@ extern crate alloc;
 extern crate std;
 
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
-#[path = "sys/osyx.rs"]
+#[path = "sys/fernt.rs"]
 mod sys;
 
 #[cfg(not(target_os = "none"))]
@@ -71,10 +71,10 @@ mod tls;
 pub use alloc::{borrow, boxed, collections, fmt, format, rc, string, vec};
 pub use core::{array, cell, cmp, convert, hash, hint, iter, marker, mem, ops, option, ptr, result, slice, str};
 
-/// Name of the platform back end this build uses (`"osyx"` or `"host"`).
+/// Name of the platform back end this build uses (`"fernt"` or `"host"`).
 pub const BACKEND: &str = sys::NAME;
 
-/// The usual imports for OSyx programs.
+/// The usual imports for FerNT programs.
 pub mod prelude {
     pub use crate::error::{Error, ErrorKind};
     pub use crate::io::{Read as _, Seek as _, Write as _};

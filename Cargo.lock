@@ -921,77 +921,77 @@ name = "os-std"
 version = "0.1.0"
 dependencies = [
  "os-sys",
- "osyx-abi",
- "osyx-mm",
+ "fernt-abi",
+ "fernt-mm",
 ]
 
 [[package]]
 name = "os-sys"
 version = "0.1.0"
 dependencies = [
- "osyx-abi",
+ "fernt-abi",
 ]
 
 [[package]]
-name = "osyx-7z"
+name = "fernt-7z"
 version = "0.1.0"
 
 [[package]]
-name = "osyx-abi"
+name = "fernt-abi"
 version = "0.1.0"
 
 [[package]]
-name = "osyx-amdgpu"
+name = "fernt-amdgpu"
 version = "0.1.0"
 
 [[package]]
-name = "osyx-apps"
+name = "fernt-apps"
 version = "0.1.0"
 dependencies = [
  "os-std",
  "os-sys",
- "osyx-abi",
- "osyx-battery",
- "osyx-i2c",
- "osyx-i2chid",
+ "fernt-abi",
+ "fernt-battery",
+ "fernt-i2c",
+ "fernt-i2chid",
 ]
 
 [[package]]
-name = "osyx-battery"
+name = "fernt-battery"
 version = "0.1.0"
 dependencies = [
  "aml",
- "osyx-abi",
+ "fernt-abi",
 ]
 
 [[package]]
-name = "osyx-bootinfo"
+name = "fernt-bootinfo"
 version = "0.1.0"
 
 [[package]]
-name = "osyx-crypto"
+name = "fernt-crypto"
 version = "0.1.0"
 dependencies = [
  "codspeed-divan-compat",
 ]
 
 [[package]]
-name = "osyx-desktop"
+name = "fernt-desktop"
 version = "0.1.0"
 dependencies = [
  "miniz_oxide",
  "os-std",
- "osyx-7z",
- "osyx-abi",
- "osyx-crypto",
- "osyx-filekit",
- "osyx-gfx",
- "osyx-input",
- "osyx-install",
- "osyx-media",
- "osyx-pe",
- "osyx-shell",
- "osyx-ui",
+ "fernt-7z",
+ "fernt-abi",
+ "fernt-crypto",
+ "fernt-filekit",
+ "fernt-gfx",
+ "fernt-input",
+ "fernt-install",
+ "fernt-media",
+ "fernt-pe",
+ "fernt-shell",
+ "fernt-ui",
  "prism-client",
  "prism-core",
  "prism-proto",
@@ -999,122 +999,122 @@ dependencies = [
 ]
 
 [[package]]
-name = "osyx-display"
+name = "fernt-display"
 version = "0.1.0"
 
 [[package]]
-name = "osyx-elf"
+name = "fernt-elf"
 version = "0.1.0"
 
 [[package]]
-name = "osyx-exfat"
+name = "fernt-exfat"
 version = "0.1.0"
 
 [[package]]
-name = "osyx-ext4"
+name = "fernt-ext4"
 version = "0.1.0"
 
 [[package]]
-name = "osyx-fat"
+name = "fernt-fat"
 version = "0.1.0"
 
 [[package]]
-name = "osyx-filekit"
+name = "fernt-filekit"
 version = "0.1.0"
 dependencies = [
  "miniz_oxide",
 ]
 
 [[package]]
-name = "osyx-font"
+name = "fernt-font"
 version = "0.1.0"
 dependencies = [
  "ttf-parser",
 ]
 
 [[package]]
-name = "osyx-gfx"
+name = "fernt-gfx"
 version = "0.1.0"
 dependencies = [
  "codspeed-divan-compat",
 ]
 
 [[package]]
-name = "osyx-gpu"
+name = "fernt-gpu"
 version = "0.1.0"
 
 [[package]]
-name = "osyx-gpu-firmware"
+name = "fernt-gpu-firmware"
 version = "0.1.0"
 
 [[package]]
-name = "osyx-i2c"
+name = "fernt-i2c"
 version = "0.1.0"
 dependencies = [
- "osyx-usb",
+ "fernt-usb",
 ]
 
 [[package]]
-name = "osyx-i2chid"
+name = "fernt-i2chid"
 version = "0.1.0"
 dependencies = [
  "aml",
- "osyx-battery",
- "osyx-i2c",
+ "fernt-battery",
+ "fernt-i2c",
  "spinning_top",
 ]
 
 [[package]]
-name = "osyx-input"
+name = "fernt-input"
 version = "0.1.0"
 
 [[package]]
-name = "osyx-install"
+name = "fernt-install"
 version = "0.1.0"
 dependencies = [
- "osyx-crypto",
- "osyx-ext4",
- "osyx-fat",
- "osyx-part",
+ "fernt-crypto",
+ "fernt-ext4",
+ "fernt-fat",
+ "fernt-part",
 ]
 
 [[package]]
-name = "osyx-interrupts"
+name = "fernt-interrupts"
 version = "0.1.0"
 
 [[package]]
-name = "osyx-kernel"
+name = "fernt-kernel"
 version = "0.1.0"
 dependencies = [
  "miniz_oxide",
- "osyx-abi",
- "osyx-amdgpu",
- "osyx-bootinfo",
- "osyx-crypto",
- "osyx-display",
- "osyx-elf",
- "osyx-exfat",
- "osyx-ext4",
- "osyx-fat",
- "osyx-gfx",
- "osyx-gpu",
- "osyx-gpu-firmware",
- "osyx-i2c",
- "osyx-input",
- "osyx-interrupts",
- "osyx-mm",
- "osyx-net",
- "osyx-nvidia",
- "osyx-part",
- "osyx-tmpfs",
- "osyx-usb",
- "osyx-vfs",
- "osyx-wireless",
+ "fernt-abi",
+ "fernt-amdgpu",
+ "fernt-bootinfo",
+ "fernt-crypto",
+ "fernt-display",
+ "fernt-elf",
+ "fernt-exfat",
+ "fernt-ext4",
+ "fernt-fat",
+ "fernt-gfx",
+ "fernt-gpu",
+ "fernt-gpu-firmware",
+ "fernt-i2c",
+ "fernt-input",
+ "fernt-interrupts",
+ "fernt-mm",
+ "fernt-net",
+ "fernt-nvidia",
+ "fernt-part",
+ "fernt-tmpfs",
+ "fernt-usb",
+ "fernt-vfs",
+ "fernt-wireless",
  "ruzstd",
 ]
 
 [[package]]
-name = "osyx-media"
+name = "fernt-media"
 version = "0.1.0"
 dependencies = [
  "aes 0.8.4",
@@ -1127,80 +1127,80 @@ dependencies = [
 ]
 
 [[package]]
-name = "osyx-mm"
+name = "fernt-mm"
 version = "0.1.0"
 dependencies = [
- "osyx-bootinfo",
+ "fernt-bootinfo",
 ]
 
 [[package]]
-name = "osyx-net"
+name = "fernt-net"
 version = "0.1.0"
 dependencies = [
  "codspeed-divan-compat",
 ]
 
 [[package]]
-name = "osyx-nettools"
+name = "fernt-nettools"
 version = "0.1.0"
 dependencies = [
  "os-std",
 ]
 
 [[package]]
-name = "osyx-nvidia"
+name = "fernt-nvidia"
 version = "0.1.0"
 
 [[package]]
-name = "osyx-part"
+name = "fernt-part"
 version = "0.1.0"
 
 [[package]]
-name = "osyx-pe"
+name = "fernt-pe"
 version = "0.1.0"
 dependencies = [
  "codspeed-divan-compat",
 ]
 
 [[package]]
-name = "osyx-pe-loader"
+name = "fernt-pe-loader"
 version = "0.1.0"
 dependencies = [
- "osyx-pe",
+ "fernt-pe",
 ]
 
 [[package]]
-name = "osyx-shell"
+name = "fernt-shell"
 version = "0.1.0"
 
 [[package]]
-name = "osyx-tmpfs"
+name = "fernt-tmpfs"
 version = "0.1.0"
 dependencies = [
- "osyx-abi",
- "osyx-vfs",
+ "fernt-abi",
+ "fernt-vfs",
 ]
 
 [[package]]
-name = "osyx-uefi-loader"
+name = "fernt-uefi-loader"
 version = "0.1.0"
 dependencies = [
- "osyx-bootinfo",
- "osyx-elf",
- "osyx-gfx",
+ "fernt-bootinfo",
+ "fernt-elf",
+ "fernt-gfx",
 ]
 
 [[package]]
-name = "osyx-ui"
+name = "fernt-ui"
 version = "0.1.0"
 dependencies = [
  "miniz_oxide",
- "osyx-gfx",
- "osyx-input",
+ "fernt-gfx",
+ "fernt-input",
 ]
 
 [[package]]
-name = "osyx-update"
+name = "fernt-update"
 version = "0.1.0"
 dependencies = [
  "ed25519-dalek 3.0.0",
@@ -1209,25 +1209,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "osyx-usb"
+name = "fernt-usb"
 version = "0.1.0"
 
 [[package]]
-name = "osyx-vfs"
+name = "fernt-vfs"
 version = "0.1.0"
 dependencies = [
- "osyx-abi",
+ "fernt-abi",
 ]
 
 [[package]]
-name = "osyx-web"
+name = "fernt-web"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.2.17",
  "os-std",
- "osyx-7z",
- "osyx-crypto",
- "osyx-update",
+ "fernt-7z",
+ "fernt-crypto",
+ "fernt-update",
  "rustls",
  "rustls-rustcrypto",
  "sha1 0.10.7",
@@ -1236,20 +1236,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "osyx-win32"
+name = "fernt-win32"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.2.17",
  "os-std",
  "os-sys",
- "osyx-abi",
- "osyx-crypto",
- "osyx-font",
- "osyx-gfx",
- "osyx-input",
- "osyx-pe",
- "osyx-pe-loader",
- "osyx-ui",
+ "fernt-abi",
+ "fernt-crypto",
+ "fernt-font",
+ "fernt-gfx",
+ "fernt-input",
+ "fernt-pe",
+ "fernt-pe-loader",
+ "fernt-ui",
  "p256",
  "p384",
  "prism-client",
@@ -1265,7 +1265,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "osyx-wireless"
+name = "fernt-wireless"
 version = "0.1.0"
 dependencies = [
  "aes 0.9.3",
@@ -1401,8 +1401,8 @@ name = "prism-client"
 version = "0.1.0"
 dependencies = [
  "os-std",
- "osyx-gfx",
- "osyx-ui",
+ "fernt-gfx",
+ "fernt-ui",
  "prism-proto",
 ]
 
@@ -1410,8 +1410,8 @@ dependencies = [
 name = "prism-core"
 version = "0.1.0"
 dependencies = [
- "osyx-gfx",
- "osyx-input",
+ "fernt-gfx",
+ "fernt-input",
  "prism-proto",
 ]
 

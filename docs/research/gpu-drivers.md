@@ -15,7 +15,7 @@ access and logging.
 
 ## Firmware loading and parsing
 
-`firmware/` (`osyx-gpu-firmware`, host-tested) provides bounds-checked
+`firmware/` (`fernt-gpu-firmware`, host-tested) provides bounds-checked
 little-endian parsers with no `unsafe` and no panics on malformed input:
 
 - AMD: `common_firmware_header`, `psp_firmware_header_v1_0`/`v1_1`/`v2_0`,
@@ -37,9 +37,9 @@ little-endian parsers with no `unsafe` and no panics on malformed input:
 before copying, and allocates physically contiguous, 4 KiB-aligned DMA memory
 below 4 GiB (`DmaBuffer`, retained per GPU). It also provides
 `enable_pci_dma` (`MEMORY_SPACE | BUS_MASTER` with readback check).
-`osyx-amdgpu` carries the AMD manifests for Navi 10/14 (SOS, ASD, TA, SDMA,
+`fernt-amdgpu` carries the AMD manifests for Navi 10/14 (SOS, ASD, TA, SDMA,
 RLC, PFP/ME/CE/MEC, VCN) and Polaris 10/Polaris 11 (SMU, kicker SMU, MC, SDMA,
-RLC, PFP/ME/CE/MEC). `osyx-nvidia` carries manifests for Turing
+RLC, PFP/ME/CE/MEC). `fernt-nvidia` carries manifests for Turing
 TU10x/TU11x, Ampere GA100/GA10x, Ada AD10x, Hopper GH100 and Blackwell
 GB100/GB202 (GSP container, bootloader/booters where applicable, ACR, SEC2,
 FECS and GPCCS). Each loaded blob logs its parsed version/fields and DMA
@@ -51,7 +51,7 @@ fallback path.
 
 ## Copy-engine contract and fallback
 
-`drivers/gpu/` (`osyx-gpu`) defines `GpuCopyEngine::copy_buffer_to_fb`, the
+`drivers/gpu/` (`fernt-gpu`) defines `GpuCopyEngine::copy_buffer_to_fb`, the
 validated `CopyRequest`, `CopyError`, `select_engine` and the `GpuRuntime`
 state machine with `RuntimeStats`. `GpuRuntime::bringup` runs the engine's
 bounded self-test; only success selects GPU copies. `copy_buffer_to_fb`
@@ -64,13 +64,13 @@ unsupported, so jobs stay on the CPU path.
 
 ## Vendor hardware notes
 
-### AMD (`drivers/amdgpu`, `osyx-amdgpu`)
+### AMD (`drivers/amdgpu`, `fernt-amdgpu`)
 
 Source of the ported tables/register map/SDMA builders: TrustOS
 `kernel/src/drivers/amdgpu/{mod.rs,regs.rs,sdma.rs}`,
 <https://github.com/nathan237/TrustOS>, commit
 `188a87a60c2bbb1c9957d02dd565d21658564daf`, Apache-2.0
-(`drivers/amdgpu/LICENSE-APACHE`, changes in `OSYX-CHANGES.md`).
+(`drivers/amdgpu/LICENSE-APACHE`, changes in `FERNT-CHANGES.md`).
 
 The probe logs product, family, DCN generation, PCIe link/MSI capabilities,
 BAR0/BAR2/BAR5, enables PCI DMA, attempts the manifest load (including SMU/MC
@@ -79,12 +79,12 @@ ATOM scan. IP Discovery parsing from the end of VRAM, PSP SOS/ring setup,
 SDMA0 GART/ring/doorbell submission and DCN programming are not implemented
 yet; no AMD engine register is written.
 
-### NVIDIA (`drivers/nvidia`, `osyx-nvidia`)
+### NVIDIA (`drivers/nvidia`, `fernt-nvidia`)
 
 Source of the ported admission/product tables and boot decoder: nvdriver
 `nv-rs-core`, <https://github.com/nvdriver/nvdriver>, commit
 `ac1dd0bbb00263890f507cda1f340e8ddedc342b`, MIT, copyright (c) 2026 QuixiAI /
-Eric Hartford (`drivers/nvidia/LICENSE-MIT`, changes in `OSYX-CHANGES.md`).
+Eric Hartford (`drivers/nvidia/LICENSE-MIT`, changes in `FERNT-CHANGES.md`).
 
 The probe applies the PCI admission gate, logs product/route, wakes D0, reads
 `PMC_BOOT_0/1/42`, rejects fallen-off-bus values, logs architecture/MMU/GSP
@@ -96,7 +96,7 @@ not implemented yet; no NVIDIA engine register is written.
 ## Licensing and attribution
 
 TrustOS's AMD driver is Apache-2.0 and nvdriver is MIT; both are compatible
-with OSyx's MPL-2.0 license. The upstream license texts, source commit,
+with FerNT's MPL-2.0 license. The upstream license texts, source commit,
 provenance and modifications are kept beside each crate. No code or text from
 LiberNT/Wine is used.
 

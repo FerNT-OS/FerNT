@@ -1,9 +1,9 @@
 //! Cross-validation with GNU mtools, an independent FAT implementation:
-//! volumes written by osyx-fat must read back correctly with mtools, and
+//! volumes written by fernt-fat must read back correctly with mtools, and
 //! volumes written by mtools must read back correctly (and pass the
-//! consistency check) with osyx-fat. Skipped when mtools is not installed.
+//! consistency check) with fernt-fat. Skipped when mtools is not installed.
 
-use osyx_fat::{format, FileSystem, OpenOptions};
+use fernt_fat::{format, FileSystem, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -22,7 +22,7 @@ fn run(name: &str, args: &[&str]) -> std::process::Output {
 }
 
 fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("osyx-fat-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fernt-fat-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir.join(name)
 }
@@ -40,19 +40,19 @@ fn pattern(len: usize, seed: u32) -> Vec<u8> {
 }
 
 #[test]
-fn mtools_reads_what_osyx_writes() {
+fn mtools_reads_what_fernt_writes() {
     if mtool("mdir").is_none() {
         eprintln!("mtools not installed; skipping");
         return;
     }
     let mut img = vec![0u8; 64 * MIB];
-    format(&mut img, "OSYXTEST", 0xC0FFEE).unwrap();
+    format(&mut img, "FERNTTEST", 0xC0FFEE).unwrap();
     let mut fs = FileSystem::mount(img).unwrap();
     let put = |fs: &mut FileSystem<Vec<u8>>, path: &str, data: &[u8]| {
         let mut f = fs.open(path, OpenOptions { create: true, ..Default::default() }).unwrap();
         fs.write(&mut f, 0, data).unwrap();
     };
-    put(&mut fs, "/hello.txt", b"Hello from osyx-fat\n");
+    put(&mut fs, "/hello.txt", b"Hello from fernt-fat\n");
     put(&mut fs, "/Long File Name With Spaces.txt", b"long name\n");
     fs.create_dir("/dir").unwrap();
     fs.create_dir("/dir/Sub Directory").unwrap();
@@ -60,13 +60,13 @@ fn mtools_reads_what_osyx_writes() {
     put(&mut fs, "/dir/Sub Directory/blob.bin", &blob);
     fs.rename("/hello.txt", "/dir/moved.txt").unwrap();
     let img = fs.unmount().unwrap();
-    let path = temp("osyx-written.img");
+    let path = temp("fernt-written.img");
     std::fs::write(&path, &img).unwrap();
     let p = path.to_str().unwrap();
 
     let info = run("minfo", &["-i", p, "::"]);
     let info = String::from_utf8_lossy(&info.stdout);
-    assert!(info.contains("OSYXTEST"), "label: {info}");
+    assert!(info.contains("FERNTTEST"), "label: {info}");
 
     let listing = String::from_utf8_lossy(&run("mdir", &["-i", p, "-/", "-b", "::"]).stdout).replace('\\', "/");
     for expected in ["::/Long File Name With Spaces.txt", "::/dir/moved.txt", "::/dir/Sub Directory/blob.bin"] {
@@ -75,7 +75,7 @@ fn mtools_reads_what_osyx_writes() {
     assert!(!listing.contains("hello.txt"), "renamed file still listed");
 
     let text = run("mtype", &["-i", p, "::/dir/moved.txt"]).stdout;
-    assert_eq!(text, b"Hello from osyx-fat\n");
+    assert_eq!(text, b"Hello from fernt-fat\n");
     // mtools reads "C:" in a destination as one of its drive letters, so
     // extract with a relative path inside the temporary directory.
     let out = temp("blob-out.bin");
@@ -90,7 +90,7 @@ fn mtools_reads_what_osyx_writes() {
 }
 
 #[test]
-fn osyx_reads_what_mtools_writes() {
+fn fernt_reads_what_mtools_writes() {
     if mtool("mformat").is_none() {
         eprintln!("mtools not installed; skipping");
         return;
@@ -127,14 +127,14 @@ fn osyx_reads_what_mtools_writes() {
     let report = fs.check().unwrap();
     assert_eq!((report.files, report.directories), (4, 3));
     // Modify the mtools volume and let mtools read our changes.
-    let mut f = fs.open("/folder/added by osyx.txt", OpenOptions { create: true, ..Default::default() }).unwrap();
-    fs.write(&mut f, 0, b"osyx was here").unwrap();
+    let mut f = fs.open("/folder/added by fernt.txt", OpenOptions { create: true, ..Default::default() }).unwrap();
+    fs.write(&mut f, 0, b"fernt was here").unwrap();
     fs.remove_file("/UPPER.TXT").unwrap();
     let img = fs.unmount().unwrap();
     std::fs::write(&path, &img).unwrap();
     let listing = String::from_utf8_lossy(&run("mdir", &["-i", p, "-/", "-b", "::"]).stdout).replace('\\', "/");
-    assert!(listing.lines().any(|l| l.trim() == "::/folder/added by osyx.txt"), "{listing}");
+    assert!(listing.lines().any(|l| l.trim() == "::/folder/added by fernt.txt"), "{listing}");
     assert!(!listing.contains("UPPER.TXT"));
-    assert_eq!(run("mtype", &["-i", p, "::/folder/added by osyx.txt"]).stdout, b"osyx was here");
+    assert_eq!(run("mtype", &["-i", p, "::/folder/added by fernt.txt"]).stdout, b"fernt was here");
     let _ = std::fs::remove_dir_all(Path::new(&path).parent().unwrap());
 }

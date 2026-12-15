@@ -1,6 +1,6 @@
 //! wevtapi.dll: the Windows Event Log API over the logs of eventlog.rs.
 //! The Application channel holds this process's reports; System, Security,
-//! Setup and ForwardedEvents are empty, as OSyx has no event log service
+//! Setup and ForwardedEvents are empty, as FerNT has no event log service
 //! (Chromium looks in System for the event log's own start and shutdown
 //! events). Queries take the XPath filters programs use on these logs:
 //! "*", and "*[System[...]]" over Provider[@Name='...'], EventID, Level,
@@ -255,7 +255,7 @@ extern "win64" fn EvtQuery(session: u64, channel: *const u16, query: *const u16,
     let (channel, query) = unsafe { (path::wide_to_string(channel), path::wide_to_string(query)) };
     let Some(channel) = channel else { return fail(ERROR_INVALID_PARAMETER, 0) };
     if flags & EVT_QUERY_FILE_PATH != 0 {
-        let exists = path::to_osyx(&channel, &crate::kernel32::cwd_win()).is_ok_and(|p| os_sys::stat(&p).is_ok());
+        let exists = path::to_fernt(&channel, &crate::kernel32::cwd_win()).is_ok_and(|p| os_sys::stat(&p).is_ok());
         return fail(if exists { ERROR_NOT_SUPPORTED } else { ERROR_FILE_NOT_FOUND }, 0);
     }
     if flags & EVT_QUERY_CHANNEL_PATH == 0 && flags & 0x3 != 0 {

@@ -1,4 +1,4 @@
-//! The PDF viewer built into Files: pages rendered by `osyx_media::pdf` on
+//! The PDF viewer built into Files: pages rendered by `fernt_media::pdf` on
 //! a thread of their own, shown one under the other with scrolling,
 //! page navigation and zoom. Fonts a document does not embed are drawn
 //! with the system fonts in /Windows/Fonts.
@@ -11,17 +11,17 @@
 //! and Shift+Enter to the one before. Dragging over a page selects its
 //! text, a double click a word, Ctrl+A the page in view; Ctrl+C copies.
 
+use fernt_gfx::{rgb, Rect};
+use fernt_input::key;
+use fernt_media::pdf::text::PageText;
+use fernt_media::pdf::{Bitmap, Pdf};
+use fernt_ui::layout::{contains, split_top};
+use fernt_ui::widget::{Button, ButtonStyle, TextField};
+use fernt_ui::{Align, Clipboard, Event as Ui, FontKind, Fonts, Painter, Response};
 use os_std::mpsc::{self, Sender};
 use os_std::prelude::*;
 use os_std::sync::atomic::{AtomicU64, Ordering};
 use os_std::thread;
-use osyx_gfx::{rgb, Rect};
-use osyx_input::key;
-use osyx_media::pdf::text::PageText;
-use osyx_media::pdf::{Bitmap, Pdf};
-use osyx_ui::layout::{contains, split_top};
-use osyx_ui::widget::{Button, ButtonStyle, TextField};
-use osyx_ui::{Align, Clipboard, Event as Ui, FontKind, Fonts, Painter, Response};
 
 /// Space between pages and around them, in pixels.
 const GAP: i64 = 14;
@@ -619,7 +619,7 @@ impl PdfView {
         let (head, body) = split_top(r, 44);
         p.fill(head, t.surface);
         p.hline(head.x, head.bottom() as i32 - 1, head.w, t.border);
-        osyx_ui::icon::draw(p, osyx_ui::Icon::TextFile, Rect::new(head.x + 14, head.y + 12, 20, 20), t.text_dim);
+        fernt_ui::icon::draw(p, fernt_ui::Icon::TextFile, Rect::new(head.x + 14, head.y + 12, 20, 20), t.text_dim);
         let name = self.title.clone().unwrap_or_else(|| self.path.clone());
         let title_w = (self.prev.rect.x - head.x - 56).max(40) as u32;
         if self.finding {

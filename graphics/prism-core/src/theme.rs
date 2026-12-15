@@ -1,21 +1,21 @@
-//! The OSyx look for PRISM's own drawing (decorations, shadows, cursor,
-//! fallback background): deep slate-obsidian glass with electric cyan and
-//! indigo accents. The UI toolkit uses the same palette for client content.
+//! The Windows 11-inspired look for PRISM's own drawing (decorations,
+//! shadows, cursor, fallback background): neutral mica surfaces with a blue
+//! accent. The UI toolkit uses the same palette for client content.
 
-use osyx_gfx::{rgb, Color};
+use fernt_gfx::{rgb, Color};
 
-pub const DESKTOP_FALLBACK: Color = rgb(11, 15, 23);
-pub const TITLE_ACTIVE: Color = rgb(22, 27, 38);
-pub const TITLE_INACTIVE: Color = rgb(17, 22, 32);
-pub const WINDOW_BODY: Color = rgb(22, 27, 38);
-pub const TITLE_TEXT: Color = rgb(241, 245, 249);
-pub const TITLE_TEXT_INACTIVE: Color = rgb(128, 138, 158);
-pub const BUTTON_HOVER: Color = rgb(42, 52, 72);
-pub const BUTTON_PRESSED: Color = rgb(56, 68, 94);
-pub const CLOSE_HOVER: Color = rgb(239, 68, 68);
-pub const GLYPH: Color = rgb(203, 213, 225);
-pub const ACCENT: Color = rgb(56, 189, 248);
-pub const ACCENT_SECONDARY: Color = rgb(99, 102, 241);
+pub const DESKTOP_FALLBACK: Color = rgb(24, 24, 24);
+pub const TITLE_ACTIVE: Color = rgb(32, 32, 32);
+pub const TITLE_INACTIVE: Color = rgb(32, 32, 32);
+pub const WINDOW_BODY: Color = rgb(32, 32, 32);
+pub const TITLE_TEXT: Color = rgb(255, 255, 255);
+pub const TITLE_TEXT_INACTIVE: Color = rgb(160, 160, 160);
+pub const BUTTON_HOVER: Color = rgb(45, 45, 45);
+pub const BUTTON_PRESSED: Color = rgb(58, 58, 58);
+pub const CLOSE_HOVER: Color = rgb(196, 43, 28);
+pub const GLYPH: Color = rgb(255, 255, 255);
+pub const ACCENT: Color = rgb(96, 205, 255);
+pub const ACCENT_SECONDARY: Color = rgb(0, 120, 212);
 pub const OUTLINE_INACTIVE: Color = rgb(255, 255, 255);
 
 /// The colours PRISM draws with. The constants above are the dark set;
@@ -33,6 +33,7 @@ pub struct Palette {
     pub close_hover: Color,
     pub glyph: Color,
     pub accent: Color,
+    pub outline_active: Color,
     pub outline_inactive: Color,
 }
 
@@ -49,22 +50,24 @@ impl Palette {
         close_hover: CLOSE_HOVER,
         glyph: GLYPH,
         accent: ACCENT,
+        outline_active: rgb(61, 61, 61),
         outline_inactive: OUTLINE_INACTIVE,
     };
 
     /// The light set, matching the toolkit's light theme.
     pub const LIGHT: Palette = Palette {
-        desktop_fallback: rgb(206, 214, 230),
-        title_active: rgb(228, 232, 240),
-        title_inactive: rgb(238, 240, 245),
-        window_body: rgb(246, 247, 250),
-        title_text: rgb(26, 30, 40),
-        title_text_inactive: rgb(120, 128, 146),
-        button_hover: rgb(208, 214, 226),
-        button_pressed: rgb(190, 198, 214),
-        close_hover: rgb(220, 38, 38),
-        glyph: rgb(70, 78, 96),
-        accent: rgb(14, 165, 233),
+        desktop_fallback: rgb(217, 217, 217),
+        title_active: rgb(243, 243, 243),
+        title_inactive: rgb(243, 243, 243),
+        window_body: rgb(243, 243, 243),
+        title_text: rgb(26, 26, 26),
+        title_text_inactive: rgb(122, 122, 122),
+        button_hover: rgb(229, 229, 229),
+        button_pressed: rgb(214, 214, 214),
+        close_hover: rgb(196, 43, 28),
+        glyph: rgb(26, 26, 26),
+        accent: rgb(0, 103, 192),
+        outline_active: rgb(201, 201, 201),
         outline_inactive: rgb(0, 0, 0),
     };
 }
@@ -72,22 +75,22 @@ impl Palette {
 /// Height of the title bar of decorated windows.
 pub const TITLE_HEIGHT: u32 = 32;
 /// Corner radius of window frames.
-pub const RADIUS: u32 = 10;
+pub const RADIUS: u32 = 8;
 /// Reach of the drop shadow beyond the frame.
 pub const SHADOW: u32 = 24;
 /// Vertical offset of the shadow (light from above).
 pub const SHADOW_OFFSET_Y: i32 = 8;
 pub const SHADOW_ALPHA_ACTIVE: u32 = 112;
 pub const SHADOW_ALPHA_INACTIVE: u32 = 64;
-/// Opacity of glass window surfaces (0..=256): ~90%.
-pub const GLASS_ALPHA: u32 = 232;
+/// Opacity of glass window surfaces (0..=256): nearly opaque.
+pub const GLASS_ALPHA: u32 = 244;
 /// One pixel highlight just inside the frame.
 pub const INNER_HIGHLIGHT: Color = rgb(255, 255, 255);
 pub const INNER_HIGHLIGHT_ALPHA: u32 = 20;
-/// Decoration buttons: size and gap, right-aligned in the title bar.
-pub const BUTTON: u32 = 24;
-pub const BUTTON_GAP: u32 = 6;
-pub const BUTTON_MARGIN: u32 = 8;
+/// Decoration buttons: width and gap, right-aligned in the title bar.
+pub const BUTTON: u32 = 46;
+pub const BUTTON_GAP: u32 = 0;
+pub const BUTTON_MARGIN: u32 = 0;
 /// Width of the invisible resize border around frames.
 pub const RESIZE_BORDER: u32 = 6;
 

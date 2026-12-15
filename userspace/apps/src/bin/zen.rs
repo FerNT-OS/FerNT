@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 v3nn7
 // SPDX-License-Identifier: MPL-2.0
 //! Installed Zen browser: the unmodified Windows payload, a persistent
-//! per-user profile and the software rendering path supported by OSyx.
+//! per-user profile and the software rendering path supported by FerNT.
 #![no_std]
 #![no_main]
 
@@ -111,8 +111,8 @@ fn main() -> i32 {
     }
     env::set_var("HOME", "/home/user");
     env::set_var("USER", "user");
-    let profile = env::var("OSYX_ZEN_PROFILE").unwrap_or_else(|_| String::from(PROFILE));
-    let trace = env::var("OSYX_ZEN_TRACE").is_ok_and(|value| value == "1");
+    let profile = env::var("FERNT_ZEN_PROFILE").unwrap_or_else(|_| String::from(PROFILE));
+    let trace = env::var("FERNT_ZEN_TRACE").is_ok_and(|value| value == "1");
     let prefs = if trace {
         format!("{PREFS}user_pref(\"devtools.console.stdout.chrome\", true);\nuser_pref(\"devtools.console.stdout.content\", true);\nuser_pref(\"browser.dom.window.dump.enabled\", true);\n")
     } else {
@@ -124,7 +124,7 @@ fn main() -> i32 {
     }
     let mut command = Command::new("/bin/winrun");
     if trace {
-        command.arg("-v").env("OSYX_WINRUN_TRACE", "1");
+        command.arg("-v").env("FERNT_WINRUN_TRACE", "1");
     }
     command.args(["/opt/zen/zen.exe", "--no-remote", "-profile"]).arg(&format!("C:{}", profile.replace('/', "\\")));
     // Pass URLs as arguments, never through a shell. Native files are encoded
@@ -154,11 +154,11 @@ fn main() -> i32 {
     // Gecko's own Windows sandbox broker (restricted tokens, job objects,
     // suspended-process patching) is not supported. Disable it, but keep
     // remote content processes on: winrun sandboxes every `zen.exe -contentproc`
-    // child with OSyx's kernel-enforced filesystem and syscall policy.
+    // child with FerNT's kernel-enforced filesystem and syscall policy.
     for kind in ["CONTENT", "GPU", "RDD", "SOCKET_PROCESS", "GMP", "UTILITY", "VR"] {
         command.env(&format!("MOZ_DISABLE_{kind}_SANDBOX"), "1");
     }
-    println!("zen: launching installed browser with persistent profile {profile} (OSyx content sandbox enabled)");
+    println!("zen: launching installed browser with persistent profile {profile} (FerNT content sandbox enabled)");
     eprintln!("zen: {}", command.exec());
     1
 }

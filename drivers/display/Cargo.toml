@@ -1,5 +1,5 @@
 [package]
-name = "osyx-display"
+name = "fernt-display"
 description = "Hardware-independent display building blocks: EDID 1.3/1.4 and CEA-861 parsing, mode enumeration, AMD DCN identification"
 version.workspace = true
 edition.workspace = true

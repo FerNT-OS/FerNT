@@ -1,9 +1,9 @@
 //! Audit vendor PE imports against export/API-set tables printed by the
-//! actual OSyx winrun binary (`winrun --exports`). No vendor code executes.
-//! cargo run -p osyx-pe-loader --example dependency-audit -- DIR QEMU_LOG OUT
-use osyx_pe::{ExportTarget, Import, ImportEntry, PeFile};
-use osyx_pe_loader::apiset::hashed_part;
-use osyx_pe_loader::link::normalize;
+//! actual FerNT winrun binary (`winrun --exports`). No vendor code executes.
+//! cargo run -p fernt-pe-loader --example dependency-audit -- DIR QEMU_LOG OUT
+use fernt_pe::{ExportTarget, Import, ImportEntry, PeFile};
+use fernt_pe_loader::apiset::hashed_part;
+use fernt_pe_loader::link::normalize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -192,8 +192,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             Err(e)
                 if matches!(
-                    e.downcast_ref::<osyx_pe::PeError>(),
-                    Some(osyx_pe::PeError::NotPe32Plus { magic: 0x10b })
+                    e.downcast_ref::<fernt_pe::PeError>(),
+                    Some(fernt_pe::PeError::NotPe32Plus { magic: 0x10b })
                 ) =>
             {
                 excluded.push(format!(

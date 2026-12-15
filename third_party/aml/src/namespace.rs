@@ -127,7 +127,7 @@ impl Namespace {
         }
     }
 
-    /// OSyx: takes the level at `path` (and everything below it) out of the
+    /// FerNT: takes the level at `path` (and everything below it) out of the
     /// namespace, if it is there. The objects stay allocated until the level
     /// is given to [`Namespace::free_level`] or put back.
     pub fn take_level(&mut self, path: &AmlName) -> Option<NamespaceLevel> {
@@ -139,7 +139,7 @@ impl Namespace {
         level.children.remove(&last_seg)
     }
 
-    /// OSyx: puts back a level taken with [`Namespace::take_level`].
+    /// FerNT: puts back a level taken with [`Namespace::take_level`].
     pub fn put_level(&mut self, path: &AmlName, taken: NamespaceLevel) {
         let Ok(path) = path.clone().normalize() else { return };
         if let Ok((level, last_seg)) = self.get_level_for_path_mut(&path) {
@@ -147,7 +147,7 @@ impl Namespace {
         }
     }
 
-    /// OSyx: releases the objects of a level that left the namespace (the
+    /// FerNT: releases the objects of a level that left the namespace (the
     /// names a method created while it ran).
     pub fn free_level(&mut self, level: NamespaceLevel) {
         for handle in level.values.values() {
@@ -209,7 +209,7 @@ impl Namespace {
     }
 
     pub fn get(&self, handle: AmlHandle) -> Result<&AmlValue, AmlError> {
-        // OSyx: an object a method created is gone once the method returned;
+        // FerNT: an object a method created is gone once the method returned;
         // a handle kept past that is an error, not a panic.
         self.object_map.get(&handle).ok_or(AmlError::HandleDoesNotExist)
     }

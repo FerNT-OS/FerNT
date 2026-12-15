@@ -30,7 +30,7 @@
 //! The controller's interrupt is not used: the thread polls. Mass storage
 //! and other classes behind EHCI are logged and left alone.
 //!
-//! Data layouts and their tests: `osyx_usb::ehci`.
+//! Data layouts and their tests: `fernt_usb::ehci`.
 
 use crate::arch::timer::{self, Deadline};
 use crate::drivers::usbhid::{self, ControlPipe, HidFunction, HidKind};
@@ -45,9 +45,9 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, Ordering};
-use osyx_usb::descriptor::{self, Configuration, DescriptorError, DeviceDescriptor, Interface, SetupPacket};
-use osyx_usb::ehci::{self as e, op, portsc, token, usbcmd, usbsts, Capabilities, Endpoint, Pid, LINK_TERMINATE};
-use osyx_usb::Speed;
+use fernt_usb::descriptor::{self, Configuration, DescriptorError, DeviceDescriptor, Interface, SetupPacket};
+use fernt_usb::ehci::{self as e, op, portsc, token, usbcmd, usbsts, Capabilities, Endpoint, Pid, LINK_TERMINATE};
+use fernt_usb::Speed;
 
 /// PCI class of an EHCI controller: serial bus, USB, programming interface 0x20.
 const PROG_IF_EHCI: u8 = 0x20;
@@ -964,13 +964,13 @@ impl Ehci {
     }
 
     /// A low or full-speed device on a root port: a companion controller's
-    /// (OSyx drives none), or nobody's on a controller without one.
+    /// (FerNT drives none), or nobody's on a controller without one.
     fn release(&mut self, p: u8, speed: &str) {
         if self.caps.companions > 0 {
             let v = self.r(op::portsc(p));
             self.w(op::portsc(p), portsc::update(v, portsc::OWNER, 0));
             kprintln!(
-                "ehci{}: port {}: {} device handed to the companion controller (not driven by OSyx)",
+                "ehci{}: port {}: {} device handed to the companion controller (not driven by FerNT)",
                 self.index,
                 p,
                 speed
@@ -1226,7 +1226,7 @@ impl ControlPipe for DevicePipe<'_> {
 
 /// Hub class requests and port features (USB 2.0 chapter 11).
 mod hubreq {
-    use osyx_usb::descriptor::SetupPacket;
+    use fernt_usb::descriptor::SetupPacket;
     pub const PORT_RESET: u16 = 4;
     pub const PORT_POWER: u16 = 8;
     pub const C_PORT_CONNECTION: u16 = 16;

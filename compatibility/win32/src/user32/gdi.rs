@@ -2530,7 +2530,7 @@ extern "win64" fn GetICMProfileW(dc: u64, size: *mut u32, _out: *mut u16) -> Boo
     }
     fail(ERROR_FILE_NOT_FOUND, FALSE) // The compositor has no installed ICC profile.
 }
-/// OSyx offers one software format: 32-bit BGRA, double-buffered window surface.
+/// FerNT offers one software format: 32-bit BGRA, double-buffered window surface.
 fn pixel_format_ok(pfd: *const u8) -> bool {
     if pfd.is_null() {
         return false;

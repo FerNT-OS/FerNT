@@ -3,15 +3,15 @@
 //! ```ignore
 //! use os_std::fs;
 //! fs::create_dir("/tmp/example")?;
-//! fs::write("/tmp/example/hello.txt", b"Hello OSyx!")?;
-//! assert_eq!(fs::read("/tmp/example/hello.txt")?, b"Hello OSyx!");
+//! fs::write("/tmp/example/hello.txt", b"Hello FerNT!")?;
+//! assert_eq!(fs::read("/tmp/example/hello.txt")?, b"Hello FerNT!");
 //! for entry in fs::read_dir("/tmp/example")? {
 //!     println!("{} {}", entry.file_name(), entry.metadata()?.len());
 //! }
 //! ```
 //!
 //! Paths are absolute or relative to the current directory
-//! ([`crate::env::set_current_dir`]). On OSyx the kernel VFS resolves them
+//! ([`crate::env::set_current_dir`]). On FerNT the kernel VFS resolves them
 //! across the mounted file systems (ext4 `/`, FAT32 `/boot`, tmpfs `/tmp`
 //! and `/run`, devfs `/dev`); FAT32 names are case-insensitive and have no
 //! owners, symbolic links or permission bits beyond read-only. Files and
@@ -27,7 +27,7 @@ use crate::sys::fs as imp;
 use crate::time::SystemTime;
 use alloc::string::String;
 use alloc::vec::Vec;
-use osyx_abi::FileStat;
+use fernt_abi::FileStat;
 
 /// An open file, directory or device node. Closed on drop.
 pub struct File {
@@ -96,9 +96,9 @@ impl Write for File {
 impl Seek for File {
     fn seek(&mut self, pos: SeekFrom) -> Result<u64> {
         let (offset, whence) = match pos {
-            SeekFrom::Start(n) => (i64::try_from(n).map_err(|_| ErrorKind::InvalidInput)?, osyx_abi::SEEK_SET),
-            SeekFrom::Current(n) => (n, osyx_abi::SEEK_CUR),
-            SeekFrom::End(n) => (n, osyx_abi::SEEK_END),
+            SeekFrom::Start(n) => (i64::try_from(n).map_err(|_| ErrorKind::InvalidInput)?, fernt_abi::SEEK_SET),
+            SeekFrom::Current(n) => (n, fernt_abi::SEEK_CUR),
+            SeekFrom::End(n) => (n, fernt_abi::SEEK_END),
         };
         self.inner.seek(offset, whence)
     }
@@ -182,14 +182,14 @@ impl OpenOptions {
     }
 
     /// Resolve every path component case-insensitively (exact matches
-    /// first), as Windows does. OSyx extension.
+    /// first), as Windows does. FerNT extension.
     pub fn case_insensitive(&mut self, on: bool) -> &mut OpenOptions {
         self.case_insensitive = on;
         self
     }
 
     fn flags(&self) -> Result<u64> {
-        use osyx_abi::*;
+        use fernt_abi::*;
         let write = self.write || self.append;
         if !self.read && !write {
             return Err(Error::new(ErrorKind::InvalidInput, "neither read nor write access requested"));
@@ -229,23 +229,23 @@ pub struct FileType(u32);
 
 impl FileType {
     pub fn is_dir(&self) -> bool {
-        self.0 == osyx_abi::KIND_DIR
+        self.0 == fernt_abi::KIND_DIR
     }
 
     pub fn is_file(&self) -> bool {
-        self.0 == osyx_abi::KIND_FILE
+        self.0 == fernt_abi::KIND_FILE
     }
 
     pub fn is_symlink(&self) -> bool {
-        self.0 == osyx_abi::KIND_SYMLINK
+        self.0 == fernt_abi::KIND_SYMLINK
     }
 
     pub fn is_char_device(&self) -> bool {
-        self.0 == osyx_abi::KIND_CHAR_DEVICE
+        self.0 == fernt_abi::KIND_CHAR_DEVICE
     }
 
     pub fn is_block_device(&self) -> bool {
-        self.0 == osyx_abi::KIND_BLOCK_DEVICE
+        self.0 == fernt_abi::KIND_BLOCK_DEVICE
     }
 }
 
@@ -255,7 +255,7 @@ pub struct Permissions(u32);
 
 impl Permissions {
     pub fn from_mode(mode: u32) -> Permissions {
-        Permissions(mode & osyx_abi::MODE_PERMS)
+        Permissions(mode & fernt_abi::MODE_PERMS)
     }
 
     pub fn mode(&self) -> u32 {
@@ -334,7 +334,7 @@ impl Metadata {
         self.0.blocks
     }
 
-    /// FAT attribute bits (`osyx_abi::ATTR_*`), 0 on other file systems.
+    /// FAT attribute bits (`fernt_abi::ATTR_*`), 0 on other file systems.
     pub fn attributes(&self) -> u32 {
         self.0.attributes
     }
@@ -408,7 +408,7 @@ impl Iterator for ReadDir {
 
 fn path_str(p: &Path) -> Result<&str> {
     let s = p.as_str();
-    if s.is_empty() || s.len() > osyx_abi::MAX_PATH || s.contains('\0') {
+    if s.is_empty() || s.len() > fernt_abi::MAX_PATH || s.contains('\0') {
         return Err(Error::new(ErrorKind::InvalidInput, "invalid path"));
     }
     Ok(s)
@@ -617,10 +617,10 @@ mod tests {
         let f = d.join("a.txt");
         write(&f, "hello").unwrap();
         assert_eq!(read_to_string(&f).unwrap(), "hello");
-        OpenOptions::new().append(true).open(&f).unwrap().write_all(b", OSyx").unwrap();
-        assert_eq!(read(&f).unwrap(), b"hello, OSyx");
+        OpenOptions::new().append(true).open(&f).unwrap().write_all(b", FerNT").unwrap();
+        assert_eq!(read(&f).unwrap(), b"hello, FerNT");
         let m = metadata(&f).unwrap();
-        assert!(m.is_file() && !m.is_dir() && m.len() == 11);
+        assert!(m.is_file() && !m.is_dir() && m.len() == 12);
         assert!(m.modified().is_ok());
         assert!(metadata(&d).unwrap().is_dir());
         assert!(exists(&f).unwrap() && !exists(d.join("missing")).unwrap());
@@ -700,7 +700,7 @@ mod tests {
             ErrorKind::InvalidInput
         );
         assert_eq!(read("").unwrap_err().kind(), ErrorKind::InvalidInput);
-        let long = alloc::format!("/{}", "a".repeat(osyx_abi::MAX_PATH));
+        let long = alloc::format!("/{}", "a".repeat(fernt_abi::MAX_PATH));
         assert_eq!(metadata(long).unwrap_err().kind(), ErrorKind::InvalidInput);
         assert_eq!(create_dir_all("/a/../b").unwrap_err().kind(), ErrorKind::InvalidInput);
     }

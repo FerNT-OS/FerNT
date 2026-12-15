@@ -225,7 +225,7 @@ impl Controller {
             device_cmd(false, 0x02);
         }
         device_cmd(false, 0xF4);
-        let id = input::register("PS/2 keyboard", osyx_input::class::KEYBOARD);
+        let id = input::register("PS/2 keyboard", fernt_input::class::KEYBOARD);
         Some(Keyboard { id, extended: false, pause_left: 0 })
     }
 
@@ -257,7 +257,7 @@ impl Controller {
         if !device_cmd(true, 0xF4) {
             return None;
         }
-        let id = input::register("PS/2 mouse", osyx_input::class::MOUSE);
+        let id = input::register("PS/2 mouse", fernt_input::class::MOUSE);
         Some(Mouse { id, packet: [0; 4], len, have: 0 })
     }
 

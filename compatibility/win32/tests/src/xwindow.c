@@ -73,9 +73,9 @@ void __stdcall start(void) {
     WNDCLASSW wc = {0};
     wc.lpfnWndProc = proc;
     wc.hInstance = GetModuleHandleW(NULL);
-    wc.lpszClassName = L"OSyxXWindow";
+    wc.lpszClassName = L"FerNTXWindow";
     check("RegisterClassW", RegisterClassW(&wc) != 0);
-    HWND w = CreateWindowExW(WS_EX_TOPMOST, L"OSyxXWindow", L"xwindow", WS_POPUP | WS_VISIBLE, 100, 100, 64, 64, NULL, NULL, wc.hInstance, NULL);
+    HWND w = CreateWindowExW(WS_EX_TOPMOST, L"FerNTXWindow", L"xwindow", WS_POPUP | WS_VISIBLE, 100, 100, 64, 64, NULL, NULL, wc.hInstance, NULL);
     check("CreateWindowExW", w != NULL);
     if (!w) finish("xwindow");
     pump(300);

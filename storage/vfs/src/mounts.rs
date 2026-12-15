@@ -4,7 +4,7 @@
 use crate::path::is_within;
 use alloc::string::String;
 use alloc::vec::Vec;
-use osyx_abi::Errno;
+use fernt_abi::Errno;
 
 pub struct MountTable<T> {
     /// Sorted by path length, longest first, so the first match of a

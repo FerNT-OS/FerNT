@@ -12,18 +12,18 @@
 //! descriptor lives with the object for as long as a handle to it does.
 //! As on Windows, unnamed events, mutexes, semaphores, timers, sections,
 //! completion ports and jobs have no security at all.
-//! Windows evaluates it when the object is opened by name; OSyx names are
+//! Windows evaluates it when the object is opened by name; FerNT names are
 //! per process and code only runs with the process token or one that
 //! grants exactly the same (tokens.rs), so stored descriptors are reported
 //! and used by AccessCheck but do not gate this process's own opens.
 //!
-//! A file's descriptor is its OSyx owner, group and mode: an allow ACE for
+//! A file's descriptor is its FerNT owner, group and mode: an allow ACE for
 //! each of the owner, the group and Everyone with the rights of its rwx
-//! bits, and full access for Administrators (root, which OSyx does not
+//! bits, and full access for Administrators (root, which FerNT does not
 //! check against the mode). Setting a file DACL changes the mode, and only
 //! a DACL the mode can express exactly is accepted; file owners, groups,
-//! labels and audit ACEs cannot be changed on OSyx (ERROR_NOT_SUPPORTED).
-//! OSyx has no auditing: a SACL with audit ACEs is not stored.
+//! labels and audit ACEs cannot be changed on FerNT (ERROR_NOT_SUPPORTED).
+//! FerNT has no auditing: a SACL with audit ACEs is not stored.
 #![allow(non_snake_case)]
 use crate::{
     error::*,
@@ -297,7 +297,7 @@ fn target(h: u64) -> Result<Target, u32> {
         Object::KeyedEvent(a) => (EVENT, false, weak(a)),
         Object::Timer(a) => (EVENT, a.name.is_some(), weak(a)),
         Object::Mutex(a) => (MUTEX, a.name.is_some(), weak(a)),
-        Object::Semaphore(a) => (EVENT, false, weak(a)), // OSyx semaphores have no names
+        Object::Semaphore(a) => (EVENT, false, weak(a)), // FerNT semaphores have no names
         Object::Section(a) => (SECTION, a.name.is_some(), weak(a)),
         Object::Token(a) => (TOKEN, true, weak(&a.state)),
         Object::Port(a) => (EVENT, false, weak(a)),
@@ -405,8 +405,8 @@ fn system() -> Vec<u8> {
     sid(5, &[18])
 }
 
-fn file_sd(st: &osyx_abi::FileStat) -> Sd {
-    let dir = st.kind == osyx_abi::KIND_DIR;
+fn file_sd(st: &fernt_abi::FileStat) -> Sd {
+    let dir = st.kind == fernt_abi::KIND_DIR;
     let full = FILE[3] | WRITE_DAC | WRITE_OWNER;
     let owner_mask = bits_mask(st.mode >> 6 & 7, dir) | READ_CONTROL | WRITE_DAC | DELETE;
     let aces = alloc::vec![
@@ -425,7 +425,7 @@ fn file_sd(st: &osyx_abi::FileStat) -> Sd {
 }
 
 /// The mode a DACL gives a file of `st`, if the mode can express it.
-fn dacl_mode(st: &osyx_abi::FileStat, dacl: &Option<Vec<Ace>>) -> Result<u32, u32> {
+fn dacl_mode(st: &fernt_abi::FileStat, dacl: &Option<Vec<Ace>>) -> Result<u32, u32> {
     let Some(aces) = dacl else { return Ok(0o777) };
     let (user, group) = (tokens::user_sid(st.uid), tokens::group_sid(st.gid));
     let (mut u, mut g, mut o) = (0, 0, 0);
@@ -439,19 +439,19 @@ fn dacl_mode(st: &osyx_abi::FileStat, dacl: &Option<Vec<Ace>>) -> Result<u32, u3
         } else if *s == group {
             g |= bits;
         } else if *s == everyone() || *s == users() || *s == authenticated_users() {
-            // OSyx has no group of all users other than "others".
+            // FerNT has no group of all users other than "others".
             o |= bits;
         } else if *s != administrators() && *s != system() {
-            return Err(ERROR_NOT_SUPPORTED); // OSyx files have no other principals
+            return Err(ERROR_NOT_SUPPORTED); // FerNT files have no other principals
         }
     }
     // Everyone's rights reach the owner and the group too.
     Ok((u | o) << 6 | (g | o) << 3 | o)
 }
 
-/// An OSyx path from a Windows name.
+/// An FerNT path from a Windows name.
 fn file_path(name: &str) -> Result<String, u32> {
-    let p = path::to_osyx(name, &kernel32::cwd_win())?;
+    let p = path::to_fernt(name, &kernel32::cwd_win())?;
     match path::resolve(&p) {
         Ok((p, true)) => Ok(p),
         _ => Err(ERROR_FILE_NOT_FOUND),
@@ -473,10 +473,10 @@ fn set_file(
     let st = os_sys::stat(p).map_err(errno_to_win32)?;
     let current = file_sd(&st);
     if owner.is_some_and(|o| o != current.owner) || group.is_some_and(|g| g != current.group) {
-        return Err(ERROR_NOT_SUPPORTED); // no chown on OSyx
+        return Err(ERROR_NOT_SUPPORTED); // no chown on FerNT
     }
     if info & (SACL | LABEL) != 0 && sacl.is_some_and(|s| !s.is_empty()) {
-        return Err(ERROR_NOT_SUPPORTED); // no labels or auditing on OSyx files
+        return Err(ERROR_NOT_SUPPORTED); // no labels or auditing on FerNT files
     }
     if let Some(d) = dacl {
         let mode = dacl_mode(&st, d)?;
@@ -564,7 +564,7 @@ pub fn initial_sd(sa: u64, mapping: &Mapping) -> Result<Option<Sd>, u32> {
     }
     if let Some(s) = sacl {
         if s.iter().any(|a| a.0 != MANDATORY_LABEL) {
-            return Err(ERROR_NOT_SUPPORTED); // no auditing on OSyx
+            return Err(ERROR_NOT_SUPPORTED); // no auditing on FerNT
         }
         out.sacl = s;
     }
@@ -573,7 +573,7 @@ pub fn initial_sd(sa: u64, mapping: &Mapping) -> Result<Option<Sd>, u32> {
 
 /// Applies the descriptor of a new file or directory's SECURITY_ATTRIBUTES
 /// to it: its DACL becomes the mode (see `dacl_mode`). Inheritable ACEs
-/// describe what children get; OSyx gives new files their own mode, so
+/// describe what children get; FerNT gives new files their own mode, so
 /// inherit-only ACEs are left out and the rest apply to the object itself.
 pub fn apply_new_file_sd(p: &str, sd: u64) -> Result<(), u32> {
     // SAFETY: the caller's descriptor; sd_parts reads its native guest layout.
@@ -586,7 +586,7 @@ pub fn apply_new_file_sd(p: &str, sd: u64) -> Result<(), u32> {
                 .collect()
         })
     });
-    // OSyx files record only a uid and a gid: the creating user stays the
+    // FerNT files record only a uid and a gid: the creating user stays the
     // owner. Windows lets a caller name itself or a group of its token that
     // may own objects (Administrators for an administrator) as the owner of
     // a new object, and does not check the primary group at all; any other
@@ -663,7 +663,7 @@ fn apply(
             return Err(ERROR_PRIVILEGE_NOT_HELD);
         }
         if new.iter().any(|a| a.0 == SYSTEM_AUDIT) {
-            return Err(ERROR_NOT_SUPPORTED); // OSyx has no auditing
+            return Err(ERROR_NOT_SUPPORTED); // FerNT has no auditing
         }
         sd.sacl.retain(|a| a.0 != SYSTEM_AUDIT);
     }

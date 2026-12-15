@@ -1,7 +1,7 @@
 //! Credential Manager (CredRead/CredWrite/CredDelete/CredFree, ANSI forms)
-//! over a per-user file, $HOME/.osyx-credentials, created with mode 0600
+//! over a per-user file, $HOME/.fernt-credentials, created with mode 0600
 //! so only its owner can read it. Unlike Windows the blobs are not
-//! encrypted with a user key (OSyx has no DPAPI); the file permission is
+//! encrypted with a user key (FerNT has no DPAPI); the file permission is
 //! their only protection. Session-persistent credentials live in memory.
 //! Credential attributes and target aliases are not kept.
 #![allow(non_snake_case)]
@@ -28,7 +28,7 @@ static SESSION: Mutex<Vec<Cred>> = Mutex::new(Vec::new());
 
 fn file() -> String {
     let home = os_std::env::var("HOME").unwrap_or_else(|_| String::from("/home/user"));
-    format!("{}/.osyx-credentials", home.trim_end_matches('/'))
+    format!("{}/.fernt-credentials", home.trim_end_matches('/'))
 }
 
 fn hex(b: &[u8]) -> String {
@@ -75,7 +75,7 @@ fn store(all: &[Cred]) -> Result<(), u32> {
     }
     let name = file();
     let tmp = format!("{name}.{}.tmp", crate::kernel32::pid());
-    let fd = os_sys::open(&tmp, osyx_abi::OPEN_WRITE | osyx_abi::OPEN_CREATE | osyx_abi::OPEN_TRUNCATE, 0o600)
+    let fd = os_sys::open(&tmp, fernt_abi::OPEN_WRITE | fernt_abi::OPEN_CREATE | fernt_abi::OPEN_TRUNCATE, 0o600)
         .map_err(errno_to_win32)?;
     let r = os_sys::write(fd, text.as_bytes()).map(|_| ()).and_then(|()| os_sys::fsync(fd));
     let _ = os_sys::close(fd);

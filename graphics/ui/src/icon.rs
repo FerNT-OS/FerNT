@@ -5,7 +5,7 @@ use crate::paint::Painter;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
-use osyx_gfx::{rgb, Color, Rect};
+use fernt_gfx::{rgb, Color, Rect};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
@@ -18,6 +18,9 @@ pub enum Icon {
     Power,
     Restart,
     Apps,
+    Start,
+    Search,
+    TaskView,
     Up,
     NewFolder,
     Rename,
@@ -81,6 +84,12 @@ pub fn draw(p: &mut Painter, icon: Icon, r: Rect, c: Color) {
     };
     match icon {
         Icon::Bitmap(_) => {} // drawn above
+        Icon::Start => {
+            let radius = (s / 18).max(1) as u32;
+            for (fx, fy) in [(8, 8), (52, 8), (8, 52), (52, 52)] {
+                p.rounded(sub(fx, fy, 40, 40), radius, c, 255);
+            }
+        }
         Icon::Browser => {
             let ink = rgb(244, 220, 186);
             p.disc(x0 + s / 2, y0 + s / 2, (s * 47 / 100) as u32, rgb(47, 43, 40), 255);
@@ -164,6 +173,16 @@ pub fn draw(p: &mut Painter, icon: Icon, r: Rect, c: Color) {
                     p.rounded(r, (cell / 3) as u32, c, 255);
                 }
             }
+        }
+        Icon::Search => {
+            p.ring(x0 + px(42), y0 + px(42), px(28) as u32, (s / 11).max(1) as u32, c, 255, false);
+            p.segment(pt(62, 62), pt(88, 88), stroke * 3 / 2, c, 255);
+        }
+        Icon::TaskView => {
+            p.card(sub(8, 24, 58, 62), (s / 14) as u32, rgb(28, 34, 46), c);
+            p.card(sub(34, 14, 58, 62), (s / 14) as u32, rgb(38, 46, 62), c);
+            p.fill(sub(46, 28, 34, 4), c);
+            p.fill(sub(46, 40, 24, 4), c);
         }
         Icon::Up => {
             p.segment(pt(50, 18), pt(50, 82), stroke, c, 255);

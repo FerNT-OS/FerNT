@@ -1,9 +1,9 @@
 //! Research tool: decodes the API set schema (namespace version 6) stored in
 //! the `.apiset` section of a schema DLL, and summarises export forwarding
 //! of system DLLs. Read-only; nothing is executed. Prints facts about the
-//! data format for the future OSyx PE loader (docs/research/).
+//! data format for the future FerNT PE loader (docs/research/).
 //!
-//! cargo run -p osyx-pe --example apiset-dump -- <apisetschema.dll> [dll...]
+//! cargo run -p fernt-pe --example apiset-dump -- <apisetschema.dll> [dll...]
 //!
 //! Namespace v6 layout as used here (all little-endian, offsets relative to
 //! the start of the namespace):
@@ -15,7 +15,7 @@
 //! Names are UTF-16LE without terminator; the API set name is stored without
 //! the ".dll" suffix.
 
-use osyx_pe::{ExportTarget, PeFile};
+use fernt_pe::{ExportTarget, PeFile};
 use std::collections::BTreeMap;
 
 fn le32(b: &[u8], o: usize) -> u32 {

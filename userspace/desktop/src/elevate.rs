@@ -6,7 +6,7 @@
 //! `winrun` for a Windows program, or any program through `os_std::elevate`)
 //! sends one request naming the program; the shell asks the user ("User
 //! Account Control") and only on "Yes" starts it as root: a `.exe` under
-//! `/bin/winrun`, an OSyx executable directly. Declining, closing the prompt
+//! `/bin/winrun`, an FerNT executable directly. Declining, closing the prompt
 //! or any failure ends the request with a reply, never with a program
 //! running. The kernel names the requester (`Channel::peer`), so a request
 //! cannot claim to come from someone else.
@@ -95,7 +95,7 @@ impl Request {
             Command::new(&self.exe)
         };
         command.args(&self.args);
-        command.env("OSYX_WINRUN_CWD", &self.cwd).env("HOME", "/home/user").env("USER", "user");
+        command.env("FERNT_WINRUN_CWD", &self.cwd).env("HOME", "/home/user").env("USER", "user");
         if self.windows() {
             return command.spawn().map(|child| child.id()).map_err(|e| format!("{e}"));
         }

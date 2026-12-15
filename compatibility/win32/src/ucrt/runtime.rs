@@ -325,7 +325,7 @@ fn signal_handler(sig: i32) -> u64 {
     slot(sig).map_or(SIG_DFL, |i| HANDLERS[i].load(Ordering::SeqCst))
 }
 
-/// `signal`: OSyx delivers no console control events to Windows programs,
+/// `signal`: FerNT delivers no console control events to Windows programs,
 /// so SIGINT/SIGBREAK handlers run only through `raise`.
 extern "win64" fn signal(sig: i32, h: u64) -> u64 {
     let Some(i) = slot(sig) else {

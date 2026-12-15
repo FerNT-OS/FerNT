@@ -1,5 +1,5 @@
-//! OSyx Boot Manager: a graphical UEFI application (BOOTX64.EFI) that loads the
-//! OSyx kernel ELF from the boot volume, builds its initial page tables and
+//! FerNT Boot Manager: a graphical UEFI application (BOOTX64.EFI) that loads the
+//! FerNT kernel ELF from the boot volume, builds its initial page tables and
 //! BootInfo, exits boot services and jumps to the kernel.
 //!
 //! Boot stages (each advances the progress bar only once it has completed):
@@ -24,18 +24,18 @@ use core::ffi::c_void;
 use core::ptr::null_mut;
 
 use efi::{memtype, BootServices, File, Handle, Status, SystemTable};
-use osyx_bootinfo::{
+use fernt_bootinfo::{
     BootInfo, KernelImageInfo, MemoryDescriptor, MemoryKind, MemoryMapInfo, ModuleInfo, BOOTINFO_MAGIC,
     BOOTINFO_VERSION, FLAG_ACPI, FLAG_FRAMEBUFFER, FLAG_MODULES, MAX_MODULES,
 };
-use osyx_elf::{KernelImage, PAGE_SIZE};
+use fernt_elf::{KernelImage, PAGE_SIZE};
 use paging::{TableBuilder, HHDM_OFFSET};
 use screen::Screen;
 use serial::StrBuf;
 
-const KERNEL_PATH: &str = "\\EFI\\OSYX\\KERNEL.ELF";
-const CMDLINE_PATH: &str = "\\EFI\\OSYX\\CMDLINE.TXT";
-const BIN_PATH: &str = "\\EFI\\OSYX\\BIN";
+const KERNEL_PATH: &str = "\\EFI\\FERNT\\KERNEL.ELF";
+const CMDLINE_PATH: &str = "\\EFI\\FERNT\\CMDLINE.TXT";
+const BIN_PATH: &str = "\\EFI\\FERNT\\BIN";
 const MODULE_MAX: u64 = 64 << 20;
 const CMDLINE_MAX: usize = 4096;
 const STACK_PAGES: u64 = 32; // 128 KiB boot stack for the kernel
@@ -71,7 +71,13 @@ const fn progress(stage: u32) -> u32 {
 #[no_mangle]
 pub unsafe extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     serial::init();
-    log!("OSyx Boot Manager {} starting", env!("CARGO_PKG_VERSION"));
+    log!(
+        "FerNT Boot Manager {} starting  {}  [{}]  {}",
+        env!("CARGO_PKG_VERSION"),
+        env!("FERNT_EDITION_TITLE"),
+        env!("FERNT_CHANNEL_ID"),
+        env!("FERNT_BUILD_TAG")
+    );
     if st.is_null() {
         return Status::INVALID_PARAMETER;
     }
@@ -174,7 +180,7 @@ fn boot(
             "segment {:#x}..{:#x} {}{}{}",
             seg.vaddr,
             seg.vaddr + seg.mem_size,
-            if seg.flags & osyx_elf::PF_R != 0 { 'r' } else { '-' },
+            if seg.flags & fernt_elf::PF_R != 0 { 'r' } else { '-' },
             if seg.writable() { 'w' } else { '-' },
             if seg.executable() { 'x' } else { '-' }
         );
@@ -238,13 +244,13 @@ fn boot(
         size: core::mem::size_of::<BootInfo>() as u32,
         bootloader_version: LOADER_VERSION,
         flags,
-        framebuffer: fb.unwrap_or(osyx_bootinfo::FramebufferInfo {
+        framebuffer: fb.unwrap_or(fernt_bootinfo::FramebufferInfo {
             base: 0,
             size: 0,
             width: 0,
             height: 0,
             stride: 0,
-            format: osyx_bootinfo::PixelFormat::BltOnly,
+            format: fernt_bootinfo::PixelFormat::BltOnly,
         }),
         memory_map: MemoryMapInfo {
             entries: HHDM_OFFSET + region + MAP_OFFSET,
@@ -382,7 +388,7 @@ fn read_cmdline(bs: &BootServices, root: *mut File) -> Cmdline {
     c
 }
 
-/// Loads every regular file in `\EFI\OSYX\BIN\` into bootloader-reclaimable
+/// Loads every regular file in `\EFI\FERNT\BIN\` into bootloader-reclaimable
 /// pages and records it in a module table (contents are validated by the
 /// kernel, not here). Returns (table physical address, module count).
 fn load_modules(bs: &BootServices, root: *mut File) -> Result<(u64, u64), BootError> {
@@ -693,7 +699,7 @@ struct Claim {
     kind: MemoryKind,
 }
 
-/// Converts the UEFI map to sorted, merged OSyx descriptors, relabelling the
+/// Converts the UEFI map to sorted, merged FerNT descriptors, relabelling the
 /// `claims` (which lie inside LoaderData ranges). Allocation free; safe to
 /// call after ExitBootServices.
 ///
@@ -828,6 +834,8 @@ unsafe fn enter_kernel(pml4: u64, stack_top: u64, entry: u64, boot_info: u64, nx
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     log!("PANIC: {info}");
+    #[cfg(any(fernt_channel_full_diagnostics, fernt_channel_crash_dumps))]
+    log!("crash-dump: loader channel={} tag={} info={}", env!("FERNT_CHANNEL_ID"), env!("FERNT_BUILD_TAG"), info);
     loop {
         // SAFETY: halting is always sound.
         unsafe { asm!("cli; hlt", options(nomem, nostack)) };

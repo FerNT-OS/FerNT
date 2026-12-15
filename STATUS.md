@@ -1,6 +1,6 @@
 # Project status
 
-**OSyx is under active development and is not abandoned.**
+**FerNT is under active development and is not abandoned.**
 
 The repository is the project's home: `main` receives changes regularly, the
 automated CI runs portable host tests and freestanding target checks. QEMU
@@ -21,7 +21,7 @@ open pull requests — a quiet week does not mean the project is dead.
 ## How to follow the work
 
 - Commits on `main` and open pull requests are the ground truth.
-- [Releases](https://github.com/OSyxSoftware/OSyx/releases) contain signed
+- [Releases](https://github.com/FerNTSoftware/FerNT/releases) contain signed
   live images and updates; see the "Updates" section of the
   [README](README.md).
 - Issues are the place for bug reports and feature requests.

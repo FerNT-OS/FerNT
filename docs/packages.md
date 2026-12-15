@@ -16,7 +16,7 @@ pkg installed         what is installed, without asking the repository
 Installing, upgrading and removing need root: `elevate pkg install NAME`
 asks in the desktop's User Account Control prompt. `elevate` does not show
 the output of the program it starts, so what root's `pkg` did, and why it
-refused, is also in `/var/log/osyx-pkg.log`.
+refused, is also in `/var/log/fernt-pkg.log`.
 
 ## What a package may write
 
@@ -25,15 +25,15 @@ refused, is also in `/var/log/osyx-pkg.log`.
   format of the system's own (`Name=`, `Exec=`, `Icon=`, `Comment=`,
   `Handles=`).
 
-Nothing else (`osyx_update::package::allowed_path`): a manifest that names
+Nothing else (`fernt_update::package::allowed_path`): a manifest that names
 any other path is refused whole, so a package cannot replace a part of the
 system or of another package. System updates never write `/opt/pkg`.
 
 ## The repository
 
 A directory of files over HTTPS; a GitHub Releases download
-directory will do. `url=` in `/etc/osyx/packages.conf` names it; without
-that file the system update's `url=` (`/etc/osyx/update.conf`) is used.
+directory will do. `url=` in `/etc/fernt/packages.conf` names it; without
+that file the system update's `url=` (`/etc/fernt/update.conf`) is used.
 
 | File | Content |
 |---|---|
@@ -42,12 +42,12 @@ that file the system update's `url=` (`/etc/osyx/update.conf`) is used.
 | `<name>.pkg.bin` | the package's files, concatenated in manifest order |
 
 ```text
-osyx-packages 1
+fernt-packages 1
 package hello 1.1.0 A sample package
 ```
 
 ```text
-osyx-package 1
+fernt-package 1
 name hello
 version 1.1.0
 description A sample package
@@ -61,8 +61,8 @@ numbers, ordered as for system updates.
 ## What is checked
 
 1. The list and each manifest must carry a signature of a trusted key: the
-   OSyx release key built into the system, or a key in
-   `/etc/osyx/packages.keys` (one public key in hex per line; `#` starts a
+   FerNT release key built into the system, or a key in
+   `/etc/fernt/packages.keys` (one public key in hex per line; `#` starts a
    comment). A file without one is refused before anything is downloaded.
 2. A package is installed only in the version the signed list names: a
    manifest of another version, however well signed, is refused.
@@ -78,9 +78,9 @@ A repository given as plain HTTP is refused: someone on the network path
 could answer with an older signed list together with its packages, and keep
 a system from its fixes. A redirect from HTTPS to plain HTTP is refused
 before the HTTP request is made, for every download of the system
-(`osyx_web::get`: packages, system updates, `fetch`, `get`).
+(`fernt_web::get`: packages, system updates, `fetch`, `get`).
 
-What is installed is recorded in `/var/lib/osyx/pkg/<name>.txt` (the
+What is installed is recorded in `/var/lib/fernt/pkg/<name>.txt` (the
 manifest). An upgrade removes the files the new version no longer has;
 `remove` removes the files of the manifest and the directories they leave
 empty, and keeps the record when a file could not be removed, so that it
@@ -97,12 +97,12 @@ its holder ends, however it ends.
 
 ```sh
 # A key, once (the public half goes to the systems' packages.keys):
-cargo run -p osyx-update --example release -- keygen my.key my.pub
+cargo run -p fernt-update --example release -- keygen my.key my.pub
 
 # The tree holds the files where they go: tree/opt/pkg/hello/...,
 # tree/system/share/applications/pkg-hello.app
-cargo run -p osyx-update --example package -- build hello 1.1.0 "A sample package" tree my.key repo
-cargo run -p osyx-update --example package -- index my.key repo
+cargo run -p fernt-update --example package -- build hello 1.1.0 "A sample package" tree my.key repo
+cargo run -p fernt-update --example package -- index my.key repo
 ```
 
 `build` refuses a tree with a file outside the package's own paths.

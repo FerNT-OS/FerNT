@@ -1,4 +1,4 @@
-//! Networking: the `osyx_net` stack, its network thread, socket objects
+//! Networking: the `fernt_net` stack, its network thread, socket objects
 //! and the ABI v8 system calls.
 //!
 //! Locking: the stack sits behind one sleeping mutex (`STACK`); it never
@@ -25,10 +25,10 @@ use alloc::string::String;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use osyx_abi::net::{self as abi, SockAddr};
-use osyx_abi::Errno;
-use osyx_net::stack::{IcmpEvent, NetError, Resolve, Stack};
-use osyx_net::wire::{Endpoint, Ipv4Addr};
+use fernt_abi::net::{self as abi, SockAddr};
+use fernt_abi::Errno;
+use fernt_net::stack::{IcmpEvent, NetError, Resolve, Stack};
+use fernt_net::wire::{Endpoint, Ipv4Addr};
 
 static STACK: KMutex<Option<Stack>> = KMutex::new(None);
 trait NetDevice: Send + Sync {
@@ -154,9 +154,9 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 /// A reconnect asked for the devices to be reset (`sys_config`).
 static RESET_DEVICES: AtomicBool = AtomicBool::new(false);
 
-const READABLE: u32 = osyx_abi::ipc::WAIT_READABLE;
-const WRITABLE: u32 = osyx_abi::ipc::WAIT_WRITABLE;
-const HANGUP: u32 = osyx_abi::ipc::WAIT_HANGUP;
+const READABLE: u32 = fernt_abi::ipc::WAIT_READABLE;
+const WRITABLE: u32 = fernt_abi::ipc::WAIT_WRITABLE;
+const HANGUP: u32 = fernt_abi::ipc::WAIT_HANGUP;
 /// Longest a name lookup may take.
 const RESOLVE_TIMEOUT_NS: u64 = 10_000_000_000;
 
@@ -753,8 +753,8 @@ pub fn sys_connect(h: u64, addr: u64) -> Result<u64, Errno> {
                     return Err(errno(e));
                 }
                 match state {
-                    osyx_net::tcp::State::SynSent | osyx_net::tcp::State::SynReceived => {}
-                    osyx_net::tcp::State::Closed => return Err(Errno::NotConnected),
+                    fernt_net::tcp::State::SynSent | fernt_net::tcp::State::SynReceived => {}
+                    fernt_net::tcp::State::Closed => return Err(Errno::NotConnected),
                     _ => return Err(Errno::AlreadyConnected),
                 }
             }
@@ -765,8 +765,8 @@ pub fn sys_connect(h: u64, addr: u64) -> Result<u64, Errno> {
                     return Err(e);
                 }
                 match state {
-                    osyx_net::tcp::State::SynSent | osyx_net::tcp::State::SynReceived => Err(NetError::WouldBlock),
-                    osyx_net::tcp::State::Closed => Err(NetError::NotConnected),
+                    fernt_net::tcp::State::SynSent | fernt_net::tcp::State::SynReceived => Err(NetError::WouldBlock),
+                    fernt_net::tcp::State::Closed => Err(NetError::NotConnected),
                     _ => Ok(0),
                 }
             });
@@ -793,7 +793,7 @@ pub fn sys_send(h: u64, buf: u64, len: u64, to: u64, flags: u64) -> Result<u64, 
     let s = socket_of(h)?;
     let len = (len as usize).min(match s.kind {
         abi::SOCK_STREAM => MAX_IO,
-        _ => osyx_net::stack::MAX_UDP_PAYLOAD + 1,
+        _ => fernt_net::stack::MAX_UDP_PAYLOAD + 1,
     });
     let data = copy_vec_from_user(buf, len)?;
     let dest = if to != 0 { Some(get_user::<SockAddr>(to)?) } else { None };
@@ -1047,7 +1047,7 @@ pub fn sys_ctl(h: u64, op: u64, arg: u64) -> Result<u64, Errno> {
     Ok(0)
 }
 
-fn tcp_state_index(s: osyx_net::tcp::State) -> u64 {
+fn tcp_state_index(s: fernt_net::tcp::State) -> u64 {
     abi::TCP_STATE_NAMES.iter().position(|n| *n == s.name()).unwrap_or(0) as u64
 }
 
@@ -1116,10 +1116,10 @@ pub fn sys_query(kind: u64, buf: u64, len: u64) -> Result<u64, Errno> {
                     .map(|(i, f)| {
                         let mut r =
                             abi::NetIface { index: i as u8, mtu: f.mtu as u32, mac: f.mac.0, ..Default::default() };
-                        osyx_abi::ipc::fill_field(&mut r.name, &f.name);
+                        fernt_abi::ipc::fill_field(&mut r.name, &f.name);
                         r.flags = abi::IFF_UP
                             | if f.link_up { abi::IFF_LINK } else { 0 }
-                            | if f.kind == osyx_net::stack::IfaceKind::Loopback { abi::IFF_LOOPBACK } else { 0 }
+                            | if f.kind == fernt_net::stack::IfaceKind::Loopback { abi::IFF_LOOPBACK } else { 0 }
                             | if irq_devs.contains(&i) { abi::IFF_INTERRUPTS } else { 0 }
                             | if wireless_devs.contains(&i) { abi::IFF_WIRELESS } else { 0 };
                         if let Some((a, p)) = f.addr {
@@ -1137,9 +1137,9 @@ pub fn sys_query(kind: u64, buf: u64, len: u64) -> Result<u64, Errno> {
                             r.dns = dns.0;
                         }
                         r.method = match f.method {
-                            osyx_net::stack::ConfigMethod::None => abi::CONFIG_NONE,
-                            osyx_net::stack::ConfigMethod::Static => abi::CONFIG_STATIC,
-                            osyx_net::stack::ConfigMethod::Dhcp => abi::CONFIG_DHCP,
+                            fernt_net::stack::ConfigMethod::None => abi::CONFIG_NONE,
+                            fernt_net::stack::ConfigMethod::Static => abi::CONFIG_STATIC,
+                            fernt_net::stack::ConfigMethod::Dhcp => abi::CONFIG_DHCP,
                         };
                         if let Some((phase, lease)) = s.dhcp_state(i) {
                             r.dhcp_phase = 1 + phase as u8;
@@ -1211,8 +1211,8 @@ pub fn sys_query(kind: u64, buf: u64, len: u64) -> Result<u64, Errno> {
                             pid: owners.iter().find(|o| o.0 == i.id).map_or(0, |o| o.1 as u32),
                             ..Default::default()
                         };
-                        osyx_abi::ipc::fill_field(&mut r.kind, i.kind);
-                        osyx_abi::ipc::fill_field(&mut r.state, i.state);
+                        fernt_abi::ipc::fill_field(&mut r.kind, i.kind);
+                        fernt_abi::ipc::fill_field(&mut r.state, i.state);
                         r
                     })
                     .collect();
@@ -1264,7 +1264,7 @@ pub fn sys_query(kind: u64, buf: u64, len: u64) -> Result<u64, Errno> {
                             ttl_left: *left as u32,
                             ..Default::default()
                         };
-                        osyx_abi::ipc::fill_field(&mut e.name, name);
+                        fernt_abi::ipc::fill_field(&mut e.name, name);
                         e
                     })
                     .collect();
@@ -1324,7 +1324,7 @@ pub fn renew_wireless() {
     let wireless: Vec<usize> = DEVICES.lock().iter().filter(|(_, d)| d.is_wireless()).map(|(i, _)| *i).collect();
     with_stack(|s| {
         for i in wireless {
-            if s.interfaces().get(i).is_some_and(|f| f.method == osyx_net::stack::ConfigMethod::Dhcp) {
+            if s.interfaces().get(i).is_some_and(|f| f.method == fernt_net::stack::ConfigMethod::Dhcp) {
                 let _ = s.enable_dhcp(i);
             }
         }

@@ -1,5 +1,5 @@
-//! ntdll.dll: the NT native API subset OSyx implements, over the same
-//! objects and OSyx facilities as kernel32 (files, sections as shared
+//! ntdll.dll: the NT native API subset FerNT implements, over the same
+//! objects and FerNT facilities as kernel32 (files, sections as shared
 //! memory, virtual memory, threads, waits, delays), with NTSTATUS results.
 
 #![allow(non_snake_case)]
@@ -221,7 +221,7 @@ extern "win64" fn NtQueryInformationFile(h: u64, io: u64, out: *mut u8, len: u32
                 iosb(io, STATUS_SUCCESS, 24);
             }
             FILE_POSITION_INFORMATION if len >= 8 => {
-                let pos = os_sys::seek(f.fd, 0, osyx_abi::SEEK_CUR).unwrap_or(0);
+                let pos = os_sys::seek(f.fd, 0, fernt_abi::SEEK_CUR).unwrap_or(0);
                 teb::put(o, 0, pos);
                 iosb(io, STATUS_SUCCESS, 8);
             }
@@ -468,7 +468,7 @@ pub(crate) fn timeout_ms(t: *const i64) -> Result<u32, NtStatus> {
     // SAFETY: the caller's LARGE_INTEGER.
     let v = unsafe { *t };
     let units = if v > 0 {
-        let ns = os_sys::clock(osyx_abi::CLOCK_REALTIME).map_err(errno_to_status)? as i64;
+        let ns = os_sys::clock(fernt_abi::CLOCK_REALTIME).map_err(errno_to_status)? as i64;
         (v as u64).saturating_sub(kernel32::filetime(ns))
     } else {
         v.unsigned_abs()
@@ -563,7 +563,7 @@ extern "win64" fn NtQuerySystemTime(out: *mut u64) -> NtStatus {
     if out.is_null() {
         return STATUS_INVALID_PARAMETER;
     }
-    let ns = os_sys::clock(osyx_abi::CLOCK_REALTIME).unwrap_or(0) as i64;
+    let ns = os_sys::clock(fernt_abi::CLOCK_REALTIME).unwrap_or(0) as i64;
     // SAFETY: the caller's LARGE_INTEGER.
     unsafe { *out = kernel32::filetime(ns) };
     STATUS_SUCCESS
@@ -731,7 +731,7 @@ extern "win64" fn NtCancelIoFileEx(h: u64, _io: u64, _status: u64) -> NtStatus {
     STATUS_NOT_FOUND
 }
 
-/// No device controls are implemented for OSyx's files and devices.
+/// No device controls are implemented for FerNT's files and devices.
 #[allow(clippy::too_many_arguments)]
 extern "win64" fn NtDeviceIoControlFile(
     h: u64,
@@ -758,7 +758,7 @@ const STATUS_MORE_ENTRIES: NtStatus = 0x0000_0105;
 const STATUS_BUFFER_TOO_SMALL: NtStatus = 0xC000_0023;
 const DIRECTORY_QUERY: u32 = 1;
 
-/// The object namespace OSyx offers: the root, holding `BaseNamedObjects`,
+/// The object namespace FerNT offers: the root, holding `BaseNamedObjects`,
 /// which holds the named events, mutexes, semaphores, timers and sections
 /// of the process.
 fn directory_path(name: &str) -> Option<&'static str> {
@@ -1172,7 +1172,7 @@ extern "win64" fn NtReleaseMutant(h: u64) -> NtStatus {
 }
 
 /// MutantBasicInformation (0): CurrentCount, OwnedByCaller, Abandoned.
-/// OSyx tracks no abandonment, so the last byte is always clear.
+/// FerNT tracks no abandonment, so the last byte is always clear.
 extern "win64" fn NtQueryMutant(h: u64, class: u32, out: *mut u8, len: u32, ret: *mut u32) -> NtStatus {
     if class != 0 {
         return STATUS_INVALID_INFO_CLASS;
@@ -1415,7 +1415,7 @@ extern "win64" fn NtQueryPerformanceCounter(counter: *mut i64, frequency: *mut i
     }
     // SAFETY: the caller's out pointers.
     unsafe {
-        *counter = os_sys::clock(osyx_abi::CLOCK_MONOTONIC).unwrap_or(0) as i64;
+        *counter = os_sys::clock(fernt_abi::CLOCK_MONOTONIC).unwrap_or(0) as i64;
         if !frequency.is_null() {
             *frequency = 1_000_000_000;
         }

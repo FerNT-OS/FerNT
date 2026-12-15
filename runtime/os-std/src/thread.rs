@@ -1,7 +1,7 @@
 //! Threads: `spawn`, `JoinHandle`, `current`, `sleep`, `yield_now` and
 //! thread-local storage (`thread_local!` / [`LocalKey`]).
 //!
-//! A panic in any thread ends the whole process with status 101 (OSyx Std
+//! A panic in any thread ends the whole process with status 101 (FerNT Std
 //! uses `panic = abort`), so `join` never observes a panicked thread.
 //! Returning from `main` ends the process, including all other threads.
 
@@ -19,7 +19,7 @@ use core::time::Duration;
 
 pub use crate::tls::LocalKey;
 
-/// Blocks for at least `d` (OSyx timer resolution: 1 ms).
+/// Blocks for at least `d` (FerNT timer resolution: 1 ms).
 pub fn sleep(d: Duration) {
     let ns = u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
     if ns > 0 {

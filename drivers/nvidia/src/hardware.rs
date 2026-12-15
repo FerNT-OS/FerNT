@@ -1,6 +1,6 @@
 // Ported from nvdriver `src/nvidia/src/hardware.rs` (MIT,
 // https://github.com/nvdriver/nvdriver, commit ac1dd0bb). See README.md and
-// OSYX-CHANGES.md. Changes for OSyx: standalone module with its generated
+// FERNT-CHANGES.md. Changes for FerNT: standalone module with its generated
 // table; no upstream build dependencies.
 //! Recovered static admission and firmware-selection gates. No GPU initialization.
 //! Provenance: abi/hardware; original580.178.04 ELF and packaged product matrix.

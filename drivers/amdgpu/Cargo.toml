@@ -1,5 +1,5 @@
 [package]
-name = "osyx-amdgpu"
+name = "fernt-amdgpu"
 description = "AMD GPU identification, PCI discovery data and register definitions (portions from TrustOS, Apache-2.0)"
 version.workspace = true
 edition.workspace = true

@@ -6,7 +6,7 @@
 //! Keyboards are driven in the HID boot protocol (8-byte reports; every
 //! boot-subclass keyboard must support it). Report-protocol-only keyboards
 //! are not supported yet: their report descriptor would have to be parsed
-//! for the key array, which `osyx_usb::hid` is prepared for but this driver
+//! for the key array, which `fernt_usb::hid` is prepared for but this driver
 //! does not do. Mice use their report descriptor when it describes
 //! relative X/Y (this is how wheels and extra buttons are found), and fall
 //! back to the boot protocol (buttons, X, Y) otherwise. A pointer whose
@@ -19,9 +19,9 @@ use crate::{input, kprintln};
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use osyx_usb::descriptor::{self, Interface, SetupPacket};
-use osyx_usb::hid::parse_report_descriptor;
-use osyx_usb::hid::{self, BootKeyboard, KeyChange, MouseLayout, ReportError, TabletLayout};
+use fernt_usb::descriptor::{self, Interface, SetupPacket};
+use fernt_usb::hid::parse_report_descriptor;
+use fernt_usb::hid::{self, BootKeyboard, KeyChange, MouseLayout, ReportError, TabletLayout};
 
 pub enum HidKind {
     Keyboard {
@@ -102,7 +102,7 @@ impl HidFunction {
                 let r = layout.decode(data)?;
                 // The position first: a touch reports where it lands in the
                 // same report as its tip switch, and the press belongs there.
-                let scale = |v: i32| (v as i64 * osyx_input::ABSOLUTE_MAX as i64 / TabletLayout::RANGE as i64) as i32;
+                let scale = |v: i32| (v as i64 * fernt_input::ABSOLUTE_MAX as i64 / TabletLayout::RANGE as i64) as i32;
                 input::absolute(id, scale(r.x), scale(r.y));
                 let changed = r.buttons ^ *buttons;
                 for b in 0..32u16 {

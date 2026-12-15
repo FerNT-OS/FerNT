@@ -1,4 +1,4 @@
-//! SSE2/AVX memory primitives for OSyx user programs.
+//! SSE2/AVX memory primitives for FerNT user programs.
 //!
 //! The `x86_64-unknown-none` compiler target has no vector features
 //! enabled, so its compiler-builtins `memcpy`/`memset`/`memcmp` are scalar
@@ -9,7 +9,7 @@
 //! `fastfloat.rs` does for soft-float routines.
 //!
 //! The first call checks CPUID leaf 1 (OSXSAVE and AVX) and XGETBV (XCR0
-//! x87+SSE+AVX enabled), then records the choice in `osyx_fastmem_mode`:
+//! x87+SSE+AVX enabled), then records the choice in `fernt_fastmem_mode`:
 //! 0 unknown, 1 SSE2, 2 AVX. The check runs once (racing first calls compute
 //! the same value and store an atomic byte); later calls only load it.
 //! `memcpy`, overlapping-backward `memmove` and `memset` use 32-byte ymm
@@ -26,11 +26,11 @@ use core::arch::global_asm;
 
 global_asm!(
     r#"
-    .section .text.osyx_fast_memcpy,"ax",@progbits
-    .globl osyx_fast_memcpy
-    .type osyx_fast_memcpy,@function
-osyx_fast_memcpy:
-    movzx eax, byte ptr [rip + osyx_fastmem_mode]
+    .section .text.fernt_fast_memcpy,"ax",@progbits
+    .globl fernt_fast_memcpy
+    .type fernt_fast_memcpy,@function
+fernt_fast_memcpy:
+    movzx eax, byte ptr [rip + fernt_fastmem_mode]
     cmp eax, 2
     je .Lmemcpy_avx
     test eax, eax
@@ -49,12 +49,12 @@ osyx_fast_memcpy:
     cmp eax, 6
     jne .Lmemcpy_no_avx
     pop rbx
-    mov byte ptr [rip + osyx_fastmem_mode], 2
+    mov byte ptr [rip + fernt_fastmem_mode], 2
     mov rdx, r8
     jmp .Lmemcpy_avx
 .Lmemcpy_no_avx:
     pop rbx
-    mov byte ptr [rip + osyx_fastmem_mode], 1
+    mov byte ptr [rip + fernt_fastmem_mode], 1
     mov rdx, r8
     jmp .Lmemcpy_sse
 .Lmemcpy_avx:
@@ -147,20 +147,20 @@ osyx_fast_memcpy:
     jmp .Lmemcpy_tail1
 .Lmemcpy_ret:
     ret
-    .size osyx_fast_memcpy, . - osyx_fast_memcpy
+    .size fernt_fast_memcpy, . - fernt_fast_memcpy
 
-    .section .text.osyx_fast_memmove,"ax",@progbits
-    .globl osyx_fast_memmove
-    .type osyx_fast_memmove,@function
-osyx_fast_memmove:
+    .section .text.fernt_fast_memmove,"ax",@progbits
+    .globl fernt_fast_memmove
+    .type fernt_fast_memmove,@function
+fernt_fast_memmove:
     test rdx, rdx
     jz .Lmemmove_zero
     cmp rdi, rsi
-    jbe osyx_fast_memcpy
+    jbe fernt_fast_memcpy
     lea r8, [rsi + rdx]
     cmp rdi, r8
-    jae osyx_fast_memcpy
-    movzx r9d, byte ptr [rip + osyx_fastmem_mode]
+    jae fernt_fast_memcpy
+    movzx r9d, byte ptr [rip + fernt_fastmem_mode]
     cmp r9d, 2
     je .Lmemmove_avx
     test r9d, r9d
@@ -203,12 +203,12 @@ osyx_fast_memmove:
     cmp eax, 6
     jne .Lmemmove_no_avx
     pop rbx
-    mov byte ptr [rip + osyx_fastmem_mode], 2
+    mov byte ptr [rip + fernt_fastmem_mode], 2
     mov rdx, r8
     jmp .Lmemmove_avx
 .Lmemmove_no_avx:
     pop rbx
-    mov byte ptr [rip + osyx_fastmem_mode], 1
+    mov byte ptr [rip + fernt_fastmem_mode], 1
     mov rdx, r8
     jmp .Lmemmove_sse
 .Lmemmove_avx:
@@ -249,13 +249,13 @@ osyx_fast_memmove:
 .Lmemmove_zero:
     mov rax, rdi
     ret
-    .size osyx_fast_memmove, . - osyx_fast_memmove
+    .size fernt_fast_memmove, . - fernt_fast_memmove
 
-    .section .text.osyx_fast_memset,"ax",@progbits
-    .globl osyx_fast_memset
-    .type osyx_fast_memset,@function
-osyx_fast_memset:
-    movzx eax, byte ptr [rip + osyx_fastmem_mode]
+    .section .text.fernt_fast_memset,"ax",@progbits
+    .globl fernt_fast_memset
+    .type fernt_fast_memset,@function
+fernt_fast_memset:
+    movzx eax, byte ptr [rip + fernt_fastmem_mode]
     cmp eax, 2
     je .Lmemset_avx
     test eax, eax
@@ -274,12 +274,12 @@ osyx_fast_memset:
     cmp eax, 6
     jne .Lmemset_no_avx
     pop rbx
-    mov byte ptr [rip + osyx_fastmem_mode], 2
+    mov byte ptr [rip + fernt_fastmem_mode], 2
     mov rdx, r8
     jmp .Lmemset_avx
 .Lmemset_no_avx:
     pop rbx
-    mov byte ptr [rip + osyx_fastmem_mode], 1
+    mov byte ptr [rip + fernt_fastmem_mode], 1
     mov rdx, r8
     jmp .Lmemset_sse
 .Lmemset_avx:
@@ -367,12 +367,12 @@ osyx_fast_memset:
     jmp .Lmemset_tail1
 .Lmemset_ret:
     ret
-    .size osyx_fast_memset, . - osyx_fast_memset
+    .size fernt_fast_memset, . - fernt_fast_memset
 
-    .section .text.osyx_fast_memcmp,"ax",@progbits
-    .globl osyx_fast_memcmp
-    .type osyx_fast_memcmp,@function
-osyx_fast_memcmp:
+    .section .text.fernt_fast_memcmp,"ax",@progbits
+    .globl fernt_fast_memcmp
+    .type fernt_fast_memcmp,@function
+fernt_fast_memcmp:
     test rdx, rdx
     jz 8f
 1:
@@ -415,79 +415,79 @@ osyx_fast_memcmp:
 8:
     xor eax, eax
     ret
-    .size osyx_fast_memcmp, . - osyx_fast_memcmp
+    .size fernt_fast_memcmp, . - fernt_fast_memcmp
 
-    .section .text.osyx_win_memcpy,"ax",@progbits
-    .globl osyx_win_memcpy
-    .type osyx_win_memcpy,@function
-osyx_win_memcpy:
+    .section .text.fernt_win_memcpy,"ax",@progbits
+    .globl fernt_win_memcpy
+    .type fernt_win_memcpy,@function
+fernt_win_memcpy:
     push rdi
     push rsi
     sub rsp, 8
     mov rdi, rcx
     mov rsi, rdx
     mov rdx, r8
-    call osyx_fast_memcpy
+    call fernt_fast_memcpy
     add rsp, 8
     pop rsi
     pop rdi
     ret
-    .size osyx_win_memcpy, . - osyx_win_memcpy
+    .size fernt_win_memcpy, . - fernt_win_memcpy
 
-    .section .text.osyx_win_memmove,"ax",@progbits
-    .globl osyx_win_memmove
-    .type osyx_win_memmove,@function
-osyx_win_memmove:
+    .section .text.fernt_win_memmove,"ax",@progbits
+    .globl fernt_win_memmove
+    .type fernt_win_memmove,@function
+fernt_win_memmove:
     push rdi
     push rsi
     sub rsp, 8
     mov rdi, rcx
     mov rsi, rdx
     mov rdx, r8
-    call osyx_fast_memmove
+    call fernt_fast_memmove
     add rsp, 8
     pop rsi
     pop rdi
     ret
-    .size osyx_win_memmove, . - osyx_win_memmove
+    .size fernt_win_memmove, . - fernt_win_memmove
 
-    .section .text.osyx_win_memset,"ax",@progbits
-    .globl osyx_win_memset
-    .type osyx_win_memset,@function
-osyx_win_memset:
+    .section .text.fernt_win_memset,"ax",@progbits
+    .globl fernt_win_memset
+    .type fernt_win_memset,@function
+fernt_win_memset:
     push rdi
     push rsi
     sub rsp, 8
     mov rdi, rcx
     mov esi, edx
     mov rdx, r8
-    call osyx_fast_memset
+    call fernt_fast_memset
     add rsp, 8
     pop rsi
     pop rdi
     ret
-    .size osyx_win_memset, . - osyx_win_memset
+    .size fernt_win_memset, . - fernt_win_memset
 
-    .section .text.osyx_win_memcmp,"ax",@progbits
-    .globl osyx_win_memcmp
-    .type osyx_win_memcmp,@function
-osyx_win_memcmp:
+    .section .text.fernt_win_memcmp,"ax",@progbits
+    .globl fernt_win_memcmp
+    .type fernt_win_memcmp,@function
+fernt_win_memcmp:
     push rdi
     push rsi
     sub rsp, 8
     mov rdi, rcx
     mov rsi, rdx
     mov rdx, r8
-    call osyx_fast_memcmp
+    call fernt_fast_memcmp
     add rsp, 8
     pop rsi
     pop rdi
     ret
-    .size osyx_win_memcmp, . - osyx_win_memcmp
+    .size fernt_win_memcmp, . - fernt_win_memcmp
 
-    .section .bss.osyx_fastmem,"aw",@nobits
+    .section .bss.fernt_fastmem,"aw",@nobits
     .align 1
-osyx_fastmem_mode:
+fernt_fastmem_mode:
     .zero 1
     "#
 );
@@ -497,15 +497,15 @@ global_asm!(
     r#"
     .text
     .globl memcpy
-    .set memcpy, osyx_fast_memcpy
+    .set memcpy, fernt_fast_memcpy
     .globl memmove
-    .set memmove, osyx_fast_memmove
+    .set memmove, fernt_fast_memmove
     .globl memset
-    .set memset, osyx_fast_memset
+    .set memset, fernt_fast_memset
     .globl memcmp
-    .set memcmp, osyx_fast_memcmp
+    .set memcmp, fernt_fast_memcmp
     .globl bcmp
-    .set bcmp, osyx_fast_memcmp
+    .set bcmp, fernt_fast_memcmp
     "#
 );
 
@@ -515,10 +515,10 @@ mod tests {
     use alloc::vec::Vec;
 
     extern "C" {
-        fn osyx_fast_memcpy(d: *mut u8, s: *const u8, n: usize) -> *mut u8;
-        fn osyx_fast_memmove(d: *mut u8, s: *const u8, n: usize) -> *mut u8;
-        fn osyx_fast_memset(d: *mut u8, c: i32, n: usize) -> *mut u8;
-        fn osyx_fast_memcmp(a: *const u8, b: *const u8, n: usize) -> i32;
+        fn fernt_fast_memcpy(d: *mut u8, s: *const u8, n: usize) -> *mut u8;
+        fn fernt_fast_memmove(d: *mut u8, s: *const u8, n: usize) -> *mut u8;
+        fn fernt_fast_memset(d: *mut u8, c: i32, n: usize) -> *mut u8;
+        fn fernt_fast_memcmp(a: *const u8, b: *const u8, n: usize) -> i32;
     }
 
     #[test]
@@ -532,21 +532,21 @@ mod tests {
                 let mut dst = vec![0xAAu8; 320];
                 unsafe {
                     assert_eq!(
-                        osyx_fast_memcpy(dst.as_mut_ptr().add(off), src.as_ptr(), len),
+                        fernt_fast_memcpy(dst.as_mut_ptr().add(off), src.as_ptr(), len),
                         dst.as_mut_ptr().add(off)
                     );
                     assert!(dst[..off].iter().all(|&b| b == 0xAA));
                     assert_eq!(&dst[off..off + len], &src[..len]);
                     assert!(dst[off + len..].iter().all(|&b| b == 0xAA));
-                    osyx_fast_memset(dst.as_mut_ptr().add(off), 0x5A, len);
+                    fernt_fast_memset(dst.as_mut_ptr().add(off), 0x5A, len);
                     assert!(dst[off..off + len].iter().all(|&b| b == 0x5A));
-                    assert_eq!(osyx_fast_memcmp(src.as_ptr(), src.as_ptr(), len), 0);
+                    assert_eq!(fernt_fast_memcmp(src.as_ptr(), src.as_ptr(), len), 0);
                     if len > 0 {
                         let mut other = src[..len].to_vec();
                         let k = len / 2;
                         other[k] ^= 1;
                         let want = src[k] as i32 - other[k] as i32;
-                        assert_eq!(osyx_fast_memcmp(src.as_ptr(), other.as_ptr(), len), want);
+                        assert_eq!(fernt_fast_memcmp(src.as_ptr(), other.as_ptr(), len), want);
                     }
                 }
             }
@@ -562,13 +562,13 @@ mod tests {
                 let dst = off + delta;
                 let mut a = buf.clone();
                 let mut b = buf.clone();
-                unsafe { osyx_fast_memmove(a.as_mut_ptr().add(dst), a.as_ptr().add(off), len) };
+                unsafe { fernt_fast_memmove(a.as_mut_ptr().add(dst), a.as_ptr().add(off), len) };
                 b.copy_within(off..off + len, dst);
                 assert_eq!(a, b, "forward off {off} delta {delta}");
                 let mut a = buf.clone();
                 let mut b = buf.clone();
                 let src = off + delta;
-                unsafe { osyx_fast_memmove(a.as_mut_ptr().add(off), a.as_ptr().add(src), len) };
+                unsafe { fernt_fast_memmove(a.as_mut_ptr().add(off), a.as_ptr().add(src), len) };
                 b.copy_within(src..src + len, off);
                 assert_eq!(a, b, "backward off {off} delta {delta}");
             }

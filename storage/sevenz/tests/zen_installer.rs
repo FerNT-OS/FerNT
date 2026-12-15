@@ -3,7 +3,7 @@
 //! equal what Windows tar (libarchive) extracted into build/zen/<version>.
 //! Skipped when the installer is not present.
 
-use osyx_7z::{extract, find, list, Sink, Source};
+use fernt_7z::{extract, find, list, Sink, Source};
 use std::path::PathBuf;
 
 struct FileSource(std::fs::File, u64);
@@ -12,10 +12,10 @@ impl Source for FileSource {
     fn size(&self) -> u64 {
         self.1
     }
-    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> osyx_7z::Result<usize> {
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> fernt_7z::Result<usize> {
         use std::io::{Read, Seek, SeekFrom};
-        self.0.seek(SeekFrom::Start(offset)).map_err(|_| osyx_7z::Error::Io)?;
-        self.0.read(buf).map_err(|_| osyx_7z::Error::Io)
+        self.0.seek(SeekFrom::Start(offset)).map_err(|_| fernt_7z::Error::Io)?;
+        self.0.read(buf).map_err(|_| fernt_7z::Error::Io)
     }
 }
 
@@ -27,20 +27,20 @@ struct Compare {
 }
 
 impl Sink for Compare {
-    fn dir(&mut self, path: &str) -> osyx_7z::Result<()> {
+    fn dir(&mut self, path: &str) -> fernt_7z::Result<()> {
         assert!(self.reference.join(path).is_dir(), "{path} is not a directory in the reference");
         self.dirs += 1;
         Ok(())
     }
-    fn file_start(&mut self, path: &str, size: u64) -> osyx_7z::Result<()> {
+    fn file_start(&mut self, path: &str, size: u64) -> fernt_7z::Result<()> {
         self.current = Some((path.to_string(), Vec::with_capacity(size as usize)));
         Ok(())
     }
-    fn file_data(&mut self, data: &[u8]) -> osyx_7z::Result<()> {
+    fn file_data(&mut self, data: &[u8]) -> fernt_7z::Result<()> {
         self.current.as_mut().unwrap().1.extend_from_slice(data);
         Ok(())
     }
-    fn file_end(&mut self) -> osyx_7z::Result<()> {
+    fn file_end(&mut self) -> fernt_7z::Result<()> {
         let (path, data) = self.current.take().unwrap();
         let want = std::fs::read(self.reference.join(&path)).unwrap_or_else(|e| panic!("{path}: {e}"));
         assert!(data == want, "{path} differs from the reference ({} vs {} bytes)", data.len(), want.len());

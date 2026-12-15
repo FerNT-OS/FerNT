@@ -1,8 +1,8 @@
 //! Creates a FAT32 disk image and copies a host directory tree into it.
 //!
-//! cargo run -p osyx-fat --example mkfat32 -- <image> <size MiB> <label> [source dir]
+//! cargo run -p fernt-fat --example mkfat32 -- <image> <size MiB> <label> [source dir]
 
-use osyx_fat::{format, FileSystem, OpenOptions};
+use fernt_fat::{format, FileSystem, OpenOptions};
 use std::path::Path;
 
 fn copy_tree(fs: &mut FileSystem<Vec<u8>>, src: &Path, dst: &str) -> std::io::Result<usize> {

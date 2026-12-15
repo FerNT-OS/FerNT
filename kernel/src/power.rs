@@ -10,7 +10,7 @@
 
 use crate::arch::cpu;
 use crate::{kprintln, pci};
-use osyx_abi::Errno;
+use fernt_abi::Errno;
 
 const SLP_EN: u16 = 1 << 13;
 const SLP_TYP_S5: u16 = 0;

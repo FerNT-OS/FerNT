@@ -1,8 +1,8 @@
 //! The TCP timestamps option (RFC 7323): negotiation, the echo, round-trip
 //! time from the echo, the smaller segments and PAWS.
 
-use osyx_net::tcp::{self, OutSegment, SackBlocks, State, Tcb, ACK, PSH, SYN, TS_OPTION_LEN};
-use osyx_net::wire::{Endpoint, Ipv4Addr};
+use fernt_net::tcp::{self, OutSegment, SackBlocks, State, Tcb, ACK, PSH, SYN, TS_OPTION_LEN};
+use fernt_net::wire::{Endpoint, Ipv4Addr};
 
 const A: Endpoint = Endpoint { addr: Ipv4Addr([10, 0, 0, 1]), port: 40000 };
 const B: Endpoint = Endpoint { addr: Ipv4Addr([10, 0, 0, 2]), port: 80 };
@@ -88,7 +88,7 @@ fn the_option_survives_the_codec_with_every_other_option() {
     bad[12] = 7 << 4;
     bad[16] = 0;
     bad[17] = 0;
-    let c = osyx_net::wire::transport_checksum(A.addr, B.addr, 6, &bad);
+    let c = fernt_net::wire::transport_checksum(A.addr, B.addr, 6, &bad);
     bad[16..18].copy_from_slice(&c.to_be_bytes());
     assert_eq!(tcp::parse(A.addr, B.addr, &bad).err(), Some(tcp::SegmentError::BadOption));
 }

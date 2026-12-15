@@ -1,4 +1,4 @@
-//! The OSyx boot screen: layout, palette and individually redrawable layers.
+//! The FerNT boot screen: layout, palette and individually redrawable layers.
 //!
 //! Callers keep two surfaces of identical size: `bg` holds the static
 //! background drawn once by [`draw_background`]; the frame surface is what gets

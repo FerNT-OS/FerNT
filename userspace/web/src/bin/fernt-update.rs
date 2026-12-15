@@ -1,54 +1,54 @@
-//! System updates of an installed OSyx (`/bin/osyx-update`).
+//! System updates of an installed FerNT (`/bin/fernt-update`).
 //!
-//! `osyx-update --daemon` (started by init as root beside the desktop):
-//! waits for a network, checks the release in `/etc/osyx/update.conf`
+//! `fernt-update --daemon` (started by init as root beside the desktop):
+//! waits for a network, checks the release in `/etc/fernt/update.conf`
 //! (`url=` of a GitHub Releases download directory) and installs it when it
-//! is newer than `/etc/osyx-release`; then checks again every day.
-//! `osyx-update` runs one check and installation; `osyx-update --check`
+//! is newer than `/etc/fernt-release`; then checks again every day.
+//! `fernt-update` runs one check and installation; `fernt-update --check`
 //! only reports (it works for any user).
 //!
 //! Nothing is installed unless `manifest.txt` carries a valid Ed25519
-//! signature of the release key built into the system (osyx-update crate).
+//! signature of the release key built into the system (fernt-update crate).
 //! The payload is checked against the manifest's SHA-256, every file again
 //! against its own; all files are written next to their targets first and
 //! only renamed into place once every one of them was written. The kernel
 //! the update replaces stays on the EFI system partition as KERNEL.OLD.
-//! /etc, /home and /var are never written (osyx_update::allowed_path).
+//! /etc, /home and /var are never written (fernt_update::allowed_path).
 //! The result goes to `/run/update.status` (the desktop announces an
-//! installed update) and `/var/log/osyx-update.log`.
+//! installed update) and `/var/log/fernt-update.log`.
 #![no_std]
 #![no_main]
 
+use fernt_update::{hex, Manifest};
 use os_std::io::{Read, Write};
 use os_std::prelude::*;
 use os_std::time::Duration;
 use os_std::{env, fs, os, println, thread};
-use osyx_update::{hex, Manifest};
 use sha2::{Digest, Sha256};
 
 os_std::entry!(main);
 
-const CONF: &str = "/etc/osyx/update.conf";
-const RELEASE: &str = "/etc/osyx-release";
-const INSTALLED: &str = "/etc/osyx/installed";
-const CACHE: &str = "/var/cache/osyx/update";
+const CONF: &str = "/etc/fernt/update.conf";
+const RELEASE: &str = "/etc/fernt-release";
+const INSTALLED: &str = "/etc/fernt/installed";
+const CACHE: &str = "/var/cache/fernt/update";
 const STATUS: &str = "/run/update.status";
 /// A request from Settings: `check` (report only) or `install`.
-const REQUEST: &str = "/etc/osyx/update.request";
-const LOG: &str = "/var/log/osyx-update.log";
+const REQUEST: &str = "/etc/fernt/update.request";
+const LOG: &str = "/var/log/fernt-update.log";
 /// The installed system's EFI system partition (mounted by the kernel).
 const ESP: &str = "/boot";
 const NETWORK_WAIT_SECS: u64 = 300;
 const CHECK_INTERVAL_SECS: u64 = 24 * 3600;
 const MANIFEST_MAX: usize = 4 << 20;
 /// Suffix of a file written next to its target before the update commits.
-const STAGED: &str = osyx_update::STAGED_SUFFIX;
+const STAGED: &str = fernt_update::STAGED_SUFFIX;
 
 struct Log(Option<fs::File>);
 
 impl Log {
     fn line(&mut self, s: &str) {
-        println!("osyx-update: {s}");
+        println!("fernt-update: {s}");
         if let Some(f) = &mut self.0 {
             let _ = f.write_all(format!("{s}\n").as_bytes());
         }
@@ -94,7 +94,7 @@ fn wait_for_network(log: &mut Log, host: &str) -> Result<(), String> {
 /// A small download kept in memory (the manifest and its signature).
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
     struct Buf(Vec<u8>);
-    impl osyx_web::Sink for Buf {
+    impl fernt_web::Sink for Buf {
         fn start(&mut self, _url: &str, length: Option<u64>) -> Result<(), String> {
             match length {
                 Some(n) if n as usize > MANIFEST_MAX => Err(format!("{n} bytes is too large")),
@@ -110,13 +110,13 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
         }
     }
     let mut b = Buf(Vec::new());
-    osyx_web::get(url, &mut b).map_err(|e| format!("{url}: {e}"))?;
+    fernt_web::get(url, &mut b).map_err(|e| format!("{url}: {e}"))?;
     Ok(b.0)
 }
 
 /// Where a manifest path lives on this system.
 fn target(path: &str) -> String {
-    match path.strip_prefix(osyx_update::ESP_PREFIX) {
+    match path.strip_prefix(fernt_update::ESP_PREFIX) {
         Some(rest) => format!("{ESP}/{rest}"),
         None => format!("/{path}"),
     }
@@ -145,7 +145,7 @@ fn install(log: &mut Log, m: &Manifest, payload: &str) -> Result<usize, String> 
     let result = (|| -> Result<(), String> {
         for e in &m.files {
             let to = target(&e.path);
-            let esp = e.path.starts_with(osyx_update::ESP_PREFIX);
+            let esp = e.path.starts_with(fernt_update::ESP_PREFIX);
             let mode_matches = esp || fs::metadata(&to).is_ok_and(|m| m.permissions().mode() == e.mode);
             let unchanged = mode_matches && file_sha256(&to) == Some(e.sha256);
             let tmp = format!("{to}{STAGED}");
@@ -220,26 +220,26 @@ fn run_once(log: &mut Log, check_only: bool) -> Result<&'static str, String> {
         log.line(&format!("updates are not configured (no url= in {CONF})"));
         return Ok("up-to-date");
     };
-    let url = osyx_update::update_url(&url);
-    let key = osyx_update::public_key().ok_or("this system has no release key built in")?;
+    let url = fernt_update::update_url(&url);
+    let key = fernt_update::public_key().ok_or("this system has no release key built in")?;
     let current_text = fs::read_to_string(RELEASE).unwrap_or_default();
-    let current = osyx_update::release_version(&current_text).unwrap_or("0");
+    let current = fernt_update::release_version(&current_text).unwrap_or("0");
     status("checking", current, url);
     wait_for_network(log, host_of(url))?;
-    let manifest = fetch(&format!("{url}/{}", osyx_update::MANIFEST))?;
-    let signature = fetch(&format!("{url}/{}", osyx_update::SIGNATURE))?;
-    if !osyx_update::verify(&manifest, &signature, &key) {
-        return Err(String::from("the release is not signed with the OSyx release key: not installed"));
+    let manifest = fetch(&format!("{url}/{}", fernt_update::MANIFEST))?;
+    let signature = fetch(&format!("{url}/{}", fernt_update::SIGNATURE))?;
+    if !fernt_update::verify(&manifest, &signature, &key) {
+        return Err(String::from("the release is not signed with the FerNT release key: not installed"));
     }
     let text = core::str::from_utf8(&manifest).map_err(|_| String::from("the manifest is not text"))?;
     let m = Manifest::parse(text)?;
-    if !osyx_update::newer(&m.version, current) {
-        log.line(&format!("OSyx {current} is up to date (latest release {})", m.version));
+    if !fernt_update::newer(&m.version, current) {
+        log.line(&format!("FerNT {current} is up to date (latest release {})", m.version));
         status("up-to-date", current, "");
         return Ok("up-to-date");
     }
     log.line(&format!(
-        "OSyx {} is available (installed: {current}), {} files, {} MiB",
+        "FerNT {} is available (installed: {current}), {} files, {} MiB",
         m.version,
         m.files.len(),
         m.payload_size >> 20
@@ -249,14 +249,14 @@ fn run_once(log: &mut Log, check_only: bool) -> Result<&'static str, String> {
         return Ok("available");
     }
     if os::getuid().0 != 0 {
-        return Err(String::from("installing needs root (init starts osyx-update --daemon as root)"));
+        return Err(String::from("installing needs root (init starts fernt-update --daemon as root)"));
     }
     status("downloading", &m.version, "");
     fs::create_dir_all(CACHE).map_err(|e| format!("{CACHE}: {e}"))?;
     let payload = format!("{CACHE}/payload-{}.bin", m.version);
     let mut shown = u64::MAX;
-    osyx_web::download(
-        &format!("{url}/{}", osyx_update::PAYLOAD),
+    fernt_web::download(
+        &format!("{url}/{}", fernt_update::PAYLOAD),
         &payload,
         Some(&hex(&m.payload_sha256)),
         &mut |done, total| {
@@ -274,9 +274,9 @@ fn run_once(log: &mut Log, check_only: bool) -> Result<&'static str, String> {
     log.line("payload downloaded, SHA-256 verified");
     status("installing", &m.version, "");
     let changed = install(log, &m, &payload)?;
-    fs::write(RELEASE, format!("OSyx {}\n", m.version)).map_err(|e| format!("{RELEASE}: {e}"))?;
+    fs::write(RELEASE, format!("FerNT {}\n", m.version)).map_err(|e| format!("{RELEASE}: {e}"))?;
     let _ = fs::remove_file(&payload);
-    log.line(&format!("OSyx {} installed ({changed} files replaced); restart to finish", m.version));
+    log.line(&format!("FerNT {} installed ({changed} files replaced); restart to finish", m.version));
     status("installed", &m.version, "restart to finish");
     Ok("installed")
 }
@@ -287,7 +287,7 @@ fn main() -> i32 {
     let daemon = args.iter().any(|a| a == "--daemon");
     let check_only = args.iter().any(|a| a == "--check");
     if fs::metadata(INSTALLED).is_err() {
-        println!("osyx-update: not an installed system (live): nothing to update");
+        println!("fernt-update: not an installed system (live): nothing to update");
         return 0;
     }
     let _ = fs::create_dir_all("/var/log");
@@ -300,7 +300,7 @@ fn main() -> i32 {
             Err(e) => {
                 log.line(&format!("update failed: {e}"));
                 let current = fs::read_to_string(RELEASE).unwrap_or_default();
-                status("failed", osyx_update::release_version(&current).unwrap_or("0"), &e);
+                status("failed", fernt_update::release_version(&current).unwrap_or("0"), &e);
                 1
             }
         };

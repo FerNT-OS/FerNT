@@ -9,7 +9,7 @@ use crate::{
 };
 use alloc::collections::BTreeMap;
 use core::arch::global_asm;
-use osyx_abi::{
+use fernt_abi::{
     fault::{self, Context},
     wow64, Errno,
 };
@@ -95,13 +95,13 @@ static REG: IrqSpinLock<BTreeMap<u64, Registration>> = IrqSpinLock::new(BTreeMap
 global_asm!(
     r#"
 .section .text
-.global osyx_fault_resume
-osyx_fault_resume:
+.global fernt_fault_resume
+fernt_fault_resume:
     cli
     push rdi
     push rsi
     sub rsp,8
-    call osyx_kernel_leave
+    call fernt_kernel_leave
     add rsp,8
     pop rsi
     pop rdi
@@ -142,7 +142,7 @@ osyx_fault_resume:
 "#
 );
 extern "C" {
-    fn osyx_fault_resume(frame: *const TrapFrame, fx: *const u8) -> !;
+    fn fernt_fault_resume(frame: *const TrapFrame, fx: *const u8) -> !;
 }
 
 pub fn register(entry: u64) -> Result<u64, Errno> {
@@ -318,6 +318,6 @@ pub fn resume(addr: u64) -> Result<u64, Errno> {
     // Original ring-3 CS/SS are retained. This trusted frame and aligned
     // FXSAVE image live on this thread's kernel stack until IRET completes.
     unsafe {
-        osyx_fault_resume(&f, c.fx.as_ptr());
+        fernt_fault_resume(&f, c.fx.as_ptr());
     }
 }

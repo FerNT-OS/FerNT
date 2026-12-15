@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 v3nn7
 # SPDX-License-Identifier: MPL-2.0
 [package]
-name = "osyx-gpu-firmware"
+name = "fernt-gpu-firmware"
 description = "Bounds-checked parsers for AMD and NVIDIA GPU firmware headers"
 version.workspace = true
 edition.workspace = true

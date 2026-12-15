@@ -78,13 +78,13 @@ static void more_paths(void) {
     check("not roots",!PathIsRootW(L"C:") && !PathIsRootW(L"C:" BS L"a") && !PathIsRootW(BS BS L"srv" BS L"share" BS L"x") && !PathIsRootW(NULL));
     check("UNC",PathIsUNCW(BS BS L"srv" BS L"s") && !PathIsUNCW(L"C:" BS L"x") && !PathIsUNCW(BS L"x"));
     check("file specification",PathIsFileSpecW(L"a.txt") && !PathIsFileSpecW(L"a" BS L"b") && !PathIsFileSpecW(L"C:a"));
-    check("URLs",PathIsURLW(L"http://osyx.example/") && PathIsURLW(L"mailto:a@b") && !PathIsURLW(L"C:" BS L"x") && !PathIsURLW(L"x"));
+    check("URLs",PathIsURLW(L"http://fernt.example/") && PathIsURLW(L"mailto:a@b") && !PathIsURLW(L"C:" BS L"x") && !PathIsURLW(L"x"));
     check("prefix on element boundaries",PathIsPrefixW(L"C:" BS L"a",L"C:" BS L"a" BS L"b") && !PathIsPrefixW(L"C:" BS L"a",L"C:" BS L"ab"));
 
     DWORD n=GetTempPathW(MAX_PATH,t);
     if(n && n<MAX_PATH-16) {
         check("the temporary folder is a directory",PathIsDirectoryW(t)!=0);
-        lstrcpyW(p,t); lstrcatW(p,L"osyx-shlpath.tmp");
+        lstrcpyW(p,t); lstrcatW(p,L"fernt-shlpath.tmp");
         HANDLE f=CreateFileW(p,GENERIC_WRITE,0,NULL,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,NULL);
         if(f!=INVALID_HANDLE_VALUE) {
             CloseHandle(f);

@@ -31,7 +31,7 @@ const HP_HASHSIZE: u32 = 4;
 enum State {
     Md5(Md5),
     Sha1(Sha1),
-    Sha256(osyx_crypto::Sha256),
+    Sha256(fernt_crypto::Sha256),
 }
 
 struct Hash {
@@ -103,7 +103,7 @@ extern "win64" fn CryptCreateHash(prov: u64, alg: u32, key: u64, flags: u32, out
     let state = match alg {
         CALG_MD5 => State::Md5(Md5::new()),
         CALG_SHA1 => State::Sha1(Sha1::new()),
-        CALG_SHA_256 => State::Sha256(osyx_crypto::Sha256::new()),
+        CALG_SHA_256 => State::Sha256(fernt_crypto::Sha256::new()),
         _ => return fail(NTE_BAD_ALGID, 0),
     };
     let h = next();

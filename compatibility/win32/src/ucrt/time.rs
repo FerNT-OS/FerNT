@@ -2,7 +2,7 @@
 //! strftime with the C locale's names and formats (also as the
 //! `__crt_lc_time_data` that msvcp140 passes back to `_Strftime`).
 //!
-//! Uses the OSyx system zone from /etc/TZ, with the CRT's TZ variable
+//! Uses the FerNT system zone from /etc/TZ, with the CRT's TZ variable
 //! override ("XXX[+|-]h[:mm[:ss]][YYY]" and POSIX transition rules).
 
 use super::*;
@@ -28,7 +28,7 @@ const LDATE: &str = "dddd, MMMM dd, yyyy";
 const TIME: &str = "HH:mm:ss";
 
 fn now_secs() -> i64 {
-    (os_sys::clock(osyx_abi::CLOCK_REALTIME).unwrap_or(0) / 1_000_000_000) as i64
+    (os_sys::clock(fernt_abi::CLOCK_REALTIME).unwrap_or(0) / 1_000_000_000) as i64
 }
 
 extern "win64" fn _time64(out: *mut i64) -> i64 {
@@ -338,7 +338,7 @@ extern "win64" fn _ftime64(out: *mut Timeb) {
         return;
     }
     tzset_once();
-    let ns = os_sys::clock(osyx_abi::CLOCK_REALTIME).unwrap_or(0);
+    let ns = os_sys::clock(fernt_abi::CLOCK_REALTIME).unwrap_or(0);
     let t = (ns / 1_000_000_000) as i64;
     // _ftime's dstflag reports the system's daylight status even when
     // TZ overrides the CRT's _timezone value (as on Windows).

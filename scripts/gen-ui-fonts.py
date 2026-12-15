@@ -1,4 +1,4 @@
-"""Generate the font atlases of the OSyx desktop (PRISM, the UI toolkit and
+"""Generate the font atlases of the FerNT desktop (PRISM, the UI toolkit and
 the terminal). Outputs are committed under graphics/assets/; regenerate only
 when the sources or sizes change.
 

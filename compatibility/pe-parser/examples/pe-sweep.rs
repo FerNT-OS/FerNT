@@ -3,11 +3,11 @@
 //! Read-only: files are read into memory, never executed or copied.
 //! Build in debug mode so integer overflow panics are caught too.
 //!
-//! cargo run -p osyx-pe --example pe-sweep -- C:\Windows\System32
+//! cargo run -p fernt-pe --example pe-sweep -- C:\Windows\System32
 // The thread_local! initializer is const already (clippy 1.99 false positive).
 #![allow(clippy::missing_const_for_thread_local)]
 
-use osyx_pe::{ImportEntry, PeError, PeFile};
+use fernt_pe::{ImportEntry, PeError, PeFile};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::panic;
@@ -83,7 +83,7 @@ fn walk(pe: &PeFile, st: &mut Stats) {
                 match f {
                     Ok((ordinal, target)) => {
                         st.exports += 1;
-                        if matches!(target, osyx_pe::ExportTarget::Forwarder { .. }) {
+                        if matches!(target, fernt_pe::ExportTarget::Forwarder { .. }) {
                             st.forwarders += 1;
                         }
                         if ex.by_ordinal(ordinal).ok().flatten().map(|e| e.target) != Some(target) {

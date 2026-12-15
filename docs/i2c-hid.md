@@ -2,18 +2,18 @@
 
 Laptop touchpads, touchscreens and some keyboards sit on an I2C bus and speak
 HID over I2C (Microsoft, "HID over I2C Protocol Specification" 1.0). Their ACPI
-ids are `PNP0C50` or `ACPI0C50`. This is how OSyx drives them.
+ids are `PNP0C50` or `ACPI0C50`. This is how FerNT drives them.
 
 ## Parts
 
 | Part | Where | Runs |
 | --- | --- | --- |
-| DesignWare I2C master, HID over I2C protocol, report decoding, `_CRS` resources, description wire format, register-level simulator | `drivers/i2c` (`osyx-i2c`) | host tests, kernel |
-| ACPI discovery: `_HID`/`_CID`, `_STA`, `_CRS`, `_DSM`, `SSCN`/`FMCN` through the AML interpreter | `userspace/i2chid` (`osyx-i2chid`), program `i2chidd` | user space, root |
+| DesignWare I2C master, HID over I2C protocol, report decoding, `_CRS` resources, description wire format, register-level simulator | `drivers/i2c` (`fernt-i2c`) | host tests, kernel |
+| ACPI discovery: `_HID`/`_CID`, `_STA`, `_CRS`, `_DSM`, `SSCN`/`FMCN` through the AML interpreter | `userspace/i2chid` (`fernt-i2chid`), program `i2chidd` | user space, root |
 | Claiming controllers, polling threads, input delivery | `kernel/src/drivers/i2c.rs` | kernel |
 
 The kernel never reads AML (see `kernel/src/firmware.rs`): `i2chidd` evaluates
-it, encodes the devices (`osyx_i2c::spec`) and calls `firmware(I2C_HID)`. The
+it, encodes the devices (`fernt_i2c::spec`) and calls `firmware(I2C_HID)`. The
 kernel decodes and validates the description again, maps the controller
 (PCI BAR 0, or an ACPI memory resource that is not kernel RAM), checks the
 DesignWare signature (`IC_COMP_TYPE`) and only then talks to a device.
@@ -27,14 +27,14 @@ DesignWare signature (`IC_COMP_TYPE`) and only then talks to a device.
   the controller's own reset values are used when plausible, otherwise the
   controller is refused.
 * Devices: report descriptor parsed with the USB HID parser
-  (`osyx_usb::hid`). Keyboards (modifiers, key arrays, key bitmaps), mice
+  (`fernt_usb::hid`). Keyboards (modifiers, key arrays, key bitmaps), mice
   (relative X/Y, buttons, wheels) and precision touchpads. Precision
   touchpads start in mouse mode (as the Windows Precision Touchpad
   specification requires), so motion and clicks work without a mode switch;
   a touchpad that reports only contacts gets one-finger pointer motion scaled
   by the pad's physical size, and its button 1 as the left button.
 * Power: `SET_POWER ON` and `RESET` at start, `SET_POWER SLEEP` on power off
-  and reboot (`drivers::i2c::quiesce`). OSyx has no suspend.
+  and reboot (`drivers::i2c::quiesce`). FerNT has no suspend.
 
 ## What is not supported
 
@@ -67,11 +67,11 @@ the pass worked); `tests,i2c` uses that.
 
 ## Tests
 
-* `cargo test -p osyx-i2c`: DesignWare against a register-level model
-  (`osyx_i2c::sim`: FIFO depths, receive-FIFO stall, abort flush, target
+* `cargo test -p fernt-i2c`: DesignWare against a register-level model
+  (`fernt_i2c::sim`: FIFO depths, receive-FIFO stall, abort flush, target
   address locked while enabled), protocol, report decoding, resource parser,
   description encoding.
-* `cargo test -p osyx-i2chid`: discovery against hand-assembled AML
+* `cargo test -p fernt-i2chid`: discovery against hand-assembled AML
   (Intel-style and AMD-style machines, every reason to skip a device).
 * Kernel self-test `HID over I2C: controller, protocol, input core
   (simulated)`: the same stack on the target build, delivering to the real

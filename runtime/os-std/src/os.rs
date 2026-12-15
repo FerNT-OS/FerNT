@@ -1,8 +1,8 @@
-//! OSyx-specific functionality.
+//! FerNT-specific functionality.
 
 use crate::error::Result;
 use crate::sys;
-pub use osyx_abi::SystemInfo;
+pub use fernt_abi::SystemInfo;
 
 /// Kernel and memory information (`sysinfo` system call).
 pub fn sysinfo() -> Result<SystemInfo> {
@@ -32,7 +32,7 @@ pub fn set_time(unix_ns: u64) -> Result<()> {
 }
 
 /// Capacity and type of the volume holding `path`.
-pub fn statfs(path: &str) -> Result<osyx_abi::FsStat> {
+pub fn statfs(path: &str) -> Result<fernt_abi::FsStat> {
     sys::fs::statfs(path)
 }
 
@@ -40,7 +40,7 @@ pub fn statfs(path: &str) -> Result<osyx_abi::FsStat> {
 /// memory limit in bytes), "fat32" or "ext4" (with a block device node such
 /// as `/dev/disks/vda2` as `source`).
 pub fn mount(source: &str, target: &str, fstype: &str, read_only: bool, size_limit: u64) -> Result<()> {
-    let flags = if read_only { osyx_abi::MOUNT_READ_ONLY } else { 0 };
+    let flags = if read_only { fernt_abi::MOUNT_READ_ONLY } else { 0 };
     sys::fs::mount(source, target, fstype, flags, size_limit)
 }
 
@@ -49,25 +49,26 @@ pub fn unmount(target: &str) -> Result<()> {
     sys::fs::umount(target)
 }
 
-/// Statistics of the OSyx Std heap (capacity obtained from the kernel, bytes
+/// Statistics of the FerNT Std heap (capacity obtained from the kernel, bytes
 /// in use, number of free blocks).
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
-pub fn heap_stats() -> osyx_mm::heap::HeapStats {
+pub fn heap_stats() -> fernt_mm::heap::HeapStats {
     sys::heap_stats()
 }
 
 /// Value of entry `key` of the auxiliary vector the kernel passed at start-up
-/// (`osyx_abi::auxv::AT_*`), e.g. `AT_ENTRY` or `AT_PAGESZ`.
+/// (`fernt_abi::auxv::AT_*`), e.g. `AT_ENTRY` or `AT_PAGESZ`.
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub fn aux_value(key: u64) -> Option<u64> {
     sys::aux_value(key)
 }
 
-pub use osyx_abi::auxv;
+pub use fernt_abi::auxv;
 
 /// Low-level system call access for tests and runtime code.
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub mod raw {
+    pub use fernt_abi::{fault, MAX_HANDLES};
     pub use os_sys::{
         channel_recv, close, discard, exec_raw, execve, futex_wait, futex_wake, gettid, map, map_ex, nr, open, protect,
         raw_syscall, read, read_raw, set_gs_base, spawn, sysinfo_raw, thread_exit, unmap, wait_raw, write, write_raw,
@@ -76,7 +77,6 @@ pub mod raw {
     };
     pub use os_sys::{fault_handler, fault_return};
     pub use os_sys::{filemap_create, filemap_flush, filemap_map, fstat, ftruncate, shm_map, OPEN_TRUNCATE};
-    pub use osyx_abi::{fault, MAX_HANDLES};
 }
 
 #[cfg(test)]

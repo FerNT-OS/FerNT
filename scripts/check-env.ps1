@@ -1,4 +1,4 @@
-# Reports the tools OSyx needs and whether they are usable. Exit code 1 if a
+# Reports the tools FerNT needs and whether they are usable. Exit code 1 if a
 # required tool is missing. Makes no changes to the system.
 . (Join-Path $PSScriptRoot 'common.ps1')
 

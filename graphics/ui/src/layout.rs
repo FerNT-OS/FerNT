@@ -1,7 +1,7 @@
 //! Rectangle arithmetic for laying out widgets: insets, splitting off
 //! strips, rows of equal or fixed-width cells, centring.
 
-use osyx_gfx::Rect;
+use fernt_gfx::Rect;
 
 pub fn inset(r: Rect, d: u32) -> Rect {
     inset_xy(r, d, d)

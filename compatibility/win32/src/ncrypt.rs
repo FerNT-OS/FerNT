@@ -240,7 +240,7 @@ fn input<'a>(p: *const u8, len: u32) -> &'a [u8] {
 
 fn key_dir(machine: bool) -> String {
     if machine {
-        crate::path::to_osyx("C:\\ProgramData\\Microsoft\\Crypto\\Keys", "C:\\")
+        crate::path::to_fernt("C:\\ProgramData\\Microsoft\\Crypto\\Keys", "C:\\")
             .unwrap_or_else(|_| String::from("/ProgramData/Microsoft/Crypto/Keys"))
     } else {
         let home = os_std::env::var("HOME").unwrap_or_else(|_| String::from("/home/user"));
@@ -255,7 +255,7 @@ fn key_file(name: &str, machine: bool) -> String {
     alloc::format!("{}/{hex}.key", key_dir(machine))
 }
 
-const FILE_MAGIC: &[u8; 8] = b"OSYXKEY1";
+const FILE_MAGIC: &[u8; 8] = b"FERNTK1\0";
 
 fn pkcs8(m: &Material) -> Result<Vec<u8>, SecStatus> {
     use rsa::pkcs8::EncodePrivateKey;
@@ -639,7 +639,7 @@ extern "win64" fn NCryptOpenStorageProvider(out: *mut u64, name: *const u16, _fl
     if out.is_null() {
         return NTE_INVALID_PARAMETER;
     }
-    // The smart-card and TPM providers need hardware OSyx does not have.
+    // The smart-card and TPM providers need hardware FerNT does not have.
     if wide(name).is_some_and(|n| !n.eq_ignore_ascii_case(KSP_NAME)) {
         return STATUS_NOT_FOUND;
     }

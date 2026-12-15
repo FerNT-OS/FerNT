@@ -1,37 +1,37 @@
-OSyx Assets License
+FerNT Assets License
 ===================
 
-Copyright (c) OSyx contributors.
+Copyright (c) FerNT contributors.
 All Rights Reserved.
 
 All visual assets, logos, icons, wallpapers, branding files, and other files
-in the assets/ directory (the "OSyx Assets") are copyrighted and trademarked
-works of the OSyx contributors. They are not licensed under the Mozilla
+in the assets/ directory (the "FerNT Assets") are copyrighted and trademarked
+works of the FerNT contributors. They are not licensed under the Mozilla
 Public License 2.0 (MPL-2.0). No license or permission to use, copy, modify,
-distribute, sublicense, or create derivative works from any OSyx Asset is
+distribute, sublicense, or create derivative works from any FerNT Asset is
 granted except as expressly stated in this file, in TRADEMARK.md, or in prior
-written permission from the OSyx copyright/trademark holder.
+written permission from the FerNT copyright/trademark holder.
 
 Commercial entities require active Corporate Sponsorship status and explicit
-permission from the OSyx copyright/trademark holder to use any files from
+permission from the FerNT copyright/trademark holder to use any files from
 assets/.
 
 Any company, organization, or commercial entity that wishes to use, display,
-distribute, or bundle any files from assets/ or any trademarked OSyx brand
+distribute, or bundle any files from assets/ or any trademarked FerNT brand
 element (including in modified builds, commercial products, hardware, or
 services) must:
 
-1. have active Corporate Sponsorship status with the OSyx project; and
-2. hold prior explicit written permission from the OSyx copyright/trademark
+1. have active Corporate Sponsorship status with the FerNT project; and
+2. hold prior explicit written permission from the FerNT copyright/trademark
    holder.
 
 "Active Corporate Sponsor" means a company or organization with a current
-sponsorship arrangement recognized by the OSyx maintainers. Sponsorship alone
+sponsorship arrangement recognized by the FerNT maintainers. Sponsorship alone
 does not grant trademark rights unless written permission is also given.
 
 Without active Corporate Sponsorship status and written permission, companies
-and commercial entities must strip, remove, and not distribute all OSyx Assets
-and OSyx branding from any derivative work before distributing it.
+and commercial entities must strip, remove, and not distribute all FerNT Assets
+and FerNT branding from any derivative work before distributing it.
 
 Third-party assets are not covered by this file and remain under their own
 licenses; see the license files beside those assets (for example the SIL Open
@@ -39,4 +39,4 @@ Font License material under graphics/assets/ and boot/assets/). See
 TRADEMARK.md for the complete trademark and asset policy, including copyright
 and contact information for Corporate Sponsorship and written permission.
 
-Contact: https://github.com/OSyxSoftware/OSyx
+Contact: https://github.com/FerNTSoftware/FerNT

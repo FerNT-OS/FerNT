@@ -8,10 +8,10 @@ pub mod paging;
 use crate::kprintln;
 use crate::sync::IrqSpinLock;
 use core::sync::atomic::{AtomicU64, Ordering};
-use osyx_bootinfo::{MemoryDescriptor, MemoryKind};
-use osyx_mm::frames::{self, FrameBitmap, FrameError};
+use fernt_bootinfo::{MemoryDescriptor, MemoryKind};
+use fernt_mm::frames::{self, FrameBitmap, FrameError};
 
-pub use osyx_mm::PAGE_SIZE;
+pub use fernt_mm::PAGE_SIZE;
 
 static HHDM_OFFSET: AtomicU64 = AtomicU64::new(0);
 static HHDM_SIZE: AtomicU64 = AtomicU64::new(0);

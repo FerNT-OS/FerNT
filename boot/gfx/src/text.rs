@@ -120,7 +120,7 @@ mod tests {
         let f = Font::parse(MONO16).unwrap();
         assert_eq!(f.cell_width(), 10);
         assert_eq!(f.line_height(), 21);
-        assert_eq!(f.measure("OSyx"), 40);
+        assert_eq!(f.measure("FerNT"), 50);
         assert_eq!(f.measure("zażółć"), 60, "measured per char, not per byte");
     }
 

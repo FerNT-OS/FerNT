@@ -1,6 +1,6 @@
 #!/bin/bash
 # Generates the ext2/3/4 test images in storage/ext4/tests/fixtures with
-# e2fsprogs (mke2fs -d, debugfs), an implementation independent of OSyx.
+# e2fsprogs (mke2fs -d, debugfs), an implementation independent of FerNT.
 # Only image files in the output directory are created; no device is touched.
 #
 # Run inside WSL (or any Linux) from the repository root:

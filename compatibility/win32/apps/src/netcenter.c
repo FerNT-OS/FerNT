@@ -1,9 +1,9 @@
-/* OSyx Network Center (netcenter.exe): network adapters with their
+/* FerNT Network Center (netcenter.exe): network adapters with their
  * addresses, gateway and DNS servers, live send/receive throughput, and
  * two tools: ping (ICMP echo) and DNS lookup. Documented APIs only
  * (iphlpapi: GetAdaptersInfo, GetIfTable, GetNetworkParams, IcmpSendEcho;
- * Winsock: getaddrinfo), so it runs on Windows and on OSyx (winrun),
- * where the data comes from the OSyx network stack. No C runtime. */
+ * Winsock: getaddrinfo), so it runs on Windows and on FerNT (winrun),
+ * where the data comes from the FerNT network stack. No C runtime. */
 #define UNICODE
 #define _UNICODE
 #include <winsock2.h>
@@ -147,7 +147,7 @@ static void do_ping(void) {
         add_result(L"Ping: ICMP is not available");
         return;
     }
-    char payload[32] = "OSyx Network Center ping";
+    char payload[32] = "FerNT Network Center ping";
     char reply[sizeof(ICMP_ECHO_REPLY) + 64];
     for (int i = 0; i < 3; i++) {
         DWORD n = IcmpSendEcho(icmp, addr, payload, sizeof payload, NULL, reply, sizeof reply, 2000);
@@ -382,9 +382,9 @@ void __stdcall start(void) {
     wc.lpfnWndProc = wndproc;
     wc.hInstance = GetModuleHandleW(NULL);
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
-    wc.lpszClassName = L"OSyxNetworkCenter";
+    wc.lpszClassName = L"FerNTNetworkCenter";
     RegisterClassW(&wc);
-    HWND hwnd = CreateWindowExW(0, L"OSyxNetworkCenter", L"OSyx Network Center", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1000, 660, NULL, NULL, wc.hInstance, NULL);
+    HWND hwnd = CreateWindowExW(0, L"FerNTNetworkCenter", L"FerNT Network Center", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1000, 660, NULL, NULL, wc.hInstance, NULL);
     if (!hwnd) ExitProcess(1);
     ShowWindow(hwnd, SW_SHOW);
     UpdateWindow(hwnd);

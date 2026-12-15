@@ -1,9 +1,9 @@
-//! Prints what the OSyx PE parser finds in a PE32+ file. Read-only; the
+//! Prints what the FerNT PE parser finds in a PE32+ file. Read-only; the
 //! file is never executed.
 //!
-//! cargo run -p osyx-pe --example pe-dump -- <file.exe|file.dll>
+//! cargo run -p fernt-pe --example pe-dump -- <file.exe|file.dll>
 
-use osyx_pe::{dir, ExportTarget, ImportEntry, PeFile, RelocationKind};
+use fernt_pe::{dir, ExportTarget, ImportEntry, PeFile, RelocationKind};
 
 fn main() {
     let Some(path) = std::env::args().nth(1) else {

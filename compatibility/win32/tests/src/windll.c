@@ -1,6 +1,6 @@
 /* A DLL loaded at run time by threads.exe: exports by name and ordinal, a
  * forwarder to kernel32 (windll.def), an import through the API set
- * contract api-ms-win-core-processthreads-l1-1-0 (resolved by the OSyx
+ * contract api-ms-win-core-processthreads-l1-1-0 (resolved by the FerNT
  * schema), DllMain notifications and a base relocation. No C runtime. */
 #include <windows.h>
 

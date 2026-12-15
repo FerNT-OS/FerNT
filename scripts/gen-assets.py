@@ -1,7 +1,7 @@
-"""Generate the binary boot assets embedded in the OSyx bootloader and kernel.
+"""Generate the binary boot assets embedded in the FerNT bootloader and kernel.
 
 Outputs (committed to the repository, regenerate only when sources change):
-  boot/assets/logo.osxi   - OSyx logo, straight-alpha RGBA8
+  boot/assets/logo.osxi   - FerNT logo, straight-alpha RGBA8
   boot/assets/mono16.osxf - Source Code Pro Regular 16 px coverage atlas
   boot/assets/mono22.osxf - Source Code Pro Light 22 px coverage atlas
 
@@ -10,7 +10,7 @@ Formats (all integers little-endian u32):
   OSXF: b"OSXF", first_char, glyph_count, cell_w, cell_h, baseline,
         then glyph_count * cell_w * cell_h coverage bytes (0..255)
 
-Usage: python -I scripts/gen-assets.py [--logo OSyx.png] [--fonts DIR]
+Usage: python -I scripts/gen-assets.py [--logo FerNT.png] [--fonts DIR]
 """
 
 import argparse
@@ -73,7 +73,7 @@ def gen_font(path: Path, size: int, name: str):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--logo", type=Path, default=ROOT / "OSyx.png")
+    ap.add_argument("--logo", type=Path, default=ROOT / "FerNT.png")
     ap.add_argument("--fonts", type=Path, default=DEFAULT_FONTS)
     args = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)

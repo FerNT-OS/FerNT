@@ -70,7 +70,7 @@ static DWORD child(const WCHAR *args) {
     v=MapViewOfFile(mine,FILE_MAP_READ,0,0,0);
     if(!v || !same(v,"not inherited")) return 6;
     UnmapViewOfFile(v);
-    HANDLE independent=file_section(L"osyx-child-section-other.bin",0);
+    HANDLE independent=file_section(L"fernt-child-section-other.bin",0);
     char *shared=MapViewOfFile(mine,FILE_MAP_WRITE,0,0,0);
     char *alias=independent?MapViewOfFile(independent,FILE_MAP_WRITE,0,0,0):NULL;
     if(!shared || !alias) return 12;
@@ -92,8 +92,8 @@ void __stdcall start(void) {
     const WCHAR *cmd=GetCommandLineW(), *at=cmd;
     for(;*at;at++) if(at[0]==L'-'&&at[1]==L'-'&&at[2]==L'c'&&at[3]==L'h'&&at[4]==L'i'&&at[5]==L'l'&&at[6]==L'd') ExitProcess(child(at+7));
 
-    HANDLE s=file_section(L"osyx-child-section-inherit.bin",1);
-    HANDLE other=file_section(L"osyx-child-section-other.bin",1);
+    HANDLE s=file_section(L"fernt-child-section-inherit.bin",1);
+    HANDLE other=file_section(L"fernt-child-section-other.bin",1);
     check("sections",s && other);
     if(!s || !other) finish("childproc");
     char *v=MapViewOfFile(s,FILE_MAP_WRITE,0,0,0); copy(v,message); UnmapViewOfFile(v);
@@ -108,8 +108,8 @@ void __stdcall start(void) {
     for(int i=0;exe[i];i++) line[n++]=exe[i];
     const WCHAR *tag=L" --child";
     for(int i=0;tag[i];i++) line[n++]=tag[i];
-    HANDLE server=CreateNamedPipeW(L"\\\\.\\pipe\\osyx-childproc",PIPE_ACCESS_DUPLEX,PIPE_TYPE_BYTE|PIPE_READMODE_BYTE|PIPE_WAIT,1,4096,4096,0,NULL);
-    HANDLE client=CreateFileW(L"\\\\.\\pipe\\osyx-childproc",GENERIC_READ|GENERIC_WRITE,0,NULL,OPEN_EXISTING,0,NULL);
+    HANDLE server=CreateNamedPipeW(L"\\\\.\\pipe\\fernt-childproc",PIPE_ACCESS_DUPLEX,PIPE_TYPE_BYTE|PIPE_READMODE_BYTE|PIPE_WAIT,1,4096,4096,0,NULL);
+    HANDLE client=CreateFileW(L"\\\\.\\pipe\\fernt-childproc",GENERIC_READ|GENERIC_WRITE,0,NULL,OPEN_EXISTING,0,NULL);
     check("pipe pair",server!=INVALID_HANDLE_VALUE && client!=INVALID_HANDLE_VALUE);
     check("server sees the client",ConnectNamedPipe(server,NULL) || GetLastError()==ERROR_PIPE_CONNECTED);
     check("mark the client inheritable",SetHandleInformation(client,HANDLE_FLAG_INHERIT,HANDLE_FLAG_INHERIT));
@@ -153,7 +153,7 @@ void __stdcall start(void) {
     check("the child's section arrived in this process",v && same(v,"pushed to the parent"));
     if(v) UnmapViewOfFile(v);
     CloseHandle(s); CloseHandle(other);
-    WCHAR path[MAX_PATH]; section_path(path,L"osyx-child-section-inherit.bin"); DeleteFileW(path);
-    section_path(path,L"osyx-child-section-other.bin"); DeleteFileW(path);
+    WCHAR path[MAX_PATH]; section_path(path,L"fernt-child-section-inherit.bin"); DeleteFileW(path);
+    section_path(path,L"fernt-child-section-other.bin"); DeleteFileW(path);
     finish("childproc");
 }

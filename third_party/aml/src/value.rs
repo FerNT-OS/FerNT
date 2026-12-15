@@ -193,7 +193,7 @@ pub enum AmlValue {
         offset: u64,
         length: u64,
     },
-    /// OSyx: a field of an `IndexField`: the byte at `offset / 8` is
+    /// FerNT: a field of an `IndexField`: the byte at `offset / 8` is
     /// selected by writing its number to the `index` field and then read or
     /// written through the `data` field.
     IndexField {
@@ -203,7 +203,7 @@ pub enum AmlValue {
         offset: u64,
         length: u64,
     },
-    /// OSyx: a field of a `BankField`: a field of `region` that is only
+    /// FerNT: a field of a `BankField`: a field of `region` that is only
     /// valid while the `bank` field holds `bank_value`.
     BankField {
         region: AmlHandle,
@@ -234,7 +234,7 @@ pub enum AmlValue {
     Mutex {
         sync_level: u8,
     },
-    /// OSyx: an event object (`DefEvent`). Without threads inside the
+    /// FerNT: an event object (`DefEvent`). Without threads inside the
     /// interpreter nothing can signal or wait on it, so it only exists so
     /// `Signal`, `Reset` and `Wait` find their object.
     Event,
@@ -324,7 +324,7 @@ impl AmlValue {
             AmlValue::Field { .. } | AmlValue::IndexField { .. } | AmlValue::BankField { .. } => self.read_field(context)?.as_integer(context),
             AmlValue::BufferField { .. } => self.read_buffer_field(context)?.as_integer(context),
             /*
-             * OSyx: "0x" marks hexadecimal, otherwise the leading decimal
+             * FerNT: "0x" marks hexadecimal, otherwise the leading decimal
              * digits count (the implicit conversion of §19.3.5.7).
              */
             AmlValue::String(s) => {
@@ -348,7 +348,7 @@ impl AmlValue {
     pub fn as_buffer(&self, context: &AmlContext) -> Result<Arc<Spinlock<Vec<u8>>>, AmlError> {
         match self {
             AmlValue::Buffer(ref bytes) => Ok(bytes.clone()),
-            // OSyx: an integer is its eight bytes, a string its characters
+            // FerNT: an integer is its eight bytes, a string its characters
             // and the terminating zero.
             AmlValue::Integer(value) => Ok(Arc::new(Spinlock::new(value.to_le_bytes().to_vec()))),
             AmlValue::Boolean(value) => {
@@ -368,7 +368,7 @@ impl AmlValue {
     pub fn as_string(&self, context: &AmlContext) -> Result<String, AmlError> {
         match self {
             AmlValue::String(ref string) => Ok(string.clone()),
-            // OSyx: a buffer is text up to its first zero; an integer its
+            // FerNT: a buffer is text up to its first zero; an integer its
             // hexadecimal digits.
             AmlValue::Buffer(bytes) => {
                 let bytes = bytes.lock();
@@ -382,7 +382,7 @@ impl AmlValue {
         }
     }
 
-    /// OSyx: the value an operand evaluates to: fields are read (once, now),
+    /// FerNT: the value an operand evaluates to: fields are read (once, now),
     /// everything else is itself. A field stored as an object would be read
     /// again later, when the firmware has long selected another page of the
     /// embedded controller.
@@ -394,7 +394,7 @@ impl AmlValue {
         }
     }
 
-    /// OSyx: a copy that shares no buffer with `self` (`Store` copies).
+    /// FerNT: a copy that shares no buffer with `self` (`Store` copies).
     pub fn detached(&self) -> AmlValue {
         match self {
             AmlValue::Buffer(bytes) => AmlValue::Buffer(Arc::new(Spinlock::new(bytes.lock().clone()))),
@@ -487,7 +487,7 @@ impl AmlValue {
         }
     }
 
-    /// OSyx: the largest single access an operation region space allows.
+    /// FerNT: the largest single access an operation region space allows.
     fn maximum_access_size(context: &AmlContext, region: AmlHandle) -> Result<u64, AmlError> {
         if let AmlValue::OpRegion { region, .. } = context.namespace.get(region)? {
             Ok(match region {
@@ -500,7 +500,7 @@ impl AmlValue {
         }
     }
 
-    /// OSyx: the width in bits of one access to `region` for a field with
+    /// FerNT: the width in bits of one access to `region` for a field with
     /// `flags`: the field's access type, limited to what the region's
     /// address space can do.
     fn access_unit(context: &AmlContext, region: AmlHandle, flags: &FieldFlags) -> Result<u64, AmlError> {
@@ -524,7 +524,7 @@ impl AmlValue {
         })
     }
 
-    /// OSyx: reads `length` (at most 64) bits at bit `offset` of a field's
+    /// FerNT: reads `length` (at most 64) bits at bit `offset` of a field's
     /// backing store: an operation region, or an index/data register pair.
     fn read_bits(&self, context: &AmlContext, offset: u64, length: u64) -> Result<u64, AmlError> {
         match self {
@@ -562,7 +562,7 @@ impl AmlValue {
         }
     }
 
-    /// OSyx: writes the low `length` (at most 64) bits of `value` at bit
+    /// FerNT: writes the low `length` (at most 64) bits of `value` at bit
     /// `offset` of a field's backing store.
     fn write_bits(&self, context: &AmlContext, offset: u64, length: u64, value: u64) -> Result<(), AmlError> {
         match self {
@@ -635,7 +635,7 @@ impl AmlValue {
     /// Reads from a field of an opregion, returning either a `AmlValue::Integer` or an `AmlValue::Buffer`,
     /// depending on the size of the field.
     ///
-    /// OSyx: a field wider than 64 bits is a `Buffer`, read a byte at a
+    /// FerNT: a field wider than 64 bits is a `Buffer`, read a byte at a
     /// time (the strings a firmware keeps in its embedded controller).
     pub fn read_field(&self, context: &AmlContext) -> Result<AmlValue, AmlError> {
         let (offset, length) = self.field_span()?;
@@ -659,7 +659,7 @@ impl AmlValue {
         self.write_field_value(value, context)
     }
 
-    /// OSyx: [`AmlValue::write_field`] without the exclusive borrows; an
+    /// FerNT: [`AmlValue::write_field`] without the exclusive borrows; an
     /// index register is written while a field is being read.
     pub(crate) fn write_field_value(&self, value: AmlValue, context: &AmlContext) -> Result<(), AmlError> {
         let (offset, length) = self.field_span()?;
@@ -682,7 +682,7 @@ impl AmlValue {
         Ok(())
     }
 
-    /// OSyx: the bits `offset .. offset + length` of `bytes`, least
+    /// FerNT: the bits `offset .. offset + length` of `bytes`, least
     /// significant first, as bytes (the last one zero-padded).
     fn extract_bits(bytes: &[u8], offset: usize, length: usize) -> Vec<u8> {
         let mut out = alloc::vec![0u8; length.div_ceil(8)];
@@ -695,7 +695,7 @@ impl AmlValue {
         out
     }
 
-    /// OSyx: reads a buffer field: an `Integer` up to 64 bits, a `Buffer`
+    /// FerNT: reads a buffer field: an `Integer` up to 64 bits, a `Buffer`
     /// beyond. (Upstream 0.16.4 panicked on fields of 33 to 64 bits.)
     pub fn read_buffer_field(&self, _context: &AmlContext) -> Result<AmlValue, AmlError> {
         if let AmlValue::BufferField { buffer_data, offset, length } = self {
@@ -720,7 +720,7 @@ impl AmlValue {
         }
     }
 
-    /// OSyx: writes a buffer field. The whole field is overwritten: the
+    /// FerNT: writes a buffer field. The whole field is overwritten: the
     /// source is truncated or zero-extended to the field's length.
     pub fn write_buffer_field(&mut self, value: AmlValue, context: &mut AmlContext) -> Result<(), AmlError> {
         if let AmlValue::BufferField { buffer_data, offset, length } = self {
@@ -771,7 +771,7 @@ impl AmlValue {
         match self_inner.type_of() {
             AmlType::Integer => Ok(self_inner.as_integer(context)?.cmp(&other.as_integer(context)?)),
             AmlType::Buffer => {
-                // OSyx: both sides are copied out first: they may be the
+                // FerNT: both sides are copied out first: they may be the
                 // same buffer, and the lock is not re-entrant.
                 let left = self_inner.as_buffer(context)?.lock().clone();
                 let right = other.as_buffer(context)?.lock().clone();

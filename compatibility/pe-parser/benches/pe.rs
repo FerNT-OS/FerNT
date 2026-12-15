@@ -1,7 +1,7 @@
 //! Benchmarks for the PE32+ parser over the real fixture images.
 
 use divan::black_box;
-use osyx_pe::PeFile;
+use fernt_pe::PeFile;
 
 fn main() {
     divan::main();

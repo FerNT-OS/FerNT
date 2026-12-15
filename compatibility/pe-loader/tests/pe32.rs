@@ -6,9 +6,9 @@
 //! one by-name import, and a one-function export table (so the same fixture
 //! can stand in for a PE32 DLL).
 
-use osyx_pe::PeFile;
-use osyx_pe_loader::image::{self, ADDRESS_LIMIT32};
-use osyx_pe_loader::link::{BuiltinModule, Host, LinkError, Linker, Source, Symbol};
+use fernt_pe::PeFile;
+use fernt_pe_loader::image::{self, ADDRESS_LIMIT32};
+use fernt_pe_loader::link::{BuiltinModule, Host, LinkError, Linker, Source, Symbol};
 use std::collections::BTreeMap;
 
 const HELLO: &[u8] = include_bytes!("../../pe-parser/tests/fixtures/hello.exe");
@@ -52,7 +52,7 @@ fn pe32_image(import: &str) -> Vec<u8> {
     put32(&mut b, 0x3C, 0x80);
     b[0x80..0x84].copy_from_slice(b"PE\0\0");
     let c = 0x84;
-    put16(&mut b, c, osyx_pe::MACHINE_I386);
+    put16(&mut b, c, fernt_pe::MACHINE_I386);
     put16(&mut b, c + 2, 2); // .text and .rdata
     put16(&mut b, c + 16, 96 + 16 * 8); // optional header with 16 directories
     put16(&mut b, c + 18, 0x0102); // executable, 32-bit machine
@@ -155,7 +155,7 @@ fn pe32_image(import: &str) -> Vec<u8> {
 
 /// The same fixture marked IMAGE_FILE_DLL.
 fn as_dll(mut b: Vec<u8>) -> Vec<u8> {
-    let ch = u16::from_le_bytes([b[CHARS_OFFSET], b[CHARS_OFFSET + 1]]) | osyx_pe::IMAGE_FILE_DLL;
+    let ch = u16::from_le_bytes([b[CHARS_OFFSET], b[CHARS_OFFSET + 1]]) | fernt_pe::IMAGE_FILE_DLL;
     put16(&mut b, CHARS_OFFSET, ch);
     b
 }
@@ -274,13 +274,13 @@ fn pe32_fixture_has_one_highlow_relocation_and_a_four_byte_iat() {
     assert!(PeFile::parse(&bytes).is_err(), "strict parse still refuses PE32");
     let pe = PeFile::parse_any(&bytes).unwrap();
     assert!(pe.is_pe32());
-    assert_eq!(pe.machine(), osyx_pe::MACHINE_I386);
+    assert_eq!(pe.machine(), fernt_pe::MACHINE_I386);
     assert_eq!(image::pointer_size(&pe), 4);
     assert_eq!(image::kind(&pe), image::PeKind::Pe32);
     image::check(&pe, false).unwrap();
     let relocs: Vec<_> = pe.relocations().unwrap().map(|r| r.unwrap()).collect();
     assert_eq!(relocs.len(), 2);
-    assert_eq!(relocs[0].kind, osyx_pe::RelocationKind::HighLow);
+    assert_eq!(relocs[0].kind, fernt_pe::RelocationKind::HighLow);
     assert_eq!(relocs[0].rva, HIGHLOW_RVA);
     assert_eq!(u32::from_le_bytes(pe.read_mapped::<4>(HIGHLOW_RVA).unwrap()), IMAGE_BASE + 0x10);
     let imports: Vec<_> = pe.imports().unwrap().map(|d| d.unwrap()).collect();
@@ -349,7 +349,7 @@ fn pe32_relocs_stripped_image_stays_at_its_linked_base() {
     let bytes = strip_relocations(pe32_image("KERNEL32.dll"));
     let pe = PeFile::parse_any(&bytes).unwrap();
     assert!(!image::relocatable(&pe));
-    assert!(!pe.directory(osyx_pe::dir::BASERELOC).is_present());
+    assert!(!pe.directory(fernt_pe::dir::BASERELOC).is_present());
     let mut l = Linker::new(Host32::default(), None);
     let exe = l.load_executable("app32.exe", bytes.clone()).unwrap();
     assert_eq!(l.modules[exe].base, IMAGE_BASE as u64, "fixed at the linked base");
@@ -470,13 +470,13 @@ fn pe32_and_pe32plus_machines_are_checked_against_the_magic() {
         image::check(&pe, false).unwrap();
     }
     let mut wrong = bytes.clone();
-    put16(&mut wrong, 0x84, osyx_pe::MACHINE_AMD64);
+    put16(&mut wrong, 0x84, fernt_pe::MACHINE_AMD64);
     let w = PeFile::parse_any(&wrong).unwrap();
-    assert_eq!(image::check(&w, false), Err(image::ImageError::Machine(osyx_pe::MACHINE_AMD64)));
+    assert_eq!(image::check(&w, false), Err(image::ImageError::Machine(fernt_pe::MACHINE_AMD64)));
     let mut wrong = bytes;
-    put16(&mut wrong, 0x84, osyx_pe::MACHINE_ARM64);
+    put16(&mut wrong, 0x84, fernt_pe::MACHINE_ARM64);
     let w = PeFile::parse_any(&wrong).unwrap();
-    assert_eq!(image::check(&w, false), Err(image::ImageError::Machine(osyx_pe::MACHINE_ARM64)));
+    assert_eq!(image::check(&w, false), Err(image::ImageError::Machine(fernt_pe::MACHINE_ARM64)));
     // A PE32+ image is still an x86-64 image.
     let hello = PeFile::parse(HELLO).unwrap();
     assert_eq!(image::kind(&hello), image::PeKind::Pe32Plus);

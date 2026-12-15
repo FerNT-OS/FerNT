@@ -221,7 +221,7 @@ impl fmt::Display for Status {
 /// model 45N1234
 /// serial 4321
 /// technology LION
-/// vendor OSYX CELLS
+/// vendor FERNT CELLS
 /// cycles 123
 /// ```
 ///
@@ -323,14 +323,14 @@ mod tests {
             model: String::from("45N1234"),
             serial: String::from("4321"),
             technology: String::from("LION"),
-            vendor: String::from("OSYX CELLS"),
+            vendor: String::from("FERNT CELLS"),
             cycles: Some(123),
         };
         let b = Info { device: String::from("BAT1"), ..Info::default() };
         let text = std::format!("{a}{b}");
         assert_eq!(
             text,
-            "battery BAT0\nmodel 45N1234\nserial 4321\ntechnology LION\nvendor OSYX CELLS\ncycles 123\nbattery BAT1\n"
+            "battery BAT0\nmodel 45N1234\nserial 4321\ntechnology LION\nvendor FERNT CELLS\ncycles 123\nbattery BAT1\n"
         );
         assert_eq!(Info::parse(&text), std::vec![a, b]);
         assert!(Info::parse("").is_empty());

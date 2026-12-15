@@ -12,7 +12,7 @@ static void sections(SECURITY_ATTRIBUTES *sa) {
         if(v){ *(volatile int *)v=7; UnmapViewOfFile(v); }
         CloseHandle(a);
     }
-    HANDLE b=CreateFileMappingW(INVALID_HANDLE_VALUE,sa,PAGE_READWRITE,0,4096,L"osyx-secattr-section");
+    HANDLE b=CreateFileMappingW(INVALID_HANDLE_VALUE,sa,PAGE_READWRITE,0,4096,L"fernt-secattr-section");
     check("named section with a descriptor",b!=NULL);
     if(b) {
         PACL dacl=NULL; PSECURITY_DESCRIPTOR sd=NULL;
@@ -26,7 +26,7 @@ static void sections(SECURITY_ATTRIBUTES *sa) {
 static void directories(SECURITY_ATTRIBUTES *sa) {
     WCHAR dir[MAX_PATH]; DWORD n=GetCurrentDirectoryW(MAX_PATH-2,dir); if(n) lstrcatW(dir,L"\\");
     if(!n || n>MAX_PATH-40) { check("temp path",0); return; }
-    lstrcatW(dir,L"osyx-secattr-dir");
+    lstrcatW(dir,L"fernt-secattr-dir");
     RemoveDirectoryW(dir);
     BOOL made=CreateDirectoryW(dir,sa);
     if(!made){put("       error ");put_uint(GetLastError());put("\n");}

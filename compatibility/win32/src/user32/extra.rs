@@ -82,7 +82,7 @@ extern "win64" fn DrawIconEx(
     flags: u32,
 ) -> Bool {
     if is_system_icon(icon) {
-        // No image to draw: OSyx's pointer and stock icons are its own.
+        // No image to draw: FerNT's pointer and stock icons are its own.
         return TRUE;
     }
     let images = with(|g| {
@@ -160,7 +160,7 @@ extern "win64" fn DrawIcon(dc: u64, x: i32, y: i32, icon: u64) -> Bool {
     DrawIconEx(dc, x, y, icon, 0, 0, 0, 0, DI_MASK | DI_IMAGE | DI_DEFAULTSIZE)
 }
 
-/// The cursor SetCursor last set (the thread's shape on Windows; OSyx
+/// The cursor SetCursor last set (the thread's shape on Windows; FerNT
 /// draws one pointer for the process).
 static CURSOR: AtomicU64 = AtomicU64::new(0x1_0000 + 32512); // IDC_ARROW
 
@@ -220,13 +220,13 @@ extern "win64" fn RegisterDeviceNotificationA(recipient: u64, filter: *const u8,
 }
 
 /// SetCoalescableTimer: SetTimer; the tolerance only lets Windows batch
-/// expirations, which OSyx's timers do not need.
+/// expirations, which FerNT's timers do not need.
 extern "win64" fn SetCoalescableTimer(wnd: u64, id: u64, ms: u32, proc_: u64, _tolerance: u32) -> u64 {
     SetTimer(wnd, id, ms, proc_)
 }
 
 /// Shutdown block reasons by window (shown to the user at shutdown on
-/// Windows; OSyx keeps them for ShutdownBlockReasonQuery).
+/// Windows; FerNT keeps them for ShutdownBlockReasonQuery).
 static BLOCK_REASONS: Mutex<BTreeMap<u64, Vec<u16>>> = Mutex::new(BTreeMap::new());
 
 extern "win64" fn ShutdownBlockReasonCreate(wnd: u64, reason: *const u16) -> Bool {

@@ -1,9 +1,9 @@
-/* Shared helpers of the OSyx Windows applications (no C runtime): memory,
+/* Shared helpers of the FerNT Windows applications (no C runtime): memory,
  * strings, drawing helpers and the dark colour scheme. The applications
  * use only documented Win32 APIs, so the same .exe runs on Windows and on
- * OSyx (under winrun). */
-#ifndef OSYX_APP_H
-#define OSYX_APP_H
+ * FerNT (under winrun). */
+#ifndef FERNT_APP_H
+#define FERNT_APP_H
 #ifndef UNICODE
 #define UNICODE
 #define _UNICODE
@@ -85,7 +85,7 @@ static __attribute__((unused)) void wsize(WCHAR *out, unsigned long long b) {
     wcopy(out + n, units[u], 8);
 }
 
-/* Colours (dark scheme close to the OSyx desktop). */
+/* Colours (dark scheme close to the FerNT desktop). */
 #define C_BG RGB(24, 26, 33)
 #define C_PANEL RGB(32, 35, 44)
 #define C_CARD RGB(38, 41, 52)

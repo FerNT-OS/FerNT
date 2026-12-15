@@ -2,8 +2,8 @@
 //! a wire that can lose segments: the option on the wire, the negotiation,
 //! the blocks a receiver reports and what a sender retransmits.
 
-use osyx_net::tcp::{self, OutSegment, SackBlocks, State, Tcb, ACK, SYN};
-use osyx_net::wire::{Endpoint, Ipv4Addr};
+use fernt_net::tcp::{self, OutSegment, SackBlocks, State, Tcb, ACK, SYN};
+use fernt_net::wire::{Endpoint, Ipv4Addr};
 
 const A: Endpoint = Endpoint { addr: Ipv4Addr([10, 0, 0, 1]), port: 40000 };
 const B: Endpoint = Endpoint { addr: Ipv4Addr([10, 0, 0, 2]), port: 80 };
@@ -103,7 +103,7 @@ fn malformed_sack_options_are_rejected() {
         b[12] = 8 << 4;
         b[16] = 0;
         b[17] = 0;
-        let c = osyx_net::wire::transport_checksum(A.addr, B.addr, 6, &b);
+        let c = fernt_net::wire::transport_checksum(A.addr, B.addr, 6, &b);
         b[16..18].copy_from_slice(&c.to_be_bytes());
         tcp::parse(A.addr, B.addr, &b).map(|s| (s.sack_permitted, s.sack.blocks().as_slice().to_vec()))
     };

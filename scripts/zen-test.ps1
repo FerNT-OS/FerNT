@@ -25,7 +25,7 @@ if (-not $SkipBuild) {
     if (-not $SkipFetch) { & (Join-Path $PSScriptRoot 'fetch-zen.ps1') -Version $Version }
     $probeArgs = $(if ($Installed) { 'zen-installed' } else { 'zen-probe' }) + ",$ProbeUrl" + $(if ($NetworkTrace) { ',trace' } elseif ($Count) { ',count' } elseif ($Prof) { ',prof' } else { '' })
     $statsArg = $(if ($NoStats) { '' } else { ' stats' }) + $(if ($Prof) { " prof=$Prof" } else { '' })
-    if ($Prof) { $env:OSYX_FRAME_POINTERS = '1' }
+    if ($Prof) { $env:FERNT_FRAME_POINTERS = '1' }
     & (Join-Path $PSScriptRoot 'build.ps1') -Cmdline "init.args=tests,$probeArgs$statsArg test.exit" -RootMiB 1024 -ZenDirectory (Join-Path $evidenceDir "$Version/core")
 }
 $log = Join-Path $evidenceDir 'qemu.serial.log'
@@ -73,7 +73,7 @@ if ($text -match 'WIN_EXPORT ') {
     Push-Location $Root
     try {
         Invoke-Checked 'Zen import audit' {
-            cargo run -q -p osyx-pe-loader --example dependency-audit -- (Join-Path $evidenceDir "$Version/core") $log (Join-Path $evidenceDir 'dependencies.json')
+            cargo run -q -p fernt-pe-loader --example dependency-audit -- (Join-Path $evidenceDir "$Version/core") $log (Join-Path $evidenceDir 'dependencies.json')
         } | Write-Host
     } finally { Pop-Location }
 }

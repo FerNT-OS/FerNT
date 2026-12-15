@@ -44,10 +44,10 @@ function Test-Stick([string]$Fs) {
     Push-Location $Root
     try {
         if ($Fs -eq 'exfat') {
-            Invoke-Checked 'stick volume' { cargo run -q -p osyx-exfat --example mkexfat -- $vol 64 PENDRIVE $src }
+            Invoke-Checked 'stick volume' { cargo run -q -p fernt-exfat --example mkexfat -- $vol 64 PENDRIVE $src }
             Invoke-Checked 'stick MBR' { python (Join-Path $PSScriptRoot 'mkusbmbr.py') $stick $vol 07 }
         } else {
-            Invoke-Checked 'stick volume' { cargo run -q -p osyx-fat --example mkfat32 -- $vol 64 PENDRIVE $src }
+            Invoke-Checked 'stick volume' { cargo run -q -p fernt-fat --example mkfat32 -- $vol 64 PENDRIVE $src }
             Invoke-Checked 'stick MBR' { python (Join-Path $PSScriptRoot 'mkusbmbr.py') $stick $vol 0c }
         }
     } finally { Pop-Location }

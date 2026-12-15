@@ -74,7 +74,7 @@ impl SyscallPolicy {
     }
 }
 
-/// OSyx-native read-only filesystem policy for Zen content processes.
+/// FerNT-native read-only filesystem policy for Zen content processes.
 ///
 /// The browser parent waits in `winrun`, which asks the kernel to install
 /// this policy together with [`ZEN_CONTENT_SYSCALLS`] before a
@@ -89,7 +89,7 @@ pub const ZEN_CONTENT_PATHS: &[(&str, u64)] = &[
     // winrun's timezone, hostname and machine-registry lookups.
     ("/etc/TZ", PATH_READ),
     ("/etc/hostname", PATH_READ),
-    ("/etc/osyx/registry/machine.reg", PATH_READ),
+    ("/etc/fernt/registry/machine.reg", PATH_READ),
     // Browser payload, resources and Gecko's system fonts.
     ("/Windows", PATH_READ),
     ("/opt/zen", PATH_READ),

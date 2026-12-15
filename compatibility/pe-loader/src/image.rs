@@ -5,7 +5,7 @@
 //! destination and applies the protections.
 
 use alloc::vec::Vec;
-use osyx_pe::{PeFile, RelocationKind};
+use fernt_pe::{PeFile, RelocationKind};
 
 pub const PAGE: u32 = 4096;
 
@@ -46,7 +46,7 @@ pub const SUBSYSTEM_CONSOLE: u16 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageError {
-    Parse(osyx_pe::PeError),
+    Parse(fernt_pe::PeError),
     /// The machine type does not match the optional header magic (x86-64
     /// must be PE32+, i386 must be PE32).
     Machine(u16),
@@ -54,19 +54,19 @@ pub enum ImageError {
     Subsystem(u16),
     /// The image has no relocations and cannot go where it was linked.
     NotRelocatable,
-    /// A relocation type OSyx does not apply.
+    /// A relocation type FerNT does not apply.
     Relocation(u8),
     /// A 32-bit relocation would truncate the new address.
     RelocationOverflow(u32),
     /// A 32-bit image would extend past 4 GiB at the requested base.
     BaseTooHigh,
     TooLarge,
-    /// A section is both writable and executable (OSyx enforces W^X).
+    /// A section is both writable and executable (FerNT enforces W^X).
     WritableCode(u32),
 }
 
-impl From<osyx_pe::PeError> for ImageError {
-    fn from(e: osyx_pe::PeError) -> Self {
+impl From<fernt_pe::PeError> for ImageError {
+    fn from(e: fernt_pe::PeError) -> Self {
         ImageError::Parse(e)
     }
 }
@@ -84,13 +84,13 @@ pub struct Protection {
 /// Largest image accepted (the user address space and memory are finite).
 pub const MAX_IMAGE: u32 = 512 << 20;
 
-/// Checks that the file is something OSyx can run or load.
+/// Checks that the file is something FerNT can run or load.
 pub fn check(pe: &PeFile<'_>, want_dll: bool) -> Result<(), ImageError> {
     // The machine type must match the header magic: an i386 image is PE32,
     // an x86-64 image is PE32+.
     let machine_ok = matches!(
         (pe.machine(), kind(pe)),
-        (osyx_pe::MACHINE_I386, PeKind::Pe32) | (osyx_pe::MACHINE_AMD64, PeKind::Pe32Plus)
+        (fernt_pe::MACHINE_I386, PeKind::Pe32) | (fernt_pe::MACHINE_AMD64, PeKind::Pe32Plus)
     );
     if !machine_ok {
         return Err(ImageError::Machine(pe.machine()));
@@ -145,11 +145,11 @@ const IMAGE_FILE_RELOCS_STRIPPED: u16 = 0x0001;
 /// dynamic-base and its relocations were not stripped: it simply has no
 /// absolute addresses (typical for small RIP-relative x64 programs).
 pub fn relocatable(pe: &PeFile<'_>) -> bool {
-    if pe.directory(osyx_pe::dir::BASERELOC).is_present() {
+    if pe.directory(fernt_pe::dir::BASERELOC).is_present() {
         return true;
     }
     pe.coff().characteristics & IMAGE_FILE_RELOCS_STRIPPED == 0
-        && pe.optional().dll_characteristics & osyx_pe::DLLCHAR_DYNAMIC_BASE != 0
+        && pe.optional().dll_characteristics & fernt_pe::DLLCHAR_DYNAMIC_BASE != 0
 }
 
 /// Applies base relocations for loading at `base` instead of the linked
@@ -168,7 +168,7 @@ pub fn relocate(pe: &PeFile<'_>, img: &mut [u8], base: u64) -> Result<usize, Ima
     if !relocatable(pe) {
         return Err(ImageError::NotRelocatable);
     }
-    if !pe.directory(osyx_pe::dir::BASERELOC).is_present() {
+    if !pe.directory(fernt_pe::dir::BASERELOC).is_present() {
         return Ok(0);
     }
     let mut n = 0;

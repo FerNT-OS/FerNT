@@ -1,5 +1,5 @@
 [package]
-name = "osyx-wireless"
+name = "fernt-wireless"
 description = "Hardware-independent Wi-Fi and Bluetooth building blocks: chip identification, WPA2-PSK key handshake, firmware file parsing"
 version.workspace = true
 edition.workspace = true

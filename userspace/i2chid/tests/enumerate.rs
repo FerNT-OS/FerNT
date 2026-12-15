@@ -2,11 +2,11 @@
 //! controller below a host bridge, GPIO interrupt) and an AMD-style one (ACPI
 //! controller with a memory resource), plus every reason to leave a device out.
 
-use osyx_battery::Hardware;
-use osyx_i2c::acpi::{build, DSM_UUID};
-use osyx_i2c::designware::{SclTiming, Timing};
-use osyx_i2c::spec::{DeviceSpec, Interrupt, Location};
-use osyx_i2chid::{enumerate, load};
+use fernt_battery::Hardware;
+use fernt_i2c::acpi::{build, DSM_UUID};
+use fernt_i2c::designware::{SclTiming, Timing};
+use fernt_i2c::spec::{DeviceSpec, Interrupt, Location};
+use fernt_i2chid::{enumerate, load};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 // ---- the machine ------------------------------------------------------------------------------
@@ -232,8 +232,8 @@ fn intel_style_touchpad_is_described_completely() {
     assert!(s.path.ends_with("TPD0"), "{}", s.path);
     assert!(s.controller.path.ends_with("I2C1"), "{}", s.controller.path);
     // What the kernel is sent survives the wire format.
-    let blob = osyx_i2c::spec::encode(&specs).unwrap();
-    assert_eq!(osyx_i2c::spec::decode(&blob).unwrap(), specs);
+    let blob = fernt_i2c::spec::encode(&specs).unwrap();
+    assert_eq!(fernt_i2c::spec::decode(&blob).unwrap(), specs);
 }
 
 #[test]

@@ -3,7 +3,7 @@
 //! Every timer tick on every CPU records where the CPU is: the interrupted
 //! user RIP, or the kernel RIP with a frame-pointer walk of the kernel stack
 //! (build the kernel with `-C force-frame-pointers=yes`, see `scripts/build.ps1`
-//! `OSYX_FRAME_POINTERS`). CPU 0 also visits every other thread each
+//! `FERNT_FRAME_POINTERS`). CPU 0 also visits every other thread each
 //! `OFF_CPU_PERIOD` ticks: a blocked thread is recorded with the kernel stack it
 //! sleeps on and its last system call, a runnable one as waiting for a CPU. That
 //! is the off-CPU half of the picture, without which a flame graph of a mostly
@@ -151,7 +151,7 @@ fn walk(mut rbp: u64, lo: u64, hi: u64, out: &mut [u64; DEPTH], mut n: usize) ->
 }
 
 /// Frames of a thread that is switched out: `rsp` is its saved stack pointer
-/// (see `osyx_switch`: flags, r15..rbx, rbp, return address).
+/// (see `fernt_switch`: flags, r15..rbx, rbp, return address).
 pub fn switched_out_frames(rsp: u64, hi: u64, out: &mut [u64; DEPTH]) -> usize {
     let (Ok(rbp), Ok(ret)) = (crate::fixup::probe_read_u64(rsp + 48), crate::fixup::probe_read_u64(rsp + 56)) else {
         return 0;

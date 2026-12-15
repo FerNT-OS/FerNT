@@ -1,5 +1,5 @@
 /*
- * A laptop firmware table written for the OSyx battery tests, in the style
+ * A laptop firmware table written for the FerNT battery tests, in the style
  * of the ThinkPad "H8" embedded controller firmware: the battery data sits
  * behind a page register (HIID), the info and status packages are filled
  * through Index stores into packages passed as arguments, strings come from
@@ -8,7 +8,7 @@
  * Not copied from any vendor's table. Compile with:
  *   iasl -tc thinkpad.asl   (produces thinkpad.aml)
  */
-DefinitionBlock ("", "DSDT", 2, "OSYX  ", "TPSTYLE ", 0x00000001)
+DefinitionBlock ("", "DSDT", 2, "FERNT ", "TPSTYLE ", 0x00000001)
 {
     Name (OSYS, Zero)
     Name (H8DR, Zero)

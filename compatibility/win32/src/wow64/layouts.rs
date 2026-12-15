@@ -136,7 +136,7 @@ pub(super) extern "win64" fn VirtualQuery32(addr: u64, out: *mut u8, len: usize)
 }
 
 /// VirtualQueryEx: this process only, as [`VirtualQuery32`] (other
-/// processes' address spaces cannot be queried on OSyx).
+/// processes' address spaces cannot be queried on FerNT).
 pub(super) extern "win64" fn VirtualQueryEx32(process: u64, addr: u64, out: *mut u8, len: usize) -> usize {
     if process != crate::objects::CURRENT_PROCESS {
         return fail(ERROR_ACCESS_DENIED, 0);
@@ -553,7 +553,7 @@ fn vectored32(record: u64, context: u64) -> bool {
 }
 
 /// GetThreadContext for 32-bit code. Only the calling thread can be read
-/// (OSyx cannot stop a running thread and read its registers); its x86
+/// (FerNT cannot stop a running thread and read its registers); its x86
 /// context then has the control registers of the call: EIP is the return
 /// address, ESP the stack pointer after it, and the flat segments.
 /// ContextFlags reports CONTEXT_CONTROL | CONTEXT_SEGMENTS: the gate does
@@ -571,7 +571,7 @@ pub(super) extern "win64" fn GetThreadContext32(thread: u64, ctx: u64) -> i32 {
     let fs: u16;
     // SAFETY: reads the FS selector, which both modes share.
     unsafe { core::arch::asm!("mov {0:x}, fs", out(reg) fs) };
-    let (cs, ds) = (osyx_abi::wow64::USER_CS32 as u32, osyx_abi::wow64::USER_DS as u32);
+    let (cs, ds) = (fernt_abi::wow64::USER_CS32 as u32, fernt_abi::wow64::USER_DS as u32);
     // SAFETY: the caller's x86 CONTEXT (716 bytes).
     unsafe {
         teb::put(ctx, 0x8C, 0u32); // SegGs
@@ -580,7 +580,7 @@ pub(super) extern "win64" fn GetThreadContext32(thread: u64, ctx: u64) -> i32 {
         teb::put(ctx, 0x98, ds); // SegDs
         teb::put(ctx, 0xB8, eip);
         teb::put(ctx, 0xBC, cs); // SegCs
-        teb::put(ctx, 0xC0, osyx_abi::wow64::ENTRY_RFLAGS as u32); // EFlags
+        teb::put(ctx, 0xC0, fernt_abi::wow64::ENTRY_RFLAGS as u32); // EFlags
         teb::put(ctx, 0xC4, esp + 12); // after `ret 8`
         teb::put(ctx, 0xC8, ds); // SegSs
         teb::put(ctx, 0, 0x0001_0005u32);

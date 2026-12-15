@@ -25,14 +25,14 @@ pub fn cpu_info() -> Result<(u32, u32)> {
     }
     #[cfg(not(target_os = "none"))]
     {
-        Err(Error::new(crate::error::ErrorKind::Unsupported, "CPU information is available on OSyx"))
+        Err(Error::new(crate::error::ErrorKind::Unsupported, "CPU information is available on FerNT"))
     }
 }
 
 /// Priority levels for [`thread_priority`].
-pub use osyx_abi::priority;
+pub use fernt_abi::priority;
 
-/// Sets the scheduling priority (`osyx_abi::priority`) of an owned thread
+/// Sets the scheduling priority (`fernt_abi::priority`) of an owned thread
 /// (0 = the caller); returns the previous one.
 pub fn thread_priority(tid: u64, priority: u64) -> Result<u64> {
     #[cfg(target_os = "none")]
@@ -42,7 +42,7 @@ pub fn thread_priority(tid: u64, priority: u64) -> Result<u64> {
     #[cfg(not(target_os = "none"))]
     {
         let _ = (tid, priority);
-        Err(Error::new(crate::error::ErrorKind::Unsupported, "Thread priorities are available on OSyx"))
+        Err(Error::new(crate::error::ErrorKind::Unsupported, "Thread priorities are available on FerNT"))
     }
 }
 
@@ -55,7 +55,7 @@ pub fn thread_affinity(tid: u64, mask: u64) -> Result<u64> {
     #[cfg(not(target_os = "none"))]
     {
         let _ = (tid, mask);
-        Err(Error::new(crate::error::ErrorKind::Unsupported, "Thread affinity is available on OSyx"))
+        Err(Error::new(crate::error::ErrorKind::Unsupported, "Thread affinity is available on FerNT"))
     }
 }
 

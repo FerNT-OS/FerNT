@@ -1,12 +1,12 @@
 //! dbghelp: symbol handling for this process from what its modules carry.
 //!
-//! OSyx has no PDB reader, so symbols are the modules' exports, the way
+//! FerNT has no PDB reader, so symbols are the modules' exports, the way
 //! dbghelp reports them for a module without debug information
 //! (SymExport): an address resolves to the nearest export at or below it
 //! in the module containing it, with the displacement. Built-in modules'
 //! exports are winrun functions and resolve only at their exact address.
 //! There is no source line information. Only the calling process can be
-//! inspected (OSyx gives no access to other processes' memory).
+//! inspected (FerNT gives no access to other processes' memory).
 #![allow(non_snake_case)]
 use crate::{
     error::*,

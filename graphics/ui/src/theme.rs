@@ -1,8 +1,8 @@
-//! The OSyx look: deep slate-obsidian glass surfaces, electric cyan and
-//! indigo accents, soft rounded corners. PRISM draws its decorations with
-//! the same palette (`prism_core::theme`), so client content and frames match.
+//! The Windows 11-inspired look: neutral mica surfaces, a blue accent and
+//! softly rounded corners. PRISM draws its decorations with the same palette
+//! (`prism_core::theme`), so client content and frames match.
 
-use osyx_gfx::{rgb, Color};
+use fernt_gfx::{rgb, Color};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Theme {
@@ -41,58 +41,58 @@ pub struct Theme {
 }
 
 pub const MIDNIGHT: Theme = Theme {
-    window: rgb(22, 27, 38),
-    surface: rgb(27, 34, 48),
-    raised: rgb(37, 47, 66),
-    border: rgb(51, 65, 85),
-    text: rgb(241, 245, 249),
-    text_dim: rgb(148, 163, 184),
-    text_faint: rgb(100, 116, 139),
-    accent: rgb(56, 189, 248),
-    accent_hover: rgb(92, 203, 250),
-    accent_pressed: rgb(14, 165, 233),
-    on_accent: rgb(11, 18, 32),
-    danger: rgb(239, 68, 68),
-    danger_hover: rgb(248, 113, 113),
-    success: rgb(52, 211, 153),
-    warning: rgb(251, 191, 36),
-    selection: rgb(30, 58, 95),
-    field: rgb(11, 16, 24),
-    field_border: rgb(51, 65, 85),
-    scrollbar: rgb(59, 74, 99),
-    scrollbar_hover: rgb(75, 94, 125),
-    scrim: rgb(5, 7, 11),
-    radius: 10,
-    radius_small: 8,
+    window: rgb(32, 32, 32),
+    surface: rgb(39, 39, 39),
+    raised: rgb(50, 50, 50),
+    border: rgb(61, 61, 61),
+    text: rgb(255, 255, 255),
+    text_dim: rgb(201, 201, 201),
+    text_faint: rgb(154, 154, 154),
+    accent: rgb(96, 205, 255),
+    accent_hover: rgb(122, 216, 255),
+    accent_pressed: rgb(76, 194, 255),
+    on_accent: rgb(0, 0, 0),
+    danger: rgb(196, 43, 28),
+    danger_hover: rgb(209, 52, 56),
+    success: rgb(108, 203, 95),
+    warning: rgb(252, 225, 0),
+    selection: rgb(0, 90, 158),
+    field: rgb(45, 45, 45),
+    field_border: rgb(90, 90, 90),
+    scrollbar: rgb(90, 90, 90),
+    scrollbar_hover: rgb(155, 155, 155),
+    scrim: rgb(0, 0, 0),
+    radius: 8,
+    radius_small: 4,
     spacing: 8,
     control_height: 32,
 };
 
-/// The light look: paper-white surfaces, dark text, the same accent.
+/// The light look: neutral Windows 11 surfaces, dark text, the same accent.
 pub const DAYLIGHT: Theme = Theme {
-    window: rgb(246, 248, 252),
-    surface: rgb(236, 240, 247),
-    raised: rgb(224, 230, 240),
-    border: rgb(196, 205, 220),
-    text: rgb(15, 23, 42),
-    text_dim: rgb(71, 85, 105),
-    text_faint: rgb(120, 132, 154),
-    accent: rgb(2, 132, 199),
-    accent_hover: rgb(14, 165, 233),
-    accent_pressed: rgb(3, 105, 161),
+    window: rgb(243, 243, 243),
+    surface: rgb(250, 250, 250),
+    raised: rgb(234, 234, 234),
+    border: rgb(209, 209, 209),
+    text: rgb(26, 26, 26),
+    text_dim: rgb(93, 93, 93),
+    text_faint: rgb(138, 138, 138),
+    accent: rgb(0, 103, 192),
+    accent_hover: rgb(25, 117, 197),
+    accent_pressed: rgb(0, 90, 158),
     on_accent: rgb(255, 255, 255),
-    danger: rgb(220, 38, 38),
-    danger_hover: rgb(239, 68, 68),
-    success: rgb(22, 163, 74),
-    warning: rgb(180, 120, 12),
-    selection: rgb(186, 230, 253),
+    danger: rgb(196, 43, 28),
+    danger_hover: rgb(209, 52, 56),
+    success: rgb(15, 123, 15),
+    warning: rgb(157, 93, 0),
+    selection: rgb(204, 228, 247),
     field: rgb(255, 255, 255),
-    field_border: rgb(186, 197, 214),
-    scrollbar: rgb(186, 196, 212),
-    scrollbar_hover: rgb(148, 163, 184),
-    scrim: rgb(60, 66, 80),
-    radius: 10,
-    radius_small: 8,
+    field_border: rgb(189, 189, 189),
+    scrollbar: rgb(194, 194, 194),
+    scrollbar_hover: rgb(138, 138, 138),
+    scrim: rgb(0, 0, 0),
+    radius: 8,
+    radius_small: 4,
     spacing: 8,
     control_height: 32,
 };
@@ -104,7 +104,7 @@ pub enum Scheme {
     Light,
 }
 
-/// What the user chose (`/etc/osyx/theme`): a scheme, or the one the sun
+/// What the user chose (`/etc/fernt/theme`): a scheme, or the one the sun
 /// decides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SchemeChoice {
@@ -116,7 +116,7 @@ pub enum SchemeChoice {
 
 impl SchemeChoice {
     /// From the configuration file's text; anything unknown is dark, the
-    /// look OSyx had before there was a choice.
+    /// look FerNT had before there was a choice.
     pub fn parse(text: &str) -> SchemeChoice {
         match text.trim() {
             "light" => SchemeChoice::Light,

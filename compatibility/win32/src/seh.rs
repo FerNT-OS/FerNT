@@ -16,8 +16,8 @@ use crate::exceptions::{apply_all, Context, Record};
 use crate::{loader, teb, unwind};
 use alloc::{boxed::Box, collections::BTreeMap};
 use core::arch::global_asm;
+use fernt_abi::fault::Context as NativeContext;
 use os_std::sync::Mutex;
-use osyx_abi::fault::Context as NativeContext;
 
 const EH_NONCONTINUABLE: u32 = 0x1;
 const EH_UNWINDING: u32 = 0x2;
@@ -232,7 +232,7 @@ fn restore_raw(ctx: Context) -> ! {
         die(&alloc::format!("continuation rejected: {e:?}"), STATUS_INVALID_UNWIND_TARGET);
     }
     // SAFETY: a complete user context of this thread.
-    unsafe { osyx_restore_context(&ctx) }
+    unsafe { fernt_restore_context(&ctx) }
 }
 
 fn restore(ctx: Context, rec: &Record) -> ! {
@@ -241,12 +241,12 @@ fn restore(ctx: Context, rec: &Record) -> ! {
             die("consolidate unwind without a callback", STATUS_INVALID_DISPOSITION);
         }
         register_thunk();
-        // Continue in osyx_consolidate_setup on the target frame's stack;
+        // Continue in fernt_consolidate_setup on the target frame's stack;
         // the dispatcher's stack (and this frame) is abandoned.
         let data = Box::into_raw(Box::new((ctx, *rec)));
         let mut t = ctx;
         t.regs[RSP] = ctx.regs[RSP] & !15;
-        t.rip = osyx_consolidate_setup as *const () as u64;
+        t.rip = fernt_consolidate_setup as *const () as u64;
         t.regs[1] = data as u64;
         restore_raw(t)
     }
@@ -266,11 +266,11 @@ fn restore(ctx: Context, rec: &Record) -> ! {
 global_asm!(
     r#"
 .section .text
-.global osyx_consolidate_setup
-osyx_consolidate_setup:
+.global fernt_consolidate_setup
+fernt_consolidate_setup:
     mov rdx, rsp
     sub rsp, 0x820
-    call osyx_consolidate_fill
+    call fernt_consolidate_fill
     mov rsp, rax
     mov rcx, [rsp+0x128]
     mov rbx, [rcx+0x90]
@@ -283,22 +283,22 @@ osyx_consolidate_setup:
     mov r15, [rcx+0xf0]
     mov rcx, [rsp+0x130]
     mov r8, [rcx+0x20]
-    jmp osyx_consolidate_begin
+    jmp fernt_consolidate_begin
 
 .balign 16
-.global osyx_consolidate_begin
-osyx_consolidate_begin:
+.global fernt_consolidate_begin
+fernt_consolidate_begin:
     call r8
     mov rcx, [rsp+0x128]
     mov [rcx+0xf8], rax
-    call osyx_consolidate_done
+    call fernt_consolidate_done
     ud2
-.global osyx_consolidate_end
-osyx_consolidate_end:
+.global fernt_consolidate_end
+fernt_consolidate_end:
 
 .balign 4
-.global osyx_consolidate_unwind
-osyx_consolidate_unwind:
+.global fernt_consolidate_unwind
+fernt_consolidate_unwind:
     .byte 1, 0, 39, 0
     .byte 0, 0x34
     .short 4
@@ -341,8 +341,8 @@ osyx_consolidate_unwind:
     .byte 0, 0x0a
     .short 0
 
-.global osyx_restore_context
-osyx_restore_context:
+.global fernt_restore_context
+fernt_restore_context:
     fxrstor64 [rcx+0x100]
     ldmxcsr [rcx+0x34]
     mov rax, [rcx+0x98]
@@ -369,8 +369,8 @@ osyx_restore_context:
     mov rcx, [rcx+0x80]
     ret
 
-.global osyx_RtlUnwindEx
-osyx_RtlUnwindEx:
+.global fernt_RtlUnwindEx
+fernt_RtlUnwindEx:
     sub rsp, 1288
     mov [rsp+48+0x90], rbx
     mov [rsp+48+0xa0], rbp
@@ -392,20 +392,20 @@ osyx_RtlUnwindEx:
     mov [rsp+48+0xf8], rax
     lea rax, [rsp+48]
     mov [rsp+32], rax
-    call osyx_unwind_ex
+    call fernt_unwind_ex
     ud2
 "#
 );
 
 extern "C" {
-    fn osyx_consolidate_setup();
-    fn osyx_consolidate_begin();
-    fn osyx_consolidate_end();
-    static osyx_consolidate_unwind: u8;
+    fn fernt_consolidate_setup();
+    fn fernt_consolidate_begin();
+    fn fernt_consolidate_end();
+    static fernt_consolidate_unwind: u8;
 }
 extern "win64" {
-    fn osyx_restore_context(ctx: *const Context) -> !;
-    #[link_name = "osyx_RtlUnwindEx"]
+    fn fernt_restore_context(ctx: *const Context) -> !;
+    #[link_name = "fernt_RtlUnwindEx"]
     fn RtlUnwindEx(frame: u64, ip: u64, record: *mut Record, retval: u64, original: u64, history: u64);
 }
 
@@ -416,9 +416,9 @@ fn register_thunk() {
     if *r {
         return;
     }
-    let base = osyx_consolidate_begin as *const () as u64;
-    let end = osyx_consolidate_end as *const () as u64;
-    let info = core::ptr::addr_of!(osyx_consolidate_unwind) as u64;
+    let base = fernt_consolidate_begin as *const () as u64;
+    let end = fernt_consolidate_end as *const () as u64;
+    let info = core::ptr::addr_of!(fernt_consolidate_unwind) as u64;
     let table: &'static mut [u32; 3] = Box::leak(Box::new([0, (end - base) as u32, (info - base) as u32]));
     unwind::add_table(table.as_ptr() as u64, 1, base);
     *r = true;
@@ -427,7 +427,7 @@ fn register_thunk() {
 /// Lays out the consolidation frame below `top` (the target RSP) from
 /// the heap copy and returns S.
 #[no_mangle]
-extern "win64" fn osyx_consolidate_fill(data: *mut (Context, Record), top: u64) -> u64 {
+extern "win64" fn fernt_consolidate_fill(data: *mut (Context, Record), top: u64) -> u64 {
     // SAFETY: allocated by `restore`; consumed here.
     let (ctx, rec) = *unsafe { Box::from_raw(data) };
     let copy = (top - 0x500) & !15;
@@ -462,13 +462,13 @@ extern "win64" fn osyx_consolidate_fill(data: *mut (Context, Record), top: u64) 
 /// The catch block's callback returned the continuation (already stored
 /// in the context copy): continue the target frame there.
 #[no_mangle]
-extern "win64" fn osyx_consolidate_done(ctx: *const Context) -> ! {
-    // SAFETY: the context copy laid out by osyx_consolidate_fill.
+extern "win64" fn fernt_consolidate_done(ctx: *const Context) -> ! {
+    // SAFETY: the context copy laid out by fernt_consolidate_fill.
     restore_raw(unsafe { *ctx })
 }
 
 #[no_mangle]
-extern "win64" fn osyx_unwind_ex(
+extern "win64" fn fernt_unwind_ex(
     target_frame: u64,
     target_ip: u64,
     record: *mut Record,

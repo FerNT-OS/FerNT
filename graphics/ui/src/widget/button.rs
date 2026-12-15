@@ -3,8 +3,8 @@ use crate::icon::{self, Icon};
 use crate::layout::contains;
 use crate::paint::{Align, FontKind, Painter};
 use alloc::string::String;
-use osyx_gfx::Rect;
-use osyx_input::{button, key};
+use fernt_gfx::Rect;
+use fernt_input::{button, key};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonStyle {
@@ -139,7 +139,7 @@ impl Button {
                 let bg = if self.pressed {
                     t.border
                 } else if self.hovered {
-                    osyx_gfx::lerp(t.raised, t.border, 128)
+                    fernt_gfx::lerp(t.raised, t.border, 128)
                 } else {
                     t.raised
                 };
@@ -151,7 +151,7 @@ impl Button {
                 } else if self.hovered {
                     Some(t.raised)
                 } else if self.active {
-                    Some(osyx_gfx::lerp(t.surface, t.raised, 160))
+                    Some(fernt_gfx::lerp(t.surface, t.raised, 160))
                 } else {
                     None
                 };

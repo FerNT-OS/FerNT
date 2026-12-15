@@ -1,4 +1,4 @@
-//! Desktop options kept in small `key=value` files under `/etc/osyx`,
+//! Desktop options kept in small `key=value` files under `/etc/fernt`,
 //! written by Settings and read by the programs they concern. Parsing is
 //! forgiving: a missing file, a missing key or a malformed value leaves
 //! the default, and unknown keys are ignored, so an older program reads a
@@ -15,7 +15,7 @@ fn value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     })
 }
 
-/// `/etc/osyx/power`: how the battery is shown and when it warns.
+/// `/etc/fernt/power`: how the battery is shown and when it warns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PowerOptions {
     /// Charge (percent) at which "battery low" is announced; 0 = never.
@@ -25,7 +25,7 @@ pub struct PowerOptions {
 }
 
 impl PowerOptions {
-    pub const PATH: &'static str = "/etc/osyx/power";
+    pub const PATH: &'static str = "/etc/fernt/power";
     /// The thresholds Settings offers.
     pub const LOW_CHOICES: [u8; 5] = [0, 10, 15, 20, 30];
 
@@ -97,7 +97,7 @@ impl BatteryWatch {
     }
 }
 
-/// `/etc/osyx/clock`: how the task bar shows the time.
+/// `/etc/fernt/clock`: how the task bar shows the time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockOptions {
     /// `2:05 PM` instead of `14:05`.
@@ -108,7 +108,7 @@ pub struct ClockOptions {
 }
 
 impl ClockOptions {
-    pub const PATH: &'static str = "/etc/osyx/clock";
+    pub const PATH: &'static str = "/etc/fernt/clock";
 
     pub fn parse(text: &str) -> ClockOptions {
         let d = ClockOptions::default();

@@ -46,7 +46,7 @@ jobs:
         run: cargo test --locked
 
       - name: Test wireless WPA support
-        run: cargo test --locked -p osyx-wireless --features wpa
+        run: cargo test --locked -p fernt-wireless --features wpa
 
       - name: Win Parity Check (tool tests, then a scan without test evidence)
         run: |
@@ -64,12 +64,12 @@ jobs:
       - name: Install Rust targets
         run: rustup show
       - name: Check UEFI loader
-        run: cargo check --locked -p osyx-uefi-loader --target x86_64-unknown-uefi
+        run: cargo check --locked -p fernt-uefi-loader --target x86_64-unknown-uefi
       - name: Check kernel and BSD drivers
-        run: cargo check --locked -p osyx-kernel --target x86_64-unknown-none
+        run: cargo check --locked -p fernt-kernel --target x86_64-unknown-none
       - name: Check userspace
         env:
           RUSTFLAGS: '-C relocation-model=static -C code-model=small --cfg polyval_force_soft --cfg poly1305_force_soft --cfg aes_force_soft --cfg chacha20_force_soft --cfg curve25519_dalek_backend="serial"'
         run: >-
           cargo check --locked --target x86_64-unknown-none
-          -p osyx-apps -p osyx-desktop -p osyx-nettools -p osyx-win32 -p osyx-web
+          -p fernt-apps -p fernt-desktop -p fernt-nettools -p fernt-win32 -p fernt-web

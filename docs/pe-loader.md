@@ -1,6 +1,6 @@
 # PE32+ parser and loader
 
-## Parser (`compatibility/pe-parser`, crate `osyx-pe`) — implemented
+## Parser (`compatibility/pe-parser`, crate `fernt-pe`) — implemented
 
 A bounds-checked, zero-copy parser for PE32+ (Windows x64) images, written
 from the published PE/COFF specification. `no_std` without `alloc`, so the
@@ -45,13 +45,13 @@ auditing; the runtime does not implement delay-load resolution yet.
 
 ### Corpus sweep
 
-`cargo run -p osyx-pe --example pe-sweep -- <dir>` parses every
+`cargo run -p fernt-pe --example pe-sweep -- <dir>` parses every
 `.dll/.exe/.sys` file in a directory and walks all tables, counting
 rejections, table errors and panics. It reads files only; nothing is copied
 into the repository. See [testing.md](testing.md) for the last recorded run.
 `pe-dump` prints the parse of one file.
 
-`cargo run -p osyx-pe-loader --example dependency-audit -- <vendor-dir>
+`cargo run -p fernt-pe-loader --example dependency-audit -- <vendor-dir>
 <qemu-serial-log> <output.json>` compares static and delay imports with
 the actual `winrun --exports` manifest emitted in QEMU. It follows vendor
 exports/forwarders and distinguishes missing DLLs, contracts and symbols.
@@ -71,7 +71,7 @@ per process) and `Host::publish` offers a freshly relocated image before its
 imports are bound. `winrun` implements them with the kernel's shared image
 sections ([memory.md](memory.md#shared-executable-images-kernelsrcimagers)).
 
-`compatibility/win32` provides the OSyx mapping backend and `/bin/winrun`:
+`compatibility/win32` provides the FerNT mapping backend and `/bin/winrun`:
 DLL search, initializers, TLS callbacks/templates, PEB/TEB, GS-base and the
 Windows x64 calling convention. Both console and GUI subsystem programs
 run in the calling ring-3 process. The executable is loaded from the VFS;

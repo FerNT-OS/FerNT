@@ -1,0 +1,205 @@
+name: Release channels
+
+# Multi-channel builds and releases:
+#   push canary branch      -> FERNT_CHANNEL=canary, rolling canary-latest pre-release
+#   push main branch        -> FERNT_CHANNEL=dev, rolling dev-latest pre-release
+#   tag v*-beta*            -> FERNT_CHANNEL=beta, tagged pre-release
+#   tag v*-preview* / v*-rc* -> FERNT_CHANNEL=preview, tagged pre-release
+#   tag v* (no suffix)      -> FERNT_CHANNEL=release, signed standard release
+# Stable releases use the RELEASE_SIGNING_KEY secret (hex Ed25519, matching
+# shared/update/release.pub); it never enters the repository.
+on:
+  push:
+    branches: [canary, main]
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-channels-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and publish channel artifacts
+    if: >-
+      !contains(github.event.head_commit.message, '[skip release]') &&
+      !contains(github.event.head_commit.message, '/norelease')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release channel
+        id: channel
+        shell: bash
+        run: |
+          set -euo pipefail
+          event="${GITHUB_EVENT_NAME}"
+          ref="${GITHUB_REF}"
+          channel=""
+          tag=""
+          version=""
+          rolling=false
+          prerelease=false
+          title=""
+          if [ "$event" = push ] && [[ "$ref" == refs/heads/* ]]; then
+            branch="${ref#refs/heads/}"
+            case "$branch" in
+              canary)
+                channel=canary
+                tag=canary-latest
+                rolling=true
+                prerelease=true
+                title='FerNT Canary (rolling)'
+                ;;
+              main)
+                channel=dev
+                tag=dev-latest
+                rolling=true
+                prerelease=true
+                title='FerNT Developer Edition (rolling)'
+                ;;
+              *)
+                echo "::error::unsupported branch '$branch' for channel releases"
+                exit 1
+                ;;
+            esac
+          elif [ "$event" = push ] && [[ "$ref" == refs/tags/v* ]]; then
+            tag="${ref#refs/tags/}"
+            version="${tag#v}"
+            case "$tag" in
+              v*-beta*)
+                channel=beta
+                prerelease=true
+                title="FerNT Beta $version"
+                ;;
+              v*-preview*|v*-rc*)
+                channel=preview
+                prerelease=true
+                title="FerNT Release Preview $version"
+                ;;
+              v[0-9]*)
+                if [[ "$tag" == *-* ]]; then
+                  echo "::error::unsupported pre-release suffix in tag '$tag' (use v*-beta*, v*-preview* or v*-rc*)"
+                  exit 1
+                fi
+                if [[ ! "$tag" =~ ^v[0-9]+(\.[0-9]+)+$ ]]; then
+                  echo "::error::release tag '$tag' must be vMAJOR.MINOR[.PATCH]"
+                  exit 1
+                fi
+                channel=release
+                prerelease=false
+                title="FerNT $version"
+                ;;
+              *)
+                echo "::error::unsupported release tag '$tag'"
+                exit 1
+                ;;
+            esac
+          else
+            echo "::error::unsupported release trigger event=$event ref=$ref"
+            exit 1
+          fi
+          {
+            echo "channel=$channel"
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "rolling=$rolling"
+            echo "prerelease=$prerelease"
+            echo "title=$title"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils clang cpio e2fsprogs lld mingw-w64 python3 zstd
+
+      - name: Install Rust targets
+        run: rustup show
+
+      - name: Build channel images and rootfs
+        env:
+          FERNT_CHANNEL: ${{ steps.channel.outputs.channel }}
+          VERSION_OVERRIDE: ${{ steps.channel.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -n "$VERSION_OVERRIDE" ]; then
+            printf '%s\n' "$VERSION_OVERRIDE" > VERSION
+          fi
+          bash scripts/build-linux.sh build/release
+
+      - name: Sign the system update
+        if: steps.channel.outputs.channel == 'release'
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          VERSION: ${{ steps.channel.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$RELEASE_SIGNING_KEY" ]; then
+            echo '::error::Add the Ed25519 release key (the hex file release.ps1 uses) as the RELEASE_SIGNING_KEY repository secret.'
+            exit 1
+          fi
+          umask 077
+          key="$RUNNER_TEMP/release-signing.key"
+          printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key"
+          cargo run -q --locked -p fernt-update --example release -- \
+            build build/release/rootfs.tar "$VERSION" "$key" build/release
+          rm -f "$key"
+
+      - name: Prepare release artifacts
+        env:
+          CHANNEL: ${{ steps.channel.outputs.channel }}
+        run: |
+          set -euo pipefail
+          rm -f build/release/rootfs.tar
+          if [ "$CHANNEL" = release ]; then
+            for f in manifest.txt manifest.sig payload.bin; do
+              test -s "build/release/$f" || { echo "::error::missing build/release/$f"; exit 1; }
+            done
+          fi
+          ls -l build/release
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ steps.channel.outputs.channel }}
+          TAG: ${{ steps.channel.outputs.tag }}
+          TITLE: ${{ steps.channel.outputs.title }}
+          ROLLING: ${{ steps.channel.outputs.rolling }}
+          PRERELEASE: ${{ steps.channel.outputs.prerelease }}
+          VERSION: ${{ steps.channel.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(build/release/*.iso build/release/*.img)
+          if [ "${#files[@]}" -lt 1 ]; then
+            echo "::error::no channel images built"
+            exit 1
+          fi
+          if [ "$CHANNEL" = release ]; then
+            files+=(build/release/manifest.txt build/release/manifest.sig build/release/payload.bin)
+          fi
+          if [ "$ROLLING" = true ]; then
+            gh release delete "$TAG" --yes --cleanup-tag || true
+            gh release create "$TAG" "${files[@]}" \
+              --target "$GITHUB_SHA" \
+              --title "$TITLE" \
+              --prerelease \
+              --notes "Rolling pre-release built automatically from ${GITHUB_REF_NAME} at ${GITHUB_SHA}."
+          elif [ "$PRERELEASE" = true ]; then
+            gh release create "$TAG" "${files[@]}" \
+              --target "$GITHUB_SHA" \
+              --title "$TITLE" \
+              --prerelease \
+              --generate-notes
+          else
+            gh release create "$TAG" "${files[@]}" \
+              --target "$GITHUB_SHA" \
+              --title "$TITLE" \
+              --generate-notes
+          fi

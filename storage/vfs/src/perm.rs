@@ -4,7 +4,7 @@
 //! check; execute permission on regular files still needs at least one
 //! execute bit, as on Unix.
 
-use osyx_abi::{FileStat, KIND_DIR, MODE_STICKY, ROOT_UID};
+use fernt_abi::{FileStat, KIND_DIR, MODE_STICKY, ROOT_UID};
 
 /// Credentials of the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,7 +69,7 @@ pub fn may_chmod(st: &FileStat, cred: &Cred) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use osyx_abi::KIND_FILE;
+    use fernt_abi::KIND_FILE;
 
     fn st(mode: u32, uid: u32, gid: u32, kind: u32) -> FileStat {
         FileStat { mode, uid, gid, kind, ..Default::default() }

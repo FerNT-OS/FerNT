@@ -158,7 +158,7 @@ mod tests {
         }
         assert!(roundtrip(&p) < 200);
         // Text-like data with repeats.
-        let text = b"OSyx compressed memory keeps cold pages small. ";
+        let text = b"FerNT compressed memory keeps cold pages small. ";
         for (i, b) in p.iter_mut().enumerate() {
             *b = text[i % text.len()];
         }

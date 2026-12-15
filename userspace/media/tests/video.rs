@@ -2,7 +2,7 @@
 //! (`make_video_fixtures.py`): inter frames, golden and alternate
 //! references, several token partitions, odd sizes.
 
-use osyx_media::vp8;
+use fernt_media::vp8;
 
 fn read(name: &str) -> Vec<u8> {
     std::fs::read(format!("{}/tests/data/video/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
@@ -91,7 +91,7 @@ fn pcm(name: &str) -> (u32, usize, Vec<i16>) {
 /// FFmpeg's decoders.
 #[test]
 fn movies_match_ffmpeg() {
-    use osyx_media::video::Movie;
+    use fernt_media::video::Movie;
     let mut report = Vec::new();
     for (file, name) in
         [("movie-opus.webm", "movie-opus"), ("movie-vorbis.webm", "movie-vorbis"), ("movie-mkv.mkv", "movie-mkv")]
@@ -137,7 +137,7 @@ fn movies_match_ffmpeg() {
 /// Seeking lands on the right picture and sample.
 #[test]
 fn movie_seeking() {
-    use osyx_media::video::Movie;
+    use fernt_media::video::Movie;
     let movie = Movie::open(read("movie-opus.webm")).unwrap();
     let (w, h, want) = reference("movie-opus");
     let mut video = movie.video().unwrap().unwrap();

@@ -3,7 +3,7 @@
 //! windowscodecs (format conversion), bcryptprimitives (the process
 //! random generator) and shcore (monitor scaling).
 //!
-//! OSyx has one display at 96 DPI and 100% scale, exposes no Windows
+//! FerNT has one display at 96 DPI and 100% scale, exposes no Windows
 //! device interfaces (lists are empty and no device arrival is ever
 //! reported to a registered notification), has no Kernel Transaction
 //! Manager, and no WIC codecs.
@@ -245,8 +245,8 @@ pub fn windowscodecs_exports() -> Vec<(&'static str, u64)> {
 
 /// Visual styles are off: the desktop draws its own widgets, so there is no
 /// theme to hand out and every query says so. Programs then take the classic
-/// drawing path, which is the one OSyx implements (user32/gdi32), instead of
-/// asking for theme parts OSyx cannot draw.
+/// drawing path, which is the one FerNT implements (user32/gdi32), instead of
+/// asking for theme parts FerNT cannot draw.
 extern "win64" fn IsThemeActive() -> u8 {
     0
 }
@@ -305,7 +305,7 @@ pub fn uxtheme_exports() -> Vec<(&'static str, u64)> {
 // ---- bcryptprimitives ------------------------------------------------------------------------
 
 /// Fills `buf` from the kernel's CSPRNG (/dev/random). Windows documents
-/// ProcessPrng as never failing; if the device is unreadable OSyx has no
+/// ProcessPrng as never failing; if the device is unreadable FerNT has no
 /// safe answer, so the process ends rather than use predictable bytes.
 extern "win64" fn ProcessPrng(buf: *mut u8, len: usize) -> i32 {
     if len == 0 {
@@ -396,8 +396,8 @@ const STATUS_INVALID_PARAMETER_P: u32 = 0xC000_000D;
 /// Charging, Discharging, Spare1[3], Tag, MaxCapacity and
 /// RemainingCapacity (mWh), Rate (mW, negative while discharging),
 /// EstimatedTime (seconds, -1 unknown), DefaultAlert1 and 2 (mWh).
-fn battery_state(battery: Option<osyx_abi::battery::Status>) -> [u8; 32] {
-    use osyx_abi::battery::State;
+fn battery_state(battery: Option<fernt_abi::battery::Status>) -> [u8; 32] {
+    use fernt_abi::battery::State;
     let mut out = [0u8; 32];
     let put = |out: &mut [u8; 32], at: usize, v: u32| out[at..at + 4].copy_from_slice(&v.to_le_bytes());
     put(&mut out, 20, u32::MAX);
@@ -430,9 +430,9 @@ fn battery_state(battery: Option<osyx_abi::battery::Status>) -> [u8; 32] {
 fn power_capabilities() -> [u8; 76] {
     let mut c = [0u8; 76];
     c[0] = 1; // PowerButtonPresent
-    c[2] = os_std::fs::metadata(osyx_abi::LID_STATUS_PATH).is_ok() as u8; // LidPresent
+    c[2] = os_std::fs::metadata(fernt_abi::LID_STATUS_PATH).is_ok() as u8; // LidPresent
     c[7] = 1; // SystemS5
-    c[13] = os_std::fs::metadata(osyx_abi::THERMAL_STATUS_PATH).is_ok() as u8; // ThermalControl
+    c[13] = os_std::fs::metadata(fernt_abi::THERMAL_STATUS_PATH).is_ok() as u8; // ThermalControl
     c[15] = 100; // ProcessorMinThrottle
     c[16] = 100; // ProcessorMaxThrottle
     c[30] = crate::procinfo::battery().is_some_and(|b| b.present()) as u8; // SystemBatteriesPresent
@@ -515,7 +515,7 @@ extern "win64" fn PowerGetActiveScheme(_root: u64, out: *mut u64) -> u32 {
     ERROR_SUCCESS
 }
 
-/// The scheme has no stored setting values: OSyx's power policy is the
+/// The scheme has no stored setting values: FerNT's power policy is the
 /// scheduler's, not per-setting.
 extern "win64" fn PowerReadACValue(
     _root: u64,
@@ -734,7 +734,7 @@ const WTD_STATEACTION_VERIFY: u32 = 1;
 const WTD_STATEACTION_CLOSE: u32 = 2;
 const WTD_CHOICE_FILE: u32 = 1;
 
-/// WINTRUST_ACTION_GENERIC_VERIFY_V2, the only action OSyx implements.
+/// WINTRUST_ACTION_GENERIC_VERIFY_V2, the only action FerNT implements.
 const WINTRUST_ACTION_GENERIC_VERIFY_V2: [u8; 16] =
     [0x6b, 0xc5, 0xaa, 0x00, 0x44, 0xcd, 0xd0, 0x11, 0x8c, 0xc2, 0x00, 0xc0, 0x4f, 0xc2, 0x95, 0xee];
 
@@ -830,7 +830,7 @@ fn pe_signature(f: &mut os_std::fs::File) -> PeSignature {
 
 /// Checks the WINTRUST_DATA of a WTD_STATEACTION_VERIFY call and, when the
 /// file carries a decodable Authenticode signature, records provider state.
-/// OSyx has no trust store: the signature's chain and digest are not
+/// FerNT has no trust store: the signature's chain and digest are not
 /// evaluated, so this is a structural check, not a trust decision.
 fn verify_authenticode(wtd: *mut u8) -> Result<(), u32> {
     let choice = unsafe { teb::get::<u32>(wtd as u64, WTD_UNION_CHOICE) };
@@ -845,7 +845,7 @@ fn verify_authenticode(wtd: *mut u8) -> Result<(), u32> {
     let Some(win) = (unsafe { path::wide_to_string(path_ptr as *const u16) }) else {
         return Err(E_INVALIDARG);
     };
-    let Ok(os) = path::to_osyx(&win, &crate::kernel32::cwd_win()) else {
+    let Ok(os) = path::to_fernt(&win, &crate::kernel32::cwd_win()) else {
         return Err(HRESULT_FILE_NOT_FOUND);
     };
     let Ok(mut file) = os_std::fs::File::open(&os) else {
@@ -936,7 +936,7 @@ const CPD_SIGNERS: usize = 128;
 const SGNR_SIZE: u64 = 64;
 
 /// Signer `index` (or its counter-signer `counter`) of verified provider
-/// data. A state OSyx made has no signers, so this finds none there.
+/// data. A state FerNT made has no signers, so this finds none there.
 extern "win64" fn WTHelperGetProvSignerFromChain(data: u64, index: u32, counter_signer: i32, counter: u32) -> u64 {
     if data == 0 || !PROVIDER_STATES.lock().unwrap().contains(&data) {
         return 0;
@@ -976,7 +976,7 @@ extern "win64" fn WTHelperGetProvCertFromChain(signer: u64, index: u32) -> u64 {
 
 // ---- catalog administration ------------------------------------------------------------
 //
-// OSyx installs no security catalogs, so no file hash is ever found in
+// FerNT installs no security catalogs, so no file hash is ever found in
 // one: catalog contexts exist and hashes are computed, but enumeration
 // finds nothing and there is never catalog info to read.
 
@@ -1138,7 +1138,7 @@ const AVRT_HANDLE: u64 = 0xA7A7;
 
 /// avrt.dll (MMCSS). Windows always has it, and audio code (cubeb's WASAPI
 /// backend) calls it from its audio thread; without it a function pointer
-/// stayed null there. OSyx has no multimedia scheduling classes, so
+/// stayed null there. FerNT has no multimedia scheduling classes, so
 /// registering succeeds without changing the thread's priority.
 pub fn avrt_exports() -> Vec<(&'static str, u64)> {
     export_table![
@@ -1155,13 +1155,13 @@ pub fn avrt_exports() -> Vec<(&'static str, u64)> {
 /// "Capture", ...) get above-normal priority.
 fn avrt_level(task: &str) -> u64 {
     match task.to_ascii_lowercase().as_str() {
-        "pro audio" | "audio" | "playback" | "window manager" => osyx_abi::priority::REALTIME,
-        _ => osyx_abi::priority::ABOVE_NORMAL,
+        "pro audio" | "audio" | "playback" | "window manager" => fernt_abi::priority::REALTIME,
+        _ => fernt_abi::priority::ABOVE_NORMAL,
     }
 }
 
 fn avrt_register(task: Option<String>, task_index: *mut u32) -> u64 {
-    let level = task.as_deref().map_or(osyx_abi::priority::ABOVE_NORMAL, avrt_level);
+    let level = task.as_deref().map_or(fernt_abi::priority::ABOVE_NORMAL, avrt_level);
     let _ = os_sys::thread_priority(0, level);
     if !task_index.is_null() {
         // SAFETY: the caller's task index out parameter.
@@ -1192,7 +1192,7 @@ extern "win64" fn AvSetMmMaxThreadCharacteristicsA(first: *const u8, _second: *c
 
 extern "win64" fn AvRevertMmThreadCharacteristics(handle: u64) -> i32 {
     if handle == AVRT_HANDLE {
-        let _ = os_sys::thread_priority(0, osyx_abi::priority::NORMAL);
+        let _ = os_sys::thread_priority(0, fernt_abi::priority::NORMAL);
         1
     } else {
         fail(ERROR_INVALID_HANDLE, 0)

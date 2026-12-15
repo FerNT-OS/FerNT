@@ -1,4 +1,4 @@
-# OSyx builds on stable Rust; no nightly features are used.
+# FerNT builds on stable Rust; no nightly features are used.
 [toolchain]
 channel = "stable"
 components = ["rustfmt", "clippy"]

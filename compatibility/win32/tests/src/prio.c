@@ -1,8 +1,8 @@
 /* Critical sections and priority inheritance. A LOWEST thread holds a
  * critical section while a NORMAL thread keeps the same CPU busy and a
  * HIGHEST thread waits for the section; afterwards several threads of both
- * priorities contend for one section on every CPU. On OSyx the kernel32
- * extension OsyxThreadPriorityInfo shows the scheduler's view (own,
+ * priorities contend for one section on every CPU. On FerNT the kernel32
+ * extension FerNTThreadPriorityInfo shows the scheduler's view (own,
  * effective, boost and inherited priority, one byte each), so inheritance
  * and its end are checked exactly; on Windows, which has no such export,
  * only the behaviour is checked. */
@@ -10,7 +10,7 @@
 
 typedef ULONGLONG (WINAPI *info_fn)(DWORD);
 
-/* osyx_abi::priority levels of THREAD_PRIORITY_LOWEST/NORMAL/HIGHEST. */
+/* fernt_abi::priority levels of THREAD_PRIORITY_LOWEST/NORMAL/HIGHEST. */
 #define LEVEL_LOW 1
 #define LEVEL_NORMAL 3
 #define LEVEL_HIGH 5
@@ -218,7 +218,7 @@ void start(void) {
     int cpus = (int)si.dwNumberOfProcessors;
     if (cpus > 16) cpus = 16;
     cpu = cpus > 1 ? cpus - 1 : 0;
-    info_of = (info_fn)(void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "OsyxThreadPriorityInfo");
+    info_of = (info_fn)(void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "FerNTThreadPriorityInfo");
     pin(0);
     if (cpus < 2) {
         put("prio: one CPU, inheritance checks need two\r\n");

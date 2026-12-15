@@ -21,7 +21,7 @@ def picture():
         d.line((i, 0, 600 - i, 210), fill=0, width=1 + i % 5)
     d.ellipse((100, 40, 300, 180), outline=0, width=6)
     d.rectangle((400, 20, 600, 120), fill=0)
-    d.text((410, 140), "OSyx CCITT fax 0123456789", fill=0)
+    d.text((410, 140), "FerNT CCITT fax 0123456789", fill=0)
     return img
 
 

@@ -11,7 +11,7 @@ use crate::mem::{alloc_frame, alloc_frame_dirty, free_frame, phys_to_virt, PAGE_
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
-use osyx_abi::Errno;
+use fernt_abi::Errno;
 
 /// Frames held by all shared memory objects (diagnostics).
 static SHARED_FRAMES: AtomicU64 = AtomicU64::new(0);
@@ -31,7 +31,7 @@ pub struct SharedMemory {
 impl SharedMemory {
     /// `size` bytes (rounded up to pages) of zeroed memory.
     pub fn new(size: u64) -> Result<Arc<SharedMemory>, Errno> {
-        if size == 0 || size > osyx_abi::ipc::MAX_SHM {
+        if size == 0 || size > fernt_abi::ipc::MAX_SHM {
             return Err(Errno::InvalidArgument);
         }
         let pages = size.div_ceil(PAGE_SIZE);

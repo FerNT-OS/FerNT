@@ -1,11 +1,11 @@
-# Shared helpers for the OSyx PowerShell scripts. Dot-source this file.
+# Shared helpers for the FerNT PowerShell scripts. Dot-source this file.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $Script:Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $Script:BuildDir = Join-Path $Root 'build'
 $Script:EspDir = Join-Path $BuildDir 'esp'
-$Script:DiskImage = Join-Path $BuildDir 'osyx.img'
+$Script:DiskImage = Join-Path $BuildDir 'fernt.img'
 $Script:EspImage = Join-Path $BuildDir 'esp.img'
 $Script:RootImage = Join-Path $BuildDir 'root.img'
 $Script:EspSizeMiB = 64
@@ -45,13 +45,31 @@ function Invoke-Checked([string]$What, [scriptblock]$Block) {
 
 $Script:RootSizeMiB = 256
 
+# Release channel metadata and channel-specific image file names. Reads
+# FERNT_CHANNEL (canary, dev, beta, preview or release; default dev).
+function Get-FerntChannel {
+    $raw = $env:FERNT_CHANNEL
+    if ([string]::IsNullOrWhiteSpace($raw)) { $name = 'dev' } else { $name = $raw.Trim().ToLowerInvariant() }
+    switch ($name) {
+        { $_ -in @('canary', 'dev', 'beta', 'preview', 'release') } { }
+        default { throw "unsupported FERNT_CHANNEL '$name'; expected canary, dev, beta, preview or release" }
+    }
+    $suffix = if ($name -eq 'release') { '' } else { "-$name" }
+    [pscustomobject]@{
+        Name = $name
+        Suffix = $suffix
+        UsbImage = "fernt$suffix--live-usb.img"
+        IsoImage = "fernt$suffix--live.iso"
+    }
+}
+
 # The ESP, root image and cargo output belong to one workspace. Serialize
 # complete builds, including vendor extraction and copying files through WSL.
 function Enter-BuildLock {
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $digest = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Root.ToLowerInvariant())) }
     finally { $sha.Dispose() }
-    $name = 'Local\OSyx.Build.' + ([BitConverter]::ToString($digest) -replace '-', '')
+    $name = 'Local\FerNT.Build.' + ([BitConverter]::ToString($digest) -replace '-', '')
     $mutex = New-Object Threading.Mutex($false, $name)
     try {
         try { $owned = $mutex.WaitOne(0) }
@@ -92,37 +110,38 @@ function New-ReleaseTar([string]$BinDir, [string]$Output) {
     Invoke-Checked 'release tar' { wsl.exe -d Ubuntu-24.04 -u root -- bash $script $bin $out 0 tar }
 }
 
-# Builds build/osyx-live.iso from the ESP files build.ps1 already made
+# Builds build/fernt-<channel>--live.iso from the ESP files build.ps1 already made
 # (BOOTX64.EFI, KERNEL.ELF, CMDLINE.TXT) and `$BinDir`: the tree is packed
 # as the compressed live root (stripped, cpio + zlib), the ESP files go
 # into a FAT16 El Torito boot image and are also visible in ISO9660 for
 # UEFI-aware USB tools such as Rufus. There is no hybrid MBR.
 function New-LiveImage([string]$BinDir) {
+    $channel = Get-FerntChannel
     $liveDir = Join-Path $BuildDir 'live'
     $esp = Join-Path $liveDir 'esp'
     if (Test-Path -LiteralPath $esp) { Remove-Item -LiteralPath $esp -Recurse -Force }
-    New-Item -ItemType Directory -Force (Join-Path $esp 'EFI\BOOT'), (Join-Path $esp 'EFI\OSYX\BIN') | Out-Null
+    New-Item -ItemType Directory -Force (Join-Path $esp 'EFI\BOOT'), (Join-Path $esp 'EFI\FERNT\BIN') | Out-Null
     Copy-Item (Join-Path $EspDir 'EFI\BOOT\BOOTX64.EFI') (Join-Path $esp 'EFI\BOOT\BOOTX64.EFI') -Force
-    Copy-Item (Join-Path $EspDir 'EFI\OSYX\CMDLINE.TXT') (Join-Path $esp 'EFI\OSYX\CMDLINE.TXT') -Force
-    $kernel = ConvertTo-WslPath (Join-Path $EspDir 'EFI\OSYX\KERNEL.ELF')
-    $stripped = ConvertTo-WslPath (Join-Path $esp 'EFI\OSYX\KERNEL.ELF')
+    Copy-Item (Join-Path $EspDir 'EFI\FERNT\CMDLINE.TXT') (Join-Path $esp 'EFI\FERNT\CMDLINE.TXT') -Force
+    $kernel = ConvertTo-WslPath (Join-Path $EspDir 'EFI\FERNT\KERNEL.ELF')
+    $stripped = ConvertTo-WslPath (Join-Path $esp 'EFI\FERNT\KERNEL.ELF')
     Invoke-Checked 'kernel strip' { wsl.exe -d Ubuntu-24.04 -u root -- bash -c "cp '$kernel' '$stripped' && strip --strip-all '$stripped'" }
     $script = ConvertTo-WslPath (Join-Path $PSScriptRoot 'mkrootfs.sh')
     $bin = ConvertTo-WslPath $BinDir
-    $archive = ConvertTo-WslPath (Join-Path $esp 'EFI\OSYX\BIN\rootfs.z')
+    $archive = ConvertTo-WslPath (Join-Path $esp 'EFI\FERNT\BIN\rootfs.z')
     Invoke-Checked 'live root' { wsl.exe -d Ubuntu-24.04 -u root -- bash $script $bin $archive 0 live }
     $fat = Join-Path $liveDir 'esp.img'
     Invoke-Checked 'live FAT16' { python (Join-Path $PSScriptRoot 'mkfat16.py') $fat $esp }
-    Invoke-Checked 'live ISO' { python (Join-Path $PSScriptRoot 'mkiso.py') (Join-Path $BuildDir 'osyx-live.iso') $fat $esp }
+    Invoke-Checked 'live ISO' { python (Join-Path $PSScriptRoot 'mkiso.py') (Join-Path $BuildDir $channel.IsoImage) $fat $esp }
     # The same ESP as a GPT disk image for USB sticks (written byte for
     # byte): FAT32 EFI system partition only, the system runs from RAM.
     $usbEsp = Join-Path $liveDir 'usb-esp.img'
     $espMiB = [math]::Max(64, [int][math]::Ceiling(((Get-ChildItem $esp -Recurse -File | Measure-Object Length -Sum).Sum / 1MB) * 1.3) + 16)
-    Invoke-Checked 'USB ESP' { cargo run -q -p osyx-fat --example mkfat32 -- $usbEsp $espMiB OSYX-LIVE $esp }
-    Invoke-Checked 'USB image' { cargo run -q -p osyx-part --example mkdisk -- (Join-Path $BuildDir 'osyx-live-usb.img') ($espMiB + 2) "esp:$usbEsp" }
+    Invoke-Checked 'USB ESP' { cargo run -q -p fernt-fat --example mkfat32 -- $usbEsp $espMiB FERNT-LIVE $esp }
+    Invoke-Checked 'USB image' { cargo run -q -p fernt-part --example mkdisk -- (Join-Path $BuildDir $channel.UsbImage) ($espMiB + 2) "esp:$usbEsp" }
 }
 
-# Copies the root partition out of build/osyx.img into build/root.img.
+# Copies the root partition out of build/fernt.img into build/root.img.
 function Save-RootPartition {
     $src = [IO.File]::OpenRead($Script:DiskImage)
     $dst = $null
@@ -147,10 +166,10 @@ function Save-RootPartition {
             [void]$src.Seek($entryOffset + 32, 'Begin')
             $first = $reader.ReadUInt64(); $last = $reader.ReadUInt64()
             if ($last -lt $first -or $last -ge [uint64]($src.Length / 512)) { throw 'invalid GPT root extent' }
-            if ($null -ne $offset) { throw 'more than one OSyx root partition' }
+            if ($null -ne $offset) { throw 'more than one FerNT root partition' }
             $offset = [long]$first * 512; $len = [long]($last - $first + 1) * 512
         }
-        if ($null -eq $offset) { throw 'OSyx root partition not found in GPT' }
+        if ($null -eq $offset) { throw 'FerNT root partition not found in GPT' }
         $dst = [IO.File]::Create($Script:RootImage)
         [void]$src.Seek($offset, 'Begin')
         $buf = New-Object byte[] (4MB)
@@ -164,10 +183,10 @@ function Save-RootPartition {
     } finally { $src.Close(); if ($null -ne $dst) { $dst.Close() } }
 }
 
-# Packs build/esp into a FAT32 image and assembles build/osyx.img: GPT with
+# Packs build/esp into a FAT32 image and assembles build/fernt.img: GPT with
 # the EFI system partition and, if build/root.img exists, the ext4 root.
 function New-DiskImage {
-    Invoke-Checked 'ESP image' { cargo run -q -p osyx-fat --example mkfat32 -- $Script:EspImage $Script:EspSizeMiB OSYX-ESP $Script:EspDir }
+    Invoke-Checked 'ESP image' { cargo run -q -p fernt-fat --example mkfat32 -- $Script:EspImage $Script:EspSizeMiB FERNT-ESP $Script:EspDir }
     $parts = @("esp:$($Script:EspImage)")
     $size = $Script:EspSizeMiB + 2
     if (Test-Path $Script:RootImage) {
@@ -176,10 +195,10 @@ function New-DiskImage {
     }
     # Publish a complete image atomically. Truncating the file in place
     # corrupts the view of any QEMU instance still booted from that image.
-    $stagedDisk = Join-Path $BuildDir ("osyx-{0}.tmp.img" -f [guid]::NewGuid().ToString('N'))
+    $stagedDisk = Join-Path $BuildDir ("fernt-{0}.tmp.img" -f [guid]::NewGuid().ToString('N'))
     $backupDisk = $stagedDisk + '.previous'
     try {
-        Invoke-Checked 'disk image' { cargo run -q -p osyx-part --example mkdisk -- $stagedDisk $size @parts }
+        Invoke-Checked 'disk image' { cargo run -q -p fernt-part --example mkdisk -- $stagedDisk $size @parts }
         if (Test-Path -LiteralPath $Script:DiskImage) {
             # A real backup path also works in Windows PowerShell 5.1,
             # whose binder converts $null string arguments into "".
@@ -187,8 +206,8 @@ function New-DiskImage {
                 [IO.File]::Replace($stagedDisk, $Script:DiskImage, $backupDisk)
             } catch [IO.IOException] {
                 # Test boots (test.ps1, desktop/net/win-test) run QEMU on
-                # build/osyx.img itself; run-qemu.ps1 uses a private copy.
-                throw "build/osyx.img is open in another process (a QEMU test run?): $($_.Exception.GetBaseException().Message) Wait for scripts/test.ps1 to finish and build again."
+                # build/fernt.img itself; run-qemu.ps1 uses a private copy.
+                throw "build/fernt.img is open in another process (a QEMU test run?): $($_.Exception.GetBaseException().Message) Wait for scripts/test.ps1 to finish and build again."
             }
         } else {
             [IO.File]::Move($stagedDisk, $Script:DiskImage)
@@ -218,8 +237,8 @@ function Test-Whpx {
     return $Script:Whpx
 }
 
-# Returns the QEMU argument list for booting build/osyx.img.
-function Get-QemuArgs([string]$SerialLog, [switch]$Headless, [int]$MemoryMiB = 512, [int]$QmpPort = 0, [switch]$Gdb, [switch]$NoRng, [switch]$NoUsb, [switch]$NoNet, [string]$HostFwd = '', [switch]$Gpu, [string]$GpuSize = '', [string]$DiskFile = 'build/osyx.img', [switch]$NoDisk, [string]$Cdrom = '', [ValidateRange(1,16)][int]$CpuCount = 1, [ValidateSet('auto','whpx','tcg')][string]$Accel = 'auto', [string]$Nic = 'virtio-net-pci', [string]$Audio = '') {
+# Returns the QEMU argument list for booting build/fernt.img.
+function Get-QemuArgs([string]$SerialLog, [switch]$Headless, [int]$MemoryMiB = 512, [int]$QmpPort = 0, [switch]$Gdb, [switch]$NoRng, [switch]$NoUsb, [switch]$NoNet, [string]$HostFwd = '', [switch]$Gpu, [string]$GpuSize = '', [string]$DiskFile = 'build/fernt.img', [switch]$NoDisk, [string]$Cdrom = '', [ValidateRange(1,16)][int]$CpuCount = 1, [ValidateSet('auto','whpx','tcg')][string]$Accel = 'auto', [string]$Nic = 'virtio-net-pci', [string]$Audio = '') {
     if (-not $Script:QemuBinary) { throw 'qemu-system-x86_64 not found (run scripts/check-env.ps1)' }
     if (-not $Script:Ovmf) { throw 'OVMF (edk2-x86_64-code.fd) not found' }
     $accelArgs = @()
@@ -263,7 +282,7 @@ function Get-QemuArgs([string]$SerialLog, [switch]$Headless, [int]$MemoryMiB = 5
         $a += @('-netdev', $nd, '-device', "$Nic,netdev=n0,mac=52:54:00:12:34:56")
     }
     # USB input through the native xHCI driver (no PS/2 driver exists, so
-    # the keyboard and mouse can only reach OSyx this way).
+    # the keyboard and mouse can only reach FerNT this way).
     if (-not $NoUsb) {
         $a += @('-device', 'qemu-xhci,id=xhci', '-device', 'usb-kbd,bus=xhci.0,id=kbd', '-device', 'usb-mouse,bus=xhci.0,id=mouse')
     }

@@ -1,23 +1,23 @@
 //! The audio player built into Files: decodes WAV, FLAC, MP3, AAC, Ogg Vorbis and Opus
-//! with `osyx_media` on a thread of its own and writes 48 kHz stereo frames
+//! with `fernt_media` on a thread of its own and writes 48 kHz stereo frames
 //! to `/dev/audio`. The view shows the file, its format, the position on a
 //! seek bar, and Play/Pause, Back 10 s, Forward 10 s and a volume control.
 //!
 //! Keys: Space plays or pauses, Left/Right seek 5 s, Up/Down change the
 //! volume, Home goes to the start.
 
+use fernt_gfx::Rect;
+use fernt_input::{button, key};
+use fernt_media::audio::resample::Converter;
+use fernt_media::audio::{self, Decoder, Info};
+use fernt_ui::layout::contains;
+use fernt_ui::widget::{Button, ButtonStyle};
+use fernt_ui::{Align, Event as Ui, FontKind, Painter, Response};
 use os_std::fs::OpenOptions;
 use os_std::prelude::*;
 use os_std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use os_std::thread;
 use os_std::time::Duration;
-use osyx_gfx::Rect;
-use osyx_input::{button, key};
-use osyx_media::audio::resample::Converter;
-use osyx_media::audio::{self, Decoder, Info};
-use osyx_ui::layout::contains;
-use osyx_ui::widget::{Button, ButtonStyle};
-use osyx_ui::{Align, Event as Ui, FontKind, Painter, Response};
 
 /// Frames converted per write: small enough that pausing and seeking feel
 /// immediate, large enough to keep the card's 200 ms queue topped up.
@@ -270,10 +270,10 @@ impl AudioView {
 
     pub fn draw(&mut self, p: &mut Painter, r: Rect) {
         let t = *p.theme;
-        let (head, body) = osyx_ui::layout::split_top(r, 44);
+        let (head, body) = fernt_ui::layout::split_top(r, 44);
         p.fill(head, t.surface);
         p.hline(head.x, head.bottom() as i32 - 1, head.w, t.border);
-        osyx_ui::icon::draw(p, osyx_ui::Icon::Volume, Rect::new(head.x + 14, head.y + 12, 20, 20), t.text_dim);
+        fernt_ui::icon::draw(p, fernt_ui::Icon::Volume, Rect::new(head.x + 14, head.y + 12, 20, 20), t.text_dim);
         p.text_in(
             FontKind::Bold,
             Rect::new(head.x + 44, head.y, head.w.saturating_sub(160), head.h),

@@ -24,8 +24,8 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use osyx_abi::{Errno, ExecArgs, MAX_EXEC_ARGS, MAX_EXEC_STRINGS, MAX_PATH, PROGRAM_PATH};
-use osyx_elf::Segment;
+use fernt_abi::{Errno, ExecArgs, MAX_EXEC_ARGS, MAX_EXEC_STRINGS, MAX_PATH, PROGRAM_PATH};
+use fernt_elf::Segment;
 
 const MAX_CACHED_PAGES: usize = 16 * 1024;
 const MAX_CACHED_IMAGE_BYTES: usize = 64 << 20;
@@ -273,7 +273,7 @@ pub fn load(cx: &Lookup, name: &str) -> Result<Program, Errno> {
     if name.contains('/') {
         return read_executable(cx, name);
     }
-    osyx_vfs::path::validate_name(name)?;
+    fernt_vfs::path::validate_name(name)?;
     let mut denied = false;
     for dir in PROGRAM_PATH {
         match read_executable(cx, &alloc::format!("{dir}/{name}")) {
@@ -320,7 +320,7 @@ fn read_executable(cx: &Lookup, p: &str) -> Result<Program, Errno> {
 /// Reads into `buf` from `offset`; returns the bytes read (short at the end
 /// of the file).
 fn read_at(f: &mut vfs::OpenFile, offset: u64, buf: &mut [u8]) -> Result<usize, Errno> {
-    f.seek(offset as i64, osyx_abi::SEEK_SET)?;
+    f.seek(offset as i64, fernt_abi::SEEK_SET)?;
     let mut done = 0;
     while done < buf.len() {
         let n = f.read(&mut buf[done..])?;
@@ -392,14 +392,14 @@ fn read_ranges(f: &mut vfs::OpenFile, ranges: &[(u64, u64)]) -> Result<Vec<u8>, 
 /// The 16 `AT_RANDOM` bytes. Without an entropy source they are derived
 /// from the time stamp counter: unpredictable enough for nothing but
 /// distinguishing processes, which is all a program can expect then.
-pub fn random_bytes() -> [u8; osyx_abi::startup::RANDOM_LEN] {
-    let mut r = [0u8; osyx_abi::startup::RANDOM_LEN];
+pub fn random_bytes() -> [u8; fernt_abi::startup::RANDOM_LEN] {
+    let mut r = [0u8; fernt_abi::startup::RANDOM_LEN];
     if crate::random::fill(&mut r).is_err() {
-        let mut h = osyx_crypto::Sha256::new();
+        let mut h = fernt_crypto::Sha256::new();
         // SAFETY: RDTSC is available on every x86-64 CPU.
         h.update(&unsafe { core::arch::x86_64::_rdtsc() }.to_le_bytes());
         h.update(&crate::interrupts::ticks().to_le_bytes());
-        r.copy_from_slice(&h.finish()[..osyx_abi::startup::RANDOM_LEN]);
+        r.copy_from_slice(&h.finish()[..fernt_abi::startup::RANDOM_LEN]);
     }
     r
 }

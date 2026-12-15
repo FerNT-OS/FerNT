@@ -453,7 +453,7 @@ where
 /// Takes a number of parsers, and tries to apply each one to the input in order. Returns the
 /// result of the first one that succeeds, or fails if all of them fail.
 ///
-/// OSyx: a `macro_rules!` macro (upstream used nightly `decl_macro`), so every name it uses is
+/// FerNT: a `macro_rules!` macro (upstream used nightly `decl_macro`), so every name it uses is
 /// spelled with its full `$crate` path.
 macro_rules! choice {
     () => {

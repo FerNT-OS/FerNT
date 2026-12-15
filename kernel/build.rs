@@ -1,3 +1,5 @@
+include!("../build_support/channel.rs");
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -55,7 +57,7 @@ const BSD_SOURCES: &[&str] = &[
 ];
 
 fn find_clang() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("OSYX_CLANG") {
+    if let Some(p) = std::env::var_os("FERNT_CLANG") {
         return Some(PathBuf::from(p));
     }
     let candidates = [
@@ -71,15 +73,15 @@ fn find_clang() -> Option<PathBuf> {
 }
 
 fn build_bsd(dir: &Path) {
-    println!("cargo:rustc-check-cfg=cfg(osyx_bsd)");
+    println!("cargo:rustc-check-cfg=cfg(fernt_bsd)");
     let bsd = dir.join("../drivers/bsd");
     println!("cargo:rerun-if-changed={}", bsd.display());
-    println!("cargo:rerun-if-env-changed=OSYX_CLANG");
+    println!("cargo:rerun-if-env-changed=FERNT_CLANG");
     if std::env::var("TARGET").as_deref() != Ok("x86_64-unknown-none") {
         return;
     }
     let Some(clang) = find_clang() else {
-        println!("cargo:warning=clang not found: OpenBSD network drivers left out (set OSYX_CLANG)");
+        println!("cargo:warning=clang not found: OpenBSD network drivers left out (set FERNT_CLANG)");
         return;
     };
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
@@ -106,8 +108,8 @@ fn build_bsd(dir: &Path) {
                 "-ffunction-sections",
                 "-fdata-sections",
                 "-D_KERNEL",
-                // OSyx additions inside the OpenBSD sources are marked with it.
-                "-D__OSYX__",
+                // FerNT additions inside the OpenBSD sources are marked with it.
+                "-D__FERNT__",
                 "-w",
             ])
             .arg("-I")
@@ -123,7 +125,7 @@ fn build_bsd(dir: &Path) {
         assert!(status.success(), "clang failed on {src}");
         println!("cargo:rustc-link-arg-bins={}", obj.display());
     }
-    println!("cargo:rustc-cfg=osyx_bsd");
+    println!("cargo:rustc-cfg=fernt_bsd");
 }
 
 fn main() {
@@ -132,4 +134,5 @@ fn main() {
     println!("cargo:rustc-link-arg-bins=--no-dynamic-linker");
     println!("cargo:rerun-if-changed=linker.ld");
     build_bsd(Path::new(&dir));
+    fernt_emit_channel_metadata();
 }

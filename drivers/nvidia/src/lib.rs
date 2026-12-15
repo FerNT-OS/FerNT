@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! NVIDIA GPU admission, product matrix and boot-register identification.
 //!
-//! Portions ported from nvdriver (`nv-rs-core`, MIT) and adapted to OSyx.
-//! See `README.md` and `OSYX-CHANGES.md`. The split matches the upstream
+//! Portions ported from nvdriver (`nv-rs-core`, MIT) and adapted to FerNT.
+//! See `README.md` and `FERNT-CHANGES.md`. The split matches the upstream
 //! driver: `hardware` carries the recovered 580.178.04 product/admission
 //! tables and register-reader trait, `chip_arch` decodes `PMC_BOOT_0` and
 //! `PMC_BOOT_42`.
@@ -12,7 +12,7 @@
 //! three boot registers. This crate never dereferences MMIO. Admission and
 //! architecture decoding do not mean the GPU is initialized: GSP firmware,
 //! command submission, MMU setup and display modesetting are not implemented
-//! by OSyx yet.
+//! by FerNT yet.
 
 #![no_std]
 #![forbid(unsafe_code)]

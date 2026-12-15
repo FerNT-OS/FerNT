@@ -6,7 +6,7 @@
 //! the process-wide MTA, with the same counting and mode conflicts).
 //! OLE initialization owns separate per-thread nesting while acquiring one
 //! COM STA reference per successful call. Data-transfer APIs are separate.
-//! OSyx has no COM class registrations and no COM servers, in process or
+//! FerNT has no COM class registrations and no COM servers, in process or
 //! out of it, so class activation reports every class as not registered.
 #![allow(non_snake_case)]
 use crate::kernel32;
@@ -92,6 +92,10 @@ impl Com {
 
 fn initialized() -> bool {
     COM.lock().unwrap().threads.contains_key(&os_sys::gettid())
+}
+
+pub(crate) fn com_initialized() -> bool {
+    initialized()
 }
 
 fn initialize_apartment(com: &mut Com, tid: u64, kind: Apartment) -> u32 {
@@ -315,7 +319,7 @@ extern "win64" fn CoGetApartmentType(kind: *mut i32, qualifier: *mut i32) -> u32
 }
 
 /// Records the process's COM security. With no COM servers or remote
-/// calls on OSyx nothing ever authenticates with it, but it can be set
+/// calls on FerNT nothing ever authenticates with it, but it can be set
 /// once, after the caller has entered an apartment, as on Windows.
 #[allow(clippy::too_many_arguments)]
 extern "win64" fn CoInitializeSecurity(
@@ -354,11 +358,20 @@ extern "win64" fn CoCreateInstance(clsid: *const u8, outer: u64, _context: u32, 
         return CLASS_E_NOAGGREGATION;
     }
     // SAFETY: the caller's CLSID.
-    if !clsid.is_null() && unsafe { *(clsid as *const [u8; 16]) } == crate::shelllink::CLSID_SHELLLINK {
-        // SAFETY: the caller's IID and out pointer.
-        return unsafe { crate::shelllink::create(iid, out) };
+    if !clsid.is_null() {
+        let c = unsafe { *(clsid as *const [u8; 16]) };
+        if c == crate::shelllink::CLSID_SHELLLINK {
+            // SAFETY: the caller's IID and out pointer.
+            return unsafe { crate::shelllink::create(iid, out) };
+        }
+        if c == crate::propsys::CLSID_PROPERTY_SYSTEM {
+            return crate::propsys::create_property_system(iid, out);
+        }
+        if c == crate::propsys::CLSID_INMEMORYPROPERTYSTORE {
+            return crate::propsys::create_memory_property_store(iid as *const [u8; 16], out);
+        }
     }
-    REGDB_E_CLASSNOTREG // the other classes are not provided on OSyx
+    REGDB_E_CLASSNOTREG // the other classes are not provided on FerNT
 }
 
 /// IID_IForegroundTransfer {00000145-0000-0000-C000-000000000046}.
@@ -487,7 +500,7 @@ fn guid_from(s: *const u16, out: *mut u8, bad: u32) -> u32 {
     S_OK
 }
 
-/// OSyx registers no ProgIDs, so only GUID strings name a class.
+/// FerNT registers no ProgIDs, so only GUID strings name a class.
 extern "win64" fn CLSIDFromString(s: *const u16, out: *mut u8) -> u32 {
     guid_from(s, out, CO_E_CLASSSTRING)
 }

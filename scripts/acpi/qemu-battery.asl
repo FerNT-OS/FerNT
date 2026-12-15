@@ -4,17 +4,17 @@
  *
  *   qemu-system-x86_64 ... -acpitable file=scripts/acpi/qemu-battery.aml
  *
- * and OSyx shows a battery in the task bar and in Settings > Power, read
+ * and FerNT shows a battery in the task bar and in Settings > Power, read
  * by /bin/batteryd through the same firmware methods a laptop has (see
  * docs/testing.md, "Battery"). The battery starts at 76 % of a 50 Wh pack
  * that has aged to 45 Wh and discharges at 12 W, one percent every 9
  * seconds of the Timer operator, down to 5 %; then it charges back.
  *
- * Written for OSyx in the style laptop firmware uses (packages filled
+ * Written for FerNT in the style laptop firmware uses (packages filled
  * through arguments, a mutex, strings in buffers). Compile with:
  *   iasl scripts/acpi/qemu-battery.asl
  */
-DefinitionBlock ("", "SSDT", 2, "OSYX  ", "QEMUBAT ", 0x00000001)
+DefinitionBlock ("", "SSDT", 2, "FERNT ", "QEMUBAT ", 0x00000001)
 {
     Scope (\_SB)
     {
@@ -88,10 +88,10 @@ DefinitionBlock ("", "SSDT", 2, "OSYX  ", "QEMUBAT ", 0x00000001)
                     Local1--
                 }
 
-                BIXP [0x10] = "OSYX-QEMU-50"
+                BIXP [0x10] = "FERNT-QEMU-50"
                 BIXP [0x11] = SERN
                 BIXP [0x12] = "LION"
-                BIXP [0x13] = "OSyx"
+                BIXP [0x13] = "FerNT"
                 Return (BIXP)
             }
 

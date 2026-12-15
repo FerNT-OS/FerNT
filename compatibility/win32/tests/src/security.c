@@ -1,6 +1,6 @@
 /* Public Win64 layouts and observable SID/ACL/descriptor/token behaviour.
- * The same PE runs on Windows; OSyx-specific identity/unsupported checks
- * are gated by the runtime's OSYX environment variable. */
+ * The same PE runs on Windows; FerNT-specific identity/unsupported checks
+ * are gated by the runtime's FERNT environment variable. */
 #include "common.h"
 #include <sddl.h>
 _Static_assert(sizeof(SECURITY_DESCRIPTOR)==40,"Win64 descriptor ABI");
@@ -15,7 +15,7 @@ static BYTE *token_data(HANDLE token,TOKEN_INFORMATION_CLASS kind,DWORD *needed)
     return p;
 }
 void __stdcall start(void) {
-    char marker[16];int native=GetEnvironmentVariableA("OSYX",marker,sizeof marker)>0;
+    char marker[16];int native=GetEnvironmentVariableA("FERNT",marker,sizeof marker)>0;
     DWORD size=0;
     check("well-known SID size query",!CreateWellKnownSid(WinWorldSid,NULL,NULL,&size)&&size==12&&GetLastError()==ERROR_INSUFFICIENT_BUFFER);
     size=sizeof world;check("create actual World SID",CreateWellKnownSid(WinWorldSid,NULL,world,&size)&&size==12&&IsValidSid(world));
@@ -91,7 +91,7 @@ void __stdcall start(void) {
     check("token user contains valid in-buffer SID",data&&needed>=sizeof(TOKEN_USER)+8&&(BYTE *)user->User.Sid>=data+sizeof(TOKEN_USER)&&(BYTE *)user->User.Sid+GetLengthSid(user->User.Sid)<=data+needed&&IsValidSid(user->User.Sid));
     if(native&&data) {
         DWORD expected=0;char text[16];if(GetEnvironmentVariableA("WIN_EXPECT_UID",text,sizeof text))for(int i=0;text[i]>='0'&&text[i]<='9';i++)expected=expected*10+(DWORD)(text[i]-'0');
-        check("token UID is the real OSyx credential",GetSidIdentifierAuthority(user->User.Sid)->Value[5]==22&&*GetSidSubAuthorityCount(user->User.Sid)==2&&*GetSidSubAuthority(user->User.Sid,0)==1&&*GetSidSubAuthority(user->User.Sid,1)==expected);
+        check("token UID is the real FerNT credential",GetSidIdentifierAuthority(user->User.Sid)->Value[5]==22&&*GetSidSubAuthorityCount(user->User.Sid)==2&&*GetSidSubAuthority(user->User.Sid,0)==1&&*GetSidSubAuthority(user->User.Sid,1)==expected);
     }
     if(data)HeapFree(GetProcessHeap(),0,data);
     data=token_data(token,TokenOwner,&needed);check("token owner is a valid SID",data&&IsValidSid(((TOKEN_OWNER *)data)->Owner));if(data)HeapFree(GetProcessHeap(),0,data);

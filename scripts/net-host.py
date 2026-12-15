@@ -1,4 +1,4 @@
-"""Host-side endpoints for the OSyx network test.
+"""Host-side endpoints for the FerNT network test.
 
 TCP echo server and UDP echo server on 127.0.0.1 (QEMU's user network maps
 the guest's 10.0.2.2:<port> to them). Every connection and datagram is

@@ -1,4 +1,4 @@
-//! Validation of OSyx ELF64 executables (the kernel and user programs).
+//! Validation of FerNT ELF64 executables (the kernel and user programs).
 //!
 //! The parser never indexes the input without a bounds check and uses checked
 //! arithmetic for every offset/size computation, so arbitrary (malicious or

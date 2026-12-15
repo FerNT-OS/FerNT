@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 v3nn7
 // SPDX-License-Identifier: MPL-2.0
 //! Processes: CreateProcessW (PE programs run under a child winrun,
-//! native OSyx programs directly), waitable process handles, job objects,
+//! native FerNT programs directly), waitable process handles, job objects,
 //! process/thread attribute lists, and the "remote" memory calls on the
 //! calling process itself.
 //!
-//! OSyx gives a process no access to another process's memory or
+//! FerNT gives a process no access to another process's memory or
 //! threads: Read/WriteProcessMemory, VirtualAllocEx and friends and
 //! CreateRemoteThread work on the current process and fail with
 //! ERROR_ACCESS_DENIED for others. Handles are not inherited (only the
@@ -39,7 +39,7 @@ pub struct ProcessObj {
 
 static CHILDREN: Mutex<Vec<Arc<ProcessObj>>> = Mutex::new(Vec::new());
 
-/// Starts a Zen content process with OSyx's deny-by-default filesystem and
+/// Starts a Zen content process with FerNT's deny-by-default filesystem and
 /// syscall policy. The kernel installs the policy before loading `/bin/winrun`
 /// and before the child executes any instruction.
 fn spawn_content_candidate(
@@ -49,13 +49,13 @@ fn spawn_content_candidate(
     channel: u64,
     channels: &[u64],
     suspended: bool,
-) -> Result<u64, osyx_abi::Errno> {
-    use osyx_abi::sandbox::{PathRule, ZEN_CONTENT_PATHS, ZEN_CONTENT_SYSCALLS};
+) -> Result<u64, fernt_abi::Errno> {
+    use fernt_abi::sandbox::{PathRule, ZEN_CONTENT_PATHS, ZEN_CONTENT_SYSCALLS};
     let rules: Vec<PathRule> = ZEN_CONTENT_PATHS
         .iter()
         .map(|&(p, access)| PathRule { path: p.as_ptr() as u64, path_len: p.len() as u64, access })
         .collect();
-    let flags = if suspended { osyx_abi::sandbox::SPAWN_SUSPENDED } else { 0 };
+    let flags = if suspended { fernt_abi::sandbox::SPAWN_SUSPENDED } else { 0 };
     os_sys::spawn_restricted_with_channels(path, argv, env, &rules, ZEN_CONTENT_SYSCALLS, channel, flags, channels)
 }
 
@@ -84,7 +84,7 @@ pub fn terminate(p: &ProcessObj, _code: u32) -> Result<(), u32> {
     if p.done.load(Ordering::SeqCst) {
         return Err(ERROR_ACCESS_DENIED); // Windows: the process has exited
     }
-    // OSyx's kill does not carry an exit code; the child's status is the
+    // FerNT's kill does not carry an exit code; the child's status is the
     // kernel's termination status.
     os_sys::kill(p.pid).map_err(errno_to_win32)
 }
@@ -93,12 +93,12 @@ pub fn terminate(p: &ProcessObj, _code: u32) -> Result<(), u32> {
 
 /// CommandLineToArgvW rules: whitespace separates, quotes group, 2n
 /// backslashes before a quote → n and a quote toggle, 2n+1 → n and a quote.
-/// OSYX_WINRUN_APPEND_ARGS=<part>:<args>: arguments added to a child whose
+/// FERNT_WINRUN_APPEND_ARGS=<part>:<args>: arguments added to a child whose
 /// program path contains <part> (ignoring case), for diagnostics (Chromium's
 /// --enable-logging and --vmodule, say). In <args>, '+' separates arguments
 /// and '~' stands for ',' (the variable often travels in a comma list).
 fn append_debug_args(exe: &str, mut rest: Vec<String>) -> Vec<String> {
-    let Ok(v) = os_std::env::var("OSYX_WINRUN_APPEND_ARGS") else { return rest };
+    let Ok(v) = os_std::env::var("FERNT_WINRUN_APPEND_ARGS") else { return rest };
     let Some((part, args)) = v.split_once(':') else { return rest };
     if !part.is_empty() && exe.to_ascii_lowercase().contains(&part.to_ascii_lowercase()) {
         rest.extend(args.split('+').filter(|a| !a.is_empty()).map(|a| a.replace('~', ",")));
@@ -171,7 +171,7 @@ fn find_program(name: &str) -> Option<String> {
         }
     };
     let exists = |w: &str| {
-        path::to_osyx(w, &cwd).ok().and_then(|p| match path::resolve(&p) {
+        path::to_fernt(w, &cwd).ok().and_then(|p| match path::resolve(&p) {
             Ok((p, true)) => Some(p),
             _ => None,
         })
@@ -193,8 +193,8 @@ fn find_program(name: &str) -> Option<String> {
         .find_map(|d| with_ext(&format!("{}\\{}", d.trim_end_matches('\\'), name)).iter().find_map(|c| exists(c)))
 }
 
-fn is_pe(osyx: &str) -> bool {
-    let Ok(fd) = os_sys::open(osyx, osyx_abi::OPEN_READ, 0) else { return false };
+fn is_pe(fernt: &str) -> bool {
+    let Ok(fd) = os_sys::open(fernt, fernt_abi::OPEN_READ, 0) else { return false };
     let mut b = [0u8; 2];
     let ok = os_sys::read_raw(fd, b.as_mut_ptr() as usize, 2) == Ok(2) && b == *b"MZ";
     let _ = os_sys::close(fd);
@@ -226,7 +226,7 @@ fn encode(list: &[String]) -> Vec<u8> {
     os_std::process::encode_args(list).unwrap_or_default()
 }
 
-/// The OSyx file descriptor behind a standard handle; None for console
+/// The FerNT file descriptor behind a standard handle; None for console
 /// streams and anything else, which the child gets from the console.
 fn std_file(h: u64) -> Option<u64> {
     match objects::get(h)? {
@@ -241,19 +241,19 @@ const DEBUG_ONLY_THIS_PROCESS: u32 = 0x2;
 const CREATE_UNICODE_ENVIRONMENT: u32 = 0x400;
 const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x80000;
 const STARTF_USESTDHANDLES: u32 = 0x100;
-pub(crate) const STD_HANDLES_ENV: &str = "OSYX_WINRUN_STD_HANDLES";
+pub(crate) const STD_HANDLES_ENV: &str = "FERNT_WINRUN_STD_HANDLES";
 const PROC_THREAD_ATTRIBUTE_HANDLE_LIST: u64 = 0x20002;
 const PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY: u64 = 0x20007;
 const PROC_THREAD_ATTRIBUTE_JOB_LIST: u64 = 0x2000D;
 
-/// Whether OSyx gives a child what a PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY
+/// Whether FerNT gives a child what a PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY
 /// value asks for. The first word starts with three flags (DEP, DEP ATL
 /// thunk emulation, SEHOP); after them, and in the second and third words,
 /// each policy is a 2-bit field: 0 defer, 1 always on, 2 always off, 3
-/// reserved. OSyx enforces no-execute memory always and offers none of the
+/// reserved. FerNT enforces no-execute memory always and offers none of the
 /// other mitigations, so a policy may be deferred or turned off, and only
 /// DEP may be asked for (SEHOP does not apply to 64-bit code). Turning on a
-/// mitigation OSyx does not enforce is refused rather than silently ignored.
+/// mitigation FerNT does not enforce is refused rather than silently ignored.
 fn mitigations_supported(words: &[u64]) -> bool {
     words.iter().enumerate().all(|(i, &w)| {
         let fields = if i == 0 { w & !0x7 } else { w };
@@ -421,8 +421,8 @@ pub(crate) extern "win64" fn CreateProcessW(
     };
     // SAFETY: as above.
     if let Some(dir) = unsafe { path::wide_to_string(cwd) } {
-        match path::to_osyx(&dir, &kernel32::cwd_win()).and_then(|p| path::resolve(&p)) {
-            Ok((p, true)) => environment.push(format!("OSYX_WINRUN_CWD={p}")),
+        match path::to_fernt(&dir, &kernel32::cwd_win()).and_then(|p| path::resolve(&p)) {
+            Ok((p, true)) => environment.push(format!("FERNT_WINRUN_CWD={p}")),
             _ => return fail(ERROR_DIRECTORY, 0),
         }
     }
@@ -522,7 +522,7 @@ pub(crate) extern "win64" fn CreateProcessW(
         } else {
             os_sys::spawn_stdio(&path, &argv, &environment, stdio)
         } {
-            Err(osyx_abi::Errno::BadHandle) if console != stdio => {
+            Err(fernt_abi::Errno::BadHandle) if console != stdio => {
                 if flags & CREATE_SUSPENDED != 0 {
                     os_sys::spawn_stdio_suspended(&path, &argv, &environment, console)
                 } else {
@@ -590,7 +590,7 @@ pub(crate) extern "win64" fn CreateProcessW(
 
 /// The process object for `pid`: the shared one for a child, a fresh one
 /// for this process or for another live process (with a poll watcher, since
-/// OSyx reports only a child's exit to its parent).
+/// FerNT reports only a child's exit to its parent).
 pub fn process_for_pid(pid: u64) -> Option<Arc<ProcessObj>> {
     if pid == kernel32::pid() {
         return Some(Arc::new(ProcessObj {
@@ -616,10 +616,10 @@ pub fn process_for_pid(pid: u64) -> Option<Arc<ProcessObj>> {
     });
     let watcher = p.clone();
     let _ = os_std::thread::Builder::new().stack_size(64 << 10).spawn(move || {
-        // OSyx reports only a child's exit, so poll the process record.
+        // FerNT reports only a child's exit, so poll the process record.
         loop {
             os_std::thread::sleep(core::time::Duration::from_millis(250));
-            if os_sys::proc_info(watcher.pid) == Err(osyx_abi::Errno::NotFound) {
+            if os_sys::proc_info(watcher.pid) == Err(fernt_abi::Errno::NotFound) {
                 break;
             }
         }
@@ -663,7 +663,7 @@ fn process_of(h: u64) -> Result<Option<Arc<ProcessObj>>, u32> {
     }
 }
 
-/// Self only; other processes' memory is out of reach on OSyx.
+/// Self only; other processes' memory is out of reach on FerNT.
 fn local(h: u64) -> Result<(), u32> {
     match process_of(h)? {
         None => Ok(()),
@@ -816,7 +816,7 @@ const PROC_THREAD_ATTRIBUTE_IDEAL_PROCESSOR: u64 = 0x30005;
 
 /// CreateRemoteThreadEx in this process. A GROUP_AFFINITY attribute (group
 /// 0, the only one) applies before the thread runs; an IDEAL_PROCESSOR is
-/// a scheduling hint, which the OSyx scheduler does not take.
+/// a scheduling hint, which the FerNT scheduler does not take.
 #[allow(clippy::too_many_arguments)]
 pub(crate) extern "win64" fn CreateRemoteThreadEx(
     h: u64,

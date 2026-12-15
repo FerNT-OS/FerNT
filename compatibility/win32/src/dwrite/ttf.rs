@@ -435,7 +435,7 @@ impl Face {
     /// The glyph's box (xMin, yMin, xMax, yMax) from its header.
     pub fn glyph_box(&self, glyph: u16) -> Option<(i16, i16, i16, i16)> {
         if !self.has_glyf() {
-            return osyx_font::glyph_box(&self.data, self.index, glyph);
+            return fernt_font::glyph_box(&self.data, self.index, glyph);
         }
         let g = self.glyph_data(glyph)?;
         if g.len() < 10 {
@@ -447,7 +447,7 @@ impl Face {
     /// The glyph's contours in font units (empty for a space).
     pub fn outline(&self, glyph: u16) -> Outline {
         if !self.has_glyf() {
-            return osyx_font::outline(&self.data, self.index, glyph)
+            return fernt_font::outline(&self.data, self.index, glyph)
                 .unwrap_or_default()
                 .into_iter()
                 .map(|contour| contour.into_iter().map(|p| Point { x: p.x, y: p.y, on: p.on }).collect())

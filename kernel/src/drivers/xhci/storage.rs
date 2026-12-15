@@ -19,7 +19,7 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use osyx_usb::xhci::trb::{CompletionCode, Trb};
+use fernt_usb::xhci::trb::{CompletionCode, Trb};
 
 /// The BOT data stage fits in one DMA page.
 pub(super) const MAX_TRANSFER: usize = 4096;

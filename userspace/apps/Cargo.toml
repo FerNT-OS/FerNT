@@ -1,6 +1,6 @@
 [package]
-name = "osyx-apps"
-description = "OSyx user programs: init (system checks), worker (child process modes) and probe (program loader checks)"
+name = "fernt-apps"
+description = "FerNT user programs: init (system checks), worker (child process modes) and probe (program loader checks)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -26,10 +26,10 @@ bench = false
 [dependencies]
 os-std = { path = "../../runtime/os-std" }
 os-sys = { path = "../../runtime/os-sys" }
-osyx-abi = { path = "../../shared/abi" }
-osyx-battery = { path = "../battery" }
-osyx-i2c = { path = "../../drivers/i2c" }
-osyx-i2chid = { path = "../i2chid" }
+fernt-abi = { path = "../../shared/abi" }
+fernt-battery = { path = "../battery" }
+fernt-i2c = { path = "../../drivers/i2c" }
+fernt-i2chid = { path = "../i2chid" }
 
 [[bin]]
 name = "batteryd"
