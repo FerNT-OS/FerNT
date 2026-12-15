@@ -2,9 +2,10 @@
  * their native names, handle duplication in this process, process and
  * thread tokens, the performance counter, Zw* aliases of the Nt calls,
  * counted-string helpers, the SID layout helpers, native timers, object
- * comparison, image/bitmap/encoding helpers, IP and Ethernet address strings,
- * and the ANSI lstr* family. Entry points the headers do not declare are
- * resolved from ntdll by name. */
+ * comparison, file attributes, thread suspend/resume, locale queries,
+ * image/bitmap/encoding helpers, IP and Ethernet address strings, and the
+ * ANSI lstr* family. Entry points the headers do not declare are resolved
+ * from ntdll by name. */
 #include "common.h"
 
 typedef LONG NTSTATUS;
@@ -147,6 +148,36 @@ typedef char *(NTAPI *EthStrA)(const void *, char *);
 typedef WCHAR *(NTAPI *EthStrW)(const void *, WCHAR *);
 typedef NTSTATUS (NTAPI *EthParseA)(PCSTR, PCSTR *, void *);
 typedef NTSTATUS (NTAPI *CompareObj)(HANDLE, HANDLE);
+typedef NTSTATUS (NTAPI *QueryAttrs)(OA *, void *);
+typedef NTSTATUS (NTAPI *ThreadOp)(HANDLE, PULONG);
+typedef NTSTATUS (NTAPI *QueryLocale)(BOOLEAN, PULONG);
+typedef NTSTATUS (NTAPI *QueryLang)(PUSHORT);
+typedef struct {
+    LARGE_INTEGER Creation, Access, Write, Change;
+    ULONG Attributes, Pad;
+} NtFileBasic;
+typedef struct {
+    LARGE_INTEGER Creation, Access, Write, Change, Allocation, EndOfFile;
+    ULONG Attributes, Pad;
+} NtFileNetwork;
+
+static DWORD WINAPI ntbase_wait_thread(void *arg) {
+    WaitForSingleObject((HANDLE)arg, 5000);
+    return 0;
+}
+
+static void ntbase_wcat(WCHAR *dst, const WCHAR *src) {
+    DWORD n = 0;
+    while (dst[n]) n++;
+    while ((dst[n] = *src++) != 0) n++;
+}
+
+static void ntbase_wset(WCHAR *dst, const WCHAR *src) {
+    DWORD i = 0;
+    do {
+        dst[i] = src[i];
+    } while (src[i++] != 0);
+}
 
 static int bm_get(const BM *bm, ULONG index) {
     return (int)((bm->Buffer[index / 32] >> (index % 32)) & 1);
@@ -376,6 +407,90 @@ void __stdcall start(void) {
               compare_obj(cev1, (HANDLE)(ULONG_PTR)0x1234) == (LONG)0xC0000008);
     if (cev1) CloseHandle(cev1);
     if (cev2) CloseHandle(cev2);
+
+    /* Native file attributes, thread suspend/resume and locale queries. */
+    QueryAttrs query_attrs = (QueryAttrs)ntproc(nt, "NtQueryAttributesFile");
+    QueryAttrs query_full_attrs = (QueryAttrs)ntproc(nt, "NtQueryFullAttributesFile");
+    QueryAttrs zw_query_attrs = (QueryAttrs)ntproc(nt, "ZwQueryAttributesFile");
+    ThreadOp nt_suspend = (ThreadOp)ntproc(nt, "NtSuspendThread");
+    ThreadOp nt_resume = (ThreadOp)ntproc(nt, "NtResumeThread");
+    QueryLocale query_locale = (QueryLocale)ntproc(nt, "NtQueryDefaultLocale");
+    QueryLang query_uilang = (QueryLang)ntproc(nt, "NtQueryDefaultUILanguage");
+    QueryLang query_installlang = (QueryLang)ntproc(nt, "NtQueryInstallUILanguage");
+    WCHAR tempdir[300];
+    DWORD tlen = GetTempPathW(300, tempdir);
+    if (tlen > 0 && tlen < 280) {
+        if (tempdir[tlen - 1] != L'\\') {
+            tempdir[tlen++] = L'\\';
+            tempdir[tlen] = 0;
+        }
+        WCHAR attrpath[320];
+        ntbase_wset(attrpath, tempdir);
+        ntbase_wcat(attrpath, L"ntbase-attr.tmp");
+        WCHAR ntattrpath[330];
+        ntbase_wset(ntattrpath, L"\\??\\");
+        ntbase_wcat(ntattrpath, attrpath);
+        HANDLE af = CreateFileW(attrpath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        DWORD awritten = 0;
+        if (af != INVALID_HANDLE_VALUE) {
+            WriteFile(af, "hello", 5, &awritten, NULL);
+            CloseHandle(af);
+        }
+        USTR aname;
+        OA aoa;
+        oa_for(&aoa, &aname, ntattrpath);
+        NtFileBasic fbi;
+        memset(&fbi, 0xAA, sizeof fbi);
+        check("NtQueryAttributesFile describes an existing file",
+              query_attrs && af != INVALID_HANDLE_VALUE && query_attrs(&aoa, &fbi) == 0 &&
+                  (fbi.Attributes & FILE_ATTRIBUTE_ARCHIVE) != 0 &&
+                  (fbi.Attributes & FILE_ATTRIBUTE_DIRECTORY) == 0 && fbi.Creation.QuadPart != 0 &&
+                  fbi.Write.QuadPart != 0);
+        NtFileNetwork fni;
+        memset(&fni, 0, sizeof fni);
+        check("NtQueryFullAttributesFile reports size and allocation",
+              query_full_attrs && query_full_attrs(&aoa, &fni) == 0 &&
+                  fni.EndOfFile.QuadPart == 5 && fni.Allocation.QuadPart >= 5 &&
+                  fni.Attributes == fbi.Attributes);
+        WCHAR missingpath[330];
+        ntbase_wset(missingpath, L"\\??\\");
+        ntbase_wcat(missingpath, tempdir);
+        ntbase_wcat(missingpath, L"ntbase-absent-attr.tmp");
+        USTR mname;
+        OA moa2;
+        oa_for(&moa2, &mname, missingpath);
+        check("NtQueryAttributesFile reports a missing file",
+              query_attrs && query_attrs(&moa2, &fbi) == (LONG)0xC0000034 &&
+                  zw_query_attrs && zw_query_attrs(&moa2, &fbi) == (LONG)0xC0000034);
+        DeleteFileW(attrpath);
+    } else {
+        check("GetTempPathW for attribute tests", 0);
+    }
+
+    ULONG locale_id = 0;
+    check("NtQueryDefaultLocale reports the process locale",
+          query_locale && query_locale(TRUE, &locale_id) == 0 && locale_id == GetUserDefaultLCID() &&
+              query_locale(FALSE, &locale_id) == 0 && locale_id == GetUserDefaultLCID());
+    USHORT uilang = 0, installlang = 0;
+    check("NtQueryDefaultUILanguage and NtQueryInstallUILanguage match the UI language",
+          query_uilang && query_installlang && query_uilang(&uilang) == 0 &&
+              uilang == GetUserDefaultUILanguage() && query_installlang(&installlang) == 0 &&
+              installlang == GetUserDefaultUILanguage());
+
+    HANDLE tev = CreateEventW(NULL, FALSE, FALSE, NULL);
+    DWORD wtid = 0;
+    HANDLE wthread = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)ntbase_wait_thread, tev, 0, &wtid);
+    if (wthread) Sleep(20);
+    ULONG thrprev = 99;
+    check("NtSuspendThread and NtResumeThread adjust a worker thread",
+          nt_suspend && nt_resume && wthread && tev && nt_suspend(wthread, &thrprev) == 0 &&
+              thrprev == 0 && nt_resume(wthread, &thrprev) == 0 && thrprev == 1 && SetEvent(tev) &&
+              WaitForSingleObject(wthread, 2000) == WAIT_OBJECT_0);
+    check("NtSuspendThread/NtResumeThread reject a bad handle",
+          nt_suspend && nt_suspend((HANDLE)(ULONG_PTR)0x1234, &thrprev) == (LONG)0xC0000008 &&
+              nt_resume && nt_resume((HANDLE)(ULONG_PTR)0x1234, &thrprev) == (LONG)0xC0000008);
+    if (wthread) CloseHandle(wthread);
+    if (tev) CloseHandle(tev);
 
     V4StrA v4_to_a = (V4StrA)ntproc(nt, "RtlIpv4AddressToStringA");
     V4StrW v4_to_w = (V4StrW)ntproc(nt, "RtlIpv4AddressToStringW");

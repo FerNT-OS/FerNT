@@ -576,6 +576,14 @@ extern "win64" fn GetSystemDefaultLCID() -> u32 {
     GetUserDefaultLCID()
 }
 
+pub(crate) fn default_lcid() -> u32 {
+    GetUserDefaultLCID()
+}
+
+pub(crate) fn default_ui_language() -> u16 {
+    GetUserDefaultUILanguage()
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         CompareStringEx,

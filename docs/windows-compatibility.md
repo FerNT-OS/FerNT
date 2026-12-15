@@ -191,7 +191,10 @@ their own assertions and the host TCP/UDP echo server's log:
   and their Zw aliases: relative and immediate deadlines, remaining time,
   cancellation, bad handles/classes, named collision/open and the unsupported
   APC callback status. NtCompareObjects/ZwCompareObjects compare kernel
-  objects. RtlIpv4AddressToString*/RtlIpv4StringToAddress*,
+  objects. NtQueryAttributesFile/NtQueryFullAttributesFile describe existing
+  files and directories; NtSuspendThread/NtResumeThread adjust worker thread
+  suspend counts; NtQueryDefaultLocale, NtQueryDefaultUILanguage and
+  NtQueryInstallUILanguage answer locale queries. RtlIpv4AddressToString*/RtlIpv4StringToAddress*,
   RtlIpv6AddressToString*/RtlIpv6StringToAddress* and the Ethernet
   address/string helpers cover dotted quads, inet_aton shorthand, ports,
   IPv6 compression, IPv4-mapped/compatible forms, brackets, scopes and

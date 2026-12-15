@@ -25,7 +25,7 @@ fn name(p: *const u16) -> Option<String> {
 }
 
 /// (OSyx path, stat) of an existing Windows path.
-fn stat_of(win: &str) -> Result<(String, osyx_abi::FileStat), u32> {
+pub(crate) fn stat_of(win: &str) -> Result<(String, osyx_abi::FileStat), u32> {
     match kernel32::locate(win)? {
         (p, true) => {
             path::note_stat(&p, "stat_of");

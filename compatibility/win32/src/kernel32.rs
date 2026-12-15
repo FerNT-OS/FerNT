@@ -2084,7 +2084,7 @@ fn kernel_suspend_count(tid: u32) -> u64 {
 
 const ERROR_SIGNAL_REFUSED_W: u32 = 156;
 
-pub(crate) extern "win64" fn ResumeThread(h: u64) -> u32 {
+pub(crate) fn resume_thread_result(h: u64) -> Result<u32, u32> {
     match objects::get(h) {
         Some(Object::Thread(t)) => {
             let tid = t.tid.load(Ordering::SeqCst);
@@ -2096,13 +2096,17 @@ pub(crate) extern "win64" fn ResumeThread(h: u64) -> u32 {
                 t.suspended.fetch_sub(1, Ordering::SeqCst);
                 os_sys::futex_wake(t.suspended.as_ptr(), u32::MAX);
             }
-            (created as u64 + held) as u32
+            Ok((created as u64 + held) as u32)
         }
-        Some(Object::Process(p)) => match crate::process::resume_primary(&p) {
-            Ok(count) => count,
-            Err(e) => fail(e, u32::MAX),
-        },
-        _ => fail(ERROR_INVALID_HANDLE, u32::MAX),
+        Some(Object::Process(p)) => crate::process::resume_primary(&p),
+        _ => Err(ERROR_INVALID_HANDLE),
+    }
+}
+
+pub(crate) extern "win64" fn ResumeThread(h: u64) -> u32 {
+    match resume_thread_result(h) {
+        Ok(count) => count,
+        Err(e) => fail(e, u32::MAX),
     }
 }
 
@@ -2118,34 +2122,41 @@ pub(crate) extern "win64" fn ResumeThread(h: u64) -> u32 {
 /// Windows never suspends a thread inside a kernel lock. The thread runs on
 /// to a point where it holds none (half a second at most) before the call
 /// returns.
-extern "win64" fn SuspendThread(h: u64) -> u32 {
+pub(crate) fn suspend_thread_result(h: u64) -> Result<u32, u32> {
     let (tid, created) = match objects::get(h) {
         Some(Object::Thread(t)) => {
             if t.done.load(Ordering::SeqCst) {
-                return fail(ERROR_ACCESS_DENIED, u32::MAX);
+                return Err(ERROR_ACCESS_DENIED);
             }
             (t.tid.load(Ordering::SeqCst), t.suspended.load(Ordering::SeqCst) as u64)
         }
         _ if h == objects::CURRENT_THREAD => (teb::current_tid() as u32, 0),
-        _ => return fail(ERROR_INVALID_HANDLE, u32::MAX),
+        _ => return Err(ERROR_INVALID_HANDLE),
     };
     let me = tid == teb::current_tid() as u32;
     let started = os_std::time::Instant::now();
     loop {
         let previous = match os_sys::thread_suspend(tid as u64, osyx_abi::suspend::SUSPEND) {
             Ok(p) => p,
-            Err(osyx_abi::Errno::Busy) => return fail(ERROR_SIGNAL_REFUSED_W, u32::MAX),
-            Err(osyx_abi::Errno::NotFound) => return fail(ERROR_ACCESS_DENIED, u32::MAX),
-            Err(e) => return fail(errno_to_win32(e), u32::MAX),
+            Err(osyx_abi::Errno::Busy) => return Err(ERROR_SIGNAL_REFUSED_W),
+            Err(osyx_abi::Errno::NotFound) => return Err(ERROR_ACCESS_DENIED),
+            Err(e) => return Err(errno_to_win32(e)),
         };
         // Already stopped (at such a point), or the caller itself (it stops
         // on its way back to the program).
         let safe = os_std::sync::locks_held_by(tid as u64) == 0 && !os_std::sync::allocator_busy();
         if me || previous > 0 || safe || started.elapsed() >= core::time::Duration::from_millis(500) {
-            return (previous + created) as u32;
+            return Ok((previous + created) as u32);
         }
         let _ = os_sys::thread_suspend(tid as u64, osyx_abi::suspend::RESUME);
         os_std::thread::sleep(core::time::Duration::from_millis(1));
+    }
+}
+
+extern "win64" fn SuspendThread(h: u64) -> u32 {
+    match suspend_thread_result(h) {
+        Ok(count) => count,
+        Err(e) => fail(e, u32::MAX),
     }
 }
 

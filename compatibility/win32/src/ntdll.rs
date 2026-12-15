@@ -133,6 +133,99 @@ extern "win64" fn NtOpenFile(handle: *mut u64, access: u32, oa: u64, io: u64, sh
     NtCreateFile(handle, access, oa, io, 0, 0, share, FILE_OPEN, options, 0, 0)
 }
 
+/// NtQueryAttributesFile (FILE_BASIC_INFORMATION) and
+/// NtQueryFullAttributesFile (FILE_NETWORK_OPEN_INFORMATION).
+fn query_file_attrs(oa: u64, out: *mut u8, full: bool) -> NtStatus {
+    if out.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    // SAFETY: the caller's OBJECT_ATTRIBUTES.
+    let Some(name) = (unsafe { object_name(oa) }) else { return STATUS_INVALID_PARAMETER };
+    let st = match crate::files::stat_of(&name) {
+        Ok((_, st)) => st,
+        Err(e) => return win32_to_status(e),
+    };
+    let o = out as u64;
+    let attrs = kernel32::attributes(&st);
+    // SAFETY: the caller's structure; each branch writes its defined fields.
+    unsafe {
+        teb::put(o, 0, kernel32::filetime(st.ctime_ns));
+        teb::put(o, 8, kernel32::filetime(st.atime_ns));
+        teb::put(o, 16, kernel32::filetime(st.mtime_ns));
+        teb::put(o, 24, kernel32::filetime(st.ctime_ns));
+        if full {
+            teb::put(o, 32, (st.blocks * 512) as u64);
+            teb::put(o, 40, st.size);
+            teb::put(o, 48, attrs);
+        } else {
+            teb::put(o, 32, attrs);
+        }
+    }
+    STATUS_SUCCESS
+}
+
+extern "win64" fn NtQueryAttributesFile(oa: u64, out: *mut u8) -> NtStatus {
+    query_file_attrs(oa, out, false)
+}
+
+extern "win64" fn NtQueryFullAttributesFile(oa: u64, out: *mut u8) -> NtStatus {
+    query_file_attrs(oa, out, true)
+}
+
+extern "win64" fn NtSuspendThread(h: u64, prev: *mut u32) -> NtStatus {
+    match kernel32::suspend_thread_result(h) {
+        Ok(n) => {
+            if !prev.is_null() {
+                // SAFETY: the caller's optional out pointer.
+                unsafe { *prev = n };
+            }
+            STATUS_SUCCESS
+        }
+        Err(e) => win32_to_status(e),
+    }
+}
+
+extern "win64" fn NtResumeThread(h: u64, prev: *mut u32) -> NtStatus {
+    match kernel32::resume_thread_result(h) {
+        Ok(n) => {
+            if !prev.is_null() {
+                // SAFETY: the caller's optional out pointer.
+                unsafe { *prev = n };
+            }
+            STATUS_SUCCESS
+        }
+        Err(e) => win32_to_status(e),
+    }
+}
+
+extern "win64" fn NtQueryDefaultLocale(user: u8, out: *mut u32) -> NtStatus {
+    if out.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let _ = user; // OSyx has one user/system locale.
+                  // SAFETY: the caller's out pointer.
+    unsafe { *out = crate::locale::default_lcid() };
+    STATUS_SUCCESS
+}
+
+extern "win64" fn NtQueryDefaultUILanguage(out: *mut u16) -> NtStatus {
+    if out.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    // SAFETY: the caller's out pointer.
+    unsafe { *out = crate::locale::default_ui_language() };
+    STATUS_SUCCESS
+}
+
+extern "win64" fn NtQueryInstallUILanguage(out: *mut u16) -> NtStatus {
+    if out.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    // SAFETY: the caller's out pointer.
+    unsafe { *out = crate::locale::default_ui_language() };
+    STATUS_SUCCESS
+}
+
 fn byte_offset(p: *const i64) -> Option<u64> {
     if p.is_null() {
         None
@@ -1485,6 +1578,13 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         NtCancelTimer,
         NtQueryTimer,
         NtCompareObjects,
+        NtQueryAttributesFile,
+        NtQueryFullAttributesFile,
+        NtSuspendThread,
+        NtResumeThread,
+        NtQueryDefaultLocale,
+        NtQueryDefaultUILanguage,
+        NtQueryInstallUILanguage,
     ];
     exports.extend(crate::tokens::ntdll_exports());
     exports.extend(crate::security::ntdll_exports());
@@ -1540,6 +1640,13 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         ("ZwCancelTimer", NtCancelTimer as *const () as u64),
         ("ZwQueryTimer", NtQueryTimer as *const () as u64),
         ("ZwCompareObjects", NtCompareObjects as *const () as u64),
+        ("ZwQueryAttributesFile", NtQueryAttributesFile as *const () as u64),
+        ("ZwQueryFullAttributesFile", NtQueryFullAttributesFile as *const () as u64),
+        ("ZwSuspendThread", NtSuspendThread as *const () as u64),
+        ("ZwResumeThread", NtResumeThread as *const () as u64),
+        ("ZwQueryDefaultLocale", NtQueryDefaultLocale as *const () as u64),
+        ("ZwQueryDefaultUILanguage", NtQueryDefaultUILanguage as *const () as u64),
+        ("ZwQueryInstallUILanguage", NtQueryInstallUILanguage as *const () as u64),
     ]);
     exports.extend(crate::exceptions::native_exports());
     exports.extend(crate::rtl::ntdll_exports());
