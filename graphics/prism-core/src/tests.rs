@@ -74,7 +74,8 @@ fn changing_the_palette_redraws_decorations_in_the_new_colours() {
     assert!(h.c.has_damage());
     h.render();
     let light = theme::Palette::LIGHT;
-    assert!(h.fb.iter().any(|px| px & 0x00ff_ffff == light.title_active & 0x00ff_ffff), "no light title bar");
+    let light_title = crate::draw::tint(light.desktop_fallback, light.title_active, theme::GLASS_ALPHA);
+    assert!(h.fb.iter().any(|px| px & 0x00ff_ffff == light_title), "no light title bar");
     assert_ne!(h.fb, dark);
     // The client's own pixels are not recoloured.
     assert_eq!(
@@ -346,7 +347,8 @@ fn committed_content_reaches_the_screen_with_decorations() {
     assert_eq!(h.px(r.x + 150, r.y + 100), 0x123456, "content centre");
     assert_eq!(h.px(r.x + 3, r.y + 3), 0x123456, "top content corners are not rounded");
     // Title bar above the content in the active colour (away from text and buttons).
-    assert_eq!(h.px(r.x + 120, r.y - 3), theme::TITLE_ACTIVE);
+    let title_glass = crate::draw::tint(theme::DESKTOP_FALLBACK, theme::TITLE_ACTIVE, theme::GLASS_ALPHA);
+    assert_eq!(h.px(r.x + 120, r.y - 3), title_glass);
     // Rounded bottom corner: the extreme pixel shows what is behind.
     assert_ne!(h.px(r.x, r.bottom() as i32 - 1), 0x123456);
     // A shadow darkens the desktop just below the frame.
@@ -540,7 +542,8 @@ fn layers_keep_panels_above_and_desktop_below() {
     h.render();
     assert_eq!(h.px(5, H as i32 - 5), 0x405060, "panel stays visible");
     assert_eq!(h.px(150, 134), 0x0A0A0A, "old content until the client redraws");
-    assert_eq!(h.px(600, 400), theme::WINDOW_BODY, "the rest shows the window body");
+    let body_glass = osyx_gfx::blend(0x203040, theme::WINDOW_BODY, theme::GLASS_ALPHA);
+    assert_eq!(h.px(600, 400), body_glass, "the rest shows the window body over the desktop");
     // An ordinary client may not create shell roles.
     h.send(app, Request::CreateSurface { surface: 9 });
     let r = h.try_send(
@@ -851,6 +854,10 @@ fn alt_tab_and_alt_f4_and_super_key() {
     let ev = h.events();
     assert_eq!(ev.len(), 1);
     assert_eq!(ev[0].0, shell, "the Super key goes to the shell");
+    h.input(kind::KEY, key::SPACE, 1, 0, modifier::LEFT_ALT);
+    let ev = h.events();
+    assert_eq!(ev.len(), 1);
+    assert_eq!(ev[0].0, shell, "Alt+Space goes to the shell");
 }
 
 #[test]
