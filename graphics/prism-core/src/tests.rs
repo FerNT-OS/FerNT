@@ -568,6 +568,43 @@ fn layers_keep_panels_above_and_desktop_below() {
 }
 
 #[test]
+fn normal_windows_stay_below_the_top_panel() {
+    let mut h = Harness::new();
+    let shell = h.shell(1);
+    h.create(shell, 1, Role::Desktop, 0, (0, 0, W, H));
+    h.paint(shell, 1, W, H, 0x203040);
+    h.create(shell, 2, Role::Panel, 0, (0, 0, W, 40));
+    h.paint(shell, 2, W, 40, 0x405060);
+    let app = h.client(2);
+    let title = theme::TITLE_HEIGHT as i32;
+    h.create(app, 1, Role::Normal, window_flags::DECORATED | window_flags::RESIZABLE, (40, 5, 240, 160));
+    h.paint(app, 1, 240, 160, 0x112233);
+    let id = h.c.snapshot().iter().find(|s| s.client == app && s.local == 1).unwrap().id;
+    assert_eq!(h.rect_of(id), Rect::new(40, 40 + title, 240, 160));
+    h.render();
+    assert_eq!(h.px(5, 5), 0x405060, "the top panel is visible");
+    assert_eq!(h.px(60, 40 + title + 10), 0x112233, "the window starts below it");
+    // Explicit placement, movement and resizing cannot push the frame under the panel.
+    h.send(app, Request::SetGeometry { window: 1, x: 40, y: 0, width: 240, height: 160 });
+    assert_eq!(h.rect_of(id), Rect::new(40, 40 + title, 240, 160));
+    let r = h.rect_of(id);
+    h.move_to(r.x + 100, r.y - 10);
+    h.input(kind::BUTTON, 1, 1, 0, 0);
+    h.move_to(r.x + 100, 0);
+    h.input(kind::BUTTON, 1, 0, 0, 0);
+    let r = h.rect_of(id);
+    assert_eq!((r.x, r.y - title), (40, 40), "dragged title stops at the panel");
+    h.send(app, Request::SetGeometry { window: 1, x: 40, y: 200, width: 240, height: 160 });
+    let r = h.rect_of(id);
+    h.move_to(r.x + 80, r.y - title - 1);
+    h.input(kind::BUTTON, 1, 1, 0, 0);
+    h.move_to(r.x + 80, 0);
+    h.input(kind::BUTTON, 1, 0, 0, 0);
+    let r = h.rect_of(id);
+    assert_eq!((r.x, r.y - title, r.w, r.h), (40, 40, 240, 288), "resized top stops at the panel");
+}
+
+#[test]
 fn minimize_and_restore_report_state_to_the_client() {
     let mut h = Harness::new();
     let app = h.client(2);

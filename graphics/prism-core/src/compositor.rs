@@ -1042,7 +1042,7 @@ impl Compositor {
                 w = w.min(wa.w).max(min_w.min(wa.w)).max(1);
                 h = h.min(wa.h.saturating_sub(t)).max(min_h.min(wa.h)).max(1);
                 let (px, py) = if x >= 0 && y >= 0 {
-                    (x, y.max(t as i32))
+                    (x, y.max(wa.y + t as i32))
                 } else {
                     // Cascade from the top-left of the work area.
                     let step = 32 * (self.cascade % 8);
@@ -1282,7 +1282,7 @@ impl Compositor {
                 let py = if y == -1 {
                     w.rect.y
                 } else if y >= 0 {
-                    y.max(t as i32)
+                    y.max(wa.y + t as i32)
                 } else {
                     y
                 };
@@ -1291,6 +1291,7 @@ impl Compositor {
         }
         let (rw, rh, states) = (w.rect.w, w.rect.h, w.states(false));
         let new = w.bounds();
+        let work_area_changed = role == Role::Panel && self.work_area() != wa;
         self.damage.add(old, screen);
         self.damage.add(new, screen);
         let focused = self.focus == Some(id);
@@ -1303,7 +1304,7 @@ impl Compositor {
                 states: states | if focused { proto::state::ACTIVATED } else { 0 },
             },
         );
-        if role == Role::Panel {
+        if work_area_changed {
             self.relayout_maximized();
         }
     }
@@ -1643,12 +1644,13 @@ impl Compositor {
         match self.grab {
             Some(Grab::Move { win, dx, dy }) => {
                 let screen = self.screen;
+                let wa = self.work_area();
                 if let Some(w) = self.windows.get_mut(&win) {
                     let old = w.bounds();
-                    let t = w.title_height() as i32;
+                    let min_y = wa.y + w.title_height() as i32;
                     let nx = self.ptr_x - dx;
-                    // Keep the title bar reachable.
-                    let ny = (self.ptr_y - dy).clamp(t, screen.h as i32 - 8);
+                    // Keep the title bar reachable below the top panel.
+                    let ny = (self.ptr_y - dy).clamp(min_y, (screen.h as i32 - 8).max(min_y));
                     if (nx, ny) != (w.rect.x, w.rect.y) {
                         w.rect.x = nx;
                         w.rect.y = ny;
@@ -1761,6 +1763,7 @@ impl Compositor {
 
     fn resize_to(&mut self, win: WindowId, edges: u8, start: Rect, dx: i32, dy: i32) {
         let screen = self.screen;
+        let wa = self.work_area();
         let Some(w) = self.windows.get_mut(&win) else { return };
         let old = w.bounds();
         let (minw, minh) = (w.min_w as i32, w.min_h as i32);
@@ -1772,7 +1775,7 @@ impl Compositor {
             x1 = (x1 + dx).max(x0 + minw);
         }
         if edges & edge::TOP != 0 {
-            y0 = (y0 + dy).min(y1 - minh).max(w.title_height() as i32);
+            y0 = (y0 + dy).min(y1 - minh).max(wa.y + w.title_height() as i32);
         }
         if edges & edge::BOTTOM != 0 {
             y1 = (y1 + dy).max(y0 + minh);
