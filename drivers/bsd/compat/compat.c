@@ -4,7 +4,7 @@
  * execution model (one big lock held by the Rust side around every call
  * into this code, polled interrupt handlers).
  *
- * SPDX-License-Identifier: GPL-3.0-or-later
+ * SPDX-License-Identifier: MPL-2.0
  */
 #include <osyx_bsd.h>
 #include <sys/queue.h>

@@ -145,13 +145,13 @@ Documentation starts at [docs/architecture.md](architecture.md).
 
 ## License
 
-OSyx is free software: you can redistribute it and/or modify it under the
-terms of the GNU General Public License as published by the Free Software
-Foundation, either version 3 of the License, or (at your option) any later
-version (`GPL-3.0-or-later`, see `LICENSE`).
+OSyx is licensed under the Mozilla Public License, version 2.0 (`MPL-2.0`,
+see `LICENSE`). The OSyx name, logos and original visual assets are All Rights
+Reserved and not licensed under MPL-2.0; see `TRADEMARK.md`.
 
 Third-party parts keep their own licences: the OpenBSD and NetBSD sources
 under `drivers/bsd/openbsd` and `drivers/bsd/netbsd` (ISC and BSD, notices in
 each file), device firmware under `drivers/bsd/firmware` (Intel
-redistributable licence, `LICENCE.iwlwifi_firmware`), bundled fonts (OFL) and
-Rust crates from crates.io (each under its own licence).
+redistributable licence, `LICENCE.iwlwifi_firmware`), bundled fonts (OFL),
+Rust crates from crates.io (each under its own licence), and ported GPU
+driver material (`drivers/amdgpu` Apache-2.0, `drivers/nvidia` MIT).

@@ -14,7 +14,7 @@
  * Interrupt handlers are polled by the service thread every tick.
  * DMA memory always lies below 4 GiB (some parts only address 32 bits).
  *
- * SPDX-License-Identifier: GPL-3.0-or-later
+ * SPDX-License-Identifier: MPL-2.0
  */
 #ifndef OSYX_BSD_H
 #define OSYX_BSD_H

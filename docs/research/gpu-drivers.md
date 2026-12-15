@@ -56,9 +56,9 @@ changes are listed in `drivers/nvidia/OSYX-CHANGES.md`.
 ## Licensing and attribution
 
 TrustOS's AMD driver is Apache-2.0 and nvdriver is MIT; both are compatible
-with OSyx's GPL-3.0-or-later license. The upstream license texts, source
-commit, provenance and modifications are kept beside each crate. No code or
-text from LiberNT/Wine is used.
+with OSyx's MPL-2.0 license. The upstream license texts, source commit,
+provenance and modifications are kept beside each crate. No code or text from
+LiberNT/Wine is used.
 
 ## Verification
 

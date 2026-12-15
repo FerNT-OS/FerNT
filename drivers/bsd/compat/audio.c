@@ -7,7 +7,7 @@
  * through osyx_bsd_audio_fill and receives the recorded ones through
  * osyx_bsd_audio_take.
  *
- * SPDX-License-Identifier: GPL-3.0-or-later
+ * SPDX-License-Identifier: MPL-2.0
  */
 #include <osyx_bsd.h>
 #include <sys/audioio.h>

@@ -123,20 +123,20 @@ Only image files under `build/` are written; no host disk is touched.
 
 ## License
 
-OSyx is free software under the GNU General Public License, version 3 or
-later (`GPL-3.0-or-later`, see [LICENSE](LICENSE)).
+OSyx is free software under the Mozilla Public License, version 2.0
+(`MPL-2.0`, see [LICENSE](LICENSE)).
 
-**Additional permission (GPL-3.0 section 7).** Some OpenBSD files in
-`drivers/bsd/openbsd` (for example the Realtek Ethernet driver `re.c`)
-carry the original four-clause BSD licence. As an additional permission,
-the copyright holders of OSyx allow you to combine OSyx with those files
-and to distribute the combination, provided those files keep their own
-licence and notices.
+The OSyx name, logos, icons, wallpapers, screenshots and other original
+visual assets are not licensed under MPL-2.0. The visual assets are
+Copyright (c) OSyx contributors, **All Rights Reserved**. See
+[TRADEMARK.md](TRADEMARK.md) for the trademark and asset terms.
 
 Third-party parts keep their own licences: the OpenBSD and NetBSD sources in
 `drivers/bsd` (ISC and BSD, notices in each file), Intel device firmware in
 `drivers/bsd/firmware` (`LICENCE.iwlwifi_firmware`, `LICENCE.ibt_firmware`),
-the bundled fonts (SIL OFL) and the Rust crates from crates.io.
+the bundled fonts (SIL OFL), the Rust crates from crates.io, and ported GPU
+driver material (`drivers/amdgpu` Apache-2.0, `drivers/nvidia` MIT; notices
+and license files in those directories).
 
 ## Support
 

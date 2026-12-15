@@ -56,7 +56,7 @@ Host platforms and verification scope:
 
 Releases, license, and secrets:
 - Passing CI on `main` triggers an automatic signed release unless the merge or squash commit message contains `/norelease` or `[skip release]`; add `/norelease` to documentation, CI, or agent-instruction PRs that should not cut a release.
-- Preserve the `GPL-3.0-or-later` license and never commit or report passwords, Wi-Fi keys, signing keys, personal files, or private logs.
+- Preserve the `MPL-2.0` license and the asset/trademark terms in `TRADEMARK.md`, and never commit or report passwords, Wi-Fi keys, signing keys, personal files, or private logs.
 
 Agent instruction sync:
 - `AGENTS.md` is the canonical source for repository agent instructions. Whenever `AGENTS.md` changes, copy it verbatim to `CLAUDE.md` and `.opencode/AGENTS.md`.
