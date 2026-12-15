@@ -445,6 +445,11 @@ pub mod nr {
     /// first and fourth argument, then the words of its user stack from
     /// that stack pointer up. Returns the number of entries written.
     pub const THREAD_STATE: u64 = 111;
+    /// `set_attributes(path, path_len, attrs) -> 0`: sets the Windows/FAT
+    /// attribute bits (`ATTR_*`) of the node. Owner or root only; read-only
+    /// mounts fail with `ReadOnly`, file systems without attributes with
+    /// `NotSupported`.
+    pub const SET_ATTRIBUTES: u64 = 112;
 }
 
 /// The state entry of `nr::THREAD_STATE`.
@@ -591,12 +596,20 @@ pub const MODE_SETGID: u32 = 0o2000;
 pub const MODE_STICKY: u32 = 0o1000;
 pub const MODE_PERMS: u32 = 0o7777;
 
-/// FAT attribute bits (`FileStat::attributes`, 0 on other file systems).
+/// Windows/FAT attribute bits (`FileStat::attributes`, `nr::SET_ATTRIBUTES`).
 pub const ATTR_READ_ONLY: u32 = 0x01;
 pub const ATTR_HIDDEN: u32 = 0x02;
 pub const ATTR_SYSTEM: u32 = 0x04;
 pub const ATTR_DIRECTORY: u32 = 0x10;
 pub const ATTR_ARCHIVE: u32 = 0x20;
+pub const ATTR_NORMAL: u32 = 0x80;
+pub const ATTR_TEMPORARY: u32 = 0x100;
+pub const ATTR_SPARSE_FILE: u32 = 0x200;
+pub const ATTR_REPARSE_POINT: u32 = 0x400;
+pub const ATTR_COMPRESSED: u32 = 0x800;
+pub const ATTR_OFFLINE: u32 = 0x1000;
+pub const ATTR_NOT_CONTENT_INDEXED: u32 = 0x2000;
+pub const ATTR_ENCRYPTED: u32 = 0x4000;
 
 /// The super-user id: bypasses permission checks (not `setuid` limits).
 pub const ROOT_UID: u32 = 0;
@@ -622,7 +635,7 @@ pub struct FileStat {
     pub uid: u32,
     pub gid: u32,
     pub nlink: u32,
-    /// FAT attribute bits (`ATTR_*`), 0 elsewhere.
+    /// Windows/FAT attribute bits (`ATTR_*`); FAT and NTFS fill them.
     pub attributes: u32,
     /// Device number of a device node (0 otherwise).
     pub rdev: u32,
@@ -688,7 +701,8 @@ pub struct MountArgs {
     /// Existing directory to mount on.
     pub target: u64,
     pub target_len: u64,
-    /// `"fat32"`, `"ext4"` or `"tmpfs"`.
+    /// `"ntfs"`, `"fat32"`, `"exfat"`, `"tmpfs"` (legacy `"ext4"` only in
+    /// builds with `legacy-ext4`).
     pub fstype: u64,
     pub fstype_len: u64,
     /// `MOUNT_*` flags.

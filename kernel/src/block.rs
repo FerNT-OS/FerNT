@@ -444,6 +444,8 @@ impl fernt_exfat::BlockDevice for Disk {
     }
 }
 
+#[cfg(feature = "legacy-ext4")]
+#[allow(deprecated)]
 impl fernt_ext4::BlockDevice for Disk {
     fn sector_count(&self) -> u64 {
         self.0.sector_count()
@@ -474,5 +476,37 @@ impl fernt_ext4::BlockDevice for Disk {
 
     fn flush(&mut self) -> fernt_ext4::Result<()> {
         self.0.flush().map_err(|_| fernt_ext4::Error::Io)
+    }
+}
+
+impl fernt_ntfs::BlockDevice for Disk {
+    fn sector_count(&self) -> u64 {
+        self.0.sector_count()
+    }
+
+    fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> fernt_ntfs::Result<()> {
+        read(&*self.0, lba, buf).map_err(|e| {
+            crate::kprintln!(
+                "ntfs: read of {} sectors at LBA {lba} (device has {}) failed: {e:?}",
+                buf.len() / SECTOR_SIZE,
+                self.0.sector_count()
+            );
+            fernt_ntfs::FsError::Io
+        })
+    }
+
+    fn write_sectors(&mut self, lba: u64, buf: &[u8]) -> fernt_ntfs::Result<()> {
+        write(&*self.0, lba, buf).map_err(|e| {
+            crate::kprintln!(
+                "ntfs: write of {} sectors at LBA {lba} (device has {}) failed: {e:?}",
+                buf.len() / SECTOR_SIZE,
+                self.0.sector_count()
+            );
+            fernt_ntfs::FsError::Io
+        })
+    }
+
+    fn flush(&mut self) -> fernt_ntfs::Result<()> {
+        self.0.flush().map_err(|_| fernt_ntfs::FsError::Io)
     }
 }

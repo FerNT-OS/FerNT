@@ -11,7 +11,7 @@
 # <out>/fernt-<channel>--live-usb.img (release: fernt--live.*), <out>/rootfs.tar.
 # Needs: the Rust targets from rust-toolchain.toml, clang (BSD drivers and
 # the Windows applications; mingw-w64 import libraries for the latter),
-# e2fsprogs, cpio, zstd, binutils and python3. mkrootfs.sh chowns the tree
+# cpio, zstd, binutils and python3. mkrootfs.sh chowns the tree
 # to uid 0, so it runs through sudo unless the script already runs as root.
 set -euo pipefail
 

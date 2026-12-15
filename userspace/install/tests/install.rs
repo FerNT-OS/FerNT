@@ -1,9 +1,9 @@
 //! The installation engine on disk images: the result is read back with
-//! the same storage crates the kernel uses (and kept for e2fsck/fatcheck
+//! the same storage crates the kernel uses (and kept for inspection
 //! when FERNT_TEST_IMAGES names a directory).
 
-use fernt_ext4::{Ext4, MountOptions};
 use fernt_install::*;
+use fernt_ntfs::{MountOptions, Ntfs};
 use std::collections::BTreeMap;
 
 #[test]
@@ -13,8 +13,8 @@ fn partition_window_rejects_out_of_bounds_and_unaligned_io() {
         let mut window = Window::new(&mut disk, 1, 1);
         assert!(fernt_fat::BlockDevice::write_sectors(&mut window, 0, &[1; 512]).is_ok());
         assert!(fernt_fat::BlockDevice::write_sectors(&mut window, 0, &[2; 513]).is_err());
-        assert!(fernt_ext4::BlockDevice::write_sectors(&mut window, 1, &[3; 1]).is_err());
-        assert!(fernt_ext4::BlockDevice::read_sectors(&mut window, u64::MAX, &mut [0; 512]).is_err());
+        assert!(fernt_ntfs::BlockDevice::write_sectors(&mut window, 1, &[3; 1]).is_err());
+        assert!(fernt_ntfs::BlockDevice::read_sectors(&mut window, u64::MAX, &mut [0; 512]).is_err());
     }
     assert!(disk[1024..].iter().all(|&b| b == 0));
     let mut invalid = Window::new(&mut disk, u64::MAX, 2);
@@ -280,13 +280,31 @@ fn keep(name: &str, img: &[u8]) {
     }
 }
 
-fn read_file(fs: &mut Ext4<Window<'_, Vec<u8>>>, path: &str) -> Vec<u8> {
-    let ino = fs.resolve(path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    let size = fs.stat(ino).unwrap().size as usize;
+fn lookup(fs: &mut Ntfs<Window<'_, Vec<u8>>>, path: &str) -> u64 {
+    let mut ino = fernt_ntfs::ROOT_INO;
+    for part in path.split('/').filter(|p| !p.is_empty()) {
+        ino = fs.lookup(ino, part).unwrap_or_else(|e| panic!("{path}: {e}"));
+    }
+    ino
+}
+
+fn lookup_result(fs: &mut Ntfs<Window<'_, Vec<u8>>>, path: &str) -> fernt_ntfs::Result<u64> {
+    let mut ino = fernt_ntfs::ROOT_INO;
+    for part in path.split('/').filter(|p| !p.is_empty()) {
+        ino = fs.lookup(ino, part)?;
+    }
+    Ok(ino)
+}
+
+fn read_file(fs: &mut Ntfs<Window<'_, Vec<u8>>>, path: &str) -> Vec<u8> {
+    let ino = lookup(fs, path);
+    let size = fs.metadata(ino).unwrap().size as usize;
     let mut b = vec![0u8; size];
     let mut done = 0;
     while done < size {
-        done += fs.read(ino, done as u64, &mut b[done..]).unwrap();
+        let n = fs.read(ino, done as u64, &mut b[done..]).unwrap();
+        assert!(n > 0, "{path}: unexpected end of file");
+        done += n;
     }
     b
 }
@@ -306,36 +324,49 @@ fn installs_a_bootable_system_on_a_whole_disk() {
     keep("installed.img", &disk);
 
     let p = plan;
-    let mut fs = Ext4::mount(
+    let mut fs = Ntfs::mount(
         Window::new(&mut disk, p.root_first, p.root_sectors),
         MountOptions { read_only: true, clock: None },
     )
     .unwrap();
     assert_eq!(read_file(&mut fs, "/bin/init"), pattern(700_000, 1));
     assert_eq!(read_file(&mut fs, "/etc/hostname"), b"workstation\n");
-    let sh = fs.resolve("/bin/sh").unwrap();
+    let sh = lookup(&mut fs, "/bin/sh");
     assert_eq!(fs.readlink(sh).unwrap(), "axis");
     let passwd = String::from_utf8(read_file(&mut fs, "/etc/passwd")).unwrap();
     assert!(passwd.contains("ada:x:1000:27:Ada Lovelace:/home/user:/bin/axis"), "{passwd}");
     assert!(String::from_utf8(read_file(&mut fs, "/etc/group")).unwrap().contains("sudo:x:27:ada\n"));
-    let host = fs.resolve("/etc/hostname").unwrap();
-    let host = fs.stat(host).unwrap();
+    let host = lookup(&mut fs, "/etc/hostname");
+    let host = fs.metadata(host).unwrap();
     assert_eq!((host.gid, host.mode & 0o777), (27, 0o664), "administrators may rename the computer");
     let shadow = String::from_utf8(read_file(&mut fs, "/etc/shadow")).unwrap();
     let mut salt = [0u8; 16];
     salt.copy_from_slice(&config().seed[..16]);
     assert!(shadow.contains(&format!("ada:{}:", hash_password("analytical", &salt))));
-    let sh = fs.resolve("/etc/shadow").unwrap();
-    assert_eq!(fs.stat(sh).unwrap().mode & 0o777, 0o600);
+    let sh = lookup(&mut fs, "/etc/shadow");
+    assert_eq!(fs.metadata(sh).unwrap().mode & 0o777, 0o600);
     assert!(read_file(&mut fs, "/etc/fernt/firstboot.conf").ends_with(b"zen=1\n"));
-    let h = fs.resolve("/home/user").unwrap();
-    let home = fs.stat(h).unwrap();
+    let h = lookup(&mut fs, "/home/user");
+    let home = fs.metadata(h).unwrap();
     assert_eq!((home.uid, home.mode & 0o777), (1000, 0o755));
-    let t = fs.resolve("/tmp").unwrap();
-    let tmp = fs.stat(t).unwrap();
+    let t = lookup(&mut fs, "/tmp");
+    let tmp = fs.metadata(t).unwrap();
     assert_eq!(tmp.mode & 0o7777, 0o1777, "mount points keep their modes");
-    assert!(fs.resolve("/dev/should-not-copy").is_err());
-    assert!(fs.resolve("/system/share/fernt-setup").is_err());
+    let users = lookup(&mut fs, "/Users");
+    assert!(fs.metadata(users).unwrap().is_dir);
+    for (path, target) in
+        [("/Users/All Users", "/ProgramData"), ("/Users/user", "/home/user"), ("/Documents and Settings", "/Users")]
+    {
+        let link = lookup(&mut fs, path);
+        assert_eq!(fs.metadata(link).unwrap().is_symlink, true, "{path}");
+        assert_eq!(fs.readlink(link).unwrap(), target);
+    }
+    for path in ["/FerNT", "/Program Files", "/ProgramData", "/Windows"] {
+        let dir = lookup(&mut fs, path);
+        assert!(fs.metadata(dir).unwrap().is_dir, "{path}");
+    }
+    assert!(lookup_result(&mut fs, "/dev/should-not-copy").is_err());
+    assert!(lookup_result(&mut fs, "/system/share/fernt-setup").is_err());
     drop(fs);
     let mut esp = fernt_fat::FileSystem::mount(Window::new(&mut disk, p.esp_first, p.esp_sectors)).unwrap();
     assert_eq!(esp.metadata("/EFI/BOOT/BOOTX64.EFI").unwrap().size, 150_000);

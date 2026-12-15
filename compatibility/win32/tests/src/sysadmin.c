@@ -35,7 +35,10 @@ void __stdcall start(void) {
     check("drive list reports C and double terminator", GetLogicalDriveStringsW(8, drives) == 4 && drives[0] == 'C' && drives[3] == 0 && drives[4] == 0);
     ULARGE_INTEGER total, freeb;
     check("volume capacity from root filesystem", GetDiskFreeSpaceExW(L"C:\\", NULL, &total, &freeb) && total.QuadPart > 0 && freeb.QuadPart <= total.QuadPart);
-    check("volume filesystem name and source label", GetVolumeInformationW(L"C:\\", label, 128, &serial, &maxname, &flags, fs, 32) && fs[0] && maxname == 255);
+    check("volume filesystem name and source label",
+          GetVolumeInformationW(L"C:\\", label, 128, &serial, &maxname, &flags, fs, 32) && fs[0] && maxname == 255);
+    check("C: reports NTFS with the NTFS capability flags",
+          wcscmp(fs, L"NTFS") == 0 && (flags & (0x2 | 0x4 | 0x8 | 0x80 | 0x40000)) == (0x2 | 0x4 | 0x8 | 0x80 | 0x40000));
     WIN32_FIND_DATAW fd;
     HANDLE search = FindFirstFileW(L"C:\\fernt-seed\\HELLO.*", &fd);
     check("directory search matches case-insensitive wildcard and size", search != INVALID_HANDLE_VALUE && fd.nFileSizeLow == sizeof("Hello from the FerNT root file system!\n") - 1 && fd.cFileName[0] == 'h');

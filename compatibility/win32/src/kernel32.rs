@@ -440,12 +440,36 @@ const TRUNCATE_EXISTING: u32 = 5;
 const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
 const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
 pub const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
+pub const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+pub const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
 pub const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 pub const FILE_ATTRIBUTE_ARCHIVE: u32 = 0x20;
+pub const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+pub const FILE_ATTRIBUTE_TEMPORARY: u32 = 0x100;
+pub const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x200;
+pub const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+pub const FILE_ATTRIBUTE_COMPRESSED: u32 = 0x800;
+pub const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
+pub const FILE_ATTRIBUTE_NOT_CONTENT_INDEXED: u32 = 0x2000;
+pub const FILE_ATTRIBUTE_ENCRYPTED: u32 = 0x4000;
 const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
 
 pub fn attributes(st: &fernt_abi::FileStat) -> u32 {
-    let mut a = if st.kind == fernt_abi::KIND_DIR { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_ARCHIVE };
+    let mut a = if st.attributes != 0 {
+        st.attributes
+    } else if st.kind == fernt_abi::KIND_DIR {
+        FILE_ATTRIBUTE_DIRECTORY
+    } else {
+        FILE_ATTRIBUTE_ARCHIVE
+    };
+    if st.kind == fernt_abi::KIND_DIR {
+        a |= FILE_ATTRIBUTE_DIRECTORY;
+    } else {
+        a &= !FILE_ATTRIBUTE_DIRECTORY;
+    }
+    if st.kind == fernt_abi::KIND_SYMLINK {
+        a |= FILE_ATTRIBUTE_REPARSE_POINT;
+    }
     if st.mode & 0o200 == 0 {
         a |= FILE_ATTRIBUTE_READONLY;
     }
@@ -494,7 +518,9 @@ pub fn create_file(name: &str, access: u32, share: u32, disposition: u32, flags:
     // FILE_ATTRIBUTE_READONLY (no owner write bit) refuses writing even
     // to root, which the kernel's permission check would let through.
     let truncating = disposition == CREATE_ALWAYS || disposition == TRUNCATE_EXISTING;
-    if st.is_some_and(|s| !is_dir && s.mode & 0o200 == 0) && (rights.1 || truncating) {
+    if st.is_some_and(|s| !is_dir && (s.mode & 0o200 == 0 || s.attributes & FILE_ATTRIBUTE_READONLY != 0))
+        && (rights.1 || truncating)
+    {
         return Err(ERROR_ACCESS_DENIED);
     }
     // Sharing is checked before anything changes on disk.
@@ -547,10 +573,42 @@ pub fn create_file(name: &str, access: u32, share: u32, disposition: u32, flags:
     Ok((objects::insert(Object::File(Arc::new(f))), exists))
 }
 
+const CREATABLE_ATTRIBUTES: u32 = FILE_ATTRIBUTE_READONLY
+    | FILE_ATTRIBUTE_HIDDEN
+    | FILE_ATTRIBUTE_SYSTEM
+    | FILE_ATTRIBUTE_ARCHIVE
+    | FILE_ATTRIBUTE_NORMAL
+    | FILE_ATTRIBUTE_TEMPORARY
+    | FILE_ATTRIBUTE_OFFLINE
+    | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
+
+fn apply_creation_attributes(h: u64, flags: u32) {
+    let mut attrs = flags & CREATABLE_ATTRIBUTES;
+    if attrs & !FILE_ATTRIBUTE_NORMAL != 0 {
+        attrs &= !FILE_ATTRIBUTE_NORMAL;
+    }
+    if attrs == 0 || attrs == FILE_ATTRIBUTE_NORMAL {
+        return;
+    }
+    let Ok(f) = objects::file(h) else { return };
+    match os_sys::set_attributes(&f.path, attrs) {
+        Ok(()) => {}
+        Err(Errno::NotSupported | Errno::Unsupported) => {
+            if attrs & FILE_ATTRIBUTE_READONLY != 0 {
+                let _ = os_sys::chmod(&f.path, 0o444);
+            }
+        }
+        Err(_) => {}
+    }
+}
+
 pub(crate) fn create_file_common(name: Option<String>, access: u32, share: u32, disposition: u32, flags: u32) -> u64 {
     let Some(name) = name else { return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE) };
     match create_file(&name, access, share, disposition, flags) {
         Ok((h, existed)) => {
+            if !existed {
+                apply_creation_attributes(h, flags);
+            }
             let opening = disposition == CREATE_ALWAYS || disposition == OPEN_ALWAYS;
             teb::set_last_error(if existed && opening { ERROR_ALREADY_EXISTS } else { ERROR_SUCCESS });
             h

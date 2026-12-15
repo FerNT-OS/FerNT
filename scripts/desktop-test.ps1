@@ -171,7 +171,7 @@ try {
     Record 'xHCI: USB keyboard and mouse enumerated (no PS/2)' ($t -match 'xhci0: running \(MSI-X interrupts\)' -and $t -match '"QEMU USB Keyboard" \(keyboard\) attached' -and $t -match '"QEMU USB Mouse" \(mouse\) attached') ''
     $prismPid = [regex]::Match($t, 'process (\d+) \(prism\): /system/bin/prism spawned by 1').Groups[1].Value
     $desktopPid = [regex]::Match($t, "process (\d+) \(desktop\): /system/bin/desktop spawned by $prismPid,").Groups[1].Value
-    Record 'PRISM in ring 3 from ext4 owns the display' ($prismPid -and $t -match "display: process $prismPid owns the display" -and $t -match 'prism: compositor running') ([regex]::Match($t, 'prism: display \S+').Value)
+    Record 'PRISM in ring 3 from NTFS owns the display' ($prismPid -and $t -match "display: process $prismPid owns the display" -and $t -match 'prism: compositor running') ([regex]::Match($t, 'prism: display \S+').Value)
     Record 'desktop shell is a separate process and PRISM client' ($desktopPid -and $t -match "prism: client 1 connected \(process $desktopPid," -and $t -match 'window 1 "" created \(Desktop' -and $t -match 'window 2 "" created \(Panel') "${sw}x$sh"
     Shot 'start'
     Record 'desktop loads persistent Terminal and Files shortcuts' ($t -match 'desktop: 2 shortcut\(s\) in /home/user/Desktop') ''
@@ -193,7 +193,7 @@ try {
     Click 640 (400 + 6 + 32 + 16)
     $files = Window-Rect 'Files'
     $listed = Wait-Log 'files: listed /home/user \((\d+) entries\)'
-    Record 'context menu launches Files; it lists the real ext4 home' ($null -ne $files -and $null -ne $listed) $(if ($listed) { $listed.Value } else { '' })
+    Record 'context menu launches Files; it lists the real NTFS home' ($null -ne $files -and $null -ne $listed) $(if ($listed) { $listed.Value } else { '' })
 
     # Files: several files at once. Ctrl+click marks rows, Ctrl+A marks all,
     # Pack writes one tar archive of the selection and Extract here unpacks
@@ -289,7 +289,7 @@ try {
         Record 'maximize and restore by double-clicking the title' ($null -ne $mx -and $null -ne $um) ''
     }
 
-    # Focus follows clicks: back to Files, then into a real ext4 folder.
+    # Focus follows clicks: back to Files, then into a real NTFS folder.
     if ($files) {
         # An empty spot of its side bar (the terminal may cover the rest).
         Click ($files.X + 20) ($files.Y + $files.H - 100)
@@ -307,7 +307,7 @@ try {
         TypeText 'Projekty'
         Keys @('ret')
         $made = Wait-Log 'files: Created folder /home/user/Documents/Projekty'
-        Record 'File Manager: navigate, open a file, create a folder on ext4' ($null -ne $doc -and $null -ne $open -and $null -ne $made) $(if ($open) { $open.Value } else { '' })
+        Record 'File Manager: navigate, open a file, create a folder on NTFS' ($null -ne $doc -and $null -ne $open -and $null -ne $made) $(if ($open) { $open.Value } else { '' })
         Shot 'files'
     }
 
@@ -389,7 +389,7 @@ try {
                 TypeText 'C:/home/user/Documents/editor-test.txt'; Keys @('ret')
                 Start-Sleep -Milliseconds 500
                 $saved = Wait-Log 'window \d+ title "C:[/\\]+home[/\\]+user[/\\]+Documents[/\\]+editor-test.txt - FerNT Text Editor"' 5
-                Record 'Text Editor saves a file through Win32 on ext4' ($null -ne $saved) ''
+                Record 'Text Editor saves a file through Win32 on NTFS' ($null -ne $saved) ''
                 TypeText 'x'
                 Click ($window.X + $window.W - 20) ($window.Y - 17)
                 $dialog = Window-Rect 'FerNT Text Editor'
@@ -439,7 +439,7 @@ try {
     Record 'desktop icon snaps to the chosen grid cell' ($null -ne (Wait-Log 'desktop: icon moved: Settings to grid \(1, 1\)')) ''
     # Close the terminal so the new cell is visible and the desktop owns focus.
     if ($term) { Click ($term.X + 160 + $term.W + 120 - 20) ($term.Y + 90 - 17) }
-    # A clean restart flushes ext4, then the same image restores the layout.
+    # A clean restart flushes NTFS, then the same image restores the layout.
     # The menu and the confirmation take input only once PRISM maps their
     # popups. The menu starts with no item selected, so 'down' would pick
     # Lock: click Restart (the second 32 px row below the 6 px padding).
@@ -463,7 +463,7 @@ try {
     $script:qemu = Start-Qemu $restartArgs
     $log = $restartLog
     $restarted = Wait-Log 'desktop: 3 shortcut\(s\) in /home/user/Desktop' 30
-    Record 'desktop shortcuts survive a clean restart on ext4' ($null -ne $restarted) ''
+    Record 'desktop shortcuts survive a clean restart on NTFS' ($null -ne $restarted) ''
     # The shortcut line precedes the mapped windows; only then does the seat
     # accept pointer input.
     if (-not (Wait-Log 'desktop: shell ready on a \d+x\d+ screen' 10)) { throw 'restarted session did not finish starting' }

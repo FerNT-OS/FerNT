@@ -8,9 +8,9 @@
 #     `--confirm-erase vda`), which partitions, formats and fills the disk,
 #     then restarts (QEMU runs with -no-reboot, so it exits).
 #  2. The target disk is checked on the host: GPT (sgdisk -v), the ESP
-#     (fatcheck) and the root (e2fsck -fn, debugfs), all in WSL/cargo.
+#     (fatcheck) and the root (native ntfscheck), all with cargo/WSL.
 #  3. Installed phase: QEMU boots the target disk alone and the serial log
-#     must show the ext4 root on vda2, the configured host name, the
+#     must show the NTFS root on vda2, the configured host name, the
 #     desktop session and the first-boot service.
 param(
     [switch]$SkipBuild,
@@ -93,14 +93,28 @@ $parts = (wsl.exe -d Ubuntu-24.04 -- sgdisk -p $wslImg 2>&1) -join "`n"
 $rootStart = [regex]::Match($parts, '(?m)^\s+2\s+(\d+)\s+\d+').Groups[1].Value
 $espStart = [regex]::Match($parts, '(?m)^\s+1\s+(\d+)\s+(\d+)')
 if ($rootStart) {
-    $fsck = (wsl.exe -d Ubuntu-24.04 -- e2fsck -fn "$($wslImg)?offset=$([int64]$rootStart * 512)" 2>&1) -join "`n"
-    Record 'root ext4 clean (e2fsck -fn)' ($LASTEXITCODE -eq 0) ([regex]::Match($fsck, 'FerNT: .*').Value)
-    $host_ = (wsl.exe -d Ubuntu-24.04 -- debugfs -R 'cat /etc/hostname' "$($wslImg)?offset=$([int64]$rootStart * 512)" 2>$null) -join ''
-    Record 'host name written' ($host_.Trim() -eq 'fernt-test') $host_.Trim()
-    $passwd = (wsl.exe -d Ubuntu-24.04 -- debugfs -R 'cat /etc/passwd' "$($wslImg)?offset=$([int64]$rootStart * 512)" 2>$null) -join "`n"
-    Record 'user account written' ($passwd -match 'tester:x:1000:1000:Tester:/home/user') ''
-    $desk = (wsl.exe -d Ubuntu-24.04 -- debugfs -R 'ls /home/user/Desktop' "$($wslImg)?offset=$([int64]$rootStart * 512)" 2>$null) -join ' '
-    Record 'installed desktop has no installer shortcut' ($desk -match '10-terminal' -and $desk -notmatch 'setup') $desk.Trim()
+    $rootOffset = [int64]$rootStart * 512
+    function Ntfs-Check([string]$Image, [int64]$Offset, [string]$Command, [string]$Path = '') {
+        $cargoArgs = @('run', '-q', '--locked', '-p', 'fernt-ntfs', '--example', 'ntfscheck', '--', $Image, "$Offset", $Command)
+        if ($Path) { $cargoArgs += $Path }
+        $out = & cargo @cargoArgs 2>$null
+        if ($LASTEXITCODE -ne 0) { throw "ntfscheck $Command failed with exit code $LASTEXITCODE" }
+        return ($out -join "`n")
+    }
+    function Parse-Kv([string]$Text) {
+        $kv = @{}
+        foreach ($line in $Text -split "`n") { if ($line -match '^(\w+)=(.*)$') { $kv[$Matches[1]] = $Matches[2] } }
+        return $kv
+    }
+    $check = Parse-Kv (Ntfs-Check $target $rootOffset 'check')
+    Record 'root NTFS clean (ntfscheck)' ($check['check'] -eq '0' -and $check['dirty'] -eq '0' -and $check['label'] -eq 'FerNT') "label=$($check['label']) $($check['summary'])"
+    $host_ = (Ntfs-Check $target $rootOffset 'cat' '/etc/hostname').Trim()
+    Record 'host name written' ($host_ -eq 'fernt-test') $host_
+    $passwd = Ntfs-Check $target $rootOffset 'cat' '/etc/passwd'
+    Record 'user account written' ($passwd -match 'tester:x:1000:27:Tester:/home/user') ''
+    $deskLines = (Ntfs-Check $target $rootOffset 'ls' '/home/user/Desktop') -split "`n" | ForEach-Object { $_.Trim() }
+    $deskText = ($deskLines -join ' ')
+    Record 'installed desktop has no installer shortcut' ($deskText -match '10-terminal' -and $deskText -notmatch 'setup') $deskText.Trim()
 }
 if ($espStart.Success) {
     $esp = Join-Path $testDir 'install-esp.img'
@@ -124,8 +138,8 @@ $args2 = Get-QemuArgs -SerialLog $diskLog -Headless -MemoryMiB $(if ($Zen) { [ma
 Push-Location $Root
 try { $vm2 = Start-Qemu $args2 } finally { Pop-Location }
 try {
-    $m = Wait-Pattern $diskLog 'storage: .*root.*ext4 on vda2|root: ext4 on vda2|ext4 on vda2' 90 $vm2
-    Record 'installed system boots with its ext4 root on vda2' ($null -ne $m -and $m.Success) ''
+    $m = Wait-Pattern $diskLog 'storage: .*root.*ntfs on vda2|root: ntfs on vda2|ntfs on vda2' 90 $vm2
+    Record 'installed system boots with its NTFS root on vda2' ($null -ne $m -and $m.Success) ''
     $m = Wait-Pattern $diskLog 'prism: compositor running' 90 $vm2
     Record 'installed desktop session starts' ($null -ne $m -and $m.Success) ''
     $m = Wait-Pattern $diskLog 'firstboot: ' 60 $vm2

@@ -15,13 +15,13 @@ open pull requests — a quiet week does not mean the project is dead.
   plan and current progress are in [docs/wow64.md](docs/wow64.md).
 - **Windows compatibility layer** — more of kernel32, user32/gdi32,
   comdlg32, advapi32, shell32, Winsock, COM and the NT runtime in `winrun`.
-- **Kernel and drivers** — SMP scheduling, memory management, the ext4
-  driver, networking and hardware support on the ThinkPad T495 test machine.
+- **Kernel and drivers** — SMP scheduling, memory management, the NTFS
+  system drive, networking and hardware support on the ThinkPad T495 test machine.
 
 ## How to follow the work
 
 - Commits on `main` and open pull requests are the ground truth.
-- [Releases](https://github.com/FerNTSoftware/FerNT/releases) contain signed
+- [Releases](https://github.com/FerNT-OS/FerNT/releases) contain signed
   live images and updates; see the "Updates" section of the
   [README](README.md).
 - Issues are the place for bug reports and feature requests.

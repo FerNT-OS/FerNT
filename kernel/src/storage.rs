@@ -5,7 +5,7 @@
 //!
 //! | Mount point | File system | Source |
 //! |---|---|---|
-//! | `/` | ext4 | GPT partition of type "Linux root (x86-64)", or `root=<dev>` |
+//! | `/` | NTFS | GPT partition of type "Microsoft Basic Data" (preferring label `FerNT`), or `root=<dev>` |
 //! | `/boot` | FAT32 | the EFI system partition FerNT started from |
 //! | `/dev` | devfs | the device registry |
 //! | `/tmp` | tmpfs | RAM, mode 1777 |
@@ -13,9 +13,10 @@
 //!
 //! Without a usable root partition a small tmpfs becomes `/` so the rest
 //! of the tree still works (and the log says so); the boot modules from
-//! `\EFI\FERNT\BIN` become its `/bin`. Other FAT32/ext4 volumes are mounted
-//! below `/mnt/<device>`; removable media (USB sticks) go to
-//! `/media/<label>` instead, see `media`.
+//! `\EFI\FERNT\BIN` become its `/bin`. Other NTFS/FAT32/exFAT volumes are
+//! mounted below `/mnt/<device>`; removable media (USB sticks) go to
+//! `/media/<label>` instead, see `media`. Legacy ext4 volumes (read-only)
+//! are recognised only in builds with the `legacy-ext4` feature.
 
 use crate::block::{self, BlockDev};
 use crate::vfs::{self, devfs::DevFs, tmpfs::TmpfsVolume, Filesystem, Lookup};
@@ -40,7 +41,12 @@ pub struct Summary {
 pub(crate) fn probe_fs(disk: &Arc<dyn BlockDev>) -> Option<&'static str> {
     let mut s = [0u8; block::SECTOR_SIZE * 4];
     block::read(&**disk, 0, &mut s).ok()?;
+    // NTFS: OEM ID in the boot sector.
+    if s[510] == 0x55 && s[511] == 0xAA && &s[3..11] == b"NTFS    " {
+        return Some("ntfs");
+    }
     // ext2/3/4: superblock at byte 1024, magic 0xEF53 at offset 56.
+    #[cfg(feature = "legacy-ext4")]
     if s[1024 + 56] == 0x53 && s[1024 + 57] == 0xEF {
         return Some("ext4");
     }
@@ -85,6 +91,8 @@ pub fn mount_hotplugged(disk: &str) {
 
 fn try_mount(fstype: &str, disk: Arc<dyn BlockDev>, at: &str, read_only: bool) -> bool {
     let name = String::from(disk.name());
+    // Legacy ext4 is only ever mounted read-only.
+    let read_only = read_only || fstype == "ext4";
     match vfs::mount_disk(fstype, disk, read_only) {
         Ok(fs) => match vfs::mount_fs(
             at,
@@ -183,6 +191,21 @@ fn populate_fallback_root() {
     }
 }
 
+fn find_root(disks: &[Arc<dyn BlockDev>]) -> Option<Arc<dyn BlockDev>> {
+    let basic = |d: &Arc<dyn BlockDev>| d.partition().is_some_and(|p| p.type_guid == fernt_part::TYPE_MS_BASIC_DATA);
+    let mut found = disks
+        .iter()
+        .find(|d| basic(d) && d.partition().is_some_and(|p| p.name.eq_ignore_ascii_case("FerNT")))
+        .cloned()
+        .or_else(|| disks.iter().find(|d| basic(d) && probe_fs(d) == Some("ntfs")).cloned());
+    #[cfg(feature = "legacy-ext4")]
+    if found.is_none() {
+        found =
+            disks.iter().find(|d| d.partition().is_some_and(|p| p.type_guid == fernt_part::TYPE_ROOT_X86_64)).cloned();
+    }
+    found
+}
+
 pub fn mount_all(boot: &BootData) -> Summary {
     let disks = block::devices();
     let esps: Vec<Arc<dyn BlockDev>> =
@@ -196,10 +219,7 @@ pub fn mount_all(boot: &BootData) -> Summary {
     } else {
         match wanted_root {
             Some(name) => disks.iter().find(|d| d.name() == name).cloned(),
-            None => disks
-                .iter()
-                .find(|d| d.partition().is_some_and(|p| p.type_guid == fernt_part::TYPE_ROOT_X86_64))
-                .cloned(),
+            None => find_root(&disks),
         }
     };
     let root_ro = boot.has_option("ro");

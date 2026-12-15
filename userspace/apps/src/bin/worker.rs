@@ -17,7 +17,6 @@
 //! * `fs-write PATH` write "written by worker <pid>" to PATH
 //! * `fs-leak PATH`  write PATH, then exit with 11 handles still open
 //! * `pwd DIR`       exit 0 if the inherited current directory is DIR
-//! * `hold-orphan P` create P (1 MiB), remove it, keep it open, sleep
 //! * `as-user UID`   drop root, then check that permissions confine us;
 //!   exit status = number of failed checks
 //! * `exec-report HANDLE_FILE REPORT` open HANDLE_FILE (handle 3), change
@@ -490,18 +489,6 @@ fn main() -> i32 {
             let joined = h.join().is_ok();
             (!(busy && joined)) as i32
         }
-        Some("hold-orphan") => {
-            // Keeps a removed file open until the machine stops.
-            let Some(path) = args.get(2) else { return 2 };
-            let Ok(mut f) = File::create(path) else { return 1 };
-            if f.write_all(&vec![0x0Fu8; 1 << 20]).is_err() || f.sync_all().is_err() || fs::remove_file(path).is_err() {
-                return 1;
-            }
-            println!("hold-orphan {pid}: holding removed {path} open");
-            thread::sleep(Duration::from_secs(3600));
-            drop(f);
-            0
-        }
         Some("echo-stdin") => {
             // Standard input to standard output, upper-cased, then a count.
             let mut input = Vec::new();
@@ -580,15 +567,15 @@ fn as_user(uid: u32) -> i32 {
     let kind = |r: os_std::error::Result<()>| r.err().map(|e| e.kind());
     let checks: [(&str, bool); 12] = [
         (
-            "ext4: 0600 root file unreadable",
+            "ntfs: 0600 root file unreadable",
             kind(File::open("/fernt-seed/secret").map(|_| ())) == Some(ErrorKind::PermissionDenied),
         ),
         (
-            "ext4: /etc is read-only for users",
+            "ntfs: /etc is read-only for users",
             kind(fs::write("/etc/user.txt", "x")) == Some(ErrorKind::PermissionDenied),
         ),
         (
-            "ext4: own home directory is writable",
+            "ntfs: own home directory is writable",
             fs::write("/home/user/note.txt", "mine").is_ok()
                 && fs::metadata("/home/user/note.txt").is_ok_and(|m| m.uid() == uid && m.gid() == uid)
                 && fs::remove_file("/home/user/note.txt").is_ok(),

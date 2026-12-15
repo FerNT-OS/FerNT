@@ -1,19 +1,21 @@
 #!/bin/bash
-# Builds the ext4 root file system image of FerNT with e2fsprogs.
-#   mkrootfs.sh <program dir> <output image> <size MiB> [live|tar]
+# Builds the FerNT root file system tree.
+#   mkrootfs.sh <program dir> <output> <size MiB> [archive|live|tar]
 # <program dir> holds bin/, usr/bin/ and system/bin/ (any may be empty): the
 # user programs installed as /bin/*, /usr/bin/* and /system/bin/* (mode 0755).
 # /system also holds the desktop's application entries; /etc the time zone
 # and keyboard layout; /home/user a few documents to look at.
-# With "live" the same tree is stripped and packed as the compressed live
-# root module (mklivefs.py) instead of an ext4 image; the test seed is
-# left out because it does not fit (and is not needed) in RAM. With "tar"
-# the stripped tree is written as a ustar archive (system updates,
-# scripts/release.ps1).
+# With "archive" (the default) the staging tree is packed as a
+# metadata-preserving FerNT archive (mkrootfs-archive.py); the native NTFS
+# builder (storage/ntfs/examples/mkntfs.rs) formats and populates the image.
+# With "live" the tree is stripped and packed as the compressed live root
+# module (mklivefs.py); the test seed is left out because it does not fit
+# (and is not needed) in RAM. With "tar" the stripped tree is written as a
+# ustar archive (system updates, scripts/release.ps1).
 # Runs as root inside WSL so that files belong to root (uid 0) in the image.
 # Only a staging directory under /tmp and the output file are written.
 set -euo pipefail
-BIN="$1"; OUT="$2"; SIZE="$3"; MODE="${4:-image}"
+BIN="$1"; OUT="$2"; SIZE="$3"; MODE="${4:-archive}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 STAGE="$(mktemp -d /tmp/fernt-rootfs.XXXXXX)"
 trap 'rm -rf "$STAGE"' EXIT
@@ -144,7 +146,7 @@ uname
 EOF
 chmod 0644 "$R/home/user/Documents/Welcome.txt" "$R/home/user/Scripts/hello.ax"
 # Contents init checks (userspace/apps/src/fs_checks.rs); test images only.
-if [ "$MODE" = image ]; then
+if [ "$MODE" = archive ]; then
     printf 'Hello from the FerNT root file system!\n' > "$R/fernt-seed/hello.txt"
     python3 -c "import sys; sys.stdout.buffer.write(bytes((i*11+3)%253 for i in range(300000)))" > "$R/fernt-seed/pattern.bin"
     ln -s hello.txt "$R/fernt-seed/link"
@@ -184,8 +186,6 @@ if [ "$MODE" = live ] || [ "$MODE" = tar ]; then
     exit 0
 fi
 rm -f "$OUT"
-truncate -s "${SIZE}M" "$OUT.tmp"
-mke2fs -q -F -t ext4 -L FERNT-ROOT -U 0b5e0b5e-0000-4000-8000-0000000005e7 -E root_owner=0:0 -d "$R" "$OUT.tmp"
-e2fsck -fn "$OUT.tmp" >/dev/null
-mv "$OUT.tmp" "$OUT"
-echo "$OUT: ext4 ${SIZE} MiB, $(find "$R" | wc -l) entries"
+python3 "$HERE/mkrootfs-archive.py" "$R" "$OUT"
+chmod 0644 "$OUT"
+echo "$OUT: FerNT rootfs archive, $(find "$R" | wc -l) entries"

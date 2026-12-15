@@ -3,7 +3,7 @@
 //!
 //! * Automount: when the block layer has scanned a removable disk
 //!   ([`disk_ready`]), every recognisable volume on it is mounted at
-//!   `/media/<label>` (FAT32, exFAT, ext4; the device name stands in for a
+//!   `/media/<label>` (NTFS, FAT32, exFAT; the device name stands in for a
 //!   missing label, `-2`, `-3`, ... keep names unique). A volume without a
 //!   known file system is listed but not mounted. Disks that hold a mounted
 //!   system volume (booting from a USB stick) are not removable media here.

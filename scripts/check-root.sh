@@ -1,17 +1,31 @@
 #!/bin/bash
-# Checks the ext4 root partition of a disk image after FerNT has run, with
-# e2fsprogs (independent of FerNT). Read-only: e2fsck -n, debugfs without -w.
+# Checks the NTFS root partition of a disk image after FerNT has run, with
+# the native read-only ntfscheck example (storage/ntfs/examples/ntfscheck.rs).
 #   check-root.sh <disk image> <byte offset of the root partition>
 # Prints key=value lines for scripts/test.ps1.
-IMG="$1?offset=$2"
-e2fsck -fn "$IMG" >/tmp/fernt-e2fsck.txt 2>&1
-echo "e2fsck=$?"
-echo "e2fsck_summary=$(tail -1 /tmp/fernt-e2fsck.txt)"
-echo "hello=$(debugfs -R 'cat /fernt-out/hello-from-fernt.txt' "$IMG" 2>/dev/null)"
-echo "worker=$(debugfs -R 'cat /fernt-out/from-worker.txt' "$IMG" 2>/dev/null)"
-echo "pattern_sha256=$(debugfs -R 'cat /fernt-out/pattern.bin' "$IMG" 2>/dev/null | sha256sum | cut -d' ' -f1)"
+set -u
+IMG="$1"
+OFF="$2"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+run() {
+    (cd "$ROOT" && cargo run -q --locked -p fernt-ntfs --example ntfscheck -- "$IMG" "$OFF" "$@" 2>/dev/null)
+}
+field() {
+    printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -1
+}
+check="$(run check)"
+echo "check=$(field "$check" check)"
+echo "dirty=$(field "$check" dirty)"
+echo "label=$(field "$check" label)"
+echo "summary=$(field "$check" summary)"
+echo "hello=$(run cat /fernt-out/hello-from-fernt.txt)"
+echo "worker=$(run cat /fernt-out/from-worker.txt)"
+pattern_info="$(run info /fernt-out/pattern.bin)"
+echo "pattern_sha256=$(field "$pattern_info" sha256)"
 echo "expected_sha256=$(python3 -c "import sys; sys.stdout.buffer.write(bytes((i*31+5)%256 for i in range(200000)))" | sha256sum | cut -d' ' -f1)"
-echo "deep=$(debugfs -R 'cat /fernt-out/moved/c/deep.txt' "$IMG" 2>/dev/null)"
-echo "link=$(debugfs -R 'stat /fernt-out/deep-link' "$IMG" 2>/dev/null | grep -o 'Fast link dest: .*')"
-echo "private_mode=$(debugfs -R 'stat /fernt-out/private.txt' "$IMG" 2>/dev/null | grep -o 'Mode: *[0-7]*' | tr -s ' ')"
-echo "temp_gone=$(debugfs -R 'stat /fernt-out/temp.txt' "$IMG" 2>&1 | grep -c 'File not found')"
+echo "deep=$(run cat /fernt-out/moved/c/deep.txt)"
+echo "link=$(run readlink /fernt-out/deep-link)"
+private_info="$(run info /fernt-out/private.txt)"
+echo "private_mode=$(field "$private_info" mode)"
+temp_info="$(run info /fernt-out/temp.txt)"
+echo "temp_gone=$(printf '%s\n' "$temp_info" | grep -c '^exists=0$')"

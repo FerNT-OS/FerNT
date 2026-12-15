@@ -1,7 +1,7 @@
 # Delayed write-back test: init writes a 22 000-byte file without fsync,
 # the kernel's write-back thread must put it on the disk within seconds,
-# then QEMU is killed (a power cut). The file is read back from the ext4
-# root on the host with debugfs.
+# then QEMU is killed (a power cut). The file is read back from the NTFS
+# root on the host with the native ntfscheck tool.
 param([switch]$SkipBuild)
 . (Join-Path $PSScriptRoot 'common.ps1')
 $testDir = Join-Path $BuildDir 'test'
@@ -40,8 +40,9 @@ try {
 }
 $ErrorActionPreference = 'Continue'
 $offset = (1 + $Script:EspSizeMiB) * 1MB
-$img = (ConvertTo-WslPath $disk) + "?offset=$offset"
-$content = (wsl.exe -d Ubuntu-24.04 -- debugfs -R 'cat /home/user/writeback.txt' $img 2>$null) -join "`n"
+$out = & cargo run -q --locked -p fernt-ntfs --example ntfscheck -- $disk $offset cat /home/user/writeback.txt 2>$null
+if ($LASTEXITCODE -ne 0) { throw "ntfscheck failed with exit code $LASTEXITCODE" }
+$content = $out -join "`n"
 $lines = @($content -split "`n" | Where-Object { $_ -eq 'written without fsync' }).Count
 Record 'after the power cut the file is on the disk' ($lines -eq 1000) "$lines of 1000 lines"
 Remove-Item $disk -ErrorAction SilentlyContinue

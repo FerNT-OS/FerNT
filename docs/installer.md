@@ -4,8 +4,8 @@
 
 | Part | Where | What it does |
 |---|---|---|
-| Installation engine | `userspace/install` (`fernt-install`, `no_std`, host tested) | Plans the layout, writes a GPT, FAT32 on the ESP, ext4 (with a JBD2 journal) on the root, copies the running system, writes `/etc/hostname`, `/etc/passwd`, `/etc/group`, `/etc/shadow` (salted iterated SHA-256), `/etc/fernt/firstboot.conf` and `/etc/fernt/installed`, installs the boot files last and verifies the result. |
-| ext4 mkfs | `storage/ext4/src/format.rs` | New volumes: 4 KiB blocks, extents, journal, sparse superblock backups, `lost+found`; accepted by `e2fsck -fn`. |
+| Installation engine | `userspace/install` (`fernt-install`, `no_std`, host tested) | Plans the layout, writes a GPT with a FAT32 ESP and an NTFS root (Microsoft basic data partition), formats and populates NTFS, copies the running system, creates the Windows layout (`/FerNT`, `/Program Files`, `/ProgramData`, `/Windows`, `/Users` and junctions), writes `/etc/hostname`, `/etc/passwd`, `/etc/group`, `/etc/shadow` (salted iterated SHA-256), `/etc/fernt/firstboot.conf` and `/etc/fernt/installed`, installs the boot files last and verifies the result with the native NTFS checker. |
+| NTFS mkfs | `storage/ntfs/src/lib.rs`, `storage/ntfs/examples/mkntfs.rs` | New volumes: 4 KiB clusters, `$MFT`/`$MFTMirr`, `$Bitmap`, `$UpCase`, `$AttrDef`, `$LogFile` placeholder, `$Volume` dirty bit, resident/non-resident/sparse files, `$INDEX_ROOT`/`$INDEX_ALLOCATION` directories, reparse-point symlinks and `fernt.meta` metadata streams. |
 | Graphical installer | `userspace/desktop/src/bin/setup.rs` (`/system/bin/setup`) | PRISM window with the steps Welcome, Disk, Account, Options, Summary, Install, Finish. Writes nothing until a separate dialog confirms that the named disk will be erased. |
 | Live system | `scripts/build.ps1 -Live` | `build/fernt-<channel>--live.iso` and `build/fernt-<channel>--live-usb.img` (release: `build/fernt--live.*`) (GPT + FAT32 ESP; the whole system is the compressed `rootfs.z` module and runs from RAM). Live roots contain the installer payload in `/system/share/fernt-setup/esp` and an "Install FerNT" entry. |
 | First start | `userspace/web/src/bin/firstboot.rs` (`/bin/firstboot`) | Run by init beside the session while `/etc/fernt/firstboot.conf` exists; state in `/etc/fernt/firstboot.state`, log in `/var/log/fernt-firstboot.log`; failed tasks are retried on the next start. |
@@ -32,9 +32,10 @@
 
 1. boots the channel live USB image (`build/fernt-<channel>--live-usb.img`) as a USB stick with a blank 4 GiB virtio
    disk; Setup installs unattended and restarts;
-2. checks the disk on the host: `sgdisk -v`, `e2fsck -fn`, `debugfs` (host
-   name, account, desktop entries), `fatcheck`;
-3. boots the installed disk alone: ext4 root on `vda2`, the desktop
+2. checks the disk on the host: `sgdisk -v`, native `ntfscheck` (filesystem
+   consistency, dirty bit, label, host name, account, desktop entries),
+   `fatcheck`;
+3. boots the installed disk alone: NTFS root on `vda2`, the desktop
    session, the first-boot service; with `-Zen` the download and install.
 
 Last run (2026-10-28): 20 of 20 checks pass. In the installed system the
