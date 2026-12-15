@@ -3,7 +3,7 @@
  * iwm(4) need beyond the Ethernet drivers (sleeping, firmware, deferred
  * attach, time, randomness, more mbuf and queue operations).
  *
- * SPDX-License-Identifier: GPL-3.0-or-later
+ * SPDX-License-Identifier: MPL-2.0
  */
 #include <osyx_bsd.h>
 

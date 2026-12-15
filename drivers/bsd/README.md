@@ -2,8 +2,8 @@
 
 `openbsd/` holds unmodified OpenBSD kernel sources (ISC and BSD licensed;
 every file keeps its own copyright and permission notice; both licences
-are compatible with OSyx's GPL-3.0-or-later). The compatibility layer
-itself (`compat/`, `include/osyx_bsd.h`) is GPL-3.0-or-later. They are compiled
+are compatible with OSyx's MPL-2.0). The compatibility layer itself
+(`compat/`, `include/osyx_bsd.h`) is MPL-2.0. They are compiled
 with clang by `kernel/build.rs` and run on `compat/compat.c`, which
 implements the OpenBSD kernel interfaces they use (mbufs, bus_space,
 bus_dma, PCI, autoconf, ifnet/ifq, ifmedia, timeouts, tasks) on OSyx kernel

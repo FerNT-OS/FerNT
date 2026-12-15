@@ -121,22 +121,34 @@ Only image files under `build/` are written; no host disk is touched.
 | `shared/` | boot protocol, system call ABI, crypto, input, update manifest |
 | `docs/` | design documentation; [overview](docs/overview.md), [architecture](docs/architecture.md) |
 
-## License
+## License & Trademarks
 
-OSyx is free software under the GNU General Public License, version 3 or
-later (`GPL-3.0-or-later`, see [LICENSE](LICENSE)).
+OSyx is free software under the Mozilla Public License, version 2.0
+(`MPL-2.0`, see [LICENSE](LICENSE)).
 
-**Additional permission (GPL-3.0 section 7).** Some OpenBSD files in
-`drivers/bsd/openbsd` (for example the Realtek Ethernet driver `re.c`)
-carry the original four-clause BSD licence. As an additional permission,
-the copyright holders of OSyx allow you to combine OSyx with those files
-and to distribute the combination, provided those files keep their own
-licence and notices.
+The OSyx name, wordmark and logo are trademarks of the OSyx project and its
+contributors. All original OSyx visual assets, logos, icons, wallpapers,
+branding files and screenshots, including the trademarked assets in `assets/`,
+are Copyright (c) OSyx contributors, **All Rights Reserved**, and are excluded
+from MPL-2.0. See [assets/LICENSE](assets/LICENSE) and
+[TRADEMARK.md](TRADEMARK.md) for the full terms.
+
+Commercial use of the trademarked assets in `assets/` requires an active
+Corporate Sponsorship status and prior written trademark permission. Any
+company, organization, or commercial entity wishing to use, display,
+distribute, or bundle trademarked assets or brand elements from `assets/`
+(including in modified builds, commercial products, hardware, or services)
+must have active Corporate Sponsorship status with the OSyx project and hold
+explicit written permission from the OSyx copyright/trademark holder. Without
+both, commercial entities must strip all trademarked assets and OSyx branding
+before distributing any derivative work.
 
 Third-party parts keep their own licences: the OpenBSD and NetBSD sources in
 `drivers/bsd` (ISC and BSD, notices in each file), Intel device firmware in
 `drivers/bsd/firmware` (`LICENCE.iwlwifi_firmware`, `LICENCE.ibt_firmware`),
-the bundled fonts (SIL OFL) and the Rust crates from crates.io.
+the bundled fonts (SIL OFL), the Rust crates from crates.io, and ported GPU
+driver material (`drivers/amdgpu` Apache-2.0, `drivers/nvidia` MIT; notices
+and license files in those directories).
 
 ## Support
 

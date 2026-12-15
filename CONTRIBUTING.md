@@ -6,7 +6,7 @@ Thank you for helping improve OSyx. Issues, documentation, tests and code are we
 
 - Search existing issues and pull requests for related work.
 - For a substantial change, open an issue describing the problem and proposed behavior.
-- Keep changes focused and preserve the project license, GPL-3.0-or-later.
+- Keep changes focused and preserve the project license, MPL-2.0. Do not add third-party visual assets without compatible terms; see [TRADEMARK.md](TRADEMARK.md).
 - Never include passwords, Wi-Fi keys, signing keys, personal files or private logs in a report.
 
 ## Develop and test

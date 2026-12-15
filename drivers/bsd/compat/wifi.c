@@ -3,7 +3,7 @@
  * (through the same ioctls ifconfig(8) uses: nwid, wpaprotos, wpakey) and
  * a text status with the scan results for user space.
  *
- * SPDX-License-Identifier: GPL-3.0-or-later
+ * SPDX-License-Identifier: MPL-2.0
  */
 #include <osyx_bsd.h>
 #include <sys/queue.h>
