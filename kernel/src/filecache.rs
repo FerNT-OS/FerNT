@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 v3nn7
+// SPDX-License-Identifier: MPL-2.0
 //! Read-through page cache for regular files. Pages are keyed by
 //! (volume, inode, page index) and filled from the file system on first
 //! access, so programs that load the same images repeatedly (every Windows
@@ -332,19 +334,6 @@ pub fn read_cached_to_user(key: Key, offset: u64, dst: u64, len: usize) -> Optio
     Some(r)
 }
 
-/// A cached page, without touching the file system on a miss.
-pub(crate) fn peek(key: Key, index: u64) -> Option<Page> {
-    let mut c = CACHE.lock();
-    let clock = c.clock + 1;
-    let e = c.entries.get_mut(&key)?;
-    let page = e.pages.get(&index).cloned();
-    if page.is_some() {
-        e.used = clock;
-        c.clock = clock;
-    }
-    page
-}
-
 /// Read-ahead window for sequential readers, in pages: it starts small and
 /// doubles with every sequential miss. The reader gets the first pages of the
 /// window before its read returns; a background thread reads the rest, so a
@@ -354,6 +343,36 @@ const READAHEAD_MAX: u64 = 128;
 /// Pages a sequential miss reads before returning; the rest of the window is
 /// queued for the read-ahead thread.
 const READAHEAD_SYNC: u64 = 8;
+/// Pages per background read-ahead run: 64 pages = 256 KiB, matching
+/// `filemap::FAULT_READ_RUN`. That gives the file system and block layer the
+/// same large requests as a page-fault fill, while a 128-page window is at
+/// most two runs; one scratch buffer of this size is reused by the thread.
+const READAHEAD_RUN: u64 = 64;
+
+/// Missing pages of `first..first + count` as a bitmask; touches the entry
+/// once if any page is cached. `count` is at most `READAHEAD_RUN` (64), so
+/// the mask fits in a `u64`.
+fn missing_pages(key: Key, first: u64, count: u64) -> u64 {
+    if count == 0 {
+        return 0;
+    }
+    debug_assert!(count <= u64::BITS as u64);
+    let all = if count == u64::BITS as u64 { u64::MAX } else { (1u64 << count) - 1 };
+    let mut c = CACHE.lock();
+    let clock = c.clock + 1;
+    let Some(e) = c.entries.get_mut(&key) else { return all };
+    let mut mask = all;
+    let mut hit = false;
+    for (&index, _) in e.pages.range(first..first.saturating_add(count)) {
+        mask &= !(1u64 << (index - first));
+        hit = true;
+    }
+    if hit {
+        e.used = clock;
+        c.clock = clock;
+    }
+    mask
+}
 
 /// What the read-ahead thread needs to read a file without the caller.
 #[derive(Clone)]
@@ -379,6 +398,7 @@ pub fn start_readahead() {
 }
 
 fn readahead_thread(_: u64, _: u64) {
+    let mut scratch = alloc::vec![0u8; (READAHEAD_RUN * mem::PAGE_SIZE) as usize];
     loop {
         let job = {
             let mut q = JOBS.lock();
@@ -389,7 +409,7 @@ fn readahead_thread(_: u64, _: u64) {
             }
         };
         match job {
-            Some(job) => readahead(job),
+            Some(job) => readahead(job, &mut scratch),
             None => crate::sched::sleep_ticks(crate::arch::timer::ms_to_ticks(5)),
         }
     }
@@ -409,29 +429,70 @@ fn queue_readahead(key: Key, source: &Source, first: u64, count: u64, generation
     q.push(Job { key, source: source.clone(), first, count, generation });
 }
 
-fn readahead(job: Job) {
-    let mut scratch = alloc::vec![0u8; mem::PAGE_SIZE as usize];
-    for index in job.first..job.first + job.count {
-        if peek(job.key, index).is_some() {
+fn readahead(job: Job, scratch: &mut [u8]) {
+    let end = job.first.saturating_add(job.count);
+    let mut index = job.first;
+    while index < end {
+        let count = (end - index).min(READAHEAD_RUN);
+        let missing = missing_pages(job.key, index, count);
+        if missing == 0 {
+            index += count;
             continue;
         }
-        let mut len = 0;
-        while len < scratch.len() {
-            match job.source.fs.read(job.source.ino, index * mem::PAGE_SIZE + len as u64, &mut scratch[len..]) {
-                Ok(0) => break,
-                Ok(n) => len += n,
-                // Best effort: the reader reads the page itself on a miss.
-                Err(_) => return,
+        let mut bit = 0;
+        while bit < count {
+            if missing & (1u64 << bit) == 0 {
+                bit += 1;
+                continue;
+            }
+            let first = bit;
+            while bit < count && missing & (1u64 << bit) != 0 {
+                bit += 1;
+            }
+            let page = index + first;
+            let bytes = ((bit - first) * mem::PAGE_SIZE) as usize;
+            debug_assert!(bytes <= scratch.len());
+            let mut len = 0usize;
+            let mut eof = false;
+            let mut failed = false;
+            while len < bytes {
+                match job.source.fs.read(job.source.ino, page * mem::PAGE_SIZE + len as u64, &mut scratch[len..bytes]) {
+                    Ok(0) => {
+                        eof = true;
+                        break;
+                    }
+                    Ok(n) => len += n,
+                    Err(_) => {
+                        failed = true;
+                        break;
+                    }
+                }
+            }
+            if failed {
+                // Only complete pages were read; the reader retries the failed
+                // page itself on a miss.
+                len -= len % mem::PAGE_SIZE as usize;
+            }
+            if len == 0 {
+                return;
+            }
+            let pages = (len as u64).div_ceil(mem::PAGE_SIZE);
+            let mut fresh: Vec<(u64, Arc<SharedMemory>, usize)> = Vec::with_capacity(pages as usize);
+            for k in 0..pages {
+                let start = (k * mem::PAGE_SIZE) as usize;
+                let n = (len - start).min(mem::PAGE_SIZE as usize);
+                let Ok(shm) = SharedMemory::page_from(&scratch[start..start + n]) else { return };
+                fresh.push((page + k, shm, n));
+            }
+            if insert(job.key, page, job.generation, &fresh).is_none() {
+                // The cache was invalidated: the rest of the window is stale.
+                return;
+            }
+            if eof || failed {
+                return;
             }
         }
-        if len == 0 {
-            return;
-        }
-        let Ok(shm) = SharedMemory::page_from(&scratch[..len]) else { return };
-        if insert(job.key, index, job.generation, &[(index, shm, len)]).is_none() {
-            // The cache was invalidated: the rest of the window is stale.
-            return;
-        }
+        index += count;
     }
 }
 
