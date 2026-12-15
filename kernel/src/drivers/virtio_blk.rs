@@ -24,10 +24,15 @@ static COMPLETIONS: [crate::waitq::WaitQueue; MAX_IRQ_DISKS] =
     [const { crate::waitq::WaitQueue::new() }; MAX_IRQ_DISKS];
 static IRQ_COUNTS: [AtomicUsize; MAX_IRQ_DISKS] = [const { AtomicUsize::new(0) }; MAX_IRQ_DISKS];
 static SLEPT: [AtomicUsize; MAX_IRQ_DISKS] = [const { AtomicUsize::new(0) }; MAX_IRQ_DISKS];
+static COMPLETION_GEN: [core::sync::atomic::AtomicU64; MAX_IRQ_DISKS] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; MAX_IRQ_DISKS];
 
 fn completion_interrupt(index: u64) {
     if let Some(queue) = COMPLETIONS.get(index as usize) {
-        IRQ_COUNTS[index as usize].fetch_add(1, Ordering::Relaxed);
+        if crate::smp::diagnostics_enabled() {
+            IRQ_COUNTS[index as usize].fetch_add(1, Ordering::Relaxed);
+        }
+        COMPLETION_GEN[index as usize].fetch_add(1, Ordering::Release);
         queue.wake_all();
     }
 }
@@ -101,6 +106,11 @@ struct Inner {
     pages_per_slot: usize,
     /// Set after a timeout: the device may still own the buffers.
     failed: bool,
+    /// Slots reserved by an in-flight request, with the head token the
+    /// queue reported for its chain and whether its completion was reaped.
+    busy: [bool; SLOTS],
+    slot_head: [Option<u16>; SLOTS],
+    slot_done: [bool; SLOTS],
 }
 
 pub struct VirtioBlk {
@@ -188,7 +198,17 @@ impl VirtioBlk {
             read_only: features & F_RO != 0,
             can_flush: features & F_FLUSH != 0,
             data_pages: pages,
-            inner: KMutex::new(Inner { queue, headers, data, chains, pages_per_slot, failed: false }),
+            inner: KMutex::new(Inner {
+                queue,
+                headers,
+                data,
+                chains,
+                pages_per_slot,
+                failed: false,
+                busy: [false; SLOTS],
+                slot_head: [None; SLOTS],
+                slot_done: [false; SLOTS],
+            }),
             _transport: t,
             interrupt_index,
         })
@@ -203,82 +223,174 @@ impl VirtioBlk {
         stage: impl FnOnce(&[u64]),
         fetch: impl FnOnce(&[u64]),
     ) -> Result<(), BlockError> {
+        let diag = crate::smp::diagnostics_enabled();
         let t0 = crate::arch::timer::tsc();
-        let mut g = self.inner.lock();
-        let t1 = crate::arch::timer::tsc();
-        if g.failed {
-            return Err(BlockError::Io);
-        }
+        let deadline = Deadline::after_ms(TIMEOUT_MS);
         let kind = match dir {
             Dir::Read => T_IN,
             Dir::Write => T_OUT,
             Dir::Flush => T_FLUSH,
         };
         let pages = len.div_ceil(PAGE);
+        let mut page_list: Vec<u64> = Vec::with_capacity(pages);
+        let lock_start = crate::arch::timer::tsc();
+        let mut g = self.inner.lock();
+        let wait_cycles = if diag { crate::arch::timer::tsc().wrapping_sub(lock_start) } else { 0 };
+        if g.failed {
+            return Err(BlockError::Io);
+        }
         let per_slot = g.pages_per_slot;
         if pages > per_slot * SLOTS {
             return Err(BlockError::InvalidRequest);
         }
-        let inner = &mut *g;
-        stage(&inner.data[..pages]);
         let chunks = pages.div_ceil(per_slot).max(1);
+        let mut slots = [0usize; SLOTS];
+        loop {
+            if g.failed {
+                return Err(BlockError::Io);
+            }
+            let mut free = [0usize; SLOTS];
+            let mut n = 0;
+            for (i, &busy) in g.busy.iter().enumerate() {
+                if !busy && n < SLOTS {
+                    free[n] = i;
+                    n += 1;
+                }
+            }
+            if n >= chunks {
+                for i in 0..chunks {
+                    let sidx = free[i];
+                    slots[i] = sidx;
+                    g.busy[sidx] = true;
+                    g.slot_head[sidx] = None;
+                    g.slot_done[sidx] = false;
+                }
+                break;
+            }
+            drop(g);
+            if deadline.expired() {
+                return Err(BlockError::Io);
+            }
+            crate::sched::yield_now();
+            g = self.inner.lock();
+        }
         for i in 0..chunks {
             let first = i * per_slot;
             let count = pages.saturating_sub(first).min(per_slot);
-            let header = inner.headers[i];
-            let hv = phys_to_virt(header);
-            // SAFETY: the header frame belongs to this slot and the device
-            // does not own it until the chain below is queued.
-            unsafe {
-                core::ptr::write_volatile(hv as *mut u32, kind);
-                core::ptr::write_volatile((hv + 4) as *mut u32, 0);
-                core::ptr::write_volatile((hv + 8) as *mut u64, lba + (first * PAGE / SECTOR_SIZE) as u64);
-                core::ptr::write_volatile((hv + 16) as *mut u8, 0xFF);
+            let sidx = slots[i];
+            let base = sidx * per_slot;
+            page_list.extend_from_slice(&g.data[base..base + count]);
+        }
+        drop(g);
+        stage(&page_list);
+        let mut g = self.inner.lock();
+        if g.failed {
+            for i in 0..chunks {
+                let sidx = slots[i];
+                g.busy[sidx] = false;
+                g.slot_head[sidx] = None;
+                g.slot_done[sidx] = false;
             }
-            let base = i * (per_slot + 2);
-            let chain = &mut inner.chains[base..base + count + 2];
-            chain[0] = Buffer { phys: header, len: 16, device_writes: false };
-            for j in 0..count {
-                let n = (len - (first + j) * PAGE).min(PAGE) as u32;
-                chain[1 + j] = Buffer { phys: inner.data[first + j], len: n, device_writes: dir == Dir::Read };
+            return Err(BlockError::Io);
+        }
+        {
+            let Inner { headers, data, chains, .. } = &mut *g;
+            for i in 0..chunks {
+                let first = i * per_slot;
+                let count = pages.saturating_sub(first).min(per_slot);
+                let sidx = slots[i];
+                let header = headers[sidx];
+                let hv = phys_to_virt(header);
+                // SAFETY: the header frame belongs to this slot and the device
+                // does not own it until the chain below is queued.
+                unsafe {
+                    core::ptr::write_volatile(hv as *mut u32, kind);
+                    core::ptr::write_volatile((hv + 4) as *mut u32, 0);
+                    core::ptr::write_volatile((hv + 8) as *mut u64, lba + (first * PAGE / SECTOR_SIZE) as u64);
+                    core::ptr::write_volatile((hv + 16) as *mut u8, 0xFF);
+                }
+                let cbase = sidx * (per_slot + 2);
+                let chain = &mut chains[cbase..cbase + count + 2];
+                chain[0] = Buffer { phys: header, len: 16, device_writes: false };
+                for j in 0..count {
+                    let n = (len - (first + j) * PAGE).min(PAGE) as u32;
+                    chain[1 + j] = Buffer { phys: data[sidx * per_slot + j], len: n, device_writes: dir == Dir::Read };
+                }
+                chain[1 + count] = Buffer { phys: header + 16, len: 1, device_writes: true };
             }
-            chain[1 + count] = Buffer { phys: header + 16, len: 1, device_writes: true };
         }
         // All chains of this call are queued before the doorbell: the device
         // then reads them concurrently instead of one round trip each.
-        let mut pending = [(0u16, 0usize); SLOTS];
         {
-            let Inner { queue, chains, .. } = &mut *inner;
-            for (i, p) in pending.iter_mut().take(chunks).enumerate() {
-                let base = i * (per_slot + 2);
+            let Inner { queue, chains, slot_head, slot_done, .. } = &mut *g;
+            for i in 0..chunks {
+                let sidx = slots[i];
                 let count = pages.saturating_sub(i * per_slot).min(per_slot);
+                let cbase = sidx * (per_slot + 2);
                 // The slot sizing above guarantees room for every chain.
-                let head = queue.add(&chains[base..base + count + 2]).expect("chains fit the queue");
-                *p = (head, i);
+                let head = queue.add(&chains[cbase..cbase + count + 2]).expect("chains fit the queue");
+                slot_head[sidx] = Some(head);
+                slot_done[sidx] = false;
             }
             queue.kick();
         }
-        let deadline = Deadline::after_ms(TIMEOUT_MS);
-        let mut polls = 0;
-        let mut done = 0;
-        let mut completed = None;
-        while done < chunks {
-            if let Some((head, _len)) = completed.take().or_else(|| inner.queue.pop_used()) {
-                if pending[..chunks].iter().any(|&(h, _)| h == head) {
-                    done += 1;
-                    polls = 0;
-                    continue;
+        drop(g);
+
+        let mut completed = false;
+        let mut polls = 0u32;
+        while !completed {
+            let gen = self
+                .interrupt_index
+                .map_or(0, |index| COMPLETION_GEN[index].load(core::sync::atomic::Ordering::Acquire));
+            let mut drained = false;
+            {
+                let mut g = self.inner.lock();
+                if g.failed {
+                    return Err(BlockError::Io);
                 }
-                crate::kprintln!("virtio-blk {}: used an unknown descriptor {}; disk disabled", self.name, head);
-                inner.failed = true;
-                return Err(BlockError::Io);
+                while let Some((head, _len)) = g.queue.pop_used() {
+                    let mut matched = false;
+                    for sidx in 0..SLOTS {
+                        if g.busy[sidx] && !g.slot_done[sidx] && g.slot_head[sidx] == Some(head) {
+                            g.slot_done[sidx] = true;
+                            matched = true;
+                            break;
+                        }
+                    }
+                    if !matched {
+                        crate::kprintln!(
+                            "virtio-blk {}: used an unknown descriptor {}; disk disabled",
+                            self.name,
+                            head
+                        );
+                        g.failed = true;
+                        return Err(BlockError::Io);
+                    }
+                    drained = true;
+                }
+                let mut all_done = true;
+                for i in 0..chunks {
+                    if !g.slot_done[slots[i]] {
+                        all_done = false;
+                        break;
+                    }
+                }
+                if all_done {
+                    completed = true;
+                }
+            }
+            if completed {
+                break;
             }
             if deadline.expired() {
+                let mut g = self.inner.lock();
                 crate::kprintln!("virtio-blk {}: request timed out; disk disabled", self.name);
-                inner.failed = true;
+                g.failed = true;
                 return Err(BlockError::Io);
             }
-            if polls < SPIN_POLLS {
+            if drained {
+                polls = 0;
+            } else if polls < SPIN_POLLS {
                 polls += 1;
                 core::hint::spin_loop();
             } else if let Some(index) = self.interrupt_index.filter(|_| {
@@ -289,12 +401,11 @@ impl VirtioBlk {
                 let mut checks = 0;
                 let result = crate::waitq::block_on(&[&COMPLETIONS[index]], Some(deadline.tick()), || {
                     checks += 1;
-                    inner.queue.pop_used()
+                    (COMPLETION_GEN[index].load(core::sync::atomic::Ordering::Acquire) != gen).then_some(())
                 });
                 match result {
-                    Ok(item) => {
-                        completed = Some(item);
-                        if checks > 2 {
+                    Ok(()) => {
+                        if checks > 2 && diag {
                             SLEPT[index].fetch_add(1, Ordering::Relaxed);
                         }
                     }
@@ -310,7 +421,7 @@ impl VirtioBlk {
                             "virtio-blk {}: waiting for a completion failed ({e:?}); disk disabled",
                             self.name
                         );
-                        inner.failed = true;
+                        self.inner.lock().failed = true;
                         return Err(BlockError::Io);
                     }
                 }
@@ -318,21 +429,43 @@ impl VirtioBlk {
                 crate::sched::yield_now();
             }
         }
-        for &header in &inner.headers[..chunks] {
-            // SAFETY: the device has returned every chain.
-            let status = unsafe { core::ptr::read_volatile((phys_to_virt(header) + 16) as *const u8) };
-            if status != S_OK {
-                return Err(BlockError::Io);
+        {
+            let mut g = self.inner.lock();
+            for i in 0..chunks {
+                let sidx = slots[i];
+                let header = g.headers[sidx];
+                // SAFETY: the device has returned this chain.
+                let status = unsafe { core::ptr::read_volatile((phys_to_virt(header) + 16) as *const u8) };
+                if status != S_OK {
+                    for j in 0..chunks {
+                        let s = slots[j];
+                        g.busy[s] = false;
+                        g.slot_head[s] = None;
+                        g.slot_done[s] = false;
+                    }
+                    return Err(BlockError::Io);
+                }
             }
         }
-        fetch(&inner.data[..pages]);
-        let dt = crate::arch::timer::tsc().wrapping_sub(t0);
-        let s = slot(dir);
-        OPS[s].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        OP_CYCLES[s].fetch_add(dt, core::sync::atomic::Ordering::Relaxed);
-        OP_MAX[s].fetch_max(dt, core::sync::atomic::Ordering::Relaxed);
-        OP_BYTES[s].fetch_add(len as u64, core::sync::atomic::Ordering::Relaxed);
-        OP_WAIT[s].fetch_add(t1.wrapping_sub(t0), core::sync::atomic::Ordering::Relaxed);
+        fetch(&page_list);
+        {
+            let mut g = self.inner.lock();
+            for i in 0..chunks {
+                let sidx = slots[i];
+                g.busy[sidx] = false;
+                g.slot_head[sidx] = None;
+                g.slot_done[sidx] = false;
+            }
+        }
+        if diag {
+            let dt = crate::arch::timer::tsc().wrapping_sub(t0);
+            let s = slot(dir);
+            OPS[s].fetch_add(1, Ordering::Relaxed);
+            OP_CYCLES[s].fetch_add(dt, Ordering::Relaxed);
+            OP_MAX[s].fetch_max(dt, Ordering::Relaxed);
+            OP_BYTES[s].fetch_add(len as u64, Ordering::Relaxed);
+            OP_WAIT[s].fetch_add(wait_cycles, Ordering::Relaxed);
+        }
         Ok(())
     }
 }

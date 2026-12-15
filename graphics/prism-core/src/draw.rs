@@ -92,13 +92,9 @@ pub fn blit(dst: &mut Surface, x: i32, y: i32, src: &Pixels, opacity: u32, clip:
             // SSE2 kernel (scalar fallback on other hosts).
             simd::mask_xrgb(d, s);
         } else if !src.alpha {
-            for (o, &p) in d.iter_mut().zip(s) {
-                *o = tint(*o, p & 0x00FF_FFFF, opacity);
-            }
+            simd::tint(d, s, opacity);
         } else {
-            for (o, &p) in d.iter_mut().zip(s) {
-                *o = over(*o, p, opacity);
-            }
+            simd::over(d, s, opacity);
         }
     }
 }
@@ -156,17 +152,38 @@ pub fn fill_rounded(dst: &mut Surface, r: Rect, radius: u32, corners: u8, c: Col
         return;
     }
     let rad = radius.min(r.w / 2).min(r.h / 2) as i32;
+    let w = r.w as i32;
+    let h = r.h as i32;
+    let mid_x0 = r.x + rad;
+    let mid_x1 = r.right() as i32 - rad;
     for py in area.y..area.y + area.h as i32 {
         let ly = py - r.y;
-        let near_edge = ly < rad || ly >= r.h as i32 - rad;
+        let near_edge = ly < rad || ly >= h - rad;
         let row = dst.row_mut(py as u32);
-        for px in area.x..area.x + area.w as i32 {
+        let ax0 = area.x;
+        let ax1 = area.x + area.w as i32;
+        if !near_edge {
+            simd::tint_solid(&mut row[ax0 as usize..ax1 as usize], c, alpha);
+            continue;
+        }
+        // Only the corner columns need coverage; the middle span is flat.
+        let left_end = ax1.min(mid_x0);
+        for px in ax0..left_end {
             let lx = px - r.x;
-            let cov = if near_edge && (lx < rad || lx >= r.w as i32 - rad) {
-                corner_coverage(lx, ly, r.w as i32, r.h as i32, rad, corners)
-            } else {
-                256
-            };
+            let cov = corner_coverage(lx, ly, w, h, rad, corners);
+            let a = (alpha * cov) >> 8;
+            let p = &mut row[px as usize];
+            *p = tint(*p, c, a);
+        }
+        let m0 = ax0.max(mid_x0);
+        let m1 = ax1.min(mid_x1);
+        if m0 < m1 {
+            simd::tint_solid(&mut row[m0 as usize..m1 as usize], c, alpha);
+        }
+        let right_start = ax0.max(mid_x1);
+        for px in right_start..ax1 {
+            let lx = px - r.x;
+            let cov = corner_coverage(lx, ly, w, h, rad, corners);
             let a = (alpha * cov) >> 8;
             let p = &mut row[px as usize];
             *p = tint(*p, c, a);
@@ -183,23 +200,60 @@ pub fn outline_rounded(dst: &mut Surface, r: Rect, radius: u32, c: Color, alpha:
     let rad = radius.min(r.w / 2).min(r.h / 2) as i32;
     let inner = Rect::new(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
     let irad = (rad - 1).max(0);
+    let h = r.h as i32;
+    let mid_x0 = r.x + rad;
+    let mid_x1 = r.right() as i32 - rad;
     for py in area.y..area.y + area.h as i32 {
         let ly = py - r.y;
-        let edge_row = ly < rad + 1 || ly >= r.h as i32 - rad - 1;
+        let edge_row = ly < rad + 1 || ly >= h - rad - 1;
         let row = dst.row_mut(py as u32);
-        for px in area.x..area.x + area.w as i32 {
-            let lx = px - r.x;
-            if !edge_row && lx > 0 && lx < r.w as i32 - 1 {
-                continue;
+        let ax0 = area.x;
+        let ax1 = area.x + area.w as i32;
+        if !edge_row {
+            for px in [r.x, r.right() as i32 - 1] {
+                if px >= ax0 && px < ax1 {
+                    outline_px(row, r, inner, rad, irad, c, alpha, px, py);
+                }
             }
-            let outer = corner_coverage(lx, ly, r.w as i32, r.h as i32, rad, corner::ALL);
-            let inn = corner_coverage(px - inner.x, py - inner.y, inner.w as i32, inner.h as i32, irad, corner::ALL);
-            let cov = outer.saturating_sub(inn);
-            if cov > 0 {
-                let p = &mut row[px as usize];
-                *p = tint(*p, c, (alpha * cov) >> 8);
+            continue;
+        }
+        if ly == 0 || ly == h - 1 {
+            // The top and bottom border rows have a flat middle span.
+            let m0 = mid_x0.clamp(ax0, ax1);
+            let m1 = mid_x1.clamp(ax0, ax1);
+            for px in ax0..m0 {
+                outline_px(row, r, inner, rad, irad, c, alpha, px, py);
+            }
+            if m0 < m1 {
+                simd::tint_solid(&mut row[m0 as usize..m1 as usize], c, alpha);
+            }
+            for px in m1..ax1 {
+                outline_px(row, r, inner, rad, irad, c, alpha, px, py);
+            }
+        } else {
+            // Other edge rows only differ near the side borders.
+            let left_end = ax1.min(mid_x0);
+            for px in ax0..left_end {
+                outline_px(row, r, inner, rad, irad, c, alpha, px, py);
+            }
+            let right_start = ax0.max(mid_x1);
+            for px in right_start..ax1 {
+                outline_px(row, r, inner, rad, irad, c, alpha, px, py);
             }
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn outline_px(row: &mut [Color], r: Rect, inner: Rect, rad: i32, irad: i32, c: Color, alpha: u32, px: i32, py: i32) {
+    let lx = px - r.x;
+    let ly = py - r.y;
+    let outer = corner_coverage(lx, ly, r.w as i32, r.h as i32, rad, corner::ALL);
+    let inn = corner_coverage(px - inner.x, py - inner.y, inner.w as i32, inner.h as i32, irad, corner::ALL);
+    let cov = outer.saturating_sub(inn);
+    if cov > 0 {
+        let p = &mut row[px as usize];
+        *p = tint(*p, c, (alpha * cov) >> 8);
     }
 }
 
@@ -670,5 +724,106 @@ mod tests {
         }
         let arrow = Cursor::new(CursorShape::Arrow);
         assert_eq!(arrow.area(0, 0).x, 0, "arrow hot spot is its tip");
+    }
+    #[test]
+    fn rounded_fast_paths_match_scalar_reference() {
+        fn ref_fill(s: &mut Surface, r: Rect, radius: u32, corners: u8, c: Color, alpha: u32, clip: Rect) {
+            let area = r.intersect(&clip).intersect(&s.bounds());
+            if area.is_empty() {
+                return;
+            }
+            let rad = radius.min(r.w / 2).min(r.h / 2) as i32;
+            for py in area.y..area.y + area.h as i32 {
+                let ly = py - r.y;
+                let near_edge = ly < rad || ly >= r.h as i32 - rad;
+                for px in area.x..area.x + area.w as i32 {
+                    let lx = px - r.x;
+                    let cov = if near_edge && (lx < rad || lx >= r.w as i32 - rad) {
+                        corner_coverage(lx, ly, r.w as i32, r.h as i32, rad, corners)
+                    } else {
+                        256
+                    };
+                    let old = s.get(px, py).unwrap();
+                    let p = &mut s.row_mut(py as u32)[px as usize];
+                    let _ = &old;
+                    *p = tint(*p, c, (alpha * cov) >> 8);
+                }
+            }
+        }
+        fn ref_outline(s: &mut Surface, r: Rect, radius: u32, c: Color, alpha: u32, clip: Rect) {
+            let area = r.intersect(&clip).intersect(&s.bounds());
+            if area.is_empty() || r.w < 3 || r.h < 3 {
+                return;
+            }
+            let rad = radius.min(r.w / 2).min(r.h / 2) as i32;
+            let inner = Rect::new(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
+            let irad = (rad - 1).max(0);
+            for py in area.y..area.y + area.h as i32 {
+                let ly = py - r.y;
+                let edge_row = ly < rad + 1 || ly >= r.h as i32 - rad - 1;
+                for px in area.x..area.x + area.w as i32 {
+                    let lx = px - r.x;
+                    if !edge_row && lx > 0 && lx < r.w as i32 - 1 {
+                        continue;
+                    }
+                    let outer = corner_coverage(lx, ly, r.w as i32, r.h as i32, rad, corner::ALL);
+                    let inn =
+                        corner_coverage(px - inner.x, py - inner.y, inner.w as i32, inner.h as i32, irad, corner::ALL);
+                    let cov = outer.saturating_sub(inn);
+                    if cov > 0 {
+                        let p = &mut s.row_mut(py as u32)[px as usize];
+                        *p = tint(*p, c, (alpha * cov) >> 8);
+                    }
+                }
+            }
+        }
+        let (w, h) = (26u32, 24u32);
+        let mut seed = 0x1234_5678u32;
+        let mut base = vec![0u32; (w * h) as usize];
+        for p in &mut base {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *p = seed & 0x00FF_FFFF;
+        }
+        let rects = [
+            Rect::new(0, 0, 20, 20),
+            Rect::new(3, -2, 11, 7),
+            Rect::new(-4, 2, 13, 21),
+            Rect::new(5, 5, 3, 3),
+            Rect::new(2, 1, 1, 12),
+        ];
+        let clips =
+            [Rect::new(0, 0, w, h), Rect::new(2, 1, 9, 11), Rect::new(-5, -5, 100, 100), Rect::new(21, 17, 5, 7)];
+        for r in rects {
+            for radius in [0u32, 1, 3, 8, 40] {
+                for corners in [0u8, corner::TOP, corner::ALL, 0x0F] {
+                    for alpha in [1u32, 77, 128, 255, 256] {
+                        for clip in clips {
+                            let mut a = base.clone();
+                            let mut b = base.clone();
+                            let mut sa = surface(&mut a, w, h);
+                            let mut sb = surface(&mut b, w, h);
+                            fill_rounded(&mut sa, r, radius, corners, 0xAB_CD_EF, alpha, clip);
+                            ref_fill(&mut sb, r, radius, corners, 0xAB_CD_EF, alpha, clip);
+                            assert_eq!(
+                                sa.pixels(),
+                                sb.pixels(),
+                                "fill r={r:?} rad={radius} c={corners} a={alpha} clip={clip:?}"
+                            );
+                            let mut a = base.clone();
+                            let mut b = base.clone();
+                            let mut sa = surface(&mut a, w, h);
+                            let mut sb = surface(&mut b, w, h);
+                            outline_rounded(&mut sa, r, radius, 0xAB_CD_EF, alpha, clip);
+                            ref_outline(&mut sb, r, radius, 0xAB_CD_EF, alpha, clip);
+                            assert_eq!(
+                                sa.pixels(),
+                                sb.pixels(),
+                                "outline r={r:?} rad={radius} a={alpha} clip={clip:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -286,8 +286,7 @@ pub fn channel_send_unlocked(handle: u64, msg: u64) -> Option<Result<u64, Errno>
         if m.len > MAX_MESSAGE as u64 {
             return Err(Errno::InvalidArgument);
         }
-        let mut data = alloc::vec![0u8; m.len as usize];
-        copy_from_user(&mut data, m.data)?;
+        let data = crate::fixup::copy_vec_from_user(m.data, m.len as usize)?;
         c.send(data, Vec::new()).map(|_| 0)
     })())
 }

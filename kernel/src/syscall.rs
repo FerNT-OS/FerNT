@@ -148,25 +148,34 @@ extern "C" fn osyx_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
     if !process::syscall_allowed(f.rax) {
         return osyx_abi::encode(Err(Errno::PermissionDenied));
     }
-    crate::smp::note_last_syscall(crate::smp::cached_tid(), f.rip, f.rax, f.rsp, [f.rdi, f.r10]);
+    let diag = crate::smp::diagnostics_enabled();
+    if diag {
+        crate::smp::note_last_syscall(crate::smp::cached_tid(), f.rip, f.rax, f.rsp, [f.rdi, f.r10]);
+    }
     crate::prof::note_syscall(crate::smp::cached_tid(), f.rax);
     // Read-only queries that touch nothing but scheduler state or atomics
     // skip the global entry lock: user timers call CLOCK very frequently.
     match f.rax {
         nr::CLOCK => {
-            let tid = crate::smp::cached_tid();
-            crate::smp::note_syscall(f.rax);
-            crate::smp::note_pid_syscall(crate::smp::cached_pid(), f.rax);
-            crate::smp::note_tid_syscall(tid, f.rax);
-            crate::smp::note_callsite(tid, f.rip, f.rax);
+            if diag {
+                let tid = crate::smp::cached_tid();
+                crate::smp::note_syscall(f.rax);
+                crate::smp::note_pid_syscall(crate::smp::cached_pid(), f.rax);
+                crate::smp::note_tid_syscall(tid, f.rax);
+                crate::smp::note_callsite(tid, f.rip, f.rax);
+            }
             return osyx_abi::encode(sys_clock(f.rdi));
         }
         nr::GETTID => {
-            crate::smp::note_syscall(f.rax);
+            if diag {
+                crate::smp::note_syscall(f.rax);
+            }
             return osyx_abi::encode(Ok(sched::current_tid()));
         }
         nr::CPU_INFO => {
-            crate::smp::note_syscall(f.rax);
+            if diag {
+                crate::smp::note_syscall(f.rax);
+            }
             return osyx_abi::encode(Ok(crate::smp::online() as u64 | (crate::smp::index() as u64) << 32));
         }
         nr::YIELD => {
@@ -174,11 +183,13 @@ extern "C" fn osyx_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
             // spinning user thread can call this tens of thousands of times
             // per second; taking the entry lock here makes every spin bounce
             // against the CPU doing real work.
-            let tid = crate::smp::cached_tid();
-            crate::smp::note_syscall(f.rax);
-            crate::smp::note_pid_syscall(crate::smp::cached_pid(), f.rax);
-            crate::smp::note_tid_syscall(tid, f.rax);
-            crate::smp::note_tid_futex(tid, f.rax);
+            if diag {
+                let tid = crate::smp::cached_tid();
+                crate::smp::note_syscall(f.rax);
+                crate::smp::note_pid_syscall(crate::smp::cached_pid(), f.rax);
+                crate::smp::note_tid_syscall(tid, f.rax);
+                crate::smp::note_tid_futex(tid, f.rax);
+            }
             cpu::enable_interrupts();
             sched::yield_now();
             return osyx_abi::encode(Ok(0));
@@ -189,12 +200,14 @@ extern "C" fn osyx_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
         // syscalls while a browser runs; routing it through the entry lock
         // serialised both CPUs behind traffic that needs no global state.
         nr::FUTEX_WAIT | nr::FUTEX_WAIT_OWNED | nr::FUTEX_WAKE => {
-            let tid = crate::smp::cached_tid();
-            crate::smp::note_syscall(f.rax);
-            crate::smp::note_pid_syscall(crate::smp::cached_pid(), f.rax);
-            crate::smp::note_tid_syscall(tid, f.rax);
-            crate::smp::note_tid_futex(tid, f.rax);
-            crate::smp::note_callsite(tid, f.rip, f.rax);
+            if diag {
+                let tid = crate::smp::cached_tid();
+                crate::smp::note_syscall(f.rax);
+                crate::smp::note_pid_syscall(crate::smp::cached_pid(), f.rax);
+                crate::smp::note_tid_syscall(tid, f.rax);
+                crate::smp::note_tid_futex(tid, f.rax);
+                crate::smp::note_callsite(tid, f.rip, f.rax);
+            }
             cpu::enable_interrupts();
             let r = if f.rax != nr::FUTEX_WAKE {
                 let timeout = (f.rdx != 0).then(|| ns_to_ticks(f.rdx));
@@ -209,11 +222,13 @@ extern "C" fn osyx_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
         // Winsock select() must not serialise both CPUs behind the entry lock
         // while it only polls socket atomics or sleeps on their waitqueue.
         nr::WAIT_HANDLES => {
-            let tid = crate::smp::cached_tid();
-            crate::smp::note_syscall(f.rax);
-            crate::smp::note_pid_syscall(crate::smp::cached_pid(), f.rax);
-            crate::smp::note_tid_syscall(tid, f.rax);
-            crate::smp::note_callsite(tid, f.rip, f.rax);
+            if diag {
+                let tid = crate::smp::cached_tid();
+                crate::smp::note_syscall(f.rax);
+                crate::smp::note_pid_syscall(crate::smp::cached_pid(), f.rax);
+                crate::smp::note_tid_syscall(tid, f.rax);
+                crate::smp::note_callsite(tid, f.rip, f.rax);
+            }
             cpu::enable_interrupts();
             let r = sys_objects::wait_handles(f.rdi, f.rsi, f.rdx);
             if sched::current_kill_pending() {
@@ -230,11 +245,13 @@ extern "C" fn osyx_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
         nr::READ => {
             let r = read_cached(f.rdi, f.rsi, f.rdx).or_else(|| read_file(f.rdi, f.rsi, f.rdx));
             if let Some(r) = r {
-                let tid = crate::smp::cached_tid();
-                crate::smp::note_syscall(f.rax);
-                crate::smp::note_pid_syscall(crate::smp::cached_pid(), f.rax);
-                crate::smp::note_tid_syscall(tid, f.rax);
-                crate::smp::note_callsite(tid, f.rip, f.rax);
+                if diag {
+                    let tid = crate::smp::cached_tid();
+                    crate::smp::note_syscall(f.rax);
+                    crate::smp::note_pid_syscall(crate::smp::cached_pid(), f.rax);
+                    crate::smp::note_tid_syscall(tid, f.rax);
+                    crate::smp::note_callsite(tid, f.rip, f.rax);
+                }
                 cpu::enable_interrupts();
                 return osyx_abi::encode(r);
             }
@@ -244,28 +261,34 @@ extern "C" fn osyx_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
         // the end needs the file size from the file system, so it stays on
         // the normal path.
         nr::SEEK if f.rdx != osyx_abi::SEEK_END => {
-            let tid = crate::smp::cached_tid();
-            crate::smp::note_syscall(f.rax);
-            crate::smp::note_pid_syscall(crate::smp::cached_pid(), f.rax);
-            crate::smp::note_tid_syscall(tid, f.rax);
-            crate::smp::note_callsite(tid, f.rip, f.rax);
+            if diag {
+                let tid = crate::smp::cached_tid();
+                crate::smp::note_syscall(f.rax);
+                crate::smp::note_pid_syscall(crate::smp::cached_pid(), f.rax);
+                crate::smp::note_tid_syscall(tid, f.rax);
+                crate::smp::note_callsite(tid, f.rip, f.rax);
+            }
             cpu::enable_interrupts();
             return osyx_abi::encode(with_file(f.rdi, |o| o.seek(f.rsi as i64, f.rdx)));
         }
         _ => {}
     }
-    crate::smp::note_pid_syscall(crate::smp::cached_pid(), f.rax);
-    crate::smp::note_tid_syscall(crate::smp::cached_tid(), f.rax);
-    if f.rax == nr::FUTEX_WAIT || f.rax == nr::FUTEX_WAIT_OWNED || f.rax == nr::FUTEX_WAKE || f.rax == nr::YIELD {
-        crate::smp::note_tid_futex(crate::smp::cached_tid(), f.rax);
+    if diag {
+        crate::smp::note_pid_syscall(crate::smp::cached_pid(), f.rax);
+        crate::smp::note_tid_syscall(crate::smp::cached_tid(), f.rax);
+        if f.rax == nr::FUTEX_WAIT || f.rax == nr::FUTEX_WAIT_OWNED || f.rax == nr::FUTEX_WAKE || f.rax == nr::YIELD {
+            crate::smp::note_tid_futex(crate::smp::cached_tid(), f.rax);
+        }
+        crate::smp::note_callsite(crate::smp::cached_tid(), f.rip, f.rax);
     }
-    crate::smp::note_callsite(crate::smp::cached_tid(), f.rip, f.rax);
     // Mapping metadata and page-table edits serialize with this process's
     // memory lock. Faults, reclaim, exec and exit use the same lock. These
     // scalar-only calls do not copy user buffers or touch unguarded drivers.
     if matches!(f.rax, nr::MAP | nr::MAP_EX | nr::UNMAP | nr::PROTECT | nr::DISCARD) {
-        crate::smp::note_syscall(f.rax);
-        crate::smp::note_lock_free(f.rax);
+        if diag {
+            crate::smp::note_syscall(f.rax);
+            crate::smp::note_lock_free(f.rax);
+        }
         cpu::enable_interrupts();
         let r = match f.rax {
             nr::MAP => process::map_anonymous(f.rdi, f.rsi),
@@ -287,7 +310,9 @@ extern "C" fn osyx_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
     // makes the other CPU spin and starve host I/O, so it re-enters in small
     // chunks instead.
     if f.rax == nr::PREFAULT {
-        crate::smp::note_syscall(f.rax);
+        if diag {
+            crate::smp::note_syscall(f.rax);
+        }
         cpu::enable_interrupts();
         return osyx_abi::encode(if !crate::fixup::user_range_ok(f.rdi, f.rsi) {
             Err(Errno::Fault)
@@ -302,7 +327,9 @@ extern "C" fn osyx_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
     // processes talk through channels all the time) must not queue every
     // message behind other CPUs' system calls.
     if let Some(r) = lock_free_ipc(f) {
-        crate::smp::note_syscall(f.rax);
+        if diag {
+            crate::smp::note_syscall(f.rax);
+        }
         if sched::current_kill_pending() {
             let _entry = crate::smp::KernelEntry::new_yielding();
             process::finish_current_thread(crate::sched::current_kill_code());
@@ -548,6 +575,14 @@ fn lock_free_ipc(f: &SyscallFrame) -> Option<Result<u64, Errno>> {
         nr::FUTEX_WAKE => {
             cpu::enable_interrupts();
             Some(crate::futex::wake(f.rdi, f.rsi as u32))
+        }
+        nr::SOCK_SEND => {
+            cpu::enable_interrupts();
+            Some(crate::net::sys_send(f.rdi, f.rsi, f.rdx, f.r10, f.r8))
+        }
+        nr::SOCK_RECV => {
+            cpu::enable_interrupts();
+            Some(crate::net::sys_recv(f.rdi, f.rsi, f.rdx, f.r10, f.r8))
         }
         _ => return None,
     };

@@ -769,14 +769,28 @@ extern "win64" fn GetDIBits(
         let n = lines.min(b.dib.h.saturating_sub(start)).min(d.h.saturating_sub(start));
         // SAFETY: caller's output holds n requested scan lines, not the full bitmap.
         let out = unsafe { core::slice::from_raw_parts_mut(bits, n as usize * d.stride) };
-        let mut one = d.clone();
-        one.h = n;
-        one.top = true;
-        for row in 0..n {
-            for x in 0..d.w {
+        if b.dib.bpp == 32 && b.dib.compression == 0 && d.bpp == 32 && d.compression == 0 {
+            // 32-bpp BI_RGB pixels are plain words in both formats: copy the
+            // selected rows directly, honoring both DIB row orientations.
+            let src = b.bits();
+            let row_bytes = d.w as usize * 4;
+            for row in 0..n {
                 let y = if d.top { b.dib.h - start - n + row } else { b.dib.h - 1 - start - row };
-                let color = b.dib.pixel(b.bits(), x, y);
-                one.put(out, x, row, color);
+                let srow = if b.dib.top { y as usize } else { (b.dib.h - 1 - y) as usize };
+                let soff = srow * b.dib.stride;
+                let doff = row as usize * d.stride;
+                out[doff..doff + row_bytes].copy_from_slice(&src[soff..soff + row_bytes]);
+            }
+        } else {
+            let mut one = d.clone();
+            one.h = n;
+            one.top = true;
+            for row in 0..n {
+                for x in 0..d.w {
+                    let y = if d.top { b.dib.h - start - n + row } else { b.dib.h - 1 - start - row };
+                    let color = b.dib.pixel(b.bits(), x, y);
+                    one.put(out, x, row, color);
+                }
             }
         }
         n as i32
@@ -800,14 +814,27 @@ extern "win64" fn SetDIBits(
         let n = lines.min(d.h.saturating_sub(start)).min(b.dib.h.saturating_sub(start));
         // SAFETY: input has n scan lines in the requested DIB format.
         let input = unsafe { core::slice::from_raw_parts(bits, n as usize * d.stride) };
-        let mut src = d.clone();
-        src.h = n;
-        src.top = true;
         let dst = b.dib.clone();
-        for row in 0..n {
-            for x in 0..d.w.min(dst.w) {
+        if d.bpp == 32 && d.compression == 0 && dst.bpp == 32 && dst.compression == 0 {
+            // Both sides are 32-bpp BI_RGB: copy each scan line as words.
+            let row_bytes = d.w.min(dst.w) as usize * 4;
+            let dst_bits = b.bits_mut();
+            for row in 0..n {
                 let y = if d.top { dst.h - start - n + row } else { dst.h - 1 - start - row };
-                dst.put(b.bits_mut(), x, y, src.pixel(input, x, row));
+                let drow = if dst.top { y as usize } else { (dst.h - 1 - y) as usize };
+                let doff = drow * dst.stride;
+                let soff = row as usize * d.stride;
+                dst_bits[doff..doff + row_bytes].copy_from_slice(&input[soff..soff + row_bytes]);
+            }
+        } else {
+            let mut src = d.clone();
+            src.h = n;
+            src.top = true;
+            for row in 0..n {
+                for x in 0..d.w.min(dst.w) {
+                    let y = if d.top { dst.h - start - n + row } else { dst.h - 1 - start - row };
+                    dst.put(b.bits_mut(), x, y, src.pixel(input, x, row));
+                }
             }
         }
         n as i32
@@ -921,8 +948,19 @@ fn snapshot(dc: u64, requested: Rect) -> Option<Snapshot> {
             let (width, height) = (b.dib.w, b.dib.h);
             let area = requested.intersect(&Rect::new(0, 0, width, height));
             let mut pixels = Vec::with_capacity(area.w as usize * area.h as usize);
-            for y in area.y as u32..area.bottom() as u32 {
-                pixels.extend((area.x as u32..area.right() as u32).map(|x| b.dib.pixel(b.bits(), x, y)));
+            if b.dib.bpp == 32 && b.dib.compression == 0 {
+                // 32-bpp BI_RGB storage is already `Color` words per row.
+                let words: &[Color] = &b.storage;
+                let stride = b.dib.stride / 4;
+                for y in area.y as u32..area.bottom() as u32 {
+                    let row = if b.dib.top { y } else { height - 1 - y };
+                    let start = row as usize * stride + area.x as usize;
+                    pixels.extend_from_slice(&words[start..start + area.w as usize]);
+                }
+            } else {
+                for y in area.y as u32..area.bottom() as u32 {
+                    pixels.extend((area.x as u32..area.right() as u32).map(|x| b.dib.pixel(b.bits(), x, y)));
+                }
             }
             Some(Snapshot { pixels, area, width, height })
         } else {
@@ -1058,9 +1096,11 @@ pub(super) fn blit_from_other_process(hwnd: u64, x: i32, y: i32, w: u32, h: u32,
     let ok = draw(dc, |s, _, _, clip| {
         let r = Rect::new(x, y, w, h).intersect(&clip);
         for dy in r.y..r.y + r.h as i32 {
-            let row = (dy - y) as usize * w as usize;
-            for dx in r.x..r.x + r.w as i32 {
-                s.put(dx, dy, pixels[row + (dx - x) as usize]);
+            let row = (dy - y) as usize * w as usize + (r.x - x) as usize;
+            let drow = s.row_mut(dy as u32);
+            let start = r.x as usize;
+            if let Some(d) = drow.get_mut(start..start + r.w as usize) {
+                d.copy_from_slice(&pixels[row..row + r.w as usize]);
             }
         }
         (TRUE, r)
@@ -1246,24 +1286,94 @@ pub(super) extern "win64" fn BitBlt(
     draw(dst, |s, d, _, clip| {
         let (x, y) = d.transform.point(x, y);
         let r = Rect::new(x, y, w as u32, h as u32).intersect(&clip);
-        for dy in r.y..r.y + r.h as i32 {
-            for dx in r.x..r.x + r.w as i32 {
-                let c = if let Some(source) = &source {
-                    let (px, py) = (sx + dx - x, sy + dy - y);
-                    let Some(c) = source.pixel(px, py) else { continue };
-                    c
-                } else if rop == 0x42 {
-                    rgb(0, 0, 0)
-                } else {
-                    rgb(255, 255, 255)
-                };
-                s.put(dx, dy, c);
+        if let Some(source) = &source {
+            let area = source.area;
+            for dy in r.y..r.y + r.h as i32 {
+                let py = sy as i64 + (dy as i64 - y as i64);
+                if py < area.y as i64 || py >= area.bottom() {
+                    continue;
+                }
+                let px0 = sx as i64 + (r.x as i64 - x as i64);
+                let lo = (area.x as i64 - px0).max(0);
+                let hi = (area.right() - px0).min(r.w as i64);
+                if lo >= hi {
+                    continue;
+                }
+                let srow = (py - area.y as i64) as usize * area.w as usize;
+                let span = (hi - lo) as usize;
+                let src_start = srow + (px0 + lo - area.x as i64) as usize;
+                let dst_x = (r.x as i64 + lo) as usize;
+                let drow = s.row_mut(dy as u32);
+                if let Some(dst) = drow.get_mut(dst_x..dst_x + span) {
+                    dst.copy_from_slice(&source.pixels[src_start..src_start + span]);
+                }
             }
+        } else {
+            let c = if rop == 0x42 { rgb(0, 0, 0) } else { rgb(255, 255, 255) };
+            s.fill_rect(r, c);
         }
         (TRUE, r)
     })
     .unwrap_or(FALSE)
 }
+/// Steps `origin + trunc((t * src) / dst)` with `t` increasing by one per
+/// destination pixel, without a division per pixel. `t` is clipped to the
+/// destination rectangle, so it has the same sign as `dst` and
+/// `|t| < |dst|`; the magnitude is tracked as `floor(|t| * |src| / |dst|)`
+/// and signed by `src`. Negative sizes and mirrored coordinates therefore
+/// produce exactly the same truncating mapping as the division.
+#[derive(Clone, Copy)]
+struct AxisMap {
+    base: i32,
+    q: u64,
+    rem: u64,
+    step_q: u64,
+    step_rem: u64,
+    span: u64,
+    forward: bool,
+    negative: bool,
+}
+impl AxisMap {
+    fn new(base: i32, t: i64, dst: i64, src: i64) -> Self {
+        let t = t.unsigned_abs();
+        let span = dst.unsigned_abs();
+        let mag = src.unsigned_abs();
+        let num = t * mag;
+        Self {
+            base,
+            q: num / span,
+            rem: num % span,
+            step_q: mag / span,
+            step_rem: mag % span,
+            span,
+            forward: dst > 0,
+            negative: src < 0,
+        }
+    }
+    fn pos(&self) -> i32 {
+        let off = if self.negative { -(self.q as i64) } else { self.q as i64 };
+        self.base.wrapping_add(off as i32)
+    }
+    fn advance(&mut self) {
+        if self.forward {
+            self.q += self.step_q;
+            self.rem += self.step_rem;
+            if self.rem >= self.span {
+                self.rem -= self.span;
+                self.q += 1;
+            }
+        } else {
+            self.q -= self.step_q;
+            if self.rem < self.step_rem {
+                self.rem += self.span - self.step_rem;
+                self.q -= 1;
+            } else {
+                self.rem -= self.step_rem;
+            }
+        }
+    }
+}
+
 extern "win64" fn StretchDIBits(
     dc: u64,
     x: i32,
@@ -1324,16 +1434,20 @@ extern "win64" fn StretchDIBits(
             let c = if rop == 0x42 { rgb(0, 0, 0) } else { rgb(255, 255, 255) };
             s.fill_rect(r, c);
         } else {
+            let xs = AxisMap::new(sx, r.x as i64 - x as i64, w as i64, sw as i64);
+            let mut ys = AxisMap::new(sy, r.y as i64 - y as i64, h as i64, sh as i64);
             for dy in r.y..r.y + r.h as i32 {
+                let py = ys.pos();
+                let mut xm = xs;
                 for dx in r.x..r.x + r.w as i32 {
-                    let px = sx + (((dx - x) as i64 * sw as i64) / w as i64) as i32;
-                    let py = sy + (((dy - y) as i64 * sh as i64) / h as i64) as i32;
-                    if px < 0 || py < 0 || px >= dib.w as i32 || py >= dib.h as i32 {
-                        continue;
+                    let px = xm.pos();
+                    if px >= 0 && py >= 0 && px < dib.w as i32 && py < dib.h as i32 {
+                        let c = dib.pixel(input, px as u32, if dib.top { py as u32 } else { dib.h - 1 - py as u32 });
+                        s.put(dx, dy, c);
                     }
-                    let c = dib.pixel(input, px as u32, if dib.top { py as u32 } else { dib.h - 1 - py as u32 });
-                    s.put(dx, dy, c);
+                    xm.advance();
                 }
+                ys.advance();
             }
         }
         (sh.unsigned_abs().min(dib.h) as i32, r)
@@ -2662,8 +2776,11 @@ extern "win64" fn SwapBuffers(dc: u64) -> Bool {
             draw(dc, |s, _, _, clip| {
                 let r = Rect::new(0, 0, w, h).intersect(&clip);
                 for y in r.y..r.y + r.h as i32 {
-                    for x in r.x..r.x + r.w as i32 {
-                        s.put(x, y, px[(y as u32 * w + x as u32) as usize]);
+                    let start = y as usize * w as usize + r.x as usize;
+                    let drow = s.row_mut(y as u32);
+                    let dst_x = r.x as usize;
+                    if let Some(dst) = drow.get_mut(dst_x..dst_x + r.w as usize) {
+                        dst.copy_from_slice(&px[start..start + r.w as usize]);
                     }
                 }
                 ((), r)

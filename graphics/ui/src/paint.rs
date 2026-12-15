@@ -1,7 +1,7 @@
 //! Fonts and the painter widgets draw with.
 
 use crate::theme::Theme;
-use osyx_gfx::{blend, isqrt, Color, Font, PropFont, Rect, Surface};
+use osyx_gfx::{blend, fill_pixels, isqrt, Color, Font, PropFont, Rect, Surface};
 
 static SANS14: &[u8] = include_bytes!("../../assets/sans14.osxp");
 static SANS14B: &[u8] = include_bytes!("../../assets/sans14b.osxp");
@@ -139,33 +139,65 @@ impl<'a, 'b> Painter<'a, 'b> {
         }
         let rad = radius.min(r.w / 2).min(r.h / 2) as i32;
         let rad_fx = (rad as i64) << 8;
+        let w = r.w as i32;
+        let h = r.h as i32;
+        let mid_x0 = r.x + rad;
+        let mid_x1 = r.right() as i32 - rad;
+        let ax0 = area.x;
+        let ax1 = area.x + area.w as i32;
         for y in area.y..area.y + area.h as i32 {
             let ly = y - r.y;
             let cy = if ly < rad {
                 rad - ly
-            } else if ly >= r.h as i32 - rad {
-                ly - (r.h as i32 - rad) + 1
+            } else if ly >= h - rad {
+                ly - (h - rad) + 1
             } else {
                 0
             };
             let row = self.s.row_mut(y as u32);
-            for x in area.x..area.x + area.w as i32 {
+            if cy == 0 {
+                if alpha >= 255 {
+                    fill_pixels(&mut row[ax0 as usize..ax1 as usize], c);
+                } else {
+                    for p in &mut row[ax0 as usize..ax1 as usize] {
+                        *p = blend(*p, c, alpha);
+                    }
+                }
+                continue;
+            }
+            let left_end = ax1.min(mid_x0);
+            for x in ax0..left_end {
                 let lx = x - r.x;
-                let cx = if lx < rad {
-                    rad - lx
-                } else if lx >= r.w as i32 - rad {
-                    lx - (r.w as i32 - rad) + 1
+                let cx = rad - lx;
+                let dx = ((cx as i64) << 8) - 128;
+                let dy = ((cy as i64) << 8) - 128;
+                let dist = isqrt((dx * dx + dy * dy) as u64) as i64;
+                let cov = (rad_fx + 128 - dist).clamp(0, 256) as u32;
+                let a = (alpha * cov) >> 8;
+                if a > 0 {
+                    let p = &mut row[x as usize];
+                    *p = blend(*p, c, a);
+                }
+            }
+            let m0 = ax0.max(mid_x0);
+            let m1 = ax1.min(mid_x1);
+            if m0 < m1 {
+                if alpha >= 255 {
+                    fill_pixels(&mut row[m0 as usize..m1 as usize], c);
                 } else {
-                    0
-                };
-                let cov = if cx > 0 && cy > 0 {
-                    let dx = ((cx as i64) << 8) - 128;
-                    let dy = ((cy as i64) << 8) - 128;
-                    let dist = isqrt((dx * dx + dy * dy) as u64) as i64;
-                    (rad_fx + 128 - dist).clamp(0, 256) as u32
-                } else {
-                    256
-                };
+                    for p in &mut row[m0 as usize..m1 as usize] {
+                        *p = blend(*p, c, alpha);
+                    }
+                }
+            }
+            let right_start = ax0.max(mid_x1);
+            for x in right_start..ax1 {
+                let lx = x - r.x;
+                let cx = lx - (w - rad) + 1;
+                let dx = ((cx as i64) << 8) - 128;
+                let dy = ((cy as i64) << 8) - 128;
+                let dist = isqrt((dx * dx + dy * dy) as u64) as i64;
+                let cov = (rad_fx + 128 - dist).clamp(0, 256) as u32;
                 let a = (alpha * cov) >> 8;
                 if a > 0 {
                     let p = &mut row[x as usize];
@@ -194,13 +226,24 @@ impl<'a, 'b> Painter<'a, 'b> {
         let r = radius as i32;
         let area = Rect::new(cx - r, cy - r, radius * 2, radius * 2).intersect(&self.clip);
         let r_fx = (r as i64) << 8;
+        let outer = r_fx + 128;
+        let inner = r_fx - 128;
+        let outer2 = outer.saturating_mul(outer);
+        let inner2 = inner.max(0).saturating_mul(inner.max(0));
         for y in area.y..area.y + area.h as i32 {
             let dy = (((y - cy) as i64) << 8) + 128;
             let row = self.s.row_mut(y as u32);
             for x in area.x..area.x + area.w as i32 {
                 let dx = (((x - cx) as i64) << 8) + 128;
-                let dist = isqrt((dx * dx + dy * dy) as u64) as i64;
-                let cov = (r_fx + 128 - dist).clamp(0, 256) as u32;
+                let d2 = dx * dx + dy * dy;
+                let cov = if d2 >= outer2 {
+                    0
+                } else if inner >= 0 && d2 <= inner2 {
+                    256
+                } else {
+                    let dist = isqrt(d2 as u64) as i64;
+                    (outer - dist).clamp(0, 256) as u32
+                };
                 if cov > 0 {
                     let p = &mut row[x as usize];
                     *p = blend(*p, c, (alpha * cov) >> 8);
@@ -231,8 +274,17 @@ impl<'a, 'b> Painter<'a, 'b> {
                 let t = t.clamp(0, 256);
                 let qx = ax + ((dx * t) >> 8);
                 let qy = ay + ((dy * t) >> 8);
-                let dist = isqrt(((px - qx) * (px - qx) + (py - qy) * (py - qy)) as u64) as i64;
-                let cov = (half + 128 - dist).clamp(0, 256) as u32;
+                let d2 = (px - qx) * (px - qx) + (py - qy) * (py - qy);
+                let outer = half + 128;
+                let inner = half - 128;
+                let cov = if d2 >= outer * outer {
+                    0
+                } else if inner >= 0 && d2 <= inner * inner {
+                    256
+                } else {
+                    let dist = isqrt(d2 as u64) as i64;
+                    (outer - dist).clamp(0, 256) as u32
+                };
                 if cov > 0 {
                     let p = &mut row[x as usize];
                     *p = blend(*p, c, (alpha * cov) >> 8);
@@ -250,6 +302,11 @@ impl<'a, 'b> Painter<'a, 'b> {
         let area = Rect::new(cx - ri, cy - ri, r * 2, r * 2).intersect(&self.clip);
         let outer = (r as i64) << 8;
         let inner = (r.saturating_sub(t) as i64) << 8;
+        let out_t = outer + 128;
+        let in_t = inner + 128;
+        let out2 = out_t.saturating_mul(out_t);
+        let inner_full = inner - 128;
+        let full2 = inner_full.max(0).saturating_mul(inner_full.max(0));
         for y in area.y..area.y + area.h as i32 {
             let dy = (((y - cy) as i64) << 8) + 128;
             let row = self.s.row_mut(y as u32);
@@ -258,9 +315,13 @@ impl<'a, 'b> Painter<'a, 'b> {
                 if gap_top && dy < 0 && dx.abs() * 2 < -dy {
                     continue;
                 }
-                let dist = isqrt((dx * dx + dy * dy) as u64) as i64;
-                let cov_out = (outer + 128 - dist).clamp(0, 256);
-                let cov_in = (inner + 128 - dist).clamp(0, 256);
+                let d2 = dx * dx + dy * dy;
+                if d2 >= out2 || (inner_full >= 0 && d2 <= full2) {
+                    continue;
+                }
+                let dist = isqrt(d2 as u64) as i64;
+                let cov_out = (out_t - dist).clamp(0, 256);
+                let cov_in = (in_t - dist).clamp(0, 256);
                 let cov = (cov_out - cov_in).max(0) as u32;
                 if cov > 0 {
                     let p = &mut row[x as usize];

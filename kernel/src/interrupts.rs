@@ -215,8 +215,18 @@ pub fn monotonic_pair() -> (u64, u64) {
     }
     let mut ns = tick * tick_ns;
     if per > 0 {
-        // Another CPU's TSC can be slightly behind CPU 0's.
-        let extra = (tsc.saturating_sub(base) as u128 * tick_ns as u128 / per as u128) as u64;
+        // Another CPU's TSC can be slightly behind CPU 0's. Keep the common
+        // path in 64-bit arithmetic: the capped result only needs a 64-bit
+        // division, not the slow 128-bit helper.
+        let extra = if per <= u64::MAX / 1_000_000_000 {
+            let cap = per * 1_000_000_000;
+            match tsc.saturating_sub(base).checked_mul(tick_ns) {
+                Some(prod) if prod < cap => prod / per,
+                _ => 1_000_000_000,
+            }
+        } else {
+            (tsc.saturating_sub(base) as u128 * tick_ns as u128 / per as u128) as u64
+        };
         ns += extra.min(1_000_000_000);
     }
     // Monotonic across calls even if the rate estimate moves.

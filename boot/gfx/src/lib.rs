@@ -171,6 +171,25 @@ pub fn fill_pixels(pixels: &mut [Color], c: Color) {
     }
 }
 
+/// Blends `c` into `dst` with per-pixel glyph coverage `coverage` and text
+/// opacity `alpha`.
+#[inline]
+pub(crate) fn blend_coverage(dst: &mut [Color], coverage: &[u8], c: Color, alpha: u32) {
+    debug_assert_eq!(dst.len(), coverage.len());
+    if alpha == 0 {
+        return;
+    }
+    for (p, &cov) in dst.iter_mut().zip(coverage) {
+        if cov == 0 {
+            continue;
+        }
+        let a = if alpha == 255 { cov as u32 } else { (cov as u32 * alpha + 127) / 255 };
+        if a != 0 {
+            *p = blend(*p, c, a);
+        }
+    }
+}
+
 /// A mutable view over `height` rows of `stride` pixels each.
 pub struct Surface<'a> {
     pixels: &'a mut [Color],
@@ -319,6 +338,13 @@ impl<'a> Surface<'a> {
 
     pub fn blend_rect(&mut self, r: Rect, c: Color, alpha: u32) {
         let r = r.intersect(&self.bounds());
+        if r.is_empty() || alpha == 0 {
+            return;
+        }
+        if alpha >= 255 {
+            self.fill_rect(r, c);
+            return;
+        }
         for y in r.y..r.y + r.h as i32 {
             let start = self.row_start(y as u32) + r.x as usize;
             for p in &mut self.pixels[start..start + r.w as usize] {
