@@ -11,6 +11,7 @@ extern crate alloc;
 
 pub mod block;
 pub mod highlight;
+pub mod history;
 
 use alloc::string::String;
 use alloc::vec::Vec;

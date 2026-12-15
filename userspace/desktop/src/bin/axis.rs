@@ -49,8 +49,14 @@ struct Shell {
 
 fn main() -> i32 {
     let args: Vec<String> = env::args().collect();
-    let mut sh =
-        Shell { vars: BTreeMap::new(), last: 0, history: Vec::new(), args: args.iter().skip(1).cloned().collect() };
+    let history = env::var("HOME")
+        .ok()
+        .and_then(|home| {
+            fs::read_to_string(format!("{}/.config/osyx/terminal_history", home.trim_end_matches('/'))).ok()
+        })
+        .map(|text| osyx_shell::history::decode(&text))
+        .unwrap_or_default();
+    let mut sh = Shell { vars: BTreeMap::new(), last: 0, history, args: args.iter().skip(1).cloned().collect() };
     if let Some(script) = args.get(1) {
         return match fs::read_to_string(script) {
             Ok(text) => {
@@ -81,9 +87,7 @@ fn main() -> i32 {
         loop {
             let Some(line) = read_line(&mut pending, &mut buf) else { return sh.last };
             let line = String::from(line.trim_end_matches('\r'));
-            if !line.trim().is_empty() {
-                sh.history.push(line.clone());
-            }
+            osyx_shell::history::add(&mut sh.history, &line);
             lines.push(line);
             let block_lines: Vec<&str> = lines.iter().map(String::as_str).collect();
             let d = match block::depth(&block_lines) {
