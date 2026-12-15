@@ -47,7 +47,8 @@ fn key_of(pid: Pid, addr: u64) -> Key {
     }
 }
 
-static WAITERS: IrqSpinLock<Vec<Waiter>> = IrqSpinLock::new(Vec::new());
+const WAITER_SHARDS: usize = 16;
+static WAITERS: [IrqSpinLock<Vec<Waiter>>; WAITER_SHARDS] = [const { IrqSpinLock::new(Vec::new()) }; WAITER_SHARDS];
 // The sequence catches a wake between the initial read and registration,
 // including when the word did not change. Sharding limits spurious retries
 // caused by unrelated futexes; collisions remain safe because the ABI
@@ -56,7 +57,7 @@ const WAKE_BUCKETS: usize = 1024;
 static WAKE_SEQUENCES: [AtomicU64; WAKE_BUCKETS] = [const { AtomicU64::new(0) }; WAKE_BUCKETS];
 static SEQUENCE_RETRIES: AtomicU64 = AtomicU64::new(0);
 
-fn wake_sequence(key: Key) -> &'static AtomicU64 {
+fn hash_key(key: Key) -> u64 {
     let mut x = match key {
         Key::Private(pid, addr) => addr.rotate_left(17) ^ pid,
         Key::Shared(obj, off) => (obj as u64).rotate_left(17) ^ off ^ 0x9e37_79b9_7f4a_7c15,
@@ -66,7 +67,15 @@ fn wake_sequence(key: Key) -> &'static AtomicU64 {
     x ^= x >> 27;
     x = x.wrapping_mul(0x94d0_49bb_1331_11eb);
     x ^= x >> 31;
-    &WAKE_SEQUENCES[x as usize % WAKE_BUCKETS]
+    x
+}
+
+fn waiter_shard(key: Key) -> usize {
+    hash_key(key) as usize & (WAITER_SHARDS - 1)
+}
+
+fn wake_sequence(key: Key) -> &'static AtomicU64 {
+    &WAKE_SEQUENCES[hash_key(key) as usize % WAKE_BUCKETS]
 }
 
 fn check_addr(addr: u64) -> Result<(), Errno> {
@@ -101,7 +110,15 @@ pub fn wait_owned(addr: u64, expected: u32, timeout_ticks: Option<u64>, owner: T
 
 /// Recomputes the priority `owner` inherits from the waiters still naming it.
 fn lend_to(owner: Tid, pid: Pid) {
-    let level = WAITERS.lock().iter().filter(|w| w.owner == owner).map(|w| w.lends).max().unwrap_or(0);
+    let mut level = 0;
+    for shard in &WAITERS {
+        let w = shard.lock();
+        for waiter in w.iter() {
+            if waiter.owner == owner && waiter.lends > level {
+                level = waiter.lends;
+            }
+        }
+    }
     sched::set_inherited(owner, pid, level);
 }
 
@@ -130,13 +147,13 @@ fn wait_registered(
         if sched::current_kill_pending() {
             return Err(Errno::Interrupted);
         }
-        WAITERS.lock().push(Waiter { pid, key, tid, owner, lends });
+        WAITERS[waiter_shard(key)].lock().push(Waiter { pid, key, tid, owner, lends });
         // A different CPU may have changed the word and issued its wake
         // between our first read and registration. Recheck without holding
-        // WAITERS: a user-memory fault may need the outer process-table lock.
+        // the waiter lock: a user-memory fault may need the outer process lock.
         let rechecked = copy_from_user(&mut word, addr);
         if rechecked.is_err() || u32::from_le_bytes(word) != expected {
-            let mut waiters = WAITERS.lock();
+            let mut waiters = WAITERS[waiter_shard(key)].lock();
             if let Some(i) = waiters.iter().position(|x| x.tid == tid) {
                 waiters.remove(i);
             }
@@ -144,7 +161,7 @@ fn wait_registered(
         }
         if wake_seq.load(Ordering::Acquire) != sequence {
             SEQUENCE_RETRIES.fetch_add(1, Ordering::Relaxed);
-            let mut waiters = WAITERS.lock();
+            let mut waiters = WAITERS[waiter_shard(key)].lock();
             if let Some(i) = waiters.iter().position(|x| x.tid == tid) {
                 waiters.remove(i);
             }
@@ -159,7 +176,7 @@ fn wait_registered(
         loop {
             sched::mark_current_blocked_until(deadline);
             sched::schedule();
-            let mut w = WAITERS.lock();
+            let mut w = WAITERS[waiter_shard(key)].lock();
             let Some(i) = w.iter().position(|x| x.tid == tid) else {
                 return Ok(());
             };
@@ -193,7 +210,7 @@ fn wake_key(key: Key, count: u32) -> u64 {
     // so what they lent ends now, not when each waiter gets to run.
     let mut owners: Vec<(Tid, Pid)> = Vec::new();
     {
-        let mut w = WAITERS.lock();
+        let mut w = WAITERS[waiter_shard(key)].lock();
         wake_sequence(key).fetch_add(1, Ordering::Release);
         let mut i = 0;
         while i < w.len() && woken.len() < count as usize {
@@ -219,15 +236,16 @@ fn wake_key(key: Key, count: u32) -> u64 {
 
 pub fn dump_waiters() {
     use core::fmt::Write;
-    let waiters = WAITERS.lock();
     let mut line = alloc::string::String::new();
-    for waiter in waiters.iter() {
-        match waiter.key {
-            Key::Private(_, addr) => write!(line, " {}/{}@{addr:#x}", waiter.pid, waiter.tid).ok(),
-            Key::Shared(obj, off) => write!(line, " {}/{}@s{obj:#x}+{off:#x}", waiter.pid, waiter.tid).ok(),
-        };
+    for shard in &WAITERS {
+        let waiters = shard.lock();
+        for waiter in waiters.iter() {
+            match waiter.key {
+                Key::Private(_, addr) => write!(line, " {}/{}@{addr:#x}", waiter.pid, waiter.tid).ok(),
+                Key::Shared(obj, off) => write!(line, " {}/{}@s{obj:#x}+{off:#x}", waiter.pid, waiter.tid).ok(),
+            };
+        }
     }
-    drop(waiters);
     if !line.is_empty() {
         crate::kprintln!("futexwait:{line}");
     }
@@ -236,5 +254,7 @@ pub fn dump_waiters() {
 
 /// Drops every registration of process `pid` (called when it is torn down).
 pub fn forget_process(pid: Pid) {
-    WAITERS.lock().retain(|w| w.pid != pid);
+    for shard in &WAITERS {
+        shard.lock().retain(|w| w.pid != pid);
+    }
 }

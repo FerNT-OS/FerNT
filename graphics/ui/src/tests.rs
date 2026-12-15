@@ -1058,3 +1058,173 @@ fn theme_choices_parse_and_follow_the_sun() {
         assert!((lum(t.on_accent) - lum(t.accent)).abs() > 700);
     }
 }
+
+#[test]
+fn painter_shapes_match_scalar_reference() {
+    use osyx_gfx::{blend, isqrt};
+    fn ref_rounded(s: &mut Surface, clip: Rect, r: Rect, radius: u32, c: u32, alpha: u32) {
+        let area = r.intersect(&clip);
+        if area.is_empty() || alpha == 0 {
+            return;
+        }
+        let rad = radius.min(r.w / 2).min(r.h / 2) as i32;
+        let rad_fx = (rad as i64) << 8;
+        for y in area.y..area.y + area.h as i32 {
+            let ly = y - r.y;
+            let cy = if ly < rad {
+                rad - ly
+            } else if ly >= r.h as i32 - rad {
+                ly - (r.h as i32 - rad) + 1
+            } else {
+                0
+            };
+            for x in area.x..area.x + area.w as i32 {
+                let lx = x - r.x;
+                let cx = if lx < rad {
+                    rad - lx
+                } else if lx >= r.w as i32 - rad {
+                    lx - (r.w as i32 - rad) + 1
+                } else {
+                    0
+                };
+                let cov = if cx > 0 && cy > 0 {
+                    let dx = ((cx as i64) << 8) - 128;
+                    let dy = ((cy as i64) << 8) - 128;
+                    let dist = isqrt((dx * dx + dy * dy) as u64) as i64;
+                    (rad_fx + 128 - dist).clamp(0, 256) as u32
+                } else {
+                    256
+                };
+                let a = (alpha * cov) >> 8;
+                if a > 0 {
+                    let p = &mut s.row_mut(y as u32)[x as usize];
+                    *p = blend(*p, c, a);
+                }
+            }
+        }
+    }
+    fn ref_disc(s: &mut Surface, clip: Rect, cx: i32, cy0: i32, radius: u32, c: u32, alpha: u32) {
+        let r = radius as i32;
+        let area = Rect::new(cx - r, cy0 - r, radius * 2, radius * 2).intersect(&clip);
+        let r_fx = (r as i64) << 8;
+        for y in area.y..area.y + area.h as i32 {
+            let dy = (((y - cy0) as i64) << 8) + 128;
+            for x in area.x..area.x + area.w as i32 {
+                let dx = (((x - cx) as i64) << 8) + 128;
+                let dist = isqrt((dx * dx + dy * dy) as u64) as i64;
+                let cov = (r_fx + 128 - dist).clamp(0, 256) as u32;
+                if cov > 0 {
+                    let p = &mut s.row_mut(y as u32)[x as usize];
+                    *p = blend(*p, c, (alpha * cov) >> 8);
+                }
+            }
+        }
+    }
+    fn ref_segment(s: &mut Surface, clip: Rect, a: (i32, i32), b: (i32, i32), width: i32, c: u32, alpha: u32) {
+        let half = (width / 2).max(64) as i64;
+        let x0 = (a.0.min(b.0) as i64 - half) >> 8;
+        let y0 = (a.1.min(b.1) as i64 - half) >> 8;
+        let x1 = ((a.0.max(b.0) as i64 + half) >> 8) + 1;
+        let y1 = ((a.1.max(b.1) as i64 + half) >> 8) + 1;
+        let area = Rect::new(x0 as i32, y0 as i32, (x1 - x0) as u32, (y1 - y0) as u32).intersect(&clip);
+        let (ax, ay) = (a.0 as i64, a.1 as i64);
+        let (dx, dy) = ((b.0 - a.0) as i64, (b.1 - a.1) as i64);
+        let len2 = (dx * dx + dy * dy).max(1);
+        for y in area.y..area.y + area.h as i32 {
+            let py = ((y as i64) << 8) + 128;
+            for x in area.x..area.x + area.w as i32 {
+                let px = ((x as i64) << 8) + 128;
+                let t = (((px - ax) * dx + (py - ay) * dy) << 8) / len2;
+                let t = t.clamp(0, 256);
+                let qx = ax + ((dx * t) >> 8);
+                let qy = ay + ((dy * t) >> 8);
+                let dist = isqrt(((px - qx) * (px - qx) + (py - qy) * (py - qy)) as u64) as i64;
+                let cov = (half + 128 - dist).clamp(0, 256) as u32;
+                if cov > 0 {
+                    let p = &mut s.row_mut(y as u32)[x as usize];
+                    *p = blend(*p, c, (alpha * cov) >> 8);
+                }
+            }
+        }
+    }
+    fn ref_ring(s: &mut Surface, clip: Rect, cx: i32, cy0: i32, r: u32, t: u32, c: u32, alpha: u32, gap_top: bool) {
+        let ri = r as i32;
+        let area = Rect::new(cx - ri, cy0 - ri, r * 2, r * 2).intersect(&clip);
+        let outer = (r as i64) << 8;
+        let inner = (r.saturating_sub(t) as i64) << 8;
+        for y in area.y..area.y + area.h as i32 {
+            let dy = (((y - cy0) as i64) << 8) + 128;
+            for x in area.x..area.x + area.w as i32 {
+                let dx = (((x - cx) as i64) << 8) + 128;
+                if gap_top && dy < 0 && dx.abs() * 2 < -dy {
+                    continue;
+                }
+                let dist = isqrt((dx * dx + dy * dy) as u64) as i64;
+                let cov_out = (outer + 128 - dist).clamp(0, 256);
+                let cov_in = (inner + 128 - dist).clamp(0, 256);
+                let cov = (cov_out - cov_in).max(0) as u32;
+                if cov > 0 {
+                    let p = &mut s.row_mut(y as u32)[x as usize];
+                    *p = blend(*p, c, (alpha * cov) >> 8);
+                }
+            }
+        }
+    }
+    let fonts = Fonts::load();
+    let theme = crate::Theme::default();
+    let (w, h) = (44u32, 40u32);
+    let mut base = vec![0u32; (w * h) as usize];
+    let mut seed = 0xA5A5_1234u32;
+    for p in &mut base {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        *p = seed & 0x00FF_FFFF;
+    }
+    let clip = Rect::new(3, 2, 37, 35);
+    let color = 0x12_34_56;
+
+    let check = |draw: &mut dyn FnMut(&mut Painter), reference: &mut dyn FnMut(&mut Surface)| {
+        let mut a = base.clone();
+        let mut b = base.clone();
+        let mut sa = Surface::new(&mut a, w, h, w).unwrap();
+        let mut sb = Surface::new(&mut b, w, h, w).unwrap();
+        {
+            let mut p = Painter::new(&mut sa, &theme, &fonts);
+            p.push_clip(clip);
+            draw(&mut p);
+        }
+        reference(&mut sb);
+        assert_eq!(sa.pixels(), sb.pixels());
+    };
+
+    for radius in [0u32, 1, 4, 9, 30] {
+        for alpha in [1u32, 128, 255] {
+            let r = Rect::new(5, 4, 27, 23);
+            check(&mut |p| p.rounded(r, radius, color, alpha), &mut |s| ref_rounded(s, clip, r, radius, color, alpha));
+        }
+    }
+    for radius in [0u32, 1, 3, 14] {
+        for alpha in [1u32, 128, 255] {
+            check(&mut |p| p.disc(16, 15, radius, color, alpha), &mut |s| {
+                ref_disc(s, clip, 16, 15, radius, color, alpha)
+            });
+        }
+    }
+    for (a, b, width) in [
+        ((6 << 8, 7 << 8), (31 << 8, 29 << 8), 128),
+        ((31 << 8, 6 << 8), (5 << 8, 30 << 8), 700),
+        ((15 << 8, 20 << 8), (15 << 8, 20 << 8), 300),
+    ] {
+        for alpha in [1u32, 128, 255] {
+            check(&mut |p| p.segment(a, b, width, color, alpha), &mut |s| {
+                ref_segment(s, clip, a, b, width, color, alpha)
+            });
+        }
+    }
+    for (r, t, gap) in [(17u32, 3u32, false), (17, 3, true), (12, 12, false), (5, 0, true)] {
+        for alpha in [1u32, 128, 255] {
+            check(&mut |p| p.ring(16, 15, r, t, color, alpha, gap), &mut |s| {
+                ref_ring(s, clip, 16, 15, r, t, color, alpha, gap)
+            });
+        }
+    }
+}

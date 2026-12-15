@@ -167,6 +167,18 @@ pub unsafe fn set_kernel_stack(top: u64) {
     *CPUS[index()].kernel_rsp.get() = top;
 }
 
+static DIAGNOSTICS: AtomicBool = AtomicBool::new(false);
+
+/// Enables temporary profiling counters; the boot option `stats` opts in.
+pub fn init_diagnostics() {
+    DIAGNOSTICS.store(crate::has_boot_option("stats"), Ordering::Release);
+}
+
+#[inline]
+pub fn diagnostics_enabled() -> bool {
+    DIAGNOSTICS.load(Ordering::Relaxed)
+}
+
 // TEMP kernel entry lock diagnostics.
 static LOCK_ENTERS: AtomicU64 = AtomicU64::new(0);
 static LOCK_WAITS: AtomicU64 = AtomicU64::new(0);
@@ -209,7 +221,7 @@ pub fn nr_hold_cycles() -> [u64; 128] {
 }
 
 pub fn note_syscall(nr: u64) {
-    if (nr as usize) < NR_COUNTS.len() {
+    if diagnostics_enabled() && (nr as usize) < NR_COUNTS.len() {
         NR_COUNTS[nr as usize].fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -226,7 +238,7 @@ static PID_CLOCK: [AtomicU64; PID_SLOTS] = [const { AtomicU64::new(0) }; PID_SLO
 static PID_STAT: [AtomicU64; PID_SLOTS] = [const { AtomicU64::new(0) }; PID_SLOTS];
 
 pub fn note_pid_syscall(pid: u64, nr: u64) {
-    if pid == 0 || (nr != 47 && nr != 5 && nr != 21 && nr != 33) {
+    if !diagnostics_enabled() || pid == 0 || (nr != 47 && nr != 5 && nr != 21 && nr != 33) {
         return;
     }
     let counter = match nr {
@@ -269,7 +281,7 @@ static TID_CLOCK: [AtomicU64; TID_SLOTS] = [const { AtomicU64::new(0) }; TID_SLO
 static TID_STAT: [AtomicU64; TID_SLOTS] = [const { AtomicU64::new(0) }; TID_SLOTS];
 
 pub fn note_tid_syscall(tid: u64, nr: u64) {
-    if tid == 0 || (nr != 47 && nr != 5 && nr != 21 && nr != 33) {
+    if !diagnostics_enabled() || tid == 0 || (nr != 47 && nr != 5 && nr != 21 && nr != 33) {
         return;
     }
     let counter = match nr {
@@ -298,7 +310,7 @@ static TID_FK: [AtomicU64; TID_SLOTS] = [const { AtomicU64::new(0) }; TID_SLOTS]
 static TID_YD: [AtomicU64; TID_SLOTS] = [const { AtomicU64::new(0) }; TID_SLOTS];
 
 pub fn note_tid_futex(tid: u64, kind: u64) {
-    if tid == 0 {
+    if !diagnostics_enabled() || tid == 0 {
         return;
     }
     let counter = match kind {
@@ -358,7 +370,7 @@ static K_RIP: [AtomicU64; STACK_SLOTS] = [const { AtomicU64::new(0) }; STACK_SLO
 static K_COUNT: [AtomicU64; STACK_SLOTS] = [const { AtomicU64::new(0) }; STACK_SLOTS];
 
 pub fn sample_user(rip: u64, rsp: u64) {
-    if cached_pid() != SAMPLE_PID.load(Ordering::Relaxed) {
+    if !diagnostics_enabled() || cached_pid() != SAMPLE_PID.load(Ordering::Relaxed) {
         return;
     }
     let tid = cached_tid();
@@ -437,6 +449,9 @@ static LAST_SYSCALL_ARGS: [[AtomicU64; 2]; LAST_SYSCALL_SLOTS] =
     [const { [const { AtomicU64::new(0) }; 2] }; LAST_SYSCALL_SLOTS];
 
 pub fn note_last_syscall(tid: u64, rip: u64, nr: u64, rsp: u64, args: [u64; 2]) {
+    if !diagnostics_enabled() {
+        return;
+    }
     if tid != 0 && (tid as usize) < LAST_SYSCALL_SLOTS {
         LAST_SYSCALL_RIP[tid as usize].store(rip, Ordering::Relaxed);
         LAST_SYSCALL_RSP[tid as usize].store(rsp, Ordering::Relaxed);
@@ -478,7 +493,7 @@ static C_NR: [AtomicU64; CALL_SLOTS] = [const { AtomicU64::new(0) }; CALL_SLOTS]
 static C_COUNT: [AtomicU64; CALL_SLOTS] = [const { AtomicU64::new(0) }; CALL_SLOTS];
 
 pub fn note_callsite(tid: u64, rip: u64, nr: u64) {
-    if tid == 0 || (nr != 47 && nr != 5 && nr != 18 && nr != 19 && nr != 12 && nr != 13) {
+    if !diagnostics_enabled() || tid == 0 || (nr != 47 && nr != 5 && nr != 18 && nr != 19 && nr != 12 && nr != 13) {
         return;
     }
     let mut free = usize::MAX;
@@ -513,6 +528,9 @@ pub fn call_sites() -> [(u64, u64, u64, u64); CALL_SLOTS] {
 
 /// Records the syscall number whose kernel work currently holds the lock.
 pub fn set_lock_nr(nr: u64) {
+    if !diagnostics_enabled() {
+        return;
+    }
     HOLD_NR[index()].store(nr, Ordering::Relaxed);
     note_syscall(nr);
 }
@@ -528,7 +546,9 @@ static LOCK_FREE_CALLS: AtomicU64 = AtomicU64::new(0);
 
 /// Counts a system call completed without the entry lock.
 pub fn note_lock_free(_nr: u64) {
-    LOCK_FREE_CALLS.fetch_add(1, Ordering::Relaxed);
+    if diagnostics_enabled() {
+        LOCK_FREE_CALLS.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 pub fn lock_free_calls() -> u64 {
@@ -537,7 +557,9 @@ pub fn lock_free_calls() -> u64 {
 
 /// Attributes the current hold of the entry lock to `kind` (a HOLD_* slot).
 pub fn set_hold_kind(kind: u64) {
-    HOLD_NR[index()].store(kind, Ordering::Relaxed);
+    if diagnostics_enabled() {
+        HOLD_NR[index()].store(kind, Ordering::Relaxed);
+    }
 }
 
 pub fn enter_kernel() -> bool {
@@ -570,7 +592,10 @@ fn acquire(yielding: bool) -> bool {
     if KERNEL_OWNER.load(Ordering::Relaxed) == index() as u32 + 1 {
         return false;
     }
-    LOCK_ENTERS.fetch_add(1, Ordering::Relaxed);
+    let diag = diagnostics_enabled();
+    if diag {
+        LOCK_ENTERS.fetch_add(1, Ordering::Relaxed);
+    }
     let mut started = 0u64;
     let mut spins = 0u64;
     loop {
@@ -581,7 +606,7 @@ fn acquire(yielding: bool) -> bool {
         if KERNEL_OWNER.compare_exchange_weak(0, me, Ordering::Acquire, Ordering::Relaxed).is_ok() {
             break;
         }
-        if spins == 0 {
+        if diag && spins == 0 {
             started = crate::arch::timer::tsc();
         }
         spins += 1;
@@ -590,13 +615,15 @@ fn acquire(yielding: bool) -> bool {
         }
         core::hint::spin_loop();
     }
-    if spins != 0 {
-        let spent = crate::arch::timer::tsc().wrapping_sub(started);
-        LOCK_WAITS.fetch_add(1, Ordering::Relaxed);
-        LOCK_SPIN_CYCLES.fetch_add(spent, Ordering::Relaxed);
-        LOCK_MAX_SPIN_CYCLES.fetch_max(spent, Ordering::Relaxed);
+    if diag {
+        if spins != 0 {
+            let spent = crate::arch::timer::tsc().wrapping_sub(started);
+            LOCK_WAITS.fetch_add(1, Ordering::Relaxed);
+            LOCK_SPIN_CYCLES.fetch_add(spent, Ordering::Relaxed);
+            LOCK_MAX_SPIN_CYCLES.fetch_max(spent, Ordering::Relaxed);
+        }
+        HOLD_START[index()].store(crate::arch::timer::tsc(), Ordering::Relaxed);
     }
-    HOLD_START[index()].store(crate::arch::timer::tsc(), Ordering::Relaxed);
     true
 }
 
@@ -668,6 +695,9 @@ fn release_lock() -> bool {
     let cpu = index();
     let released = KERNEL_OWNER.compare_exchange(me, 0, Ordering::Release, Ordering::Relaxed).is_ok();
     if released {
+        if !diagnostics_enabled() {
+            return released;
+        }
         let started = HOLD_START[cpu].swap(0, Ordering::Relaxed);
         if started != 0 {
             let held = crate::arch::timer::tsc().wrapping_sub(started);

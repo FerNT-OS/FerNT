@@ -165,6 +165,7 @@ pub unsafe extern "C" fn _start(info: *const BootInfo) -> ! {
     // SAFETY: the header is valid, so the map and command line pointers come
     // from the OSyx loader and point into its (still intact) BootInfo region.
     let boot = unsafe { BOOT.init(copy_boot_data(&raw)) };
+    smp::init_diagnostics();
     kprintln!(
         "boot loader {}.{}.{}, command line: {:?}",
         raw.bootloader_version >> 16,

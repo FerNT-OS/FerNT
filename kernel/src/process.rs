@@ -449,6 +449,11 @@ static NEXT_PID: AtomicU64 = AtomicU64::new(1);
 // Once set, never cleared. Set before a filtered process becomes runnable.
 static SYSCALL_FILTERS_EXIST: AtomicBool = AtomicBool::new(false);
 static TABLE: IrqSpinLock<Table> = IrqSpinLock::new(Table { procs: BTreeMap::new(), waiters: Vec::new() });
+/// Restricted processes' policies, reachable without taking [`TABLE`] on
+/// every system call. Removed when the process's last thread exits.
+static RESTRICTED: IrqSpinLock<BTreeMap<Pid, Arc<SyscallPolicy>>> = IrqSpinLock::new(BTreeMap::new());
+static POLICY_PID: [AtomicU64; crate::smp::MAX_CPUS] = [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
+static POLICY_PTR: [AtomicU64; crate::smp::MAX_CPUS] = [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
 
 /// The final records of reaped children, readable by their parent: an
 /// ended Windows process keeps its accounting (exit time, CPU time) while
@@ -510,11 +515,57 @@ pub fn memory_lock_selftest() -> Result<(), String> {
 }
 
 /// Open objects by process and handle number: 0-2 only if standard streams
-/// were redirected at spawn, the rest from `FIRST_FILE_HANDLE`. Separate from
-/// [`TABLE`]: channel and wait system calls look handles up on every message,
-/// and they must not queue behind mappings or page faults. Lock order:
-/// TABLE, then this table.
-static HANDLES: IrqSpinLock<BTreeMap<Pid, BTreeMap<u64, Object>>> = IrqSpinLock::new(BTreeMap::new());
+/// were redirected at spawn, the rest from `FIRST_FILE_HANDLE`. Each process
+/// owns its own table lock, so handle lookups in different processes do not
+/// contend. Lock order: TABLE, then this map, then a process's table.
+type HandleMap = BTreeMap<u64, Object>;
+type HandleTable = Arc<IrqSpinLock<HandleMap>>;
+static HANDLE_TABLES: IrqSpinLock<BTreeMap<Pid, HandleTable>> = IrqSpinLock::new(BTreeMap::new());
+static HANDLE_PID: [AtomicU64; crate::smp::MAX_CPUS] = [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
+static HANDLE_PTR: [AtomicU64; crate::smp::MAX_CPUS] = [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
+
+/// Cached handle table of `pid` for the current CPU. PIDs are never reused
+/// and a process's table is removed only after its last thread has exited,
+/// so the cached pointer stays valid while that PID can issue syscalls.
+fn handle_table(pid: Pid) -> Option<&'static IrqSpinLock<HandleMap>> {
+    if pid == KERNEL_PID {
+        return None;
+    }
+    let were = cpu::interrupts_enabled();
+    cpu::disable_interrupts();
+    let slot = crate::smp::index();
+    let ptr = if HANDLE_PID[slot].load(Ordering::Acquire) == pid {
+        HANDLE_PTR[slot].load(Ordering::Relaxed)
+    } else {
+        let ptr = HANDLE_TABLES.lock().get(&pid).map_or(0, |t| Arc::as_ptr(t) as usize as u64);
+        HANDLE_PTR[slot].store(ptr, Ordering::Relaxed);
+        HANDLE_PID[slot].store(pid, Ordering::Release);
+        ptr
+    };
+    if were {
+        cpu::enable_interrupts();
+    }
+    (ptr != 0).then(|| unsafe { &*(ptr as *const IrqSpinLock<HandleMap>) })
+}
+
+fn ensure_handle_table(pid: Pid) -> Option<&'static IrqSpinLock<HandleMap>> {
+    if let Some(table) = handle_table(pid) {
+        return Some(table);
+    }
+    let fresh: HandleTable = Arc::new(IrqSpinLock::new(BTreeMap::new()));
+    let table = HANDLE_TABLES.lock().entry(pid).or_insert(fresh).clone();
+    let ptr = Arc::as_ptr(&table) as usize as u64;
+    let were = cpu::interrupts_enabled();
+    cpu::disable_interrupts();
+    let slot = crate::smp::index();
+    HANDLE_PTR[slot].store(ptr, Ordering::Relaxed);
+    HANDLE_PID[slot].store(pid, Ordering::Release);
+    if were {
+        cpu::enable_interrupts();
+    }
+    Some(unsafe { &*(ptr as *const IrqSpinLock<HandleMap>) })
+}
+
 static OUTPUT_TAIL: IrqSpinLock<VecDeque<String>> = IrqSpinLock::new(VecDeque::new());
 
 global_asm!(
@@ -895,20 +946,17 @@ fn spawn_impl(
         SYSCALL_FILTERS_EXIST.store(true, Ordering::Release);
     }
     let pid = p.pid;
-    {
-        let mut handles = HANDLES.lock();
-        let table = handles.entry(pid).or_default();
-        for (i, o) in stdio.into_iter().enumerate() {
-            if let Some(o) = o {
-                table.insert(i as u64, o);
-            }
+    let mut initial_handles = BTreeMap::new();
+    for (i, o) in stdio.into_iter().enumerate() {
+        if let Some(o) = o {
+            initial_handles.insert(i as u64, o);
         }
-        if let Some(channel) = broker {
-            table.insert(osyx_abi::FIRST_FILE_HANDLE, channel);
-        }
-        for (i, channel) in channels.into_iter().enumerate() {
-            table.insert(osyx_abi::FIRST_FILE_HANDLE + 1 + i as u64, channel);
-        }
+    }
+    if let Some(channel) = broker {
+        initial_handles.insert(osyx_abi::FIRST_FILE_HANDLE, channel);
+    }
+    for (i, channel) in channels.into_iter().enumerate() {
+        initial_handles.insert(osyx_abi::FIRST_FILE_HANDLE + 1 + i as u64, channel);
     }
     if p.name == "winrun" && !req.argv.iter().any(|a| a == "-contentproc") {
         crate::smp::set_sample_pid(pid);
@@ -936,6 +984,10 @@ fn spawn_impl(
     let tid = start_thread(&mut p, entry, rsp, 0, 0, true);
     p.primary_suspended = suspended;
     MEMORY.lock().insert(pid, p.memory.clone());
+    HANDLE_TABLES.lock().insert(pid, Arc::new(IrqSpinLock::new(initial_handles)));
+    if let Some(policy) = p.syscall_policy.clone() {
+        RESTRICTED.lock().insert(pid, policy);
+    }
     TABLE.lock().procs.insert(pid, p);
     if !suspended {
         sched::wake_boosted(tid, 0);
@@ -1146,7 +1198,15 @@ pub fn finish_current_thread(code: i32) -> ! {
     crate::futex::forget_process(pid);
     let mut to_wake = Vec::new();
     let mut held_orphans = Vec::new();
-    let closed = HANDLES.lock().remove(&pid).unwrap_or_default();
+    let closed = HANDLE_TABLES
+        .lock()
+        .remove(&pid)
+        .map(|t| {
+            let mut h = t.lock();
+            core::mem::take(&mut *h)
+        })
+        .unwrap_or_default();
+    RESTRICTED.lock().remove(&pid);
     {
         let mut t = TABLE.lock();
         let Table { procs, waiters } = &mut *t;
@@ -1211,8 +1271,9 @@ pub fn add_handle(f: vfs::OpenFile) -> Result<u64, Errno> {
 /// handles (lowest free numbers from `FIRST_FILE_HANDLE`).
 pub fn add_objects(objects: Vec<Object>) -> Result<Vec<u64>, Errno> {
     let pid = sched::current_pid();
-    let mut handles = HANDLES.lock();
-    let p = handles.entry(pid).or_default();
+    let table = ensure_handle_table(pid).ok_or(Errno::BadHandle)?;
+    let mut handles = table.lock();
+    let p = &mut *handles;
     if p.len() + objects.len() > osyx_abi::MAX_HANDLES {
         return Err(Errno::TooManyHandles);
     }
@@ -1253,8 +1314,11 @@ pub fn grant_child_channel(pid: Pid, handle: u64) -> Result<u64, Errno> {
     if child.life != Life::Running || child.threads.is_empty() || child.exit_status.is_some() {
         return Err(Errno::NotFound);
     }
-    let mut handles = HANDLES.lock();
-    let target = handles.get_mut(&pid).ok_or(Errno::NotFound)?;
+    let target_table = {
+        let tables = HANDLE_TABLES.lock();
+        tables.get(&pid).cloned().ok_or(Errno::NotFound)?
+    };
+    let mut target = target_table.lock();
     if target.len() >= osyx_abi::MAX_HANDLES {
         return Err(Errno::TooManyHandles);
     }
@@ -1277,14 +1341,17 @@ pub fn get_handle(h: u64) -> Result<FileHandle, Errno> {
 /// The object behind handle `h` of the current process.
 pub fn get_object(h: u64) -> Result<Object, Errno> {
     let pid = sched::current_pid();
-    let handles = HANDLES.lock();
-    handles.get(&pid).and_then(|p| p.get(&h)).cloned().ok_or(Errno::BadHandle)
+    let table = handle_table(pid).ok_or(Errno::BadHandle)?;
+    table.lock().get(&h).cloned().ok_or(Errno::BadHandle)
 }
 
 /// The shared memory object (as its address) and the offset in it behind
 /// `addr`, if `addr` lies in one of the current process's shared mappings:
 /// the futex key processes sharing that memory agree on.
 pub fn shared_key(addr: u64) -> Option<(usize, u64)> {
+    if !HAS_SHARED_KEYS.load(Ordering::Acquire) {
+        return None;
+    }
     let pid = sched::current_pid();
     let index = SHARED_KEYS.lock();
     let (&(_, base), &(object, offset, pages)) = index.range((pid, 0)..=(pid, addr)).next_back()?;
@@ -1298,10 +1365,12 @@ pub fn shared_key(addr: u64) -> Option<(usize, u64)> {
 /// and mappings of all CPUs (the table lock was the top kernel cost in a
 /// Zen profile). Lock order: process memory, then this index.
 static SHARED_KEYS: IrqSpinLock<BTreeMap<(Pid, u64), (usize, u64, u64)>> = IrqSpinLock::new(BTreeMap::new());
+static HAS_SHARED_KEYS: AtomicBool = AtomicBool::new(false);
 
 fn shared_keys_add(pid: Pid, base: u64, shm: &SharedMemory, pages: u64) {
     let (object, offset) = shm.key(0);
     SHARED_KEYS.lock().insert((pid, base), (object, offset, pages));
+    HAS_SHARED_KEYS.store(true, Ordering::Release);
 }
 
 fn shared_keys_remove(pid: Pid, base: u64) {
@@ -1462,7 +1531,8 @@ pub fn list() -> Vec<osyx_abi::ipc::ProcInfo> {
 /// until that call returns.
 pub fn close_handle(h: u64) -> Result<(), Errno> {
     let pid = sched::current_pid();
-    let removed = HANDLES.lock().get_mut(&pid).and_then(|p| p.remove(&h));
+    let table = handle_table(pid).ok_or(Errno::BadHandle)?;
+    let removed = table.lock().remove(&h);
     removed.map(drop).ok_or(Errno::BadHandle)
 }
 
@@ -2584,11 +2654,42 @@ pub fn syscall_allowed(number: u64) -> bool {
         return true;
     }
     let pid = sched::current_pid();
-    let t = TABLE.lock();
-    match t.procs.get(&pid) {
-        Some(p) => p.syscall_policy.as_ref().is_none_or(|policy| policy.allows(number)),
-        None => pid == KERNEL_PID,
+    if pid == KERNEL_PID {
+        return true;
     }
+    let were = cpu::interrupts_enabled();
+    cpu::disable_interrupts();
+    let slot = crate::smp::index();
+    if POLICY_PID[slot].load(Ordering::Acquire) == pid {
+        let ptr = POLICY_PTR[slot].load(Ordering::Relaxed);
+        if were {
+            cpu::enable_interrupts();
+        }
+        return if ptr == 0 {
+            true
+        } else {
+            // SAFETY: the policy belongs to this live process and stays in
+            // RESTRICTED until its last thread exits; PIDs are never reused.
+            unsafe { &*(ptr as *const SyscallPolicy) }.allows(number)
+        };
+    }
+    let mut ptr = 0u64;
+    let allowed = {
+        let map = RESTRICTED.lock();
+        match map.get(&pid) {
+            Some(policy) => {
+                ptr = Arc::as_ptr(policy) as usize as u64;
+                policy.allows(number)
+            }
+            None => true,
+        }
+    };
+    POLICY_PTR[slot].store(ptr, Ordering::Relaxed);
+    POLICY_PID[slot].store(pid, Ordering::Release);
+    if were {
+        cpu::enable_interrupts();
+    }
+    allowed
 }
 
 /// Missing non-kernel processes fail closed.

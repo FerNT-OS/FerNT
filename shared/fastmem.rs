@@ -1,4 +1,4 @@
-//! SSE2 memory primitives for OSyx user programs.
+//! SSE2/AVX memory primitives for OSyx user programs.
 //!
 //! The `x86_64-unknown-none` compiler target has no vector features
 //! enabled, so its compiler-builtins `memcpy`/`memset`/`memcmp` are scalar
@@ -8,10 +8,19 @@
 //! precedence over the archive members in `compiler_builtins`, exactly as
 //! `fastfloat.rs` does for soft-float routines.
 //!
-//! Only caller-saved registers (rax, rcx, rdx, rsi, rdi, r8-r11, xmm0-3)
-//! are touched, and pointers may be unaligned. The Win64 entry points save
-//! rdi/rsi around the SysV core because those are callee-saved under the
-//! Microsoft ABI.
+//! The first call checks CPUID leaf 1 (OSXSAVE and AVX) and XGETBV (XCR0
+//! x87+SSE+AVX enabled), then records the choice in `osyx_fastmem_mode`:
+//! 0 unknown, 1 SSE2, 2 AVX. The check runs once (racing first calls compute
+//! the same value and store an atomic byte); later calls only load it.
+//! `memcpy`, overlapping-backward `memmove` and `memset` use 32-byte ymm
+//! loads/stores with `vzeroupper` when AVX is usable; otherwise the SSE2
+//! loops run. `memcmp` stays SSE2.
+//!
+//! Only caller-saved registers (rax, rcx, rdx, rsi, rdi, r8-r9, r10-r11,
+//! xmm0-3/ymm0-3) are visible to callers, and pointers may be unaligned.
+//! The CPUID probe saves rbx, which is callee-saved under SysV. The Win64
+//! entry points save rdi/rsi around the SysV core because those are
+//! callee-saved under the Microsoft ABI; ymm registers are volatile in both.
 
 use core::arch::global_asm;
 
@@ -21,11 +30,73 @@ global_asm!(
     .globl osyx_fast_memcpy
     .type osyx_fast_memcpy,@function
 osyx_fast_memcpy:
+    movzx eax, byte ptr [rip + osyx_fastmem_mode]
+    cmp eax, 2
+    je .Lmemcpy_avx
+    test eax, eax
+    jnz .Lmemcpy_sse
+    mov r8, rdx
+    push rbx
+    mov eax, 1
+    xor ecx, ecx
+    cpuid
+    and ecx, 0x18000000
+    cmp ecx, 0x18000000
+    jne .Lmemcpy_no_avx
+    xor ecx, ecx
+    xgetbv
+    and eax, 6
+    cmp eax, 6
+    jne .Lmemcpy_no_avx
+    pop rbx
+    mov byte ptr [rip + osyx_fastmem_mode], 2
+    mov rdx, r8
+    jmp .Lmemcpy_avx
+.Lmemcpy_no_avx:
+    pop rbx
+    mov byte ptr [rip + osyx_fastmem_mode], 1
+    mov rdx, r8
+    jmp .Lmemcpy_sse
+.Lmemcpy_avx:
+    mov rax, rdi
+    lea r10, [rdi + rdx]
+    cmp rdx, 128
+    jb .Lmemcpy_avx32
+.Lmemcpy_avx128:
+    vmovdqu ymm0, [rsi]
+    vmovdqu ymm1, [rsi + 32]
+    vmovdqu ymm2, [rsi + 64]
+    vmovdqu ymm3, [rsi + 96]
+    vmovdqu [rdi], ymm0
+    vmovdqu [rdi + 32], ymm1
+    vmovdqu [rdi + 64], ymm2
+    vmovdqu [rdi + 96], ymm3
+    add rdi, 128
+    add rsi, 128
+    lea r11, [rdi + 128]
+    cmp r11, r10
+    jbe .Lmemcpy_avx128
+.Lmemcpy_avx32:
+    lea r11, [rdi + 32]
+    cmp r11, r10
+    ja .Lmemcpy_avx_done
+.Lmemcpy_avx32_loop:
+    vmovdqu ymm0, [rsi]
+    vmovdqu [rdi], ymm0
+    add rdi, 32
+    add rsi, 32
+    lea r11, [rdi + 32]
+    cmp r11, r10
+    jbe .Lmemcpy_avx32_loop
+.Lmemcpy_avx_done:
+    vzeroupper
+    jmp .Lmemcpy_tail
+.Lmemcpy_sse:
     mov rax, rdi
     lea r10, [rdi + rdx]
     cmp rdx, 64
-    jb 2f
-1:
+    jb .Lmemcpy_tail
+.Lmemcpy_sse64:
     movdqu xmm0, [rsi]
     movdqu xmm1, [rsi + 16]
     movdqu xmm2, [rsi + 32]
@@ -38,43 +109,43 @@ osyx_fast_memcpy:
     add rsi, 64
     lea r11, [rdi + 64]
     cmp r11, r10
-    jbe 1b
-2:
+    jbe .Lmemcpy_sse64
+.Lmemcpy_tail:
     lea r11, [rdi + 16]
     cmp r11, r10
-    ja 3f
+    ja .Lmemcpy_tail8
     movdqu xmm0, [rsi]
     movdqu [rdi], xmm0
     add rdi, 16
     add rsi, 16
-    jmp 2b
-3:
+    jmp .Lmemcpy_tail
+.Lmemcpy_tail8:
     lea r11, [rdi + 8]
     cmp r11, r10
-    ja 4f
+    ja .Lmemcpy_tail4
     mov r11, [rsi]
     mov [rdi], r11
     add rdi, 8
     add rsi, 8
-    jmp 3b
-4:
+    jmp .Lmemcpy_tail8
+.Lmemcpy_tail4:
     lea r11, [rdi + 4]
     cmp r11, r10
-    ja 5f
+    ja .Lmemcpy_tail1
     mov r11d, [rsi]
     mov [rdi], r11d
     add rdi, 4
     add rsi, 4
-    jmp 4b
-5:
+    jmp .Lmemcpy_tail4
+.Lmemcpy_tail1:
     cmp rdi, r10
-    jae 6f
+    jae .Lmemcpy_ret
     mov r11b, [rsi]
     mov [rdi], r11b
     inc rdi
     inc rsi
-    jmp 5b
-6:
+    jmp .Lmemcpy_tail1
+.Lmemcpy_ret:
     ret
     .size osyx_fast_memcpy, . - osyx_fast_memcpy
 
@@ -82,36 +153,101 @@ osyx_fast_memcpy:
     .globl osyx_fast_memmove
     .type osyx_fast_memmove,@function
 osyx_fast_memmove:
-    mov rax, rdi
     test rdx, rdx
-    jz 9f
+    jz .Lmemmove_zero
     cmp rdi, rsi
     jbe osyx_fast_memcpy
     lea r8, [rsi + rdx]
     cmp rdi, r8
     jae osyx_fast_memcpy
+    movzx r9d, byte ptr [rip + osyx_fastmem_mode]
+    cmp r9d, 2
+    je .Lmemmove_avx
+    test r9d, r9d
+    jz .Lmemmove_detect
+.Lmemmove_sse:
+    mov rax, rdi
     lea rsi, [rsi + rdx]
     lea rdi, [rdi + rdx]
     mov rcx, rdx
-1:
+.Lmemmove_sse16:
     cmp rcx, 16
-    jb 2f
+    jb .Lmemmove_sse_bytes
     sub rsi, 16
     sub rdi, 16
     movdqu xmm0, [rsi]
     movdqu [rdi], xmm0
     sub rcx, 16
-    jmp 1b
-2:
+    jmp .Lmemmove_sse16
+.Lmemmove_sse_bytes:
     test rcx, rcx
-    jz 9f
+    jz .Lmemmove_ret
     dec rsi
     dec rdi
     mov r11b, [rsi]
     mov [rdi], r11b
     dec rcx
-    jmp 2b
-9:
+    jmp .Lmemmove_sse_bytes
+.Lmemmove_detect:
+    mov r8, rdx
+    push rbx
+    mov eax, 1
+    xor ecx, ecx
+    cpuid
+    and ecx, 0x18000000
+    cmp ecx, 0x18000000
+    jne .Lmemmove_no_avx
+    xor ecx, ecx
+    xgetbv
+    and eax, 6
+    cmp eax, 6
+    jne .Lmemmove_no_avx
+    pop rbx
+    mov byte ptr [rip + osyx_fastmem_mode], 2
+    mov rdx, r8
+    jmp .Lmemmove_avx
+.Lmemmove_no_avx:
+    pop rbx
+    mov byte ptr [rip + osyx_fastmem_mode], 1
+    mov rdx, r8
+    jmp .Lmemmove_sse
+.Lmemmove_avx:
+    mov rax, rdi
+    lea rsi, [rsi + rdx]
+    lea rdi, [rdi + rdx]
+    mov rcx, rdx
+    cmp rcx, 32
+    jb .Lmemmove_avx_rem
+.Lmemmove_avx32:
+    sub rsi, 32
+    sub rdi, 32
+    vmovdqu ymm0, [rsi]
+    vmovdqu [rdi], ymm0
+    sub rcx, 32
+    cmp rcx, 32
+    jae .Lmemmove_avx32
+.Lmemmove_avx_rem:
+    vzeroupper
+    cmp rcx, 16
+    jb .Lmemmove_avx_bytes
+    sub rsi, 16
+    sub rdi, 16
+    movdqu xmm0, [rsi]
+    movdqu [rdi], xmm0
+    sub rcx, 16
+.Lmemmove_avx_bytes:
+    test rcx, rcx
+    jz .Lmemmove_ret
+    dec rsi
+    dec rdi
+    mov r9b, [rsi]
+    mov [rdi], r9b
+    dec rcx
+    jmp .Lmemmove_avx_bytes
+.Lmemmove_ret:
+    ret
+.Lmemmove_zero:
+    mov rax, rdi
     ret
     .size osyx_fast_memmove, . - osyx_fast_memmove
 
@@ -119,9 +255,72 @@ osyx_fast_memmove:
     .globl osyx_fast_memset
     .type osyx_fast_memset,@function
 osyx_fast_memset:
+    movzx eax, byte ptr [rip + osyx_fastmem_mode]
+    cmp eax, 2
+    je .Lmemset_avx
+    test eax, eax
+    jnz .Lmemset_sse
+    mov r8, rdx
+    push rbx
+    mov eax, 1
+    xor ecx, ecx
+    cpuid
+    and ecx, 0x18000000
+    cmp ecx, 0x18000000
+    jne .Lmemset_no_avx
+    xor ecx, ecx
+    xgetbv
+    and eax, 6
+    cmp eax, 6
+    jne .Lmemset_no_avx
+    pop rbx
+    mov byte ptr [rip + osyx_fastmem_mode], 2
+    mov rdx, r8
+    jmp .Lmemset_avx
+.Lmemset_no_avx:
+    pop rbx
+    mov byte ptr [rip + osyx_fastmem_mode], 1
+    mov rdx, r8
+    jmp .Lmemset_sse
+.Lmemset_avx:
     mov rax, rdi
     test rdx, rdx
-    jz 9f
+    jz .Lmemset_ret
+    movzx r8d, sil
+    mov r9, 0x0101010101010101
+    imul r8, r9
+    movq xmm0, r8
+    punpcklqdq xmm0, xmm0
+    vinsertf128 ymm0, ymm0, xmm0, 1
+    lea r10, [rdi + rdx]
+    cmp rdx, 128
+    jb .Lmemset_avx32
+.Lmemset_avx128:
+    vmovdqu [rdi], ymm0
+    vmovdqu [rdi + 32], ymm0
+    vmovdqu [rdi + 64], ymm0
+    vmovdqu [rdi + 96], ymm0
+    add rdi, 128
+    lea r11, [rdi + 128]
+    cmp r11, r10
+    jbe .Lmemset_avx128
+.Lmemset_avx32:
+    lea r11, [rdi + 32]
+    cmp r11, r10
+    ja .Lmemset_avx_done
+.Lmemset_avx32_loop:
+    vmovdqu [rdi], ymm0
+    add rdi, 32
+    lea r11, [rdi + 32]
+    cmp r11, r10
+    jbe .Lmemset_avx32_loop
+.Lmemset_avx_done:
+    vzeroupper
+    jmp .Lmemset_tail
+.Lmemset_sse:
+    mov rax, rdi
+    test rdx, rdx
+    jz .Lmemset_ret
     movzx r8d, sil
     mov r9, 0x0101010101010101
     imul r8, r9
@@ -129,8 +328,8 @@ osyx_fast_memset:
     pshufd xmm0, xmm0, 0
     lea r10, [rdi + rdx]
     cmp rdx, 64
-    jb 2f
-1:
+    jb .Lmemset_tail
+.Lmemset_sse64:
     movdqu [rdi], xmm0
     movdqu [rdi + 16], xmm0
     movdqu [rdi + 32], xmm0
@@ -138,35 +337,35 @@ osyx_fast_memset:
     add rdi, 64
     lea r11, [rdi + 64]
     cmp r11, r10
-    jbe 1b
-2:
+    jbe .Lmemset_sse64
+.Lmemset_tail:
     lea r11, [rdi + 16]
     cmp r11, r10
-    ja 3f
+    ja .Lmemset_tail8
     movdqu [rdi], xmm0
     add rdi, 16
-    jmp 2b
-3:
+    jmp .Lmemset_tail
+.Lmemset_tail8:
     lea r11, [rdi + 8]
     cmp r11, r10
-    ja 4f
+    ja .Lmemset_tail4
     mov [rdi], r8
     add rdi, 8
-    jmp 3b
-4:
+    jmp .Lmemset_tail8
+.Lmemset_tail4:
     lea r11, [rdi + 4]
     cmp r11, r10
-    ja 5f
+    ja .Lmemset_tail1
     mov [rdi], r8d
     add rdi, 4
-    jmp 4b
-5:
+    jmp .Lmemset_tail4
+.Lmemset_tail1:
     cmp rdi, r10
-    jae 9f
+    jae .Lmemset_ret
     mov [rdi], r8b
     inc rdi
-    jmp 5b
-9:
+    jmp .Lmemset_tail1
+.Lmemset_ret:
     ret
     .size osyx_fast_memset, . - osyx_fast_memset
 
@@ -285,6 +484,11 @@ osyx_win_memcmp:
     pop rdi
     ret
     .size osyx_win_memcmp, . - osyx_win_memcmp
+
+    .section .bss.osyx_fastmem,"aw",@nobits
+    .align 1
+osyx_fastmem_mode:
+    .zero 1
     "#
 );
 

@@ -3,7 +3,7 @@
 //! advances, looked up by code point.
 
 use crate::text::{read_u32, AssetError};
-use crate::{Color, Rect, Surface};
+use crate::{blend_coverage, Color, Rect, Surface};
 
 const HEADER: usize = 20;
 const RECORD: usize = 16;
@@ -185,14 +185,13 @@ impl<'a> PropFont<'a> {
             let gy = y.saturating_add(g.top);
             let area = Rect::new(gx, gy, g.width, g.height).intersect(&clip);
             if !area.is_empty() {
+                let x0 = (area.x - gx) as usize;
+                let len = area.w as usize;
                 for py in area.y..area.y + area.h as i32 {
-                    let row = ((py - gy) as u32 * g.width) as usize;
-                    for px in area.x..area.x + area.w as i32 {
-                        let cov = g.coverage[row + (px - gx) as usize] as u32;
-                        if cov != 0 {
-                            s.blend_px(px, py, c, (cov * alpha + 127) / 255);
-                        }
-                    }
+                    let row = ((py - gy) as u32 * g.width) as usize + x0;
+                    let cov = &g.coverage[row..row + len];
+                    let dst = &mut s.row_mut(py as u32)[area.x as usize..area.x as usize + len];
+                    blend_coverage(dst, cov, c, alpha);
                 }
             }
             pen = pen.saturating_add(g.advance as i32);
