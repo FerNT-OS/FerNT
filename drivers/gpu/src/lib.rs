@@ -133,6 +133,126 @@ pub fn select_engine(firmware_loaded: bool, bringup: Result<(), CopyError>) -> E
     }
 }
 
+/// Counters and selection state of the GPU runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RuntimeStats {
+    pub firmware_loaded: bool,
+    pub engine_ready: bool,
+    pub fallback_reason: Option<UnavailableReason>,
+    pub self_tests: u64,
+    pub submitted: u64,
+    pub fallbacks: u64,
+    pub failures: u64,
+}
+
+/// Runtime that owns copy-engine selection, self-test gating and fallback.
+///
+/// It never silently sends a blit to an unverified engine: `copy_buffer_to_fb`
+/// returns `NotReady` while the CPU/GOP fallback is selected, and demotes an
+/// engine that fails after selection back to the fallback path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuRuntime {
+    firmware_loaded: bool,
+    selection: EngineSelection,
+    stats: RuntimeStats,
+}
+
+impl GpuRuntime {
+    pub const fn new() -> Self {
+        Self {
+            firmware_loaded: false,
+            selection: EngineSelection { use_gpu: false, reason: Some(UnavailableReason::NoSupportedGpu) },
+            stats: RuntimeStats {
+                firmware_loaded: false,
+                engine_ready: false,
+                fallback_reason: Some(UnavailableReason::NoSupportedGpu),
+                self_tests: 0,
+                submitted: 0,
+                fallbacks: 0,
+                failures: 0,
+            },
+        }
+    }
+
+    /// Records whether a vendor firmware manifest was loaded. Without an
+    /// activated bring-up result this selects the fallback path.
+    pub fn set_firmware_loaded(&mut self, loaded: bool) {
+        self.firmware_loaded = loaded;
+        self.activate(Err(CopyError::Unsupported));
+    }
+
+    /// Applies a bring-up result and updates the visible runtime state.
+    pub fn activate(&mut self, bringup: Result<(), CopyError>) {
+        self.selection = select_engine(self.firmware_loaded, bringup);
+        self.stats.firmware_loaded = self.firmware_loaded;
+        self.stats.engine_ready = self.selection.use_gpu;
+        self.stats.fallback_reason = self.selection.reason;
+    }
+
+    /// Runs the engine's bounded self-test as part of bring-up and selects it
+    /// only if both bring-up and self-test succeed.
+    pub fn bringup<E: GpuCopyEngine>(&mut self, engine: &mut E, bringup: Result<(), CopyError>) -> EngineSelection {
+        self.stats.self_tests = self.stats.self_tests.saturating_add(1);
+        let result = match bringup {
+            Ok(()) => engine.self_test(),
+            Err(error) => Err(error),
+        };
+        self.activate(result);
+        self.selection
+    }
+
+    pub fn selection(&self) -> EngineSelection {
+        self.selection
+    }
+
+    pub fn stats(&self) -> RuntimeStats {
+        self.stats
+    }
+
+    /// Dispatches a framebuffer blit to the active engine, or returns
+    /// `NotReady` so the caller uses the CPU/GOP fallback. A failing engine is
+    /// demoted and requires a new self-test before use again.
+    pub fn copy_buffer_to_fb<E: GpuCopyEngine>(
+        &mut self,
+        engine: &mut E,
+        request: &CopyRequest,
+    ) -> Result<(), CopyError> {
+        request.validate()?;
+        if !self.selection.use_gpu || !engine.is_ready() {
+            self.stats.fallbacks = self.stats.fallbacks.saturating_add(1);
+            return Err(CopyError::NotReady);
+        }
+        match engine.copy_buffer_to_fb(request) {
+            Ok(()) => {
+                self.stats.submitted = self.stats.submitted.saturating_add(1);
+                Ok(())
+            }
+            Err(error) => {
+                self.stats.failures = self.stats.failures.saturating_add(1);
+                self.demote(error);
+                Err(error)
+            }
+        }
+    }
+
+    fn demote(&mut self, error: CopyError) {
+        let reason = match error {
+            CopyError::Timeout => UnavailableReason::BringupTimeout,
+            CopyError::InvalidArgument | CopyError::Hardware => UnavailableReason::SelfTestFailed,
+            CopyError::Unsupported | CopyError::NotReady => UnavailableReason::BringupUnsupported,
+        };
+        self.selection = EngineSelection { use_gpu: false, reason: Some(reason) };
+        self.stats.engine_ready = false;
+        self.stats.fallback_reason = Some(reason);
+    }
+}
+
+impl Default for GpuRuntime {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,6 +284,68 @@ mod tests {
         let mut bad = ok;
         bad.src_phys = u64::MAX - 3;
         assert_eq!(bad.validate(), Err(CopyError::InvalidArgument));
+    }
+
+    struct MockEngine {
+        ready: bool,
+        self_test: Result<(), CopyError>,
+        copy: Result<(), CopyError>,
+    }
+
+    impl GpuCopyEngine for MockEngine {
+        fn name(&self) -> &'static str {
+            "mock"
+        }
+        fn is_ready(&self) -> bool {
+            self.ready
+        }
+        fn self_test(&mut self) -> Result<(), CopyError> {
+            self.self_test
+        }
+        fn copy_buffer_to_fb(&mut self, request: &CopyRequest) -> Result<(), CopyError> {
+            request.validate()?;
+            self.copy
+        }
+    }
+
+    fn request() -> CopyRequest {
+        CopyRequest {
+            src_phys: 0x1000,
+            src_stride: 64,
+            dst_phys: 0x2000,
+            dst_stride: 64,
+            width: 16,
+            height: 4,
+            bytes_per_pixel: 4,
+        }
+    }
+
+    #[test]
+    fn runtime_requires_bringup_and_self_test_then_demotes_failures() {
+        let mut runtime = GpuRuntime::new();
+        assert_eq!(runtime.stats().fallback_reason, Some(UnavailableReason::NoSupportedGpu));
+        runtime.set_firmware_loaded(false);
+        assert_eq!(runtime.selection().reason, Some(UnavailableReason::FirmwareMissing));
+        runtime.set_firmware_loaded(true);
+        assert_eq!(runtime.selection().reason, Some(UnavailableReason::BringupUnsupported));
+
+        let mut engine = MockEngine { ready: true, self_test: Err(CopyError::Timeout), copy: Ok(()) };
+        assert_eq!(runtime.bringup(&mut engine, Ok(())).reason, Some(UnavailableReason::BringupTimeout));
+        assert_eq!(runtime.copy_buffer_to_fb(&mut engine, &request()), Err(CopyError::NotReady));
+        assert_eq!(runtime.stats().self_tests, 1);
+        assert_eq!(runtime.stats().fallbacks, 1);
+
+        engine.self_test = Ok(());
+        assert!(runtime.bringup(&mut engine, Ok(())).use_gpu);
+        assert_eq!(runtime.copy_buffer_to_fb(&mut engine, &request()), Ok(()));
+        assert_eq!(runtime.stats().submitted, 1);
+
+        engine.copy = Err(CopyError::Hardware);
+        assert_eq!(runtime.copy_buffer_to_fb(&mut engine, &request()), Err(CopyError::Hardware));
+        assert_eq!(runtime.stats().failures, 1);
+        assert_eq!(runtime.selection().reason, Some(UnavailableReason::SelfTestFailed));
+        assert_eq!(runtime.copy_buffer_to_fb(&mut engine, &request()), Err(CopyError::NotReady));
+        assert_eq!(runtime.stats().fallbacks, 2);
     }
 
     #[test]

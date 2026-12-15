@@ -152,7 +152,7 @@ fn load_firmware(dev: &pci::Device) {
             Err(error) => crate::kprintln!("amdgpu: firmware {}: {}", spec.path, error.describe()),
         }
     }
-    let choice = osyx_gpu::select_engine(loaded > 0, Err(osyx_gpu::CopyError::Unsupported));
+    let choice = gpu_support::runtime_select(loaded > 0, Err(osyx_gpu::CopyError::Unsupported));
     let reason = choice.reason.map(|r| r.as_str()).unwrap_or("ready");
     let first = first_missing.unwrap_or("-");
     crate::kprintln!(
@@ -213,6 +213,35 @@ fn describe_firmware(kind: gpu::FirmwareKind, bytes: &[u8]) -> Result<String, Fi
             let parsed = fw_amd::GfxFirmwareHeaderV1_0::parse(bytes)?;
             format!("GFX v{}.{} feature {:#x}", version_major, version_minor, parsed.header.ucode_feature_version)
         }
+        gpu::FirmwareKind::Smc => {
+            let parsed = fw_amd::SmcFirmwareHeaderV1_0::parse(bytes)?;
+            format!("SMC v{}.{} start {:#010x}", version_major, version_minor, parsed.header.ucode_start_addr)
+        }
+        gpu::FirmwareKind::Mc => {
+            let parsed = fw_amd::McFirmwareHeaderV1_0::parse(bytes)?;
+            format!(
+                "MC v{}.{} debug {} bytes at {:#x}",
+                version_major,
+                version_minor,
+                parsed.header.io_debug_size_bytes,
+                parsed.header.io_debug_array_offset_bytes
+            )
+        }
+        gpu::FirmwareKind::Ta => match (version_major, version_minor) {
+            (1, 0) => {
+                let parsed = fw_amd::TaFirmwareHeaderV1_0::parse(bytes)?;
+                format!(
+                    "TA v1.0 xgmi {:#x} ras {:#x} hdcp {:#x}",
+                    parsed.header.xgmi.fw_version, parsed.header.ras.fw_version, parsed.header.hdcp.fw_version
+                )
+            }
+            (2, 0) => {
+                let parsed = fw_amd::TaFirmwareHeaderV2_0::parse(bytes)?;
+                format!("TA v2.0 {} descriptors", parsed.header.ta_fw_bin_count)
+            }
+            _ => return Err(FirmwareParseError::UnsupportedVersion),
+        },
+        gpu::FirmwareKind::Common => format!("common header only v{}.{}", version_major, version_minor),
     };
     Ok(format!(
         "common v{}.{}, ip {}.{}, ucode {:#010x}, crc32 {:#010x}, {}",

@@ -232,7 +232,7 @@ fn load_firmware(dev: &pci::Device, identification: &osyx_nvidia::Identification
             Err(error) => kprintln!("nvidia: firmware {}: {}", spec.path, error.describe()),
         }
     }
-    let choice = osyx_gpu::select_engine(loaded > 0, Err(osyx_gpu::CopyError::Unsupported));
+    let choice = gpu_support::runtime_select(loaded > 0, Err(osyx_gpu::CopyError::Unsupported));
     let reason = choice.reason.map(|r| r.as_str()).unwrap_or("ready");
     let first = first_missing.unwrap_or("-");
     kprintln!(

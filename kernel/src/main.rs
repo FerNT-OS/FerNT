@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 v3nn7
+// SPDX-License-Identifier: MPL-2.0
 //! OSyx kernel entry point and early initialisation.
 //!
 //! Init order matters:
@@ -461,6 +463,7 @@ fn log_subsystems() {
     if let Some(line) = display::gpu_summary() {
         kprintln!("{}", line);
     }
+    drivers::gpu::log_runtime();
 }
 
 fn parse_int(s: &str) -> Option<i32> {

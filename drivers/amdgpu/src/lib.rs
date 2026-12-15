@@ -241,6 +241,10 @@ pub enum FirmwareKind {
     Sdma,
     Rlc,
     Gfx,
+    Smc,
+    Mc,
+    Ta,
+    Common,
 }
 
 /// A firmware path relative to a VFS firmware root and its header family.
@@ -252,6 +256,8 @@ pub struct FirmwareSpec {
 
 const NAVI10_FIRMWARE: &[FirmwareSpec] = &[
     FirmwareSpec { path: "amdgpu/navi10_sos.bin", kind: FirmwareKind::Psp },
+    FirmwareSpec { path: "amdgpu/navi10_asd.bin", kind: FirmwareKind::Common },
+    FirmwareSpec { path: "amdgpu/navi10_ta.bin", kind: FirmwareKind::Ta },
     FirmwareSpec { path: "amdgpu/navi10_sdma.bin", kind: FirmwareKind::Sdma },
     FirmwareSpec { path: "amdgpu/navi10_sdma1.bin", kind: FirmwareKind::Sdma },
     FirmwareSpec { path: "amdgpu/navi10_rlc.bin", kind: FirmwareKind::Rlc },
@@ -260,10 +266,13 @@ const NAVI10_FIRMWARE: &[FirmwareSpec] = &[
     FirmwareSpec { path: "amdgpu/navi10_ce.bin", kind: FirmwareKind::Gfx },
     FirmwareSpec { path: "amdgpu/navi10_mec.bin", kind: FirmwareKind::Gfx },
     FirmwareSpec { path: "amdgpu/navi10_mec2.bin", kind: FirmwareKind::Gfx },
+    FirmwareSpec { path: "amdgpu/navi10_vcn.bin", kind: FirmwareKind::Common },
 ];
 
 const NAVI14_FIRMWARE: &[FirmwareSpec] = &[
     FirmwareSpec { path: "amdgpu/navi14_sos.bin", kind: FirmwareKind::Psp },
+    FirmwareSpec { path: "amdgpu/navi14_asd.bin", kind: FirmwareKind::Common },
+    FirmwareSpec { path: "amdgpu/navi14_ta.bin", kind: FirmwareKind::Ta },
     FirmwareSpec { path: "amdgpu/navi14_sdma.bin", kind: FirmwareKind::Sdma },
     FirmwareSpec { path: "amdgpu/navi14_sdma1.bin", kind: FirmwareKind::Sdma },
     FirmwareSpec { path: "amdgpu/navi14_rlc.bin", kind: FirmwareKind::Rlc },
@@ -272,9 +281,13 @@ const NAVI14_FIRMWARE: &[FirmwareSpec] = &[
     FirmwareSpec { path: "amdgpu/navi14_ce.bin", kind: FirmwareKind::Gfx },
     FirmwareSpec { path: "amdgpu/navi14_mec.bin", kind: FirmwareKind::Gfx },
     FirmwareSpec { path: "amdgpu/navi14_mec2.bin", kind: FirmwareKind::Gfx },
+    FirmwareSpec { path: "amdgpu/navi14_vcn.bin", kind: FirmwareKind::Common },
 ];
 
-const POLARIS_FIRMWARE: &[FirmwareSpec] = &[
+const POLARIS10_FIRMWARE: &[FirmwareSpec] = &[
+    FirmwareSpec { path: "amdgpu/polaris10_smc.bin", kind: FirmwareKind::Smc },
+    FirmwareSpec { path: "amdgpu/polaris10_k_smc.bin", kind: FirmwareKind::Smc },
+    FirmwareSpec { path: "amdgpu/polaris10_mc.bin", kind: FirmwareKind::Mc },
     FirmwareSpec { path: "amdgpu/polaris10_sdma.bin", kind: FirmwareKind::Sdma },
     FirmwareSpec { path: "amdgpu/polaris10_sdma1.bin", kind: FirmwareKind::Sdma },
     FirmwareSpec { path: "amdgpu/polaris10_rlc.bin", kind: FirmwareKind::Rlc },
@@ -285,14 +298,31 @@ const POLARIS_FIRMWARE: &[FirmwareSpec] = &[
     FirmwareSpec { path: "amdgpu/polaris10_mec2.bin", kind: FirmwareKind::Gfx },
 ];
 
+const POLARIS11_FIRMWARE: &[FirmwareSpec] = &[
+    FirmwareSpec { path: "amdgpu/polaris11_smc.bin", kind: FirmwareKind::Smc },
+    FirmwareSpec { path: "amdgpu/polaris11_k_smc.bin", kind: FirmwareKind::Smc },
+    FirmwareSpec { path: "amdgpu/polaris11_mc.bin", kind: FirmwareKind::Mc },
+    FirmwareSpec { path: "amdgpu/polaris11_sdma.bin", kind: FirmwareKind::Sdma },
+    FirmwareSpec { path: "amdgpu/polaris11_sdma1.bin", kind: FirmwareKind::Sdma },
+    FirmwareSpec { path: "amdgpu/polaris11_rlc.bin", kind: FirmwareKind::Rlc },
+    FirmwareSpec { path: "amdgpu/polaris11_pfp.bin", kind: FirmwareKind::Gfx },
+    FirmwareSpec { path: "amdgpu/polaris11_me.bin", kind: FirmwareKind::Gfx },
+    FirmwareSpec { path: "amdgpu/polaris11_ce.bin", kind: FirmwareKind::Gfx },
+    FirmwareSpec { path: "amdgpu/polaris11_mec.bin", kind: FirmwareKind::Gfx },
+    FirmwareSpec { path: "amdgpu/polaris11_mec2.bin", kind: FirmwareKind::Gfx },
+];
+
 /// Firmware manifest for a recognized AMD GPU, or an empty slice for an
 /// unknown device ID.
 pub fn firmware_files(device_id: u16) -> &'static [FirmwareSpec] {
-    match family(device_id) {
-        Family::Navi10 => NAVI10_FIRMWARE,
-        Family::Navi14 => NAVI14_FIRMWARE,
-        Family::Polaris => POLARIS_FIRMWARE,
-        Family::Unknown => &[],
+    match device_id {
+        0x67EF | 0x67FF => POLARIS11_FIRMWARE,
+        _ => match family(device_id) {
+            Family::Navi10 => NAVI10_FIRMWARE,
+            Family::Navi14 => NAVI14_FIRMWARE,
+            Family::Polaris => POLARIS10_FIRMWARE,
+            Family::Unknown => &[],
+        },
     }
 }
 
@@ -382,7 +412,7 @@ mod tests {
     }
     #[test]
     fn firmware_manifests_are_well_formed() {
-        for id in [0x731F, 0x7340, 0x67DF] {
+        for id in [0x731F, 0x7340, 0x67DF, 0x67EF] {
             let files = firmware_files(id);
             assert!(!files.is_empty());
             for file in files {
@@ -392,6 +422,13 @@ mod tests {
         }
         assert!(firmware_files(0x1234).is_empty());
         assert_eq!(firmware_files(0x731F)[0].kind, FirmwareKind::Psp);
-        assert_eq!(firmware_files(0x731F)[1].kind, FirmwareKind::Sdma);
+        assert_eq!(firmware_files(0x731F)[3].kind, FirmwareKind::Sdma);
+        let polaris10 = firmware_files(0x67DF);
+        assert!(polaris10.iter().any(|f| f.path.ends_with("polaris10_smc.bin") && f.kind == FirmwareKind::Smc));
+        assert!(polaris10.iter().any(|f| f.path.ends_with("polaris10_mc.bin") && f.kind == FirmwareKind::Mc));
+        let polaris11 = firmware_files(0x67EF);
+        assert!(polaris11.iter().any(|f| f.path.ends_with("polaris11_smc.bin")));
+        assert!(polaris11.iter().any(|f| f.path.ends_with("polaris11_mec.bin")));
+        assert!(firmware_files(0x731F).iter().any(|f| f.path.ends_with("navi10_asd.bin")));
     }
 }
