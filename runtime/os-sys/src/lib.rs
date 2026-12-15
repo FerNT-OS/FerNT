@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 v3nn7
+// SPDX-License-Identifier: MPL-2.0
 //! Raw OSyx system calls (ABI in `osyx_abi`).
 //!
 //! These wrappers are only compiled for the OSyx target
@@ -813,9 +815,11 @@ mod imp {
         decode(syscall2(nr::GRANT_CHILD_CHANNEL, pid, channel))
     }
 
-    /// Starts a child with experimental path and syscall policies. This does
-    /// not yet provide a complete security boundary.
-    /// The caller must keep each path referenced by `paths` alive for the call.
+    /// Starts a child with path and syscall policies installed by the kernel
+    /// before its image is loaded. The user-space policy is deny-by-default;
+    /// syscalls not listed fail with `PermissionDenied`, and path checks apply
+    /// to resolved VFS paths. The caller must keep each path referenced by
+    /// `paths` alive for the call.
     pub fn spawn_restricted(
         path: &str,
         argv: &[u8],

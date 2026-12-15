@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 v3nn7
+// SPDX-License-Identifier: MPL-2.0
 //! Installed Zen browser: the unmodified Windows payload, a persistent
 //! per-user profile and the software rendering path supported by OSyx.
 #![no_std]
@@ -38,8 +40,8 @@ user_pref("startup.homepage_welcome_url.additional", "");
 user_pref("browser.shell.checkDefaultBrowser", false);
 user_pref("fission.autostart", false);
 user_pref("fission.webContentIsolationStrategy", 0);
-user_pref("browser.tabs.remote.autostart", false);
-user_pref("browser.tabs.remote.autostart.2", false);
+user_pref("browser.tabs.remote.autostart", true);
+user_pref("browser.tabs.remote.autostart.2", true);
 user_pref("browser.tabs.remote.separatePrivilegedContentProcess", false);
 user_pref("browser.tabs.remote.separateFileUriProcess", false);
 user_pref("browser.tabs.remote.separatePrivilegedMozillaWebContentProcess", false);
@@ -149,11 +151,14 @@ fn main() -> i32 {
     // Gecko's launcher flag must follow all URLs (its command-line handler
     // skips the argument immediately after this bootstrap-only flag).
     command.arg("-no-deelevate");
-    // The Windows broker's remote-memory patching is not implemented yet.
+    // Gecko's own Windows sandbox broker (restricted tokens, job objects,
+    // suspended-process patching) is not supported. Disable it, but keep
+    // remote content processes on: winrun sandboxes every `zen.exe -contentproc`
+    // child with OSyx's kernel-enforced filesystem and syscall policy.
     for kind in ["CONTENT", "GPU", "RDD", "SOCKET_PROCESS", "GMP", "UTILITY", "VR"] {
         command.env(&format!("MOZ_DISABLE_{kind}_SANDBOX"), "1");
     }
-    println!("zen: launching installed browser with persistent profile {profile}");
+    println!("zen: launching installed browser with persistent profile {profile} (OSyx content sandbox enabled)");
     eprintln!("zen: {}", command.exec());
     1
 }

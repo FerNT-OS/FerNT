@@ -69,8 +69,10 @@ Earlier runs on an already used profile (no crash) reached the title after
 * No GPU acceleration beyond XSAVE/AVX state: Gecko runs software WebRender
   (`gfx.webrender.software`) because OSyx has no Direct3D/OpenGL driver;
   VirtIO-GPU is used as a 2D scan-out only.
-* The Gecko sandbox is still disabled (`MOZ_DISABLE_*` switches in
-  `userspace/apps/src/bin/init.rs`).
+* Gecko's own Windows sandbox remains disabled (`MOZ_DISABLE_*` switches),
+  while the installed Zen launcher enables remote content processes under
+  OSyx's kernel content sandbox (see `browser-sandbox-design.md`). Real Zen
+  timing with sandboxed content processes has not been measured yet.
 
 
 ## Optimization pass (2026-12-15)

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 v3nn7
+// SPDX-License-Identifier: MPL-2.0
 //! Building blocks for filesystem sandbox policies.
 //!
 //! These rules do not enforce a sandbox on their own. The kernel must check
@@ -109,6 +111,61 @@ mod tests {
         assert!(!policy.allows("/app/data/../secret", Access::READ));
         assert!(!policy.allows("/APP/data", Access::READ));
         assert!(!policy.allows("/app/data/file", Access::EXEC));
+    }
+
+    #[test]
+    fn zen_content_policy_confines_paths_to_read_only_allowlist() {
+        use osyx_abi::sandbox::{PATH_EXEC, PATH_READ, PATH_WRITE, ZEN_CONTENT_PATHS};
+        let rules: Vec<(&str, Access)> = ZEN_CONTENT_PATHS
+            .iter()
+            .map(|&(path, bits)| {
+                (
+                    path,
+                    Access { read: bits & PATH_READ != 0, write: bits & PATH_WRITE != 0, exec: bits & PATH_EXEC != 0 },
+                )
+            })
+            .collect();
+        let policy = PathPolicy::new(&rules).unwrap();
+        for allowed in [
+            "/opt/zen/zen.exe",
+            "/opt/zen/xul.dll",
+            "/Windows/Fonts/Lato-Regular.ttf",
+            "/bin/winrun",
+            "/etc/TZ",
+            "/etc/hostname",
+            "/etc/osyx/registry/machine.reg",
+            "/dev/random",
+        ] {
+            assert!(policy.allows(allowed, Access::READ), "{allowed} should be readable");
+        }
+        assert!(policy.allows("/bin/winrun", Access::EXEC));
+        assert!(!policy.allows("/bin/sh", Access::EXEC));
+        assert!(!policy.allows("/bin/sh", Access::READ));
+        assert!(!policy.allows("/opt/zen/zen.exe", Access::WRITE));
+        for denied in [
+            "/etc/osyx/wifi.conf",
+            "/etc/shadow",
+            "/etc/passwd",
+            "/etc/osyx/dpapi.key",
+            "/home/user/.config/zen/profile/prefs.js",
+            "/home/user/.mozilla/firefox/cookies.sqlite",
+            "/tmp/other",
+            "/run/winrun-objects/1000/x",
+            "/dev/audio",
+            "/dev/mem",
+            "/opt/zen/../etc/osyx/wifi.conf",
+            "/opt/zen/zen.exe/../../home/user/Documents/Welcome.txt",
+            "/usr/bin/sh",
+            "/system/bin/prism",
+        ] {
+            assert!(!policy.allows(denied, Access::READ), "{denied} should be denied");
+        }
+        assert!(policy.may_traverse("/opt"));
+        assert!(!policy.allows("/opt", Access::READ));
+        assert!(policy.may_traverse("/etc"));
+        assert!(!policy.allows("/etc", Access::READ));
+        assert!(policy.may_inspect_ancestor("/etc/osyx/registry"));
+        assert!(!policy.may_inspect_ancestor("/opt/zen"));
     }
 
     #[test]

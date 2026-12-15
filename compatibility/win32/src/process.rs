@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 v3nn7
+// SPDX-License-Identifier: MPL-2.0
 //! Processes: CreateProcessW (PE programs run under a child winrun,
 //! native OSyx programs directly), waitable process handles, job objects,
 //! process/thread attribute lists, and the "remote" memory calls on the
@@ -37,7 +39,9 @@ pub struct ProcessObj {
 
 static CHILDREN: Mutex<Vec<Arc<ProcessObj>>> = Mutex::new(Vec::new());
 
-/// Experimental deny-by-default profile. It is not a validated Gecko policy.
+/// Starts a Zen content process with OSyx's deny-by-default filesystem and
+/// syscall policy. The kernel installs the policy before loading `/bin/winrun`
+/// and before the child executes any instruction.
 fn spawn_content_candidate(
     path: &str,
     argv: &[u8],
@@ -46,74 +50,13 @@ fn spawn_content_candidate(
     channels: &[u64],
     suspended: bool,
 ) -> Result<u64, osyx_abi::Errno> {
-    use osyx_abi::{
-        nr,
-        sandbox::{PathRule, PATH_EXEC, PATH_READ},
-    };
-    let prefixes = ["/bin", "/opt/zen", "/system", "/Windows", "/usr", "/etc"];
-    let mut rules: Vec<PathRule> = prefixes
+    use osyx_abi::sandbox::{PathRule, ZEN_CONTENT_PATHS, ZEN_CONTENT_SYSCALLS};
+    let rules: Vec<PathRule> = ZEN_CONTENT_PATHS
         .iter()
-        .map(|p| PathRule { path: p.as_ptr() as u64, path_len: p.len() as u64, access: PATH_READ | PATH_EXEC })
+        .map(|&(p, access)| PathRule { path: p.as_ptr() as u64, path_len: p.len() as u64, access })
         .collect();
-    // Gecko's ProcessPrng requires the kernel CSPRNG, not other devices.
-    let random = "/dev/random";
-    rules.push(PathRule { path: random.as_ptr() as u64, path_len: random.len() as u64, access: PATH_READ });
-    let calls = [
-        nr::EXIT,
-        nr::WRITE,
-        nr::MAP,
-        nr::UNMAP,
-        nr::SYSINFO,
-        nr::CLOCK,
-        nr::YIELD,
-        nr::SLEEP,
-        nr::THREAD_SPAWN,
-        nr::THREAD_EXIT,
-        nr::FUTEX_WAIT,
-        nr::FUTEX_WAKE,
-        nr::SET_FS_BASE,
-        nr::GETTID,
-        nr::OPEN,
-        nr::CLOSE,
-        nr::READ,
-        nr::SEEK,
-        nr::FSTAT,
-        nr::STAT,
-        nr::READDIR,
-        nr::GETCWD,
-        nr::CHDIR,
-        nr::READLINK,
-        nr::LSTAT,
-        nr::GETUID,
-        nr::STATFS,
-        nr::CHANNEL_SEND,
-        nr::CHANNEL_RECV,
-        nr::CHANNEL_PEER,
-        nr::SHM_CREATE,
-        nr::SHM_MAP,
-        nr::SHM_SIZE,
-        nr::WAIT_HANDLES,
-        nr::SET_GS_BASE,
-        nr::PROTECT,
-        nr::MAP_EX,
-        nr::FAULT_HANDLER,
-        nr::FAULT_RETURN,
-        nr::DISCARD,
-        nr::FILEMAP_CREATE,
-        nr::FILEMAP_MAP,
-        nr::CPU_INFO,
-        nr::THREAD_AFFINITY,
-        nr::PROCESS_WRITE_BARRIER,
-        nr::PREFAULT,
-        nr::TIME_CALIB,
-        nr::IMAGE_MAP,
-        nr::IMAGE_QUERY,
-        nr::THREAD_PRIORITY,
-        nr::FUTEX_WAIT_OWNED,
-        nr::SET_FS32_BASE,
-    ];
     let flags = if suspended { osyx_abi::sandbox::SPAWN_SUSPENDED } else { 0 };
-    os_sys::spawn_restricted_with_channels(path, argv, env, &rules, &calls, channel, flags, channels)
+    os_sys::spawn_restricted_with_channels(path, argv, env, &rules, ZEN_CONTENT_SYSCALLS, channel, flags, channels)
 }
 
 pub fn exit_code(p: &ProcessObj) -> u32 {
@@ -460,9 +403,11 @@ pub(crate) extern "win64" fn CreateProcessW(
     let rest: Vec<String> =
         if app.is_some() { args.iter().skip(1).cloned().collect() } else { args.into_iter().skip(1).collect() };
     let rest = append_debug_args(&exe, rest);
-    let restricted = exe.eq_ignore_ascii_case("/opt/zen/zen.exe")
-        && rest.iter().any(|arg| arg.eq_ignore_ascii_case("-contentproc"))
-        && os_std::env::var("OSYX_EXPERIMENTAL_CONTENT_SANDBOX").is_ok_and(|v| v == "1");
+    // Every Zen content process is sandboxed by the kernel. The policy is
+    // chosen by this trusted, unrestricted parent; a restricted child that
+    // reaches this code is refused by the kernel (`PermissionDenied`).
+    let restricted =
+        exe.eq_ignore_ascii_case("/opt/zen/zen.exe") && rest.iter().any(|arg| arg.eq_ignore_ascii_case("-contentproc"));
     if crate::VERBOSE.load(Ordering::Relaxed) && rest.iter().any(|arg| arg.eq_ignore_ascii_case("-contentproc")) {
         os_std::eprintln!(
             "winrun: content child {exe}, flags {flags:#x}, inherit {}, sandbox {restricted}",

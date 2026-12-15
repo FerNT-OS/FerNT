@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 v3nn7
+// SPDX-License-Identifier: MPL-2.0
 //! Handle inheritance across CreateProcess.
 //!
 //! A child inherits the parent's inheritable handles at the same handle
@@ -395,8 +397,11 @@ fn object(r: &[u8], kernel: Option<u64>, extra: &[u8], direct: bool) -> Option<O
             Some(crate::pipes::relay_in_channel(size, half(12)))
         }
         KIND_FILE => {
-            let path = core::str::from_utf8(extra.get(..size as usize)?).ok()?;
             let flags = half(12);
+            if direct && flags & !FILE_READ != 0 {
+                return None;
+            }
+            let path = core::str::from_utf8(extra.get(..size as usize)?).ok()?;
             let access = if flags & FILE_APPEND != 0 {
                 objects::GENERIC_READ | objects::FILE_APPEND_DATA
             } else if flags & FILE_WRITE != 0 {
@@ -668,13 +673,29 @@ pub fn put(pid: u64, h: u64) -> Result<u64, u32> {
     let broker = BROKERS.lock().unwrap().iter().find(|(id, _)| *id == pid).map(|(_, b)| b.clone());
     if let Some(broker) = broker {
         // Never use a trusted parent's file capability to bypass the child's
-        // filesystem policy. Grant only anonymous sections, events and pipes.
+        // filesystem policy. Events, anonymous sections and connected pipes
+        // cross the broker channel; a read-only regular file is reopened by
+        // the child under its own policy, so forbidden paths stay forbidden.
         let object = objects::get(h).ok_or(ERROR_INVALID_HANDLE)?;
         let _guard = broker.lock.lock().unwrap();
         let mut owned = None;
+        let mut extra = Vec::new();
         let i = match object {
             Object::Event(_) => item(h)?,
             Object::Section(s) if !s.file_mapping && s.file.is_none() => item(h)?,
+            Object::File(f)
+                if f.access.0
+                    && !f.access.1
+                    && !f.append
+                    && !f.is_dir
+                    && !f.delete_on_close.load(Ordering::Relaxed)
+                    && f.key.0 != objects::PIPE_DEV
+                    && !f.path.is_empty()
+                    && f.path.len() <= MAX_PATH_BYTES =>
+            {
+                extra.extend_from_slice(f.path.as_bytes());
+                Item { handle: h, kernel: None, kind: KIND_FILE, flags: FILE_READ, size: f.path.len() as u64 }
+            }
             Object::Pipe(_) => {
                 let (endpoint, flags) = crate::pipes::relay_out_channel(h)?;
                 owned = Some(OwnedChannel(endpoint));
@@ -689,9 +710,10 @@ pub fn put(pid: u64, h: u64) -> Result<u64, u32> {
             }
         };
         let c = broker.channel.0;
-        let mut msg = Vec::with_capacity(4 + RECORD);
+        let mut msg = Vec::with_capacity(4 + RECORD + extra.len());
         msg.extend_from_slice(&PUT.to_le_bytes());
         msg.extend_from_slice(&record(&i));
+        msg.extend_from_slice(&extra);
         os_sys::channel_send(c, &msg, i.kernel.as_slice()).map_err(errno_to_win32)?;
         let mut out = [0u8; 8];
         let (n, _) = recv_wait(c, &mut out, &mut [])?;

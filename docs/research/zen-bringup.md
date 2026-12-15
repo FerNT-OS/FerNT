@@ -1,4 +1,13 @@
+<!-- SPDX-FileCopyrightText: 2026 v3nn7 -->
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # Zen Browser Windows x64 bring-up
+
+> Update (2026-12-15): the installed `/system/bin/zen` launcher now enables
+> remote content processes and winrun starts every `zen.exe -contentproc`
+> child inside OSyx's kernel content sandbox. Gecko's own Windows sandbox
+> remains disabled. The historical notes below were captured without this
+> content sandbox and have not been re-run under it; see
+> [browser-sandbox-design.md](browser-sandbox-design.md).
 
 This work uses the unmodified official Windows x64 package, never a
 replacement browser. OSyx stays at version 0.1.0. Zen is not registered in

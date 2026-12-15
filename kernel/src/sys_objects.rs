@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 v3nn7
+// SPDX-License-Identifier: MPL-2.0
 //! System calls of ABI v7: pipes, standard stream redirection, channels,
 //! shared memory, waiting on handles, the display, process and mount
 //! listings, kill and power control.
@@ -609,6 +611,11 @@ pub fn display_release() -> Result<u64, Errno> {
 }
 
 pub fn proc_info(pid: u64, out: u64) -> Result<u64, Errno> {
+    // A restricted child may query its own record (winrun's process
+    // pseudo-handle), but not enumerate or inspect other processes.
+    if process::current_path_restricted() && pid != sched::current_pid() {
+        return Err(Errno::PermissionDenied);
+    }
     put_user(out, &process::info(pid)?)?;
     Ok(0)
 }

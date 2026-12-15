@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 v3nn7
+// SPDX-License-Identifier: MPL-2.0
 //! Virtual file system: mounted file systems, path resolution, permission
 //! checks and open files.
 //!
@@ -701,11 +703,14 @@ pub fn symlink(cx: &Lookup, target: &str, p: &str) -> Result<()> {
 /// symbolic link is linked itself, not followed).
 pub fn link(cx: &Lookup, existing: &str, new: &str) -> Result<()> {
     let src = walk(cx, existing, false)?;
+    cx.check_path(&src.path, Access::READ)?;
     let st = src.stat()?;
     if st.kind == KIND_DIR {
         return Err(Errno::IsADirectory);
     }
     let (dir, name) = walk_parent(cx, new)?;
+    cx.check_path(&dir.path, Access::WRITE)?;
+    cx.check_path(&path::join(&dir.path, &name), Access { read: false, write: true, exec: false })?;
     if !Arc::ptr_eq(&src.mount, &dir.mount) {
         return Err(Errno::CrossDevice);
     }
@@ -1195,6 +1200,7 @@ impl OpenFile {
         if self.device.is_some() {
             return Err(Errno::NotSupported);
         }
+        cx.check_path(&self.node.path, Access::WRITE)?;
         self.node.mount.writable()?;
         if !perm::may_chmod(&self.node.stat()?, &cx.cred) {
             return Err(Errno::PermissionDenied);
