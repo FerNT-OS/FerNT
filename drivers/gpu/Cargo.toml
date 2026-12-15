@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 v3nn7
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "osyx-gpu"
+description = "Shared GPU copy-engine contract and automatic CPU/display fallback policy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

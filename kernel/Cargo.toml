@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 v3nn7
+# SPDX-License-Identifier: MPL-2.0
 [package]
 name = "osyx-kernel"
 description = "The OSyx kernel"
@@ -24,6 +26,8 @@ osyx-ext4 = { path = "../storage/ext4" }
 osyx-fat = { path = "../storage/fat" }
 osyx-exfat = { path = "../storage/exfat" }
 osyx-gfx = { path = "../boot/gfx" }
+osyx-gpu = { path = "../drivers/gpu" }
+osyx-gpu-firmware = { path = "../firmware" }
 osyx-i2c = { path = "../drivers/i2c" }
 osyx-input = { path = "../shared/input" }
 osyx-mm = { path = "mm" }

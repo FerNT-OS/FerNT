@@ -1,57 +1,87 @@
-# AMD and NVIDIA GPU drivers (bring-up)
+<!-- SPDX-FileCopyrightText: 2026 v3nn7 -->
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# AMD and NVIDIA GPU drivers (firmware and bring-up status)
 
-Status: both vendor GPU drivers are identified at boot. Neither initializes
-an engine, submits GPU commands, loads firmware or changes display output;
-the firmware GOP framebuffer stays in use on physical hardware.
+Status: both vendor GPU drivers identify the device at boot and load/validate
+official signed firmware blobs from the VFS into contiguous DMA memory when
+present. Hardware engine initialization (AMD PSP/SDMA/GART and NVIDIA
+BAR2/Falcon/GSP/CE) is **not implemented or hardware-validated** yet; the
+firmware GOP framebuffer and software composition stay active.
 
-The implementation is split the same way as the other OSyx drivers: a
-host-tested `no_std` crate holds tables, decoders and reusable hardware
-description; the kernel module in `kernel/src/drivers/` supplies PCI
-configuration, MMIO mapping and logging.
+The implementation is split into host-tested `no_std` crates and kernel glue:
+`firmware/` parses vendor headers, `drivers/gpu/` defines the copy-engine
+contract and fallback policy, and `kernel/src/drivers/` supplies PCI/VFS/DMA
+access and logging.
 
-## AMD (`drivers/amdgpu`, `osyx-amdgpu`)
+## Firmware loading and parsing
 
-Source: TrustOS `kernel/src/drivers/amdgpu/{mod.rs,regs.rs,sdma.rs}`,
+`firmware/` (`osyx-gpu-firmware`, host-tested) provides bounds-checked
+little-endian parsers with no `unsafe` and no panics on malformed input:
+
+- AMD: `common_firmware_header`, `psp_firmware_header_v1_0`/`v1_1`/`v2_0`,
+  `sdma_firmware_header_v1_0`/`v2_0`, `rlc_firmware_header_v2_0` and
+  `gfx_firmware_header_v1_0`. Total size, header size, ucode range, PSP
+  descriptor ranges, RLC arrays and SDMA/GFX jump-table offsets are checked.
+  `crc32_ieee` exposes the stored header CRC; strict rejection uses upstream's
+  `size_bytes` rule because upstream blobs do not all use a uniform CRC range.
+- NVIDIA: `FwBinHeaderV1` (`nvfw_bin_hdr`), `FwBlDesc` (`nvfw_bl_desc`),
+  `FwHsHeader`/`FwHsHeaderV2` (signature/patch ranges), `FwHsLoadHeader`/
+  `FwHsLoadHeaderV2` (app code/data tables) and `FalconCtxswDesc` (FECS/GPCCS
+  IMEM/entry descriptor). Magic, version, table counts and all spans are
+  bounded.
+
+`kernel/src/drivers/gpu.rs` reads relative paths under `/lib/firmware/`,
+`/etc/firmware/` and `/usr/lib/firmware/` (64 MiB cap), validates headers
+before copying, and allocates physically contiguous, 4 KiB-aligned DMA memory
+below 4 GiB (`DmaBuffer`, retained per GPU). It also provides
+`enable_pci_dma` (`MEMORY_SPACE | BUS_MASTER` with readback check).
+`osyx-amdgpu` carries the AMD manifest (Navi 10/14 and Polaris names) and
+`osyx-nvidia` carries manifests for Turing TU10x/TU11x, Ampere GA100/GA10x and
+Ada AD10x (GSP container, bootloader/booters, ACR, SEC2, FECS and GPCCS).
+Each loaded blob logs its parsed version/fields and DMA physical address;
+missing or invalid blobs are summarized once and select the fallback path.
+
+`kernel/src/mem/mod.rs` maps MMIO registers uncached (`map_mmio`) and adds
+`map_mmio_wc` for write-combining VRAM apertures.
+
+## Copy-engine contract and fallback
+
+`drivers/gpu/` (`osyx-gpu`) defines `GpuCopyEngine::copy_buffer_to_fb`, the
+validated `CopyRequest`, `CopyError` and `select_engine`. The GPU path is
+selected only after firmware loaded and bring-up/self-test succeeded; missing
+firmware, unsupported bring-up, timeout or self-test failure keep CPU
+composition and the GOP framebuffer active. The current kernel probes log the
+explicit fallback reason because engine bring-up is still unsupported.
+
+## Vendor hardware notes
+
+### AMD (`drivers/amdgpu`, `osyx-amdgpu`)
+
+Source of the ported tables/register map/SDMA builders: TrustOS
+`kernel/src/drivers/amdgpu/{mod.rs,regs.rs,sdma.rs}`,
 <https://github.com/nathan237/TrustOS>, commit
-`188a87a60c2bbb1c9957d02dd565d21658564daf`, Apache-2.0. License text is in
-`drivers/amdgpu/LICENSE-APACHE`; the port's changes are listed in
-`drivers/amdgpu/OSYX-CHANGES.md`.
+`188a87a60c2bbb1c9957d02dd565d21658564daf`, Apache-2.0
+(`drivers/amdgpu/LICENSE-APACHE`, changes in `OSYX-CHANGES.md`).
 
-- Host crate: Navi 10/Navi 14/Polaris device IDs, generation and family
-  classification, product names, BAR/capability constants, VRAM/compute-unit
-  table fallbacks, PCIe link-status decoding, the Navi 10 register map
-  (`regs.rs`) and SDMA v5.0 packet builders (`sdma.rs`).
-- Kernel module (`kernel/src/drivers/amdgpu.rs`): logs product name, family,
-  known DCN generation, PCIe link/MSI capabilities, BAR0/BAR2/BAR5 bases and
-  sizes, and keeps the existing VBIOS location in ACPI VFCT or the PCI
-  expansion ROM plus ATOM header scan. No AMD display or engine register is
-  written.
-- The register map and SDMA packet constructors are preparation for later
-  bring-up. They are host-tested but not yet used to program hardware.
+The probe logs product, family, DCN generation, PCIe link/MSI capabilities,
+BAR0/BAR2/BAR5, enables PCI DMA, attempts the manifest load and keeps the
+VFCT/PCI-ROM VBIOS + ATOM scan. IP Discovery parsing from the end of VRAM,
+PSP SOS/ring setup, SDMA0 GART/ring/doorbell submission and DCN programming
+are not implemented yet; no AMD engine register is written.
 
-Next hardware-tested steps: map BAR5, implement VRAM/GTT and firmware loading
-(`navi10_*.bin`), then SDMA ring setup and DCN modesetting. The existing
-`docs/research/amd-display.md` lists what DCN 1.0 needs.
+### NVIDIA (`drivers/nvidia`, `osyx-nvidia`)
 
-## NVIDIA (`drivers/nvidia`, `osyx-nvidia`)
-
-Source: nvdriver `nv-rs-core`, <https://github.com/nvdriver/nvdriver>, commit
+Source of the ported admission/product tables and boot decoder: nvdriver
+`nv-rs-core`, <https://github.com/nvdriver/nvdriver>, commit
 `ac1dd0bbb00263890f507cda1f340e8ddedc342b`, MIT, copyright (c) 2026 QuixiAI /
-Eric Hartford. License text is in `drivers/nvidia/LICENSE-MIT`; the port's
-changes are listed in `drivers/nvidia/OSYX-CHANGES.md`.
+Eric Hartford (`drivers/nvidia/LICENSE-MIT`, changes in `OSYX-CHANGES.md`).
 
-- Host crate: nvdriver's recovered 580.178.04 product matrix and legacy PCI
-  admission blacklist (`hardware.rs`, `hardware/generated.rs`), firmware
-  capability/policy gates, and `PMC_BOOT_0`/`PMC_BOOT_42` boot-ID and
-  architecture decoding (`chip_arch.rs`).
-- Kernel module (`kernel/src/drivers/nvidia.rs`): applies the admission gate
-  using the PCI subsystem IDs, logs the product name and route, wakes the
-  function to D0, maps a 4 KiB BAR0 window, reads `PMC_BOOT_0`, `PMC_BOOT_1`
-  and `PMC_BOOT_42` through the `RegisterReader` trait, rejects fallen-off-bus
-  patterns and unsupported chip tuples, and logs architecture, MMU format and
-  GSP capability. The PCI command register is restored after the read.
-- Not ported yet: Linux C shim, GSP firmware upload/RMAPI, MMU, FIFO/command
-  submission, UVM, DMA, power management and display/KMS.
+The probe applies the PCI admission gate, logs product/route, wakes D0, reads
+`PMC_BOOT_0/1/42`, rejects fallen-off-bus values, logs architecture/MMU/GSP
+capability, enables PCI DMA and attempts the architecture manifest. BAR2/GPU
+instance setup, page tables, Falcon IMEM/DMEM loading, GSP-RM, GPFIFO/CE
+submission and the doorbell self-test are not implemented yet; no NVIDIA
+engine register is written.
 
 ## Licensing and attribution
 
@@ -60,15 +90,17 @@ with OSyx's MPL-2.0 license. The upstream license texts, source commit,
 provenance and modifications are kept beside each crate. No code or text from
 LiberNT/Wine is used.
 
-## Verification
+## Verification and limits
 
-- `cargo test --locked -p osyx-amdgpu -p osyx-nvidia` checks product/family
-  tables, PCI admission, boot-ID decoding, fallen-off-bus rejection,
-  register-map offsets and SDMA packet construction on the host.
-- QEMU has no AMD DCN or NVIDIA passthrough device; kernel boot tests cover
-  the no-GPU path only. On real hardware, boot logs should show the new
-  `amdgpu:`/`nvidia:` identification lines before adding any programming
-  step.
-- No GPU initialization, acceleration or Zen speedup is claimed from these
-  probe drivers; those need the firmware/command-submission and userspace
-  graphics layers listed above.
+- Host tests cover firmware header parsing (including malformed/truncated
+  inputs), AMD/NVIDIA manifests, `CopyRequest` validation and fallback
+  selection. The AMD parsers were also checked locally against real
+  `linux-firmware` `navi10_sos.bin`, `navi10_sdma.bin`, `navi10_rlc.bin` and
+  `navi10_mec.bin`; the NVIDIA container parser against a real GA102 ACR
+  container.
+- QEMU has no AMD DCN or NVIDIA passthrough device; kernel checks cover
+  compilation and the no-GPU path only.
+- No AMD/NVIDIA hardware engine initialization, command submission or copy
+  acceleration has been run on physical hardware. No GPU speedup is claimed;
+  those paths require hardware-tested PSP/Falcon/GSP/CE sequences before they
+  can replace the GOP/CPU fallback.

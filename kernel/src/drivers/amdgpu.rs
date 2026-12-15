@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 v3nn7
+// SPDX-License-Identifier: MPL-2.0
 //! AMD GPU and display hardware discovery.
 //!
 //! The host-tested `osyx-amdgpu` crate carries the device IDs, product and
@@ -5,20 +7,25 @@
 //! from TrustOS (Apache-2.0). This module supplies PCI config access, VBIOS
 //! discovery in ACPI VFCT or the PCI ROM and logs the result.
 //!
-//! Native DCN modesetting needs the VBIOS IP discovery table (or the per-ASIC
-//! register bases it replaces), the display microcontroller firmware and the
-//! DCN state tables. None of that is implemented: this module only identifies
-//! an AMD display function and reports its capabilities. The firmware
-//! framebuffer (GOP) stays in use and display registers are not programmed.
+//! Official `linux-firmware` blobs named by the device manifest are read from
+//! the VFS, validated with `osyx-gpu-firmware` and copied into contiguous
+//! DMA buffers when present. Hardware engine bring-up (PSP/SDMA/DCN) is not
+//! enabled yet: the firmware framebuffer (GOP) stays in use and display
+//! registers are not programmed.
 //!
 //! The VBIOS window is enabled only for the read and restored afterwards.
 //! PCI configuration registers are written temporarily.
 
+use crate::drivers::gpu as gpu_support;
 use crate::pci::{self, Bar, CMD_MEMORY};
+use alloc::format;
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use osyx_amdgpu as gpu;
 use osyx_display::amd::{self, DcnVersion};
+use osyx_gpu_firmware::amd as fw_amd;
+use osyx_gpu_firmware::Error as FirmwareParseError;
 
 /// PCI configuration offset of the expansion ROM base address register.
 const ROM_BAR: u8 = 0x30;
@@ -27,8 +34,8 @@ const ROM_MASK: u32 = 0xFFFF_F800;
 /// Read the first 64 KiB, covering the u16 ATOM ROM header pointer.
 const ROM_SCAN: u64 = 64 * 1024;
 
-/// Logs every AMD display function, its identity, PCIe link, BARs and VBIOS.
-/// Returns how many were found.
+/// Logs every AMD display function, its identity, PCIe link, BARs, firmware
+/// and VBIOS. Returns how many were found.
 pub fn probe(devices: &[pci::Device]) -> u32 {
     let mut found = 0;
     for dev in devices {
@@ -73,6 +80,10 @@ pub fn probe(devices: &[pci::Device]) -> u32 {
                 crate::kprintln!("amdgpu: {}: {} at {:#x} ({} KiB)", dev.addr, label, base, size >> 10);
             }
         }
+        if let Err(error) = gpu_support::enable_pci_dma(dev) {
+            crate::kprintln!("amdgpu: {}: {error}", dev.addr);
+        }
+        load_firmware(dev);
         let vfct = crate::acpi::table_bytes(b"VFCT", 0).and_then(|table| {
             amd::vfct_vbios(table, dev.addr.bus, dev.addr.device, dev.addr.function, dev.vendor, dev.device)
         });
@@ -98,6 +109,121 @@ pub fn probe(devices: &[pci::Device]) -> u32 {
         }
     }
     found
+}
+
+/// Reads the firmware manifest from the VFS, validates headers, copies each
+/// accepted blob into contiguous DMA memory and logs its version. Missing or
+/// unsupported blobs leave the GOP/CPU fallback active.
+fn load_firmware(dev: &pci::Device) {
+    let files = gpu::firmware_files(dev.device);
+    if files.is_empty() {
+        return;
+    }
+    let mut loaded = 0u32;
+    let mut missing = 0u32;
+    let mut first_missing = None;
+    for spec in files {
+        match gpu_support::read_firmware_file(spec.path) {
+            Ok((resolved, bytes)) => match describe_firmware(spec.kind, &bytes) {
+                Ok(detail) => match gpu_support::retain_firmware(dev.addr, spec.path, resolved.clone(), &bytes) {
+                    Ok(phys) => {
+                        loaded += 1;
+                        crate::kprintln!(
+                            "amdgpu: firmware {}: {} bytes from {}, {}; DMA phys {:#x}",
+                            spec.path,
+                            bytes.len(),
+                            resolved,
+                            detail,
+                            phys
+                        );
+                    }
+                    Err(error) => crate::kprintln!("amdgpu: firmware {}: {}", spec.path, error.describe()),
+                },
+                Err(error) => {
+                    crate::kprintln!("amdgpu: firmware {}: header validation failed: {:?}", spec.path, error)
+                }
+            },
+            Err(gpu_support::FirmwareError::NotFound) => {
+                missing += 1;
+                if first_missing.is_none() {
+                    first_missing = Some(spec.path);
+                }
+            }
+            Err(error) => crate::kprintln!("amdgpu: firmware {}: {}", spec.path, error.describe()),
+        }
+    }
+    let choice = osyx_gpu::select_engine(loaded > 0, Err(osyx_gpu::CopyError::Unsupported));
+    let reason = choice.reason.map(|r| r.as_str()).unwrap_or("ready");
+    let first = first_missing.unwrap_or("-");
+    crate::kprintln!(
+        "amdgpu: firmware {}/{} blobs loaded ({} missing, first: {}); copy engine unavailable ({}), UEFI GOP fallback active",
+        loaded,
+        files.len(),
+        missing,
+        first,
+        reason
+    );
+}
+
+fn describe_firmware(kind: gpu::FirmwareKind, bytes: &[u8]) -> Result<String, FirmwareParseError> {
+    let common = fw_amd::CommonFirmwareHeader::parse(bytes)?;
+    let version_major = common.header.header_version_major;
+    let version_minor = common.header.header_version_minor;
+    let detail = match kind {
+        gpu::FirmwareKind::Psp => match (version_major, version_minor) {
+            (1, 0) => {
+                let parsed = fw_amd::PspFirmwareHeaderV1_0::parse(bytes)?;
+                format!("PSP v1.0 sos {} bytes", parsed.header.sos.size_bytes)
+            }
+            (1, 1) => {
+                let parsed = fw_amd::PspFirmwareHeaderV1_1::parse(bytes)?;
+                format!(
+                    "PSP v1.1 sos {} bytes, toc {} bytes",
+                    parsed.header.v1_0.sos.size_bytes, parsed.header.toc.size_bytes
+                )
+            }
+            (2, 0) => {
+                let parsed = fw_amd::PspFirmwareHeaderV2_0::parse(bytes)?;
+                format!("PSP v2.0 {} descriptors", parsed.header.psp_fw_bin_count)
+            }
+            _ => return Err(FirmwareParseError::UnsupportedVersion),
+        },
+        gpu::FirmwareKind::Sdma => match version_major {
+            1 => {
+                let parsed = fw_amd::SdmaFirmwareHeaderV1_0::parse(bytes)?;
+                format!("SDMA v1.{} feature {:#x}", version_minor, parsed.header.ucode_feature_version)
+            }
+            2 => {
+                let parsed = fw_amd::SdmaFirmwareHeaderV2_0::parse(bytes)?;
+                format!(
+                    "SDMA v2.{} feature {:#x} ctx {} bytes ctl {} bytes",
+                    version_minor,
+                    parsed.header.ucode_feature_version,
+                    parsed.header.ctx_ucode_size_bytes,
+                    parsed.header.ctl_ucode_size_bytes
+                )
+            }
+            _ => return Err(FirmwareParseError::UnsupportedVersion),
+        },
+        gpu::FirmwareKind::Rlc => {
+            let parsed = fw_amd::RlcFirmwareHeaderV2_0::parse(bytes)?;
+            format!("RLC v{}.{} feature {:#x}", version_major, version_minor, parsed.header.ucode_feature_version)
+        }
+        gpu::FirmwareKind::Gfx => {
+            let parsed = fw_amd::GfxFirmwareHeaderV1_0::parse(bytes)?;
+            format!("GFX v{}.{} feature {:#x}", version_major, version_minor, parsed.header.ucode_feature_version)
+        }
+    };
+    Ok(format!(
+        "common v{}.{}, ip {}.{}, ucode {:#010x}, crc32 {:#010x}, {}",
+        version_major,
+        version_minor,
+        common.header.ip_version_major,
+        common.header.ip_version_minor,
+        common.header.ucode_version,
+        common.header.crc32,
+        detail
+    ))
 }
 
 fn yes_no(value: bool) -> &'static str {

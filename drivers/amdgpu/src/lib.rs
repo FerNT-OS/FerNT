@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 v3nn7
+// SPDX-License-Identifier: MPL-2.0
 //! AMD GPU identification and PCI discovery data.
 //!
 //! Ported from TrustOS's AMD bring-up driver (`kernel/src/drivers/amdgpu/`,
@@ -232,6 +234,68 @@ pub fn vram_type_fallback(device_id: u16) -> Option<&'static str> {
     }
 }
 
+/// Which parser validates an AMD firmware image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirmwareKind {
+    Psp,
+    Sdma,
+    Rlc,
+    Gfx,
+}
+
+/// A firmware path relative to a VFS firmware root and its header family.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FirmwareSpec {
+    pub path: &'static str,
+    pub kind: FirmwareKind,
+}
+
+const NAVI10_FIRMWARE: &[FirmwareSpec] = &[
+    FirmwareSpec { path: "amdgpu/navi10_sos.bin", kind: FirmwareKind::Psp },
+    FirmwareSpec { path: "amdgpu/navi10_sdma.bin", kind: FirmwareKind::Sdma },
+    FirmwareSpec { path: "amdgpu/navi10_sdma1.bin", kind: FirmwareKind::Sdma },
+    FirmwareSpec { path: "amdgpu/navi10_rlc.bin", kind: FirmwareKind::Rlc },
+    FirmwareSpec { path: "amdgpu/navi10_pfp.bin", kind: FirmwareKind::Gfx },
+    FirmwareSpec { path: "amdgpu/navi10_me.bin", kind: FirmwareKind::Gfx },
+    FirmwareSpec { path: "amdgpu/navi10_ce.bin", kind: FirmwareKind::Gfx },
+    FirmwareSpec { path: "amdgpu/navi10_mec.bin", kind: FirmwareKind::Gfx },
+    FirmwareSpec { path: "amdgpu/navi10_mec2.bin", kind: FirmwareKind::Gfx },
+];
+
+const NAVI14_FIRMWARE: &[FirmwareSpec] = &[
+    FirmwareSpec { path: "amdgpu/navi14_sos.bin", kind: FirmwareKind::Psp },
+    FirmwareSpec { path: "amdgpu/navi14_sdma.bin", kind: FirmwareKind::Sdma },
+    FirmwareSpec { path: "amdgpu/navi14_sdma1.bin", kind: FirmwareKind::Sdma },
+    FirmwareSpec { path: "amdgpu/navi14_rlc.bin", kind: FirmwareKind::Rlc },
+    FirmwareSpec { path: "amdgpu/navi14_pfp.bin", kind: FirmwareKind::Gfx },
+    FirmwareSpec { path: "amdgpu/navi14_me.bin", kind: FirmwareKind::Gfx },
+    FirmwareSpec { path: "amdgpu/navi14_ce.bin", kind: FirmwareKind::Gfx },
+    FirmwareSpec { path: "amdgpu/navi14_mec.bin", kind: FirmwareKind::Gfx },
+    FirmwareSpec { path: "amdgpu/navi14_mec2.bin", kind: FirmwareKind::Gfx },
+];
+
+const POLARIS_FIRMWARE: &[FirmwareSpec] = &[
+    FirmwareSpec { path: "amdgpu/polaris10_sdma.bin", kind: FirmwareKind::Sdma },
+    FirmwareSpec { path: "amdgpu/polaris10_sdma1.bin", kind: FirmwareKind::Sdma },
+    FirmwareSpec { path: "amdgpu/polaris10_rlc.bin", kind: FirmwareKind::Rlc },
+    FirmwareSpec { path: "amdgpu/polaris10_pfp.bin", kind: FirmwareKind::Gfx },
+    FirmwareSpec { path: "amdgpu/polaris10_me.bin", kind: FirmwareKind::Gfx },
+    FirmwareSpec { path: "amdgpu/polaris10_ce.bin", kind: FirmwareKind::Gfx },
+    FirmwareSpec { path: "amdgpu/polaris10_mec.bin", kind: FirmwareKind::Gfx },
+    FirmwareSpec { path: "amdgpu/polaris10_mec2.bin", kind: FirmwareKind::Gfx },
+];
+
+/// Firmware manifest for a recognized AMD GPU, or an empty slice for an
+/// unknown device ID.
+pub fn firmware_files(device_id: u16) -> &'static [FirmwareSpec] {
+    match family(device_id) {
+        Family::Navi10 => NAVI10_FIRMWARE,
+        Family::Navi14 => NAVI14_FIRMWARE,
+        Family::Polaris => POLARIS_FIRMWARE,
+        Family::Unknown => &[],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,5 +379,19 @@ mod tests {
         assert_eq!(regs::SDMA0_BASE, 0x4980);
         assert_eq!(regs::SDMA1_BASE, 0x6180);
         assert_eq!(regs::dcn::DCN_VERSION, 0x0001_2000);
+    }
+    #[test]
+    fn firmware_manifests_are_well_formed() {
+        for id in [0x731F, 0x7340, 0x67DF] {
+            let files = firmware_files(id);
+            assert!(!files.is_empty());
+            for file in files {
+                assert!(file.path.starts_with("amdgpu/"));
+                assert!(file.path.ends_with(".bin"));
+            }
+        }
+        assert!(firmware_files(0x1234).is_empty());
+        assert_eq!(firmware_files(0x731F)[0].kind, FirmwareKind::Psp);
+        assert_eq!(firmware_files(0x731F)[1].kind, FirmwareKind::Sdma);
     }
 }
