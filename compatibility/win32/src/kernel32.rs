@@ -2986,7 +2986,20 @@ pub(crate) extern "win64" fn ResetEvent(h: u64) -> Bool {
     event_op(h, false)
 }
 
-fn create_mutex(owned: bool, name: Option<String>) -> u64 {
+/// PulseEvent: signal, let waiters run, then reset. A waiter that does
+/// not run between the two steps misses the pulse, as on Windows.
+pub(crate) extern "win64" fn PulseEvent(h: u64) -> Bool {
+    match objects::get(h) {
+        Some(Object::Event(e)) => {
+            e.set(true);
+            e.set(false);
+            TRUE
+        }
+        _ => fail(ERROR_INVALID_HANDLE, FALSE),
+    }
+}
+
+pub(crate) fn create_mutex(owned: bool, name: Option<String>) -> u64 {
     if let Some(o @ Object::Mutex(_)) = name.as_deref().and_then(objects::find_named) {
         teb::set_last_error(ERROR_ALREADY_EXISTS);
         return objects::insert(o);
@@ -3525,6 +3538,34 @@ extern "win64" fn lstrcpyA(dst: *mut u8, src: *const u8) -> *mut u8 {
     unsafe {
         let n = core::ffi::CStr::from_ptr(src.cast()).to_bytes_with_nul().len();
         core::ptr::copy(src, dst, n);
+    }
+    dst
+}
+
+extern "win64" fn lstrcatA(dst: *mut u8, src: *const u8) -> *mut u8 {
+    if dst.is_null() || src.is_null() {
+        return core::ptr::null_mut();
+    }
+    // SAFETY: the caller's NUL-terminated strings; dst has room for both.
+    unsafe {
+        let at = core::ffi::CStr::from_ptr(dst.cast()).to_bytes().len();
+        let n = core::ffi::CStr::from_ptr(src.cast()).to_bytes_with_nul().len();
+        core::ptr::copy(src, dst.add(at), n);
+    }
+    dst
+}
+
+/// Copies at most `max - 1` bytes and always terminates, as lstrcpynW.
+extern "win64" fn lstrcpynA(dst: *mut u8, src: *const u8, max: i32) -> *mut u8 {
+    if dst.is_null() || src.is_null() || max <= 0 {
+        return if max == 0 { dst } else { core::ptr::null_mut() };
+    }
+    // SAFETY: within `max` bytes of the caller's buffers.
+    unsafe {
+        let bytes = core::ffi::CStr::from_ptr(src.cast()).to_bytes();
+        let n = bytes.len().min((max - 1) as usize);
+        core::ptr::copy(src, dst, n);
+        *dst.add(n) = 0;
     }
     dst
 }
@@ -4141,6 +4182,8 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         OpenFileMappingA,
         lstrcpyW,
         lstrcpyA,
+        lstrcatA,
+        lstrcpynA,
         lstrcmpW,
         GetPrivateProfileStringW,
         GetPrivateProfileIntW,
@@ -4254,6 +4297,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         CreateEventExW,
         SetEvent,
         ResetEvent,
+        PulseEvent,
         CreateMutexA,
         CreateMutexW,
         ReleaseMutex,
@@ -4344,5 +4388,15 @@ pub fn exports() -> Vec<(&'static str, u64)> {
     exports.extend(crate::process::exports());
     exports.extend(crate::seh::ntdll_exports());
     exports.push(("OpenProcessToken", crate::tokens::OpenProcessToken as *const () as u64));
+    // The unsuffixed lstr* names are the ANSI ones in kernel32's table.
+    for (name, f) in [
+        ("lstrcpy", lstrcpyA as *const () as u64),
+        ("lstrcat", lstrcatA as *const () as u64),
+        ("lstrcmp", crate::clientapi::lstrcmpA as *const () as u64),
+        ("lstrcpyn", lstrcpynA as *const () as u64),
+        ("lstrlen", lstrlenA as *const () as u64),
+    ] {
+        exports.push((name, f));
+    }
     exports
 }

@@ -1138,7 +1138,9 @@ extern "win64" fn GetComputerNameExW(kind: u32, buf: *mut u16, size: *mut u32) -
 }
 
 pub fn ntdll_exports() -> Vec<(&'static str, u64)> {
-    export_table![NtQueryInformationThread]
+    let mut e = export_table![NtQueryInformationThread];
+    e.extend([("ZwQueryInformationThread", NtQueryInformationThread as *const () as u64)]);
+    e
 }
 
 pub fn exports() -> Vec<(&'static str, u64)> {

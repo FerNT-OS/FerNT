@@ -114,6 +114,9 @@ pub fn run_all(t: &mut Tests, tcp: u16, udp: u16) {
     t.check("Windows shared locks, once initialization, condition variables and modules", || {
         run("synch.exe", &[]) == Some(0)
     });
+    t.check("native events, mutants, semaphores, duplication, tokens and counted strings", || {
+        run("ntbase.exe", &[]) == Some(0)
+    });
     t.check("critical sections pass priority inheritance and survive contention", || run("prio.exe", &[]) == Some(0));
     t.check("threads, synchronisation, TLS, virtual memory, DLL loading (target D)", || {
         run("threads.exe", &[]) == Some(0)

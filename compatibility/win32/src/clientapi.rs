@@ -69,7 +69,7 @@ extern "win64" fn CompareStringA(lcid: u32, flags: u32, s1: *const u8, n1: i32, 
 }
 
 /// lstrcmpA: a case-sensitive comparison by the user locale (-1, 0, 1).
-extern "win64" fn lstrcmpA(a: *const u8, b: *const u8) -> i32 {
+pub(crate) extern "win64" fn lstrcmpA(a: *const u8, b: *const u8) -> i32 {
     let (wa, wb) = (wide_arg(a).unwrap_or_else(|| alloc::vec![0]), wide_arg(b).unwrap_or_else(|| alloc::vec![0]));
     kernel32::lstrcmpW(wa.as_ptr(), wb.as_ptr())
 }

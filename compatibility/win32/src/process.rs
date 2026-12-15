@@ -1202,5 +1202,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
 }
 
 pub fn ntdll_exports() -> Vec<(&'static str, u64)> {
-    export_table![NtReadVirtualMemory]
+    let mut e = export_table![NtReadVirtualMemory];
+    e.extend([("ZwReadVirtualMemory", NtReadVirtualMemory as *const () as u64)]);
+    e
 }
