@@ -26,8 +26,8 @@ use os_std::time::{Duration, Instant};
 use os_std::{system, thread};
 use osyx_abi::battery::Status as Battery;
 use osyx_abi::media::{self, Change, Disk, DiskState};
-use osyx_gfx::{rgb, Color, Rect, Surface};
-use osyx_input::{button, key};
+use osyx_gfx::{lerp, rgb, Color, Rect, Surface};
+use osyx_input::{button, key, modifier};
 use osyx_ui::layout::{contains, inset};
 use osyx_ui::options::{BatteryWarning, BatteryWatch, ClockOptions, PowerOptions};
 use osyx_ui::time::Tz;
@@ -39,14 +39,33 @@ use prism_proto::{state, WindowInfo};
 
 os_std::entry!(main);
 
-const PANEL_H: u32 = 52;
+/// Top status bar and floating dock geometry.
+const PANEL_H: u32 = 28;
+const DOCK_H: u32 = 56;
+const DOCK_MARGIN: u32 = 10;
+const DOCK_RADIUS: u32 = 18;
+const POPUP_RADIUS: u32 = 14;
+const NOTE_RADIUS: u32 = 12;
+const PANEL_GLASS: u32 = 222;
+const DOCK_GLASS: u32 = 226;
+const POPUP_GLASS: u32 = 236;
+const NOTE_GLASS: u32 = 232;
+/// Build watermark edition label.
+const EDITION: &str = "Preview";
 const NOTE_W: u32 = 360;
 const NOTE_H: u32 = 84;
 const NOTE_MS: u64 = 6000;
 const MAX_NOTES: usize = 4;
-const LAUNCHER_W: u32 = 380;
-const LAUNCHER_H: u32 = 470;
-const CLOCK_W: u32 = 132;
+const LAUNCHER_W: u32 = 620;
+const LAUNCHER_H: u32 = 600;
+const CLOCK_W: u32 = 78;
+/// The launcher's tile grid.
+const TILE_W: u32 = 132;
+const TILE_H: u32 = 92;
+const TILE_GAP: u32 = 12;
+const GRID_COLS: usize = 4;
+const GRID_X: i32 = 28;
+const GRID_Y: i32 = 120;
 /// Quick settings button (network and sound icons) and its panel.
 const QUICK_W: u32 = 64;
 const QUICK_PANEL_W: u32 = 360;
@@ -119,10 +138,11 @@ enum PopupKind {
     /// turned up).
     Launcher {
         search: TextField,
-        list: ListView,
         shown: Vec<usize>,
-        list_focus: bool,
         found: Vec<AppEntry>,
+        selected: Option<usize>,
+        list_focus: bool,
+        top_row: usize,
     },
     Menu {
         menu: Menu,
@@ -152,12 +172,12 @@ enum PopupKind {
     },
 }
 
-/// Battery indicator width on the panel, with and without the percentage.
-const BATTERY_W: u32 = 78;
-const BATTERY_W_ICON: u32 = 42;
+/// Battery indicator width on the top bar, with and without the percentage.
+const BATTERY_W: u32 = 68;
+const BATTERY_W_ICON: u32 = 38;
 
-/// Drives button width on the panel.
-const DRIVES_W: u32 = 44;
+/// Drives button width on the top bar.
+const DRIVES_W: u32 = 36;
 
 /// The battery state `batteryd` publishes (see `osyx_abi::battery`); `None`
 /// without a battery.
@@ -451,6 +471,12 @@ struct Popup {
     y: i32,
 }
 
+struct DockTip {
+    win: Window,
+    label: String,
+    cx: i32,
+}
+
 impl Popup {
     fn tag(&self) -> PopupTag {
         match &self.kind {
@@ -491,7 +517,7 @@ enum PanelAction {
     Power,
     Task(usize),
     Pinned(usize),
-    PinnedMenu(usize, i32, i32),
+    PinnedMenu(usize, i32),
     Clock,
     Quick,
     Drives,
@@ -519,10 +545,16 @@ struct Shell {
     /// The default wallpaper image file, if installed.
     image: Option<Vec<u8>>,
     style: usize,
+    /// Full-width top status bar.
     panel: Window,
+    /// Centered floating glass dock.
+    dock: Window,
+    dock_x: i32,
+    dock_w: u32,
     launcher_btn: Button,
     power_btn: Button,
     tasks: Vec<Button>,
+    dock_tip: Option<DockTip>,
     /// Applications pinned to the taskbar, and their buttons.
     pinned: Vec<AppEntry>,
     pin_buttons: Vec<Button>,
@@ -635,10 +667,21 @@ fn main() -> i32 {
         return 1;
     }
     let (w, h) = (conn.screen_width, conn.screen_height);
+    let initial_dock_w = (w / 3).clamp(320, (w / 2).saturating_sub(16));
+    let initial_dock_x = (w.saturating_sub(initial_dock_w) / 2) as i32;
+    let initial_dock_y = (h.saturating_sub(DOCK_H + DOCK_MARGIN)) as i32;
     let windows = conn.create_window(WindowSpec::with_role(Role::Desktop, 0, 0, w, h)).and_then(|d| {
-        conn.create_window(WindowSpec::with_role(Role::Panel, 0, (h - PANEL_H) as i32, w, PANEL_H)).map(|p| (d, p))
+        let mut top = WindowSpec::with_role(Role::Panel, 0, 0, w, PANEL_H);
+        top.alpha = true;
+        top.title = String::from("top bar");
+        conn.create_window(top).and_then(|p| {
+            let mut dock = WindowSpec::with_role(Role::Panel, initial_dock_x, initial_dock_y, initial_dock_w, DOCK_H);
+            dock.alpha = true;
+            dock.title = String::from("dock");
+            conn.create_window(dock).map(|dock| (d, p, dock))
+        })
     });
-    let (desktop, panel) = match windows {
+    let (desktop, panel, dock) = match windows {
         Ok(v) => v,
         Err(e) => {
             eprintln!("desktop: cannot create the desktop windows: {e}");
@@ -665,9 +708,13 @@ fn main() -> i32 {
             .unwrap_or(0)
             % WALLPAPERS,
         panel,
+        dock,
+        dock_x: initial_dock_x,
+        dock_w: initial_dock_w,
         launcher_btn: Button::new(0, "", ButtonStyle::Flat).with_icon(Icon::Apps),
         power_btn: Button::new(0, "", ButtonStyle::Flat).with_icon(Icon::Power),
         tasks: Vec::new(),
+        dock_tip: None,
         pinned: common::load_pins(),
         pin_buttons: Vec::new(),
         windows: Vec::new(),
@@ -785,6 +832,7 @@ impl Shell {
                     self.theme = theme;
                     self.desktop.dirty = true;
                     self.panel.dirty = true;
+                    self.dock.dirty = true;
                     if let Some(p) = &mut self.popup {
                         p.win.dirty = true;
                     }
@@ -869,6 +917,7 @@ impl Shell {
         }
         self.desktop.on_event(&ev);
         self.panel.on_event(&ev);
+        self.dock.on_event(&ev);
         if let Some(p) = &mut self.popup {
             p.win.on_event(&ev);
         }
@@ -886,7 +935,7 @@ impl Shell {
             }
             return;
         }
-        if let Event::Key { window, usage, state: s, .. } = ev {
+        if let Event::Key { window, usage, state: s, modifiers, .. } = ev {
             // Super and Super+key shortcuts reach the panel wherever the
             // focus is. Super alone opens the launcher when released.
             if window == self.panel.id {
@@ -894,6 +943,10 @@ impl Shell {
                     if s != proto::key_state::UP {
                         self.volume_key(usage);
                     }
+                    return;
+                }
+                if usage == key::SPACE && s == proto::key_state::DOWN && modifiers & modifier::ALT != 0 {
+                    self.toggle_launcher();
                     return;
                 }
                 let gui = usage == key::LEFT_GUI || usage == key::RIGHT_GUI;
@@ -915,6 +968,8 @@ impl Shell {
             self.desktop_input(ui);
         } else if win == self.panel.id {
             self.panel_input(ui);
+        } else if win == self.dock.id {
+            self.dock_input(ui);
         } else if self.popup.as_ref().is_some_and(|p| p.win.id == win) {
             self.popup_input(ui);
         } else if self.lock.as_ref().is_some_and(|l| l.win.id == win) {
@@ -944,6 +999,7 @@ impl Shell {
             return;
         }
         self.close_popup();
+        self.hide_dock_tip();
         match self.conn.create_window(WindowSpec::with_role(Role::Lock, 0, 0, self.w, self.h)) {
             Ok(win) => {
                 let mut field = TextField::new("");
@@ -974,6 +1030,7 @@ impl Shell {
                     println!("desktop: screen unlocked");
                     self.desktop.dirty = true;
                     self.panel.dirty = true;
+                    self.dock.dirty = true;
                 } else {
                     println!("desktop: wrong password on the lock screen");
                     l.last_failure = self.start.elapsed().as_millis() as u64;
@@ -1000,7 +1057,7 @@ impl Shell {
                 let rows = shortcut_rows(self.h);
                 let columns = (self.w.saturating_sub(32) / 116).max(1) as usize;
                 let col = ((x - 16).max(0) as usize / 116).min(columns - 1);
-                let row = ((y - 16).max(0) as usize / 100).min(rows - 1);
+                let row = ((y - PANEL_H as i32 - 16).max(0) as usize / 100).min(rows - 1);
                 let cell = col * rows + row;
                 let old = self.shortcut_cells[drag.index];
                 if let Some(other) = self.shortcut_cells.iter().position(|&c| c == cell) {
@@ -1083,31 +1140,6 @@ impl Shell {
     fn panel_input(&mut self, ui: Ui) {
         let mut action = None;
         let mut redraw = false;
-        match self.launcher_btn.event(&ui, false) {
-            Response::Activated(_) => action = Some(PanelAction::Launcher),
-            r => redraw |= r.needs_redraw(),
-        }
-        match self.power_btn.event(&ui, false) {
-            Response::Activated(_) => action = Some(PanelAction::Power),
-            r => redraw |= r.needs_redraw(),
-        }
-        for b in &mut self.tasks {
-            match b.event(&ui, false) {
-                Response::Activated(i) => action = Some(PanelAction::Task(i)),
-                r => redraw |= r.needs_redraw(),
-            }
-        }
-        for b in &mut self.pin_buttons {
-            match b.event(&ui, false) {
-                Response::Activated(i) => action = Some(PanelAction::Pinned(i)),
-                r => redraw |= r.needs_redraw(),
-            }
-        }
-        if let Ui::PointerDown { x, y, button: button::RIGHT, .. } = ui {
-            if let Some(i) = self.pin_buttons.iter().position(|b| contains(&b.rect, x, y)) {
-                action = Some(PanelAction::PinnedMenu(i, x, y));
-            }
-        }
         let clock = self.clock_rect();
         let quick = self.quick_rect();
         let drives = self.drives_rect();
@@ -1150,7 +1182,6 @@ impl Shell {
         }
         self.panel.dirty |= redraw;
         match action {
-            Some(PanelAction::Launcher) => self.toggle_launcher(),
             Some(PanelAction::Quick) => self.toggle_quick(),
             Some(PanelAction::Drives) => self.toggle_drives(),
             Some(PanelAction::Battery) => {
@@ -1159,6 +1190,60 @@ impl Shell {
                     self.show_note(&title, &body);
                 }
             }
+            Some(PanelAction::Clock) => {
+                let l = self.tz.local(unix_now());
+                let off = l.offset.abs();
+                let sign = if l.offset < 0 { '-' } else { '+' };
+                let body = format!("{} {} (UTC{}{:02}:{:02})", l.iso(), l.zone, sign, off / 3600, off / 60 % 60);
+                let title = l.long_date();
+                self.show_note(&title, &body);
+            }
+            _ => {}
+        }
+    }
+
+    fn dock_input(&mut self, ui: Ui) {
+        match ui {
+            Ui::PointerMove { x, y } => {
+                if let Some((label, cx)) = self.dock_tip_target(x, y) {
+                    self.show_dock_tip(label, cx);
+                } else {
+                    self.hide_dock_tip();
+                }
+            }
+            Ui::PointerLeave | Ui::PointerDown { .. } => self.hide_dock_tip(),
+            _ => {}
+        }
+        let mut action = None;
+        let mut redraw = false;
+        match self.launcher_btn.event(&ui, false) {
+            Response::Activated(_) => action = Some(PanelAction::Launcher),
+            r => redraw |= r.needs_redraw(),
+        }
+        match self.power_btn.event(&ui, false) {
+            Response::Activated(_) => action = Some(PanelAction::Power),
+            r => redraw |= r.needs_redraw(),
+        }
+        for b in &mut self.tasks {
+            match b.event(&ui, false) {
+                Response::Activated(i) => action = Some(PanelAction::Task(i)),
+                r => redraw |= r.needs_redraw(),
+            }
+        }
+        for b in &mut self.pin_buttons {
+            match b.event(&ui, false) {
+                Response::Activated(i) => action = Some(PanelAction::Pinned(i)),
+                r => redraw |= r.needs_redraw(),
+            }
+        }
+        if let Ui::PointerDown { x, y, button: button::RIGHT, .. } = ui {
+            if let Some(i) = self.pin_buttons.iter().position(|b| contains(&b.rect, x, y)) {
+                action = Some(PanelAction::PinnedMenu(i, self.dock_x + x));
+            }
+        }
+        self.dock.dirty |= redraw;
+        match action {
+            Some(PanelAction::Launcher) => self.toggle_launcher(),
             Some(PanelAction::Power) => {
                 if self.recently_closed(PopupTag::PowerMenu) {
                     return;
@@ -1169,9 +1254,8 @@ impl Shell {
                     MenuItem::new("Shut down", Some(Icon::Power)).danger(),
                 ];
                 let (mw, mh) = Menu::new(items.clone()).size(&self.fonts);
-                let r = self.power_btn.rect;
-                let x = r.right() as i32 - mw as i32;
-                let y = (self.h - PANEL_H) as i32 - mh as i32 - 8;
+                let x = self.dock_x + self.power_btn.rect.right() as i32 - mw as i32;
+                let y = self.h as i32 - (DOCK_H + DOCK_MARGIN) as i32 - mh as i32 - 10;
                 self.open_menu(items, MenuPurpose::Power, x, y);
             }
             Some(PanelAction::Pinned(i)) => {
@@ -1179,14 +1263,14 @@ impl Shell {
                     self.launch_entry(&app);
                 }
             }
-            Some(PanelAction::PinnedMenu(i, x, _)) => {
+            Some(PanelAction::PinnedMenu(i, x)) => {
                 if let Some(app) = self.pinned.get(i) {
                     let items: Vec<MenuItem> = entry_actions(app, false, true)
                         .into_iter()
                         .map(|(_, label, icon)| MenuItem::new(label, Some(icon)))
                         .collect();
                     let (_, mh) = Menu::new(items.clone()).size(&self.fonts);
-                    let top = (self.h - PANEL_H) as i32 - mh as i32 - 8;
+                    let top = self.h as i32 - (DOCK_H + DOCK_MARGIN) as i32 - mh as i32 - 10;
                     self.open_menu(items, MenuPurpose::Pinned(i), x, top);
                 }
             }
@@ -1198,15 +1282,7 @@ impl Shell {
                     let _ = self.conn.window_action(info.id, a, true);
                 }
             }
-            Some(PanelAction::Clock) => {
-                let l = self.tz.local(unix_now());
-                let off = l.offset.abs();
-                let sign = if l.offset < 0 { '-' } else { '+' };
-                let body = format!("{} {} (UTC{}{:02}:{:02})", l.iso(), l.zone, sign, off / 3600, off / 60 % 60);
-                let title = l.long_date();
-                self.show_note(&title, &body);
-            }
-            None => {}
+            _ => {}
         }
     }
 
@@ -1227,39 +1303,66 @@ impl Shell {
         let mut wifi_reconnect = false;
         let mut drive_action: Option<drives::Hit> = None;
         match &mut p.kind {
-            PopupKind::Launcher { search, list, shown, list_focus, found } => {
+            PopupKind::Launcher { search, shown, found, selected, list_focus, top_row } => {
+                let visible = launcher_visible_rows();
                 if let Ui::PointerDown { x, y, button: button::RIGHT, .. } = ui {
                     // Applications have a menu; found settings and files do not.
-                    app_menu = list
-                        .row_at(x, y)
-                        .and_then(|i| app_at(shown, i))
+                    app_menu = launcher_tile_at(*top_row, x, y)
+                        .and_then(|row| app_at(shown, row))
                         .filter(|&i| i < self.apps.len())
                         .map(|i| (i, p.x + x, p.y + y));
                 }
-                // Arrow keys and Enter in the search field drive the list.
                 if let Ui::Key(k) = ui {
-                    if k.down && matches!(k.key, key::UP | key::DOWN | key::PAGE_UP | key::PAGE_DOWN) {
-                        if list.selected().is_none() && !shown.is_empty() {
-                            list.select(Some(0));
-                        } else {
-                            list.event(&ui, true);
-                        }
-                        p.win.dirty = true;
-                        return;
-                    }
-                    if k.down && k.key == key::TAB {
+                    if k.down && matches!(k.key, key::ESCAPE) {
+                        close = true;
+                    } else if k.down && k.key == key::TAB {
                         *list_focus = !*list_focus;
                         p.win.dirty = true;
                         return;
+                    } else if k.down
+                        && matches!(
+                            k.key,
+                            key::UP
+                                | key::DOWN
+                                | key::LEFT
+                                | key::RIGHT
+                                | key::PAGE_UP
+                                | key::PAGE_DOWN
+                                | key::HOME
+                                | key::END
+                        )
+                        && !shown.is_empty()
+                    {
+                        *list_focus = true;
+                        let cols = GRID_COLS;
+                        let total = shown.len();
+                        let cur = selected.unwrap_or_else(|| first_app_row(shown).unwrap_or(0)).min(total - 1);
+                        let next = match k.key {
+                            key::LEFT => cur.saturating_sub(1),
+                            key::RIGHT => (cur + 1).min(total - 1),
+                            key::UP => cur.saturating_sub(cols),
+                            key::DOWN => (cur + cols).min(total - 1),
+                            key::PAGE_UP => cur.saturating_sub(cols * visible),
+                            key::PAGE_DOWN => (cur + cols * visible).min(total - 1),
+                            key::HOME => 0,
+                            _ => total - 1,
+                        };
+                        *selected = Some(next);
+                        let row = next / cols;
+                        if row < *top_row {
+                            *top_row = row;
+                        } else if row >= *top_row + visible {
+                            *top_row = row + 1 - visible;
+                        }
+                        p.win.dirty = true;
+                    } else if k.down && matches!(k.key, key::ENTER | key::KP_ENTER) && *list_focus {
+                        launch = selected.and_then(|i| app_at(shown, i));
                     }
                 }
                 let before = String::from(search.text());
                 match search.event_with_clipboard(&ui, !*list_focus, &fonts, &mut self.clipboard) {
                     Response::Submitted => {
-                        launch = list
-                            .selected()
-                            .or(if shown.is_empty() { None } else { Some(0) })
-                            .and_then(|i| app_at(shown, i));
+                        launch = selected.or_else(|| first_app_row(shown)).and_then(|i| app_at(shown, i));
                     }
                     Response::Cancelled => close = true,
                     r if r.needs_redraw() => p.win.dirty = true,
@@ -1269,24 +1372,23 @@ impl Shell {
                     *shown = filter_apps(&self.apps, search.text());
                     *found = find_more(&self.file_index, search.text());
                     shown.extend((0..found.len()).map(|k| self.apps.len() + k));
-                    list.set_items(app_items(&self.apps, found, shown));
-                    list.select(if shown.is_empty() { None } else { Some(0) });
+                    *top_row = 0;
+                    *selected = first_app_row(shown);
+                    p.win.dirty = true;
                 }
-                match list.event(&ui, *list_focus) {
-                    Response::Activated(i) => launch = app_at(shown, i),
-                    r if r.needs_redraw() => p.win.dirty = true,
-                    _ => {}
-                }
-                if let Ui::PointerDown { x, y, .. } = ui {
-                    if contains(&list.rect, x, y) {
-                        *list_focus = true;
-                    } else if contains(&search.rect, x, y) {
+                if let Ui::PointerDown { x, y, button: button::LEFT, clicks } = ui {
+                    if contains(&search.rect, x, y) {
                         *list_focus = false;
-                    }
-                }
-                if let Ui::Key(k) = ui {
-                    if k.down && k.key == key::ESCAPE {
-                        close = true;
+                        p.win.dirty = true;
+                    } else if let Some(row) = launcher_tile_at(*top_row, x, y).filter(|&r| r < shown.len()) {
+                        if app_at(shown, row).is_some() {
+                            *selected = Some(row);
+                            *list_focus = true;
+                            p.win.dirty = true;
+                            if clicks >= 2 {
+                                launch = app_at(shown, row);
+                            }
+                        }
                     }
                 }
                 // Copied now: the popup (and with it `found`) is gone by
@@ -1892,12 +1994,14 @@ impl Shell {
         }
         self.launcher_btn.active = false;
         self.panel.dirty = true;
+        self.dock.dirty = true;
     }
 
     fn open_popup(&mut self, x: i32, y: i32, w: u32, h: u32, kind: PopupKind) {
         self.close_popup();
         let mut spec = WindowSpec::with_role(Role::Popup, x, y, w, h);
         spec.title = String::from("popup");
+        spec.alpha = true;
         match self.conn.create_window(spec) {
             Ok(win) => self.popup = Some(Popup { win, kind, x, y }),
             Err(e) => eprintln!("desktop: cannot open a popup: {e}"),
@@ -1922,28 +2026,27 @@ impl Shell {
         }
         let mut search = TextField::new("");
         search.placeholder = String::from("Search applications, settings and files");
-        search.rect = Rect::new(16, 60, LAUNCHER_W - 32, 36);
-        let mut list = ListView::new(vec![Column::new("Application", 0, Align::Left)]);
-        list.row_height = 44;
-        list.rect = Rect::new(8, 108, LAUNCHER_W - 16, LAUNCHER_H - 108 - 48);
+        search.rect = Rect::new(24, 64, LAUNCHER_W - 48, 40);
         // Programs installed while the session runs appear at once.
         self.apps = load_apps();
         // The files a search can find: listed once, when the launcher opens.
         self.file_index = index_files(common::USER_HOME);
         let shown = filter_apps(&self.apps, "");
-        list.set_items(app_items(&self.apps, &[], &shown));
-        list.select(if shown.is_empty() { None } else { Some(0) });
-        let y = (self.h - PANEL_H) as i32 - LAUNCHER_H as i32 - 8;
+        let selected = first_app_row(&shown);
+        let avail_h = self.h.saturating_sub(PANEL_H + DOCK_H + DOCK_MARGIN) as i32;
+        let x = ((self.w as i32 - LAUNCHER_W as i32) / 2).max(8);
+        let y = (PANEL_H as i32 + (avail_h - LAUNCHER_H as i32) / 2).max(PANEL_H as i32 + 8);
         println!("desktop: launcher opened ({} applications, {} files indexed)", shown.len(), self.file_index.len());
         self.open_popup(
-            8,
+            x,
             y,
             LAUNCHER_W,
             LAUNCHER_H,
-            PopupKind::Launcher { search, list, shown, list_focus: false, found: Vec::new() },
+            PopupKind::Launcher { search, shown, found: Vec::new(), selected, list_focus: false, top_row: 0 },
         );
         self.launcher_btn.active = true;
         self.panel.dirty = true;
+        self.dock.dirty = true;
     }
 
     // ---- removable drives ----------------------------------------------------
@@ -1953,7 +2056,7 @@ impl Shell {
             return None;
         }
         let r = self.battery_rect().unwrap_or(self.quick_rect());
-        Some(Rect::new(r.x - 4 - DRIVES_W as i32, 8, DRIVES_W, PANEL_H - 16))
+        Some(Rect::new(r.x - 2 - DRIVES_W as i32, 2, DRIVES_W, PANEL_H - 4))
     }
 
     /// (mount point, total, free bytes) of every mounted volume.
@@ -1991,7 +2094,7 @@ impl Shell {
         let h = drives::height(&view.disks, !view.message.is_empty());
         let right = self.drives_rect().map_or(self.w as i32 - 8, |r| r.right() as i32);
         let x = (right - drives::WIDTH as i32).clamp(8, (self.w as i32 - drives::WIDTH as i32 - 8).max(8));
-        let y = (self.h - PANEL_H) as i32 - h as i32 - 8;
+        let y = PANEL_H as i32 + 8;
         println!("desktop: drives list opened ({} disks)", view.disks.len());
         self.open_popup(x, y, drives::WIDTH, h, PopupKind::Drives { view });
         self.panel.dirty = true;
@@ -2059,7 +2162,7 @@ impl Shell {
         }
         if let Some(h) = resize {
             if let Some(p) = self.popup.as_mut() {
-                let y = (self.h - PANEL_H) as i32 - h as i32 - 8;
+                let y = PANEL_H as i32 + 8;
                 p.y = y;
                 let _ = p.win.set_geometry(&mut self.conn, p.x, y, drives::WIDTH, h);
             }
@@ -2161,7 +2264,7 @@ impl Shell {
             .collect();
         list.set_items(items);
         let x = self.w as i32 - QUICK_PANEL_W as i32 - 8;
-        let y = (self.h - PANEL_H) as i32 - WIFI_PANEL_H as i32 - 8;
+        let y = PANEL_H as i32 + 8;
         println!("desktop: Wi-Fi picker opened ({} networks)", state.networks.len());
         self.open_popup(
             x,
@@ -2184,7 +2287,7 @@ impl Shell {
         let radios = Radios::read();
         let sound = Sound::read();
         let x = self.w as i32 - QUICK_PANEL_W as i32 - 8;
-        let y = (self.h - PANEL_H) as i32 - QUICK_PANEL_H as i32 - 8;
+        let y = PANEL_H as i32 + 8;
         println!(
             "desktop: quick settings opened (network: {}, sound: {})",
             net.detail,
@@ -2282,8 +2385,10 @@ impl Shell {
         }
         let i = self.notes.len() as i32;
         let x = (self.w - NOTE_W - 16) as i32;
-        let y = 16 + i * (NOTE_H as i32 + 10);
-        match self.conn.create_window(WindowSpec::with_role(Role::Notification, x, y, NOTE_W, NOTE_H)) {
+        let y = PANEL_H as i32 + 12 + i * (NOTE_H as i32 + 10);
+        let mut spec = WindowSpec::with_role(Role::Notification, x, y, NOTE_W, NOTE_H);
+        spec.alpha = true;
+        match self.conn.create_window(spec) {
             Ok(win) => {
                 let born = self.now();
                 self.notes.push(Note { win, title: String::from(title), body: String::from(body), born });
@@ -2312,16 +2417,20 @@ impl Shell {
     fn restack_notes(&mut self) {
         let x = (self.w - NOTE_W - 16) as i32;
         for (i, n) in self.notes.iter_mut().enumerate() {
-            let y = 16 + i as i32 * (NOTE_H as i32 + 10);
+            let y = PANEL_H as i32 + 12 + i as i32 * (NOTE_H as i32 + 10);
             let _ = n.win.set_geometry(&mut self.conn, x, y, NOTE_W, NOTE_H);
         }
     }
 
     // ---- panel ---------------------------------------------------------------
 
+    fn clock_rect(&self) -> Rect {
+        Rect::new(self.w as i32 - 10 - CLOCK_W as i32, 3, CLOCK_W, PANEL_H - 6)
+    }
+
     fn quick_rect(&self) -> Rect {
-        let r = self.power_btn.rect;
-        Rect::new(r.x - 12 - QUICK_W as i32, 8, QUICK_W, PANEL_H - 16)
+        let c = self.clock_rect();
+        Rect::new(c.x - 2 - QUICK_W as i32, 2, QUICK_W, PANEL_H - 4)
     }
 
     /// The battery indicator left of quick settings, when there is a battery.
@@ -2329,12 +2438,7 @@ impl Shell {
         self.battery?;
         let r = self.quick_rect();
         let w = if self.power.show_percent { BATTERY_W } else { BATTERY_W_ICON };
-        Some(Rect::new(r.x - 4 - w as i32, 8, w, PANEL_H - 16))
-    }
-
-    fn clock_rect(&self) -> Rect {
-        let r = self.drives_rect().or(self.battery_rect()).unwrap_or(self.quick_rect());
-        Rect::new(r.x - 4 - CLOCK_W as i32, 6, CLOCK_W, PANEL_H - 12)
+        Some(Rect::new(r.x - 2 - w as i32, 2, w, PANEL_H - 4))
     }
 
     fn update_battery(&mut self) {
@@ -2398,38 +2502,102 @@ impl Shell {
         }
     }
 
+    fn dock_tip_target(&self, x: i32, y: i32) -> Option<(String, i32)> {
+        let center = |r: Rect| r.x + r.w as i32 / 2;
+        if contains(&self.launcher_btn.rect, x, y) {
+            return Some((String::from("Applications"), center(self.launcher_btn.rect)));
+        }
+        if let Some(i) = self.pin_buttons.iter().position(|b| contains(&b.rect, x, y)) {
+            if let Some(app) = self.pinned.get(i) {
+                return Some((app.name.clone(), center(self.pin_buttons[i].rect)));
+            }
+        }
+        if let Some(i) = self.tasks.iter().position(|b| contains(&b.rect, x, y)) {
+            if let Some(w) = self.windows.get(i) {
+                return Some((w.title.clone(), center(self.tasks[i].rect)));
+            }
+        }
+        if contains(&self.power_btn.rect, x, y) {
+            return Some((String::from("Power"), center(self.power_btn.rect)));
+        }
+        None
+    }
+
+    fn hide_dock_tip(&mut self) {
+        if let Some(tip) = self.dock_tip.take() {
+            let _ = tip.win.destroy(&mut self.conn);
+        }
+    }
+
+    fn show_dock_tip(&mut self, label: String, cx: i32) {
+        if self.dock_tip.as_ref().is_some_and(|t| t.label == label && t.cx == cx) {
+            return;
+        }
+        self.hide_dock_tip();
+        let h = 26u32;
+        let w = (self.fonts.measure(FontKind::Ui, &label) + 24).min(self.w.saturating_sub(16)).max(40);
+        let x = (self.dock_x + cx - w as i32 / 2).clamp(8, (self.w as i32 - w as i32 - 8).max(8));
+        let y = self.h as i32 - (DOCK_H + DOCK_MARGIN + h + 8) as i32;
+        let mut spec = WindowSpec::with_role(Role::Notification, x, y, w, h);
+        spec.alpha = true;
+        spec.title = String::from("tooltip");
+        match self.conn.create_window(spec) {
+            Ok(win) => self.dock_tip = Some(DockTip { win, label, cx }),
+            Err(e) => eprintln!("desktop: cannot show a tooltip: {e}"),
+        }
+    }
+
     fn layout_panel(&mut self) {
-        let h = PANEL_H;
-        self.launcher_btn.rect = Rect::new(8, 8, 44, h as i32 as u32 - 16);
-        self.power_btn.rect = Rect::new(self.w as i32 - 8 - 40, 8, 40, h - 16);
-        let mut left = 64;
+        let gap = 8u32;
+        let groups = 2 + usize::from(!self.pinned.is_empty()) + usize::from(!self.windows.is_empty());
+        let gaps = gap * (groups.saturating_sub(1)) as u32;
+        let n_items = (2 + self.pinned.len() + self.windows.len()) as u32;
+        let max_w = (self.w / 2).saturating_sub(16).max(160).min(self.w.saturating_sub(32));
+        let item = ((max_w.saturating_sub(16 + gaps)) / n_items.max(1)).clamp(24, 44);
+        let total = (16 + gaps + item * n_items).min(max_w);
+        let y = self.h as i32 - (DOCK_H + DOCK_MARGIN) as i32;
+        let dock_x = ((self.w.saturating_sub(total)) / 2) as i32;
+        if dock_x != self.dock_x || total != self.dock_w {
+            self.dock_x = dock_x;
+            self.dock_w = total;
+            let _ = self.dock.set_geometry(&mut self.conn, dock_x, y, total, DOCK_H);
+        }
+        let bh = 44u32;
+        let by = ((DOCK_H - bh) / 2) as i32;
+        let mut left = 8i32;
+        self.launcher_btn.rect = Rect::new(left, by, item, bh);
+        left += item as i32;
+        if !self.pinned.is_empty() {
+            left += gap as i32;
+        }
         self.pin_buttons = self
             .pinned
             .iter()
             .enumerate()
             .map(|(i, app)| {
                 let mut b = Button::new(i, "", ButtonStyle::Flat).with_icon(app.icon);
-                b.rect = Rect::new(left + i as i32 * 44, 8, 40, h - 16);
+                b.rect = Rect::new(left + i as i32 * item as i32, by, item, bh);
                 b
             })
             .collect();
-        left += self.pinned.len() as i32 * 44 + if self.pinned.is_empty() { 0 } else { 8 };
-        let right = self.clock_rect().x - 12;
-        let n = self.windows.len().max(1) as i32;
-        let avail = (right - left).max(0);
-        let each = (avail / n).clamp(40, 220);
+        left += self.pinned.len() as i32 * item as i32;
+        if !self.windows.is_empty() {
+            left += gap as i32;
+        }
         self.tasks = self
             .windows
             .iter()
             .enumerate()
             .map(|(i, w)| {
                 let mut b = Button::new(i, &w.title, ButtonStyle::Flat).with_icon(task_icon(&w.title));
-                b.rect = Rect::new(left + i as i32 * (each + 4), 8, (each - 4).max(36) as u32, h - 16);
+                b.rect = Rect::new(left + i as i32 * item as i32, by, item, bh);
                 b.active = w.flags & state::ACTIVATED != 0 && w.flags & state::MINIMIZED == 0;
                 b
             })
             .collect();
+        self.power_btn.rect = Rect::new((total.saturating_sub(8 + item)) as i32, by, item, bh);
         self.panel.dirty = true;
+        self.dock.dirty = true;
     }
 
     // ---- drawing ---------------------------------------------------------------
@@ -2444,36 +2612,41 @@ impl Shell {
                     let row = &self.wallpaper[(y * w) as usize..][..w as usize];
                     s.row_mut(y).copy_from_slice(row);
                 }
-                let mut p = Painter::new(&mut s, &theme, &fonts);
-                for (i, app) in self.shortcuts.iter().enumerate() {
-                    let mut r = shortcut_rect(self.shortcut_cells[i], h);
-                    if let Some(drag) = &self.icon_drag {
-                        if drag.index == i && drag.moved {
-                            r.x += drag.pointer.0 - drag.start.0;
-                            r.y += drag.pointer.1 - drag.start.1;
+                {
+                    let mut p = Painter::new(&mut s, &theme, &fonts);
+                    for (i, app) in self.shortcuts.iter().enumerate() {
+                        let mut r = shortcut_rect(self.shortcut_cells[i], h);
+                        if let Some(drag) = &self.icon_drag {
+                            if drag.index == i && drag.moved {
+                                r.x += drag.pointer.0 - drag.start.0;
+                                r.y += drag.pointer.1 - drag.start.1;
+                            }
                         }
+                        if r.right() > w as i64 {
+                            continue;
+                        }
+                        p.rounded(r, 12, rgb(10, 16, 28), if self.selected_shortcut == Some(i) { 210 } else { 96 });
+                        if self.selected_shortcut == Some(i) {
+                            p.rounded(r, 12, theme.accent, 70);
+                        }
+                        icon::draw(&mut p, app.icon, Rect::new(r.x + 32, r.y + 8, 40, 40), rgb(235, 240, 255));
+                        icon::draw(&mut p, Icon::Link, Rect::new(r.x + 28, r.y + 36, 16, 16), theme.accent);
+                        p.text_in(
+                            FontKind::Ui,
+                            Rect::new(r.x + 4, r.y + 54, r.w - 8, 30),
+                            &app.name,
+                            rgb(250, 251, 255),
+                            Align::Center,
+                        );
                     }
-                    if r.right() > w as i64 {
-                        continue;
-                    }
-                    p.rounded(r, 10, rgb(10, 16, 28), if self.selected_shortcut == Some(i) { 205 } else { 100 });
-                    if self.selected_shortcut == Some(i) {
-                        p.rounded(r, 10, theme.accent, 65);
-                    }
-                    icon::draw(&mut p, app.icon, Rect::new(r.x + 32, r.y + 8, 40, 40), rgb(235, 240, 255));
-                    icon::draw(&mut p, Icon::Link, Rect::new(r.x + 28, r.y + 36, 16, 16), theme.accent);
-                    p.text_in(
-                        FontKind::Ui,
-                        Rect::new(r.x + 4, r.y + 54, r.w - 8, 30),
-                        &app.name,
-                        rgb(250, 251, 255),
-                        Align::Center,
-                    );
+                    draw_watermark(&mut p);
                 }
             }
             self.desktop.present(&mut self.conn, None)?;
         }
-        if self.panel.dirty && self.panel.can_draw() {
+        let panel_dirty = self.panel.dirty;
+        let dock_dirty = self.dock.dirty || panel_dirty;
+        if panel_dirty && self.panel.can_draw() {
             let clock = self.clock_rect();
             let quick =
                 (self.quick_rect(), self.quick_hover, self.popup.as_ref().is_some_and(|p| p.tag() == PopupTag::Quick));
@@ -2486,38 +2659,59 @@ impl Shell {
                     self.popup.as_ref().is_some_and(|p| p.tag() == PopupTag::Drives),
                 )
             });
+            let active = self
+                .windows
+                .iter()
+                .find(|w| w.flags & state::ACTIVATED != 0 && w.flags & state::MINIMIZED == 0)
+                .map_or("", |w| w.title.as_str());
             let mut s = self.panel.surface()?;
-            let mut p = Painter::new(&mut s, &theme, &fonts);
-            draw_panel(
-                &mut p,
-                &self.launcher_btn,
-                &self.power_btn,
-                &self.pin_buttons,
-                &self.tasks,
-                &self.clock,
-                clock,
-                self.clock_hover,
-                quick,
-                battery,
-                drives,
-                self.windows.is_empty(),
-            );
+            {
+                let mut p = Painter::new(&mut s, &theme, &fonts);
+                draw_top_bar(&mut p, active, &self.clock, clock, self.clock_hover, quick, battery, drives);
+            }
+            finish_glass(&mut s, PANEL_GLASS, 0);
             self.panel.present(&mut self.conn, None)?;
+        }
+        if dock_dirty && self.dock.can_draw() {
+            let mut s = self.dock.surface()?;
+            {
+                let mut p = Painter::new(&mut s, &theme, &fonts);
+                draw_dock(&mut p, &self.launcher_btn, &self.power_btn, &self.pin_buttons, &self.tasks);
+            }
+            finish_glass(&mut s, DOCK_GLASS, DOCK_RADIUS);
+            self.dock.present(&mut self.conn, None)?;
         }
         if let Some(pop) = &mut self.popup {
             if pop.win.dirty && pop.win.can_draw() {
                 let mut s = pop.win.surface()?;
-                let mut p = Painter::new(&mut s, &theme, &fonts);
-                draw_popup(&mut p, &pop.kind, &self.apps);
+                {
+                    let mut p = Painter::new(&mut s, &theme, &fonts);
+                    draw_popup(&mut p, &pop.kind, &self.apps);
+                }
+                finish_glass(&mut s, POPUP_GLASS, POPUP_RADIUS);
                 pop.win.present(&mut self.conn, None)?;
             }
         }
         for n in &mut self.notes {
             if n.win.dirty && n.win.can_draw() {
                 let mut s = n.win.surface()?;
-                let mut p = Painter::new(&mut s, &theme, &fonts);
-                draw_note(&mut p, &n.title, &n.body);
+                {
+                    let mut p = Painter::new(&mut s, &theme, &fonts);
+                    draw_note(&mut p, &n.title, &n.body);
+                }
+                finish_glass(&mut s, NOTE_GLASS, NOTE_RADIUS);
                 n.win.present(&mut self.conn, None)?;
+            }
+        }
+        if let Some(tip) = &mut self.dock_tip {
+            if tip.win.dirty && tip.win.can_draw() {
+                let mut s = tip.win.surface()?;
+                {
+                    let mut p = Painter::new(&mut s, &theme, &fonts);
+                    draw_tooltip(&mut p, &tip.label);
+                }
+                finish_glass(&mut s, 248, 8);
+                tip.win.present(&mut self.conn, None)?;
             }
         }
         if let Some(l) = &mut self.lock {
@@ -2534,6 +2728,130 @@ impl Shell {
         }
         Ok(())
     }
+}
+
+/// Converts an opaque-painted surface into a translucent premultiplied
+/// glass layer with rounded corners. The surface is finished once, right
+/// before it is presented to PRISM.
+fn finish_glass(s: &mut Surface, alpha: u32, radius: u32) {
+    let (w, h) = (s.width(), s.height());
+    let r = radius.min(w / 2).min(h / 2) as i32;
+    let reach = r as i64 * 256 + 128;
+    for y in 0..h {
+        let cy = if r > 0 && (y as i32) < r {
+            r - y as i32
+        } else if r > 0 && (y as i32) >= h as i32 - r {
+            y as i32 - (h as i32 - r) + 1
+        } else {
+            0
+        };
+        let row = s.row_mut(y);
+        for x in 0..w {
+            let mut cov = 256i64;
+            if cy > 0 {
+                let cx = if (x as i32) < r {
+                    r - x as i32
+                } else if (x as i32) >= w as i32 - r {
+                    x as i32 - (w as i32 - r) + 1
+                } else {
+                    0
+                };
+                if cx > 0 {
+                    let dx = ((cx as i64) << 8) - 128;
+                    let dy = ((cy as i64) << 8) - 128;
+                    let dist = osyx_gfx::isqrt((dx * dx + dy * dy) as u64) as i64;
+                    cov = (reach - dist).clamp(0, 256);
+                }
+            }
+            let p = row[x as usize];
+            let a = ((alpha * cov as u32) >> 8).min(255);
+            let pr = (((p >> 16) & 0xFF) * a) / 255;
+            let pg = (((p >> 8) & 0xFF) * a) / 255;
+            let pb = ((p & 0xFF) * a) / 255;
+            row[x as usize] = (a << 24) | (pr << 16) | (pg << 8) | pb;
+        }
+    }
+}
+
+fn top_bg(t: &Theme) -> Color {
+    if t.is_light() {
+        t.surface
+    } else {
+        rgb(13, 18, 28)
+    }
+}
+
+fn dock_bg(t: &Theme) -> Color {
+    if t.is_light() {
+        t.surface
+    } else {
+        rgb(17, 23, 35)
+    }
+}
+
+/// Subtle bottom-right build watermark on the desktop layer.
+fn draw_watermark(p: &mut Painter) {
+    let full = p.s.bounds();
+    let line1 = format!("OSyx {EDITION}");
+    let line2 = format!(
+        "Build {} ({} / {} • x86_64)",
+        env!("CARGO_PKG_VERSION"),
+        env!("OSYX_GIT_HASH"),
+        env!("OSYX_BUILD_DATE")
+    );
+    let lh1 = p.fonts.line_height(FontKind::Bold);
+    let lh2 = p.fonts.line_height(FontKind::Ui);
+    let w1 = p.fonts.measure(FontKind::Bold, &line1);
+    let w2 = p.fonts.measure(FontKind::Ui, &line2);
+    let right = full.w as i32 - 16;
+    let bottom = full.h as i32 - (DOCK_H + DOCK_MARGIN) as i32 - 12;
+    let y2 = bottom - lh2 as i32;
+    let y1 = y2 - lh1 as i32 - 2;
+    let items = [
+        (FontKind::Bold, right - w1 as i32, y1, line1.as_str()),
+        (FontKind::Ui, right - w2 as i32, y2, line2.as_str()),
+    ];
+    for (font, x, y, text) in items {
+        p.text_alpha(font, x + 1, y + 1, text, rgb(0, 0, 0), 166);
+        p.text_alpha(font, x, y, text, rgb(255, 255, 255), 115);
+    }
+}
+
+/// Rounded app tile position in the launcher grid for a row offset.
+fn launcher_tile_rect(slot: usize, top_row: usize) -> Rect {
+    let col = slot % GRID_COLS;
+    let row = slot / GRID_COLS;
+    Rect::new(
+        GRID_X + col as i32 * (TILE_W as i32 + TILE_GAP as i32),
+        GRID_Y + (row - top_row) as i32 * (TILE_H as i32 + TILE_GAP as i32),
+        TILE_W,
+        TILE_H,
+    )
+}
+
+fn launcher_visible_rows() -> usize {
+    let avail = LAUNCHER_H as i32 - GRID_Y - 48;
+    ((avail + TILE_GAP as i32) / (TILE_H as i32 + TILE_GAP as i32)).max(1) as usize
+}
+
+fn launcher_tile_at(top_row: usize, x: i32, y: i32) -> Option<usize> {
+    let gx = x - GRID_X;
+    let gy = y - GRID_Y;
+    if gx < 0 || gy < 0 {
+        return None;
+    }
+    let sw = TILE_W as i32 + TILE_GAP as i32;
+    let sh = TILE_H as i32 + TILE_GAP as i32;
+    let col = (gx / sw) as usize;
+    let row = (gy / sh) as usize;
+    if col >= GRID_COLS || gx % sw >= TILE_W as i32 || gy % sh >= TILE_H as i32 || row >= launcher_visible_rows() {
+        return None;
+    }
+    Some((top_row + row) * GRID_COLS + col)
+}
+
+fn first_app_row(shown: &[usize]) -> Option<usize> {
+    (0..shown.len()).find(|&i| app_at(shown, i).is_some())
 }
 
 fn draw_lock(p: &mut Painter, field: &TextField, message: &str, clock: &(String, String)) {
@@ -2582,12 +2900,12 @@ fn task_icon(title: &str) -> Icon {
 }
 
 fn shortcut_rows(h: u32) -> usize {
-    (h.saturating_sub(PANEL_H + 32) / 100).max(1) as usize
+    (h.saturating_sub(PANEL_H + DOCK_H + DOCK_MARGIN + 32) / 100).max(1) as usize
 }
 
 fn shortcut_rect(i: usize, h: u32) -> Rect {
     let rows = shortcut_rows(h);
-    Rect::new(16 + (i / rows) as i32 * 116, 16 + (i % rows) as i32 * 100, 104, 92)
+    Rect::new(16 + (i / rows) as i32 * 116, PANEL_H as i32 + 16 + (i % rows) as i32 * 100, 104, 92)
 }
 
 /// The row of a Start Menu folder's name in the launcher list.
@@ -2713,100 +3031,65 @@ fn index_files(root: &str) -> Vec<String> {
     out
 }
 
-fn app_items(apps: &[AppEntry], found: &[AppEntry], shown: &[usize]) -> Vec<ListItem> {
-    (0..shown.len())
-        .map(|row| match app_at(shown, row) {
-            Some(i) if i >= apps.len() => match found.get(i - apps.len()) {
-                Some(f) => ListItem::new(Some(f.icon), &[&f.name]),
-                None => ListItem::new(None, &[""]),
-            },
-            Some(i) => ListItem::new(Some(apps[i].icon), &[&apps[i].name]),
-            None => {
-                // A header names the folder of the application after it.
-                let name = shown.get(row + 1).and_then(|&i| apps.get(i)).map_or("", |a| a.group.as_str());
-                let mut item = ListItem::new(Some(Icon::Folder), &[name]);
-                item.dim = true;
-                item
-            }
-        })
-        .collect()
-}
-
-/// The panel is a shade darker than the windows in the dark theme and
-/// the toolkit's surface colour in the light one.
+/// The top bar and dock surfaces are tinted a shade darker than windows
+/// in the dark theme and use the toolkit surface in the light one.
 fn panel_bg(t: &Theme) -> Color {
-    if t.is_light() {
-        t.surface
-    } else {
-        rgb(11, 14, 21)
-    }
+    top_bg(t)
 }
 
 fn panel_line(t: &Theme) -> Color {
     if t.is_light() {
         t.border
     } else {
-        rgb(34, 41, 56)
+        rgb(38, 48, 66)
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_panel(
+fn draw_top_bar(
     p: &mut Painter,
-    launcher: &Button,
-    power: &Button,
-    pins: &[Button],
-    tasks: &[Button],
+    active_title: &str,
     clock: &(String, String),
     clock_rect: Rect,
     clock_hover: bool,
     (quick_rect, quick_hover, quick_open): (Rect, bool, bool),
     battery: Option<(Rect, Battery)>,
     drives: Option<(Rect, usize, bool, bool)>,
-    empty: bool,
 ) {
     let t = *p.theme;
     let full = p.s.bounds();
-    p.fill(full, panel_bg(&t));
-    p.hline(0, 0, full.w, panel_line(&t));
-    launcher.draw(p, false);
-    for b in pins {
-        b.draw(p, false);
+    p.fill(full, top_bg(&t));
+    p.hline(0, full.h as i32 - 1, full.w, panel_line(&t));
+    // Brand mark.
+    let mark = Rect::new(10, 6, 16, 16);
+    p.rounded(mark, 4, t.accent, 255);
+    icon::draw(p, Icon::Apps, Rect::new(12, 8, 12, 12), t.on_accent);
+    p.text_in(FontKind::Bold, Rect::new(32, 0, 52, full.h), "OSyx", t.text, Align::Left);
+    // Active window title.
+    let controls_left = drives.map(|d| d.0.x).or_else(|| battery.map(|b| b.0.x)).unwrap_or(quick_rect.x);
+    let title_x = 92;
+    let title_w = (controls_left - 12 - title_x).max(0) as u32;
+    if !active_title.is_empty() && title_w > 8 {
+        p.text_in(FontKind::Ui, Rect::new(title_x, 0, title_w, full.h), active_title, t.text_dim, Align::Left);
     }
-    for b in tasks {
-        b.draw(p, false);
-    }
-    if empty && pins.is_empty() {
-        let r = Rect::new(72, 0, 460, full.h);
-        p.text_in(
-            FontKind::Ui,
-            r,
-            "Press Super or click the launcher to start an application",
-            t.text_faint,
-            Align::Left,
-        );
-    }
+    // Clock (HH:MM).
     if clock_hover {
         p.rounded(clock_rect, t.radius_small, t.raised, 255);
     }
-    let lh = p.fonts.line_height(FontKind::Bold);
-    if clock.1.is_empty() {
-        // Time only (Settings > Date & Time): centred in the panel's height.
-        let middle =
-            Rect::new(clock_rect.x, clock_rect.y + (clock_rect.h as i32 - lh as i32) / 2, clock_rect.w - 10, lh);
-        p.text_in(FontKind::Bold, middle, &clock.0, t.text, Align::Right);
-    } else {
-        let top = Rect::new(clock_rect.x, clock_rect.y + 2, clock_rect.w - 10, lh);
-        p.text_in(FontKind::Bold, top, &clock.0, t.text, Align::Right);
-        let bottom = Rect::new(clock_rect.x, clock_rect.y + 2 + lh as i32, clock_rect.w - 10, lh);
-        p.text_in(FontKind::Ui, bottom, &clock.1, t.text_dim, Align::Right);
-    }
+    p.text_in(
+        FontKind::Bold,
+        Rect::new(clock_rect.x, clock_rect.y, clock_rect.w - 8, clock_rect.h),
+        &clock.0,
+        t.text,
+        Align::Right,
+    );
+    // Quick settings: network and sound.
     if quick_hover || quick_open {
         p.rounded(quick_rect, t.radius_small, if quick_open { t.selection } else { t.raised }, 255);
     }
-    let icon_y = quick_rect.y + (quick_rect.h as i32 - 20) / 2;
-    icon::draw(p, Icon::Network, Rect::new(quick_rect.x + 10, icon_y, 20, 20), t.text);
-    icon::draw(p, Icon::Volume, Rect::new(quick_rect.x + 36, icon_y, 20, 20), t.text);
+    let icon_y = quick_rect.y + (quick_rect.h as i32 - 18) / 2;
+    icon::draw(p, Icon::Network, Rect::new(quick_rect.x + 11, icon_y, 18, 18), t.text);
+    icon::draw(p, Icon::Volume, Rect::new(quick_rect.x + 36, icon_y, 18, 18), t.text);
     if let Some((r, b)) = battery {
         draw_battery(p, r, b);
     }
@@ -2814,19 +3097,85 @@ fn draw_panel(
         if hover || open {
             p.rounded(r, t.radius_small, if open { t.selection } else { t.raised }, 255);
         }
-        icon::draw(p, Icon::Drive, Rect::new(r.x + 8, r.y + (r.h as i32 - 22) / 2, 22, 22), t.text);
+        icon::draw(p, Icon::Drive, Rect::new(r.x + (r.w as i32 - 18) / 2, r.y + (r.h as i32 - 18) / 2, 18, 18), t.text);
         if count > 1 {
-            p.text_in(
-                FontKind::Ui,
-                Rect::new(r.x + 30, r.y, r.w.saturating_sub(32), r.h),
-                &format!("{count}"),
-                t.text_dim,
-                Align::Left,
-            );
+            p.disc(r.right() as i32 - 7, r.y + 7, 3, t.accent, 255);
         }
     }
-    p.vline(quick_rect.right() as i32 + 5, 12, full.h - 24, panel_line(&t));
-    power.draw(p, false);
+}
+
+fn draw_dock_button(p: &mut Painter, b: &Button) {
+    let t = *p.theme;
+    let r = b.rect;
+    if b.is_pressed() {
+        p.rounded(r, t.radius_small, t.border, 255);
+    } else if b.is_hovered() {
+        p.rounded(r, t.radius_small, t.raised, 255);
+    } else if b.active {
+        p.rounded(r, t.radius_small, lerp(t.surface, t.raised, 170), 255);
+    }
+    if let Some(ic) = b.icon {
+        let size = 22u32.min(r.w).min(r.h);
+        let ir = Rect::new(r.x + (r.w as i32 - size as i32) / 2, r.y + (r.h as i32 - size as i32) / 2 - 1, size, size);
+        let fg = if !b.enabled {
+            t.text_faint
+        } else if b.active {
+            t.accent
+        } else {
+            t.text
+        };
+        icon::draw(p, ic, ir, fg);
+    }
+    if b.active {
+        let cx = r.x + r.w as i32 / 2;
+        let cy = p.s.bounds().h as i32 - 5;
+        p.disc(cx, cy, 2, t.accent, 255);
+    }
+}
+
+fn draw_dock(p: &mut Painter, launcher: &Button, power: &Button, pins: &[Button], tasks: &[Button]) {
+    let t = *p.theme;
+    let full = p.s.bounds();
+    p.rounded(full, DOCK_RADIUS, t.border, 255);
+    p.rounded(inset(full, 1), DOCK_RADIUS.saturating_sub(1), dock_bg(&t), 255);
+    let mut seps: Vec<(i32, i32)> = Vec::new();
+    if let Some(first) = pins.first() {
+        seps.push((launcher.rect.right() as i32, first.rect.x));
+    }
+    if let Some(first) = tasks.first() {
+        let prev = pins.last().map_or(launcher.rect.right() as i32, |b| b.rect.right() as i32);
+        seps.push((prev, first.rect.x));
+    }
+    if !pins.is_empty() || !tasks.is_empty() {
+        let prev = if let Some(b) = tasks.last() {
+            b.rect.right() as i32
+        } else if let Some(b) = pins.last() {
+            b.rect.right() as i32
+        } else {
+            launcher.rect.right() as i32
+        };
+        seps.push((prev, power.rect.x));
+    }
+    for (a, b) in seps {
+        let x = (a + b) / 2;
+        p.vline(x, 14, full.h.saturating_sub(28), panel_line(&t));
+    }
+    draw_dock_button(p, launcher);
+    for b in pins {
+        draw_dock_button(p, b);
+    }
+    for b in tasks {
+        draw_dock_button(p, b);
+    }
+    draw_dock_button(p, power);
+}
+
+fn draw_tooltip(p: &mut Painter, label: &str) {
+    let t = *p.theme;
+    let full = p.s.bounds();
+    p.rounded(full, 8, panel_line(&t), 255);
+    p.rounded(inset(full, 1), 7, if t.is_light() { t.surface } else { rgb(24, 31, 45) }, 255);
+    p.text_in(FontKind::Ui, full, label, t.text, Align::Center);
 }
 
 /// Battery cell with its charge level, a lightning bolt while charging, and
@@ -3002,13 +3351,22 @@ fn draw_wifi(
 fn draw_popup(p: &mut Painter, kind: &PopupKind, apps: &[AppEntry]) {
     let t = *p.theme;
     let full = p.s.bounds();
-    p.fill(full, t.surface);
+    p.rounded(full, POPUP_RADIUS, t.border, 255);
+    p.rounded(inset(full, 1), POPUP_RADIUS.saturating_sub(1), t.surface, 255);
     match kind {
-        PopupKind::Launcher { search, list, shown, list_focus, found } => {
-            p.text(FontKind::Large, 20, 18, "Applications", t.text);
+        PopupKind::Launcher { search, shown, found, selected, list_focus, top_row } => {
+            p.text_in(FontKind::Large, Rect::new(24, 16, LAUNCHER_W - 140, 32), "Applications", t.text, Align::Left);
+            p.text_in(
+                FontKind::Ui,
+                Rect::new(LAUNCHER_W as i32 - 124, 20, 100, 24),
+                "Alt+Space",
+                t.text_faint,
+                Align::Right,
+            );
             search.draw(p, !*list_focus);
+            let visible = launcher_visible_rows();
             if shown.is_empty() {
-                let r = list.rect;
+                let r = Rect::new(GRID_X, GRID_Y, LAUNCHER_W - 2 * GRID_X as u32, (TILE_H + TILE_GAP) * 2);
                 p.text_in(
                     FontKind::Ui,
                     r,
@@ -3017,16 +3375,79 @@ fn draw_popup(p: &mut Painter, kind: &PopupKind, apps: &[AppEntry]) {
                     Align::Center,
                 );
             } else {
-                list.draw(p, true);
+                let old = p.push_clip(Rect::new(0, GRID_Y - 4, LAUNCHER_W, LAUNCHER_H - GRID_Y as u32 - 44));
+                let first = *top_row * GRID_COLS;
+                let count = visible * GRID_COLS;
+                for slot in first..(first + count).min(shown.len()) {
+                    let tile = launcher_tile_rect(slot, *top_row);
+                    let sel = *selected == Some(slot);
+                    if sel {
+                        p.rounded(tile, 12, t.selection, 255);
+                        p.rounded(inset(tile, 1), 11, osyx_gfx::lerp(t.selection, t.accent, 28), 255);
+                    } else {
+                        p.rounded(tile, 12, t.raised, 200);
+                    }
+                    let (icon, name, dim) = match app_at(shown, slot) {
+                        Some(i) if i >= apps.len() => match found.get(i - apps.len()) {
+                            Some(a) => (a.icon, a.name.as_str(), false),
+                            None => (Icon::Program, "", true),
+                        },
+                        Some(i) => (apps[i].icon, apps[i].name.as_str(), false),
+                        None => {
+                            let g = shown.get(slot + 1).and_then(|&i| apps.get(i)).map_or("", |a| a.group.as_str());
+                            (Icon::Folder, g, true)
+                        }
+                    };
+                    let fg = if dim {
+                        t.text_faint
+                    } else if sel {
+                        t.text
+                    } else {
+                        t.text_dim
+                    };
+                    let ir = Rect::new(tile.x + (tile.w as i32 - 32) / 2, tile.y + 14, 32, 32);
+                    icon::draw(
+                        p,
+                        icon,
+                        ir,
+                        if sel {
+                            t.accent
+                        } else if dim {
+                            t.text_dim
+                        } else {
+                            t.text
+                        },
+                    );
+                    p.text_in(
+                        if sel { FontKind::Bold } else { FontKind::Ui },
+                        Rect::new(tile.x + 6, tile.y + 54, tile.w - 12, 32),
+                        name,
+                        fg,
+                        Align::Center,
+                    );
+                }
+                p.restore_clip(old);
             }
-            let footer = Rect::new(20, (LAUNCHER_H - 44) as i32, LAUNCHER_W - 40, 40);
-            p.hline(12, footer.y, LAUNCHER_W - 24, t.border);
-            let comment = list
-                .selected()
+            let footer_y = LAUNCHER_H as i32 - 46;
+            p.hline(24, footer_y, LAUNCHER_W - 48, t.border);
+            let comment = selected
                 .and_then(|i| app_at(shown, i))
                 .and_then(|i| apps.get(i).or_else(|| found.get(i - apps.len())))
                 .map_or("", |a| a.comment.as_str());
-            p.text_in(FontKind::Ui, footer, comment, t.text_dim, Align::Left);
+            p.text_in(
+                FontKind::Ui,
+                Rect::new(24, footer_y + 6, LAUNCHER_W - 150, 32),
+                comment,
+                t.text_dim,
+                Align::Left,
+            );
+            p.text_in(
+                FontKind::Ui,
+                Rect::new(LAUNCHER_W as i32 - 122, footer_y + 6, 98, 32),
+                &format!("{} apps", apps.len()),
+                t.text_faint,
+                Align::Right,
+            );
         }
         PopupKind::Menu { menu, .. } => menu.draw(p),
         PopupKind::Confirm { dialog } => dialog.draw(p),
@@ -3034,28 +3455,22 @@ fn draw_popup(p: &mut Painter, kind: &PopupKind, apps: &[AppEntry]) {
         PopupKind::Wifi { state, list, pass, message } => draw_wifi(p, state, list, pass.as_ref(), message),
         PopupKind::Drives { view } => drives::draw(p, view),
     }
-    // A one pixel frame (popups are square; PRISM adds the shadow).
-    p.fill(Rect::new(0, 0, full.w, 1), t.border);
-    p.fill(Rect::new(0, full.h as i32 - 1, full.w, 1), t.border);
-    p.fill(Rect::new(0, 0, 1, full.h), t.border);
-    p.fill(Rect::new(full.w as i32 - 1, 0, 1, full.h), t.border);
 }
 
 fn draw_note(p: &mut Painter, title: &str, body: &str) {
     let t = *p.theme;
     let full = p.s.bounds();
-    p.fill(full, t.surface);
-    p.fill(Rect::new(0, 0, 3, full.h), t.accent);
-    icon::draw(p, Icon::Bell, Rect::new(16, 16, 20, 20), t.accent);
+    p.rounded(full, NOTE_RADIUS, t.border, 255);
+    p.rounded(inset(full, 1), NOTE_RADIUS.saturating_sub(1), t.surface, 255);
+    p.rounded(Rect::new(12, 16, 3, full.h.saturating_sub(32)), 2, t.accent, 255);
+    icon::draw(p, Icon::Bell, Rect::new(24, 16, 20, 20), t.accent);
     let lh = p.fonts.line_height(FontKind::Bold);
-    p.text_in(FontKind::Bold, Rect::new(48, 12, full.w - 60, lh), title, t.text, Align::Left);
-    let lines = osyx_ui::widget::wrap_text(p.fonts, FontKind::Ui, body, full.w - 60);
+    p.text_in(FontKind::Bold, Rect::new(52, 12, full.w - 68, lh), title, t.text, Align::Left);
+    let lines = osyx_ui::widget::wrap_text(p.fonts, FontKind::Ui, body, full.w - 68);
     let ul = p.fonts.line_height(FontKind::Ui);
     for (i, l) in lines.iter().take(2).enumerate() {
-        p.text(FontKind::Ui, 48, 14 + lh as i32 + 4 + i as i32 * ul as i32, l, t.text_dim);
+        p.text(FontKind::Ui, 52, 14 + lh as i32 + 4 + i as i32 * ul as i32, l, t.text_dim);
     }
-    let r = inset(full, 0);
-    p.fill(Rect::new(r.x, r.bottom() as i32 - 1, r.w, 1), t.border);
 }
 
 /// Draws one of the desktop backgrounds. Style 0 is the OSyx wallpaper
@@ -3081,9 +3496,9 @@ fn paint_wallpaper(buf: &mut [u32], w: u32, h: u32, style: usize, image: Option<
         }
     }
     let (top, bottom, glow_a, glow_b) = match style {
-        2 => (rgb(22, 16, 34), rgb(8, 7, 14), rgb(92, 52, 150), rgb(30, 70, 140)),
-        3 => (rgb(9, 16, 22), rgb(4, 7, 10), rgb(20, 90, 110), rgb(26, 50, 110)),
-        _ => (rgb(14, 19, 33), rgb(6, 8, 14), rgb(34, 64, 150), rgb(20, 88, 122)),
+        2 => (rgb(22, 16, 34), rgb(8, 7, 14), rgb(99, 102, 241), rgb(30, 70, 140)),
+        3 => (rgb(9, 16, 22), rgb(4, 7, 10), rgb(20, 90, 110), rgb(56, 189, 248)),
+        _ => (rgb(11, 15, 23), rgb(20, 27, 41), rgb(99, 102, 241), rgb(56, 189, 248)),
     };
     s.gradient_v(Rect::new(0, 0, w, h), top, bottom);
     let (fw, fh) = (w as i32, h as i32);
@@ -3125,8 +3540,5 @@ fn paint_wallpaper(buf: &mut [u32], w: u32, h: u32, style: usize, image: Option<
             p.segment(fx(a), fx(b), 3 << 7, rgb(200, 215, 248), 150);
         }
     }
-    let lh = fonts.line_height(FontKind::Ui);
-    let label = "OSyx  ·  PRISM";
-    let tw = fonts.measure(FontKind::Ui, label);
-    p.text_alpha(FontKind::Ui, fw - tw as i32 - 24, fh - PANEL_H as i32 - lh as i32 - 16, label, theme.text_dim, 110);
+    let _ = fonts;
 }

@@ -82,6 +82,53 @@ pub enum Align {
     Right,
 }
 
+const MASK_R: usize = 16;
+
+const CORNER_MASKS: [[u16; MASK_R * MASK_R]; MASK_R + 1] = build_corner_masks();
+
+const fn build_corner_masks() -> [[u16; MASK_R * MASK_R]; MASK_R + 1] {
+    let mut table = [[0u16; MASK_R * MASK_R]; MASK_R + 1];
+    let mut r = 1usize;
+    while r <= MASK_R {
+        let reach = r as i64 * 256 + 128;
+        let mut cy = 1usize;
+        while cy <= r {
+            let dy = ((cy as i64) << 8) - 128;
+            let mut cx = 1usize;
+            while cx <= r {
+                let dx = ((cx as i64) << 8) - 128;
+                let dist = osyx_gfx::isqrt((dx * dx + dy * dy) as u64) as i64;
+                let mut cov = reach - dist;
+                if cov < 0 {
+                    cov = 0;
+                }
+                if cov > 256 {
+                    cov = 256;
+                }
+                table[r][(cy - 1) * MASK_R + (cx - 1)] = cov as u16;
+                cx += 1;
+            }
+            cy += 1;
+        }
+        r += 1;
+    }
+    table
+}
+
+#[inline]
+fn corner_coverage(cx: i32, cy: i32, rad: i32) -> u32 {
+    if rad <= 0 || cx <= 0 || cy <= 0 || cx > rad || cy > rad {
+        return 256;
+    }
+    if rad <= MASK_R as i32 {
+        return CORNER_MASKS[rad as usize][(cy as usize - 1) * MASK_R + (cx as usize - 1)] as u32;
+    }
+    let dx = ((cx as i64) << 8) - 128;
+    let dy = ((cy as i64) << 8) - 128;
+    let dist = isqrt((dx * dx + dy * dy) as u64) as i64;
+    ((rad as i64) * 256 + 128 - dist).clamp(0, 256) as u32
+}
+
 /// Draws into a surface, clipped to a rectangle.
 pub struct Painter<'a, 'b> {
     pub s: &'a mut Surface<'b>,
@@ -138,7 +185,6 @@ impl<'a, 'b> Painter<'a, 'b> {
             return;
         }
         let rad = radius.min(r.w / 2).min(r.h / 2) as i32;
-        let rad_fx = (rad as i64) << 8;
         let w = r.w as i32;
         let h = r.h as i32;
         let mid_x0 = r.x + rad;
@@ -168,11 +214,7 @@ impl<'a, 'b> Painter<'a, 'b> {
             let left_end = ax1.min(mid_x0);
             for x in ax0..left_end {
                 let lx = x - r.x;
-                let cx = rad - lx;
-                let dx = ((cx as i64) << 8) - 128;
-                let dy = ((cy as i64) << 8) - 128;
-                let dist = isqrt((dx * dx + dy * dy) as u64) as i64;
-                let cov = (rad_fx + 128 - dist).clamp(0, 256) as u32;
+                let cov = corner_coverage(rad - lx, cy, rad);
                 let a = (alpha * cov) >> 8;
                 if a > 0 {
                     let p = &mut row[x as usize];
@@ -193,11 +235,7 @@ impl<'a, 'b> Painter<'a, 'b> {
             let right_start = ax0.max(mid_x1);
             for x in right_start..ax1 {
                 let lx = x - r.x;
-                let cx = lx - (w - rad) + 1;
-                let dx = ((cx as i64) << 8) - 128;
-                let dy = ((cy as i64) << 8) - 128;
-                let dist = isqrt((dx * dx + dy * dy) as u64) as i64;
-                let cov = (rad_fx + 128 - dist).clamp(0, 256) as u32;
+                let cov = corner_coverage(lx - (w - rad) + 1, cy, rad);
                 let a = (alpha * cov) >> 8;
                 if a > 0 {
                     let p = &mut row[x as usize];

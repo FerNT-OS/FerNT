@@ -110,6 +110,41 @@ pub mod corner {
     pub const ALL: u8 = TOP | BOTTOM;
 }
 
+const MASK_R: usize = 16;
+
+/// Precomputed quarter-circle coverage for radii up to [`MASK_R`], so the
+/// common window corners never call `isqrt` per frame.
+const CORNER_MASKS: [[u16; MASK_R * MASK_R]; MASK_R + 1] = build_corner_masks();
+
+const fn build_corner_masks() -> [[u16; MASK_R * MASK_R]; MASK_R + 1] {
+    let mut table = [[0u16; MASK_R * MASK_R]; MASK_R + 1];
+    let mut r = 1usize;
+    while r <= MASK_R {
+        let reach = r as i64 * 256 + 128;
+        let mut cy = 1usize;
+        while cy <= r {
+            let dy = ((cy as i64) << 8) - 128;
+            let mut cx = 1usize;
+            while cx <= r {
+                let dx = ((cx as i64) << 8) - 128;
+                let dist = isqrt((dx * dx + dy * dy) as u64) as i64;
+                let mut cov = reach - dist;
+                if cov < 0 {
+                    cov = 0;
+                }
+                if cov > 256 {
+                    cov = 256;
+                }
+                table[r][(cy - 1) * MASK_R + (cx - 1)] = cov as u16;
+                cx += 1;
+            }
+            cy += 1;
+        }
+        r += 1;
+    }
+    table
+}
+
 /// Coverage (0..=256) of pixel (`lx`, `ly`) of a `w`x`h` rectangle whose
 /// `corners` are rounded with radius `r`.
 pub fn corner_coverage(lx: i32, ly: i32, w: i32, h: i32, r: i32, corners: u8) -> u32 {
@@ -138,6 +173,9 @@ pub fn corner_coverage(lx: i32, ly: i32, w: i32, h: i32, r: i32, corners: u8) ->
     };
     if corners & bit == 0 {
         return 256;
+    }
+    if r <= MASK_R as i32 {
+        return CORNER_MASKS[r as usize][(cy as usize - 1) * MASK_R + (cx as usize - 1)] as u32;
     }
     let dx = ((cx as i64) << 8) - 128;
     let dy = ((cy as i64) << 8) - 128;
@@ -271,7 +309,8 @@ pub struct ShadowTables {
 impl ShadowTables {
     pub fn new(size: u32, radius: u32) -> ShadowTables {
         let falloff = |d256: i64| -> u16 {
-            // d256: distance outside the edge in 1/256 px.
+            // d256: distance outside the edge in 1/256 px. A tight contact
+            // shadow plus a broad penumbra approximate a two-pass blur.
             if d256 <= 0 {
                 return 256;
             }
@@ -280,7 +319,9 @@ impl ShadowTables {
                 return 0;
             }
             let t = 256 - d256 * 256 / s; // 256 .. 0
-            ((t * t) >> 8) as u16
+            let quad = (t * t) >> 8;
+            let cubic = (quad * t) >> 8;
+            ((quad * 3 + cubic + 2) >> 2).min(256) as u16
         };
         let edge = (0..size).map(|d| falloff(d as i64 * 256 + 128)).collect();
         let n = size + radius;
@@ -384,6 +425,69 @@ impl ShadowTables {
     }
 }
 
+// ---- title bar glyphs ---------------------------------------------------------
+
+/// Precomputed 16x16 coverage masks (0..=255) for vector title bar glyphs,
+/// built once at compile time with 4x4 supersampling.
+pub type GlyphMask = [[u8; 16]; 16];
+
+const fn build_glyph(kind: u8) -> GlyphMask {
+    let mut mask = [[0u8; 16]; 16];
+    let mut y = 0usize;
+    while y < 16 {
+        let mut x = 0usize;
+        while x < 16 {
+            let mut hits = 0u8;
+            let mut sy = 0usize;
+            while sy < 4 {
+                let py = y as i32 * 8 + sy as i32 * 2 + 1;
+                let mut sx = 0usize;
+                while sx < 4 {
+                    let px = x as i32 * 8 + sx as i32 * 2 + 1;
+                    let inside = match kind {
+                        0 => px >= 24 && px <= 104 && py >= 60 && py <= 68,
+                        1 => {
+                            let outer = px >= 24 && px <= 104 && py >= 24 && py <= 104;
+                            let inner = px > 36 && px < 92 && py > 36 && py < 92;
+                            outer && !inner
+                        }
+                        2 => {
+                            let front_outer = px >= 16 && px <= 88 && py >= 40 && py <= 104;
+                            let front_inner = px > 28 && px < 76 && py > 52 && py < 100;
+                            if front_outer {
+                                !front_inner
+                            } else {
+                                let back_outer = px >= 40 && px <= 104 && py >= 16 && py <= 80;
+                                let back_inner = px > 52 && px < 92 && py > 28 && py < 68;
+                                back_outer && !back_inner
+                            }
+                        }
+                        _ => {
+                            let d1 = (px - py).abs() <= 9 && px + py >= 64 && px + py <= 192;
+                            let d2 = (px + py - 128).abs() <= 9 && (px - py).abs() <= 64;
+                            d1 || d2
+                        }
+                    };
+                    if inside {
+                        hits += 1;
+                    }
+                    sx += 1;
+                }
+                sy += 1;
+            }
+            mask[y][x] = ((hits as u16 * 255 + 8) / 16) as u8;
+            x += 1;
+        }
+        y += 1;
+    }
+    mask
+}
+
+pub const GLYPH_MINIMIZE: GlyphMask = build_glyph(0);
+pub const GLYPH_MAXIMIZE: GlyphMask = build_glyph(1);
+pub const GLYPH_RESTORE: GlyphMask = build_glyph(2);
+pub const GLYPH_CLOSE: GlyphMask = build_glyph(3);
+
 // ---- pointer ------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -400,105 +504,61 @@ pub enum CursorShape {
     Move,
 }
 
-const ARROW: [&str; 19] = [
-    "#",
-    "##",
-    "#.#",
-    "#..#",
-    "#...#",
-    "#....#",
-    "#.....#",
-    "#......#",
-    "#.......#",
-    "#........#",
-    "#.........#",
-    "#......####",
-    "#...#..#",
-    "#..##..#",
-    "#.#  #..#",
-    "##   #..#",
-    "#     #..#",
-    "      #..#",
-    "       ##",
-];
-
-const RESIZE_H: [&str; 9] = [
-    "   #     #   ",
-    "  ##     ##  ",
-    " #.#######.# ",
-    "#...........#",
-    " #.#######.# ",
-    "  ##     ##  ",
-    "   #     #   ",
-    "",
-    "",
-];
-
-const MOVE: [&str; 13] = [
-    "      #      ",
-    "     #.#     ",
-    "    #...#    ",
-    "     #.#     ",
-    "  #  #.#  #  ",
-    " ##  #.#  ## ",
-    "#...........#",
-    " ##  #.#  ## ",
-    "  #  #.#  #  ",
-    "     #.#     ",
-    "    #...#    ",
-    "     #.#     ",
-    "      #      ",
-];
-
 const CURSOR_FILL: Color = 0xF4F6FA;
 const CURSOR_EDGE: Color = 0x0B0F18;
+const CURSOR_GRID: usize = 40;
+const CURSOR_OFF: i32 = 12;
+const CURSOR_SUPERSAMPLE: i32 = 4;
 
 impl CursorShape {
-    /// The bitmap rows and the hot spot.
-    fn bitmap(self) -> (Vec<Vec<u8>>, (i32, i32)) {
-        let rows = |src: &[&str]| src.iter().map(|r| r.bytes().collect::<Vec<u8>>()).collect::<Vec<_>>();
+    fn polygons(self) -> Vec<Vec<(f32, f32)>> {
         match self {
-            CursorShape::Arrow => (rows(&ARROW), (0, 0)),
-            CursorShape::ResizeH => (rows(&RESIZE_H[..7]), (6, 3)),
-            CursorShape::ResizeV => (transpose(&rows(&RESIZE_H[..7])), (3, 6)),
-            CursorShape::Move => (rows(&MOVE), (6, 6)),
-            CursorShape::ResizeNwse => (diagonal(false), (5, 5)),
-            CursorShape::ResizeNesw => (diagonal(true), (5, 5)),
+            CursorShape::Arrow => vec![vec![
+                (0.0, 0.0),
+                (0.0, 16.4),
+                (4.3, 13.0),
+                (7.1, 19.4),
+                (9.3, 18.5),
+                (6.5, 12.2),
+                (11.2, 12.2),
+                (1.2, 0.0),
+            ]],
+            CursorShape::ResizeH => centered_arrow(1.0, 0.0),
+            CursorShape::ResizeV => centered_arrow(0.0, 1.0),
+            CursorShape::ResizeNwse => centered_arrow(0.707_106_8, 0.707_106_8),
+            CursorShape::ResizeNesw => centered_arrow(0.707_106_8, -0.707_106_8),
+            CursorShape::Move => {
+                let mut v = centered_arrow(1.0, 0.0);
+                v.extend(centered_arrow(0.0, 1.0));
+                v
+            }
         }
     }
 }
 
-fn transpose(m: &[Vec<u8>]) -> Vec<Vec<u8>> {
-    let w = m.iter().map(|r| r.len()).max().unwrap_or(0);
-    (0..w).map(|x| m.iter().map(|r| r.get(x).copied().unwrap_or(b' ')).collect()).collect()
+fn centered_arrow(c: f32, s: f32) -> Vec<Vec<(f32, f32)>> {
+    let rotate = |poly: Vec<(f32, f32)>| -> Vec<(f32, f32)> {
+        poly.into_iter().map(|(x, y)| (x * c - y * s + 0.5, x * s + y * c + 0.5)).collect()
+    };
+    vec![
+        rotate(vec![(-4.8, -1.6), (4.8, -1.6), (4.8, 1.6), (-4.8, 1.6)]),
+        rotate(vec![(4.8, -4.0), (8.2, 0.0), (4.8, 4.0)]),
+        rotate(vec![(-4.8, -4.0), (-8.2, 0.0), (-4.8, 4.0)]),
+    ]
 }
 
-/// A diagonal double arrow, 11x11.
-fn diagonal(mirror: bool) -> Vec<Vec<u8>> {
-    let n = 11usize;
-    let mut m = vec![vec![b' '; n]; n];
-    for i in 0..n {
-        m[i][i] = b'.';
-        if i > 0 {
-            m[i][i - 1] = b'#';
+fn point_in_polygon(poly: &[(f32, f32)], x: f32, y: f32) -> bool {
+    let mut inside = false;
+    let mut j = poly.len() - 1;
+    for i in 0..poly.len() {
+        let (xi, yi) = poly[i];
+        let (xj, yj) = poly[j];
+        if (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi {
+            inside = !inside;
         }
-        if i + 1 < n {
-            m[i][i + 1] = b'#';
-        }
+        j = i;
     }
-    // Arrow heads at both ends.
-    for k in 0..4 {
-        m[0][k] = if m[0][k] == b' ' { b'#' } else { m[0][k] };
-        m[k][0] = if m[k][0] == b' ' { b'#' } else { m[k][0] };
-        m[n - 1][n - 1 - k] = if m[n - 1][n - 1 - k] == b' ' { b'#' } else { m[n - 1][n - 1 - k] };
-        m[n - 1 - k][n - 1] = if m[n - 1 - k][n - 1] == b' ' { b'#' } else { m[n - 1 - k][n - 1] };
-    }
-    if mirror {
-        for row in &mut m {
-            row.reverse();
-        }
-    }
-    m
+    inside
 }
 
 /// A rasterised pointer image.
@@ -511,24 +571,63 @@ pub struct Cursor {
 
 impl Cursor {
     pub fn new(shape: CursorShape) -> Cursor {
-        let (rows, (hx, hy)) = shape.bitmap();
+        let polys = shape.polygons();
+        let mut cov = [[0u8; CURSOR_GRID]; CURSOR_GRID];
+        for gy in 0..CURSOR_GRID {
+            for gx in 0..CURSOR_GRID {
+                let x = gx as i32 - CURSOR_OFF;
+                let y = gy as i32 - CURSOR_OFF;
+                let mut hits = 0u8;
+                for sy in 0..CURSOR_SUPERSAMPLE {
+                    for sx in 0..CURSOR_SUPERSAMPLE {
+                        let px = x as f32 + (sx as f32 + 0.5) / CURSOR_SUPERSAMPLE as f32;
+                        let py = y as f32 + (sy as f32 + 0.5) / CURSOR_SUPERSAMPLE as f32;
+                        if polys.iter().any(|poly| point_in_polygon(poly, px, py)) {
+                            hits += 1;
+                        }
+                    }
+                }
+                cov[gy][gx] = hits;
+            }
+        }
         let mut pixels = Vec::new();
-        // A soft shadow one pixel down/right first, then the shape.
-        for (y, row) in rows.iter().enumerate() {
-            for (x, &b) in row.iter().enumerate() {
-                if b != b' ' {
-                    pixels.push(((x as i32 - hx + 1) as i8, (y as i32 - hy + 2) as i8, 0, 70));
+        // Soft drop shadow shifted down-right first, then the crisp shape.
+        for gy in 1..CURSOR_GRID - 1 {
+            for gx in 1..CURSOR_GRID - 1 {
+                let mut sum = 0u32;
+                for ny in gy - 1..=gy + 1 {
+                    for nx in gx - 1..=gx + 1 {
+                        sum += cov[ny][nx] as u32;
+                    }
+                }
+                let blurred = sum / 9;
+                if blurred >= 4 {
+                    let x = gx as i32 - CURSOR_OFF + 1;
+                    let y = gy as i32 - CURSOR_OFF + 2;
+                    pixels.push((x as i8, y as i8, 0, (blurred * 6).min(96) as u16));
                 }
             }
         }
-        for (y, row) in rows.iter().enumerate() {
-            for (x, &b) in row.iter().enumerate() {
-                let c = match b {
-                    b'#' => CURSOR_EDGE,
-                    b'.' => CURSOR_FILL,
-                    _ => continue,
-                };
-                pixels.push(((x as i32 - hx) as i8, (y as i32 - hy) as i8, c, 256));
+        let full = CURSOR_SUPERSAMPLE * CURSOR_SUPERSAMPLE;
+        for gy in 0..CURSOR_GRID {
+            for gx in 0..CURSOR_GRID {
+                let c = cov[gy][gx];
+                if c == 0 {
+                    continue;
+                }
+                let interior = c as i32 == full
+                    && gx > 0
+                    && gy > 0
+                    && gx + 1 < CURSOR_GRID
+                    && gy + 1 < CURSOR_GRID
+                    && cov[gy - 1][gx] as i32 == full
+                    && cov[gy + 1][gx] as i32 == full
+                    && cov[gy][gx - 1] as i32 == full
+                    && cov[gy][gx + 1] as i32 == full;
+                let color = if interior { CURSOR_FILL } else { CURSOR_EDGE };
+                let x = gx as i32 - CURSOR_OFF;
+                let y = gy as i32 - CURSOR_OFF;
+                pixels.push((x as i8, y as i8, color, (c as u16 * 16).min(256)));
             }
         }
         let bounds =

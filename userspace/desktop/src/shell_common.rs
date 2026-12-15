@@ -264,11 +264,16 @@ pub fn configured_theme() -> Theme {
         "Yellow" => (240, 200, 60),
         "Green" => (80, 196, 120),
         "Graphite" => (140, 146, 160),
-        _ => (76, 141, 255),
+        _ => (56, 189, 248),
     };
     theme.accent = osyx_gfx::rgb(r, g, b);
-    theme.accent_hover = osyx_gfx::rgb(r.saturating_add(20), g.saturating_add(20), b.saturating_add(20));
-    theme.accent_pressed = osyx_gfx::rgb(r.saturating_sub(20), g.saturating_sub(20), b.saturating_sub(20));
+    theme.accent_hover = osyx_gfx::rgb(r.saturating_add(28), g.saturating_add(20), b.saturating_add(8));
+    theme.accent_pressed = osyx_gfx::rgb(r.saturating_sub(28), g.saturating_sub(20), b.saturating_sub(8));
+    theme.on_accent = if scheme::current() == osyx_ui::theme::Scheme::Dark {
+        osyx_gfx::rgb(11, 18, 32)
+    } else {
+        osyx_gfx::rgb(255, 255, 255)
+    };
     theme
 }
 

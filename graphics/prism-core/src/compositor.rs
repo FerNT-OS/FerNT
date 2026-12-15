@@ -387,6 +387,10 @@ pub struct Compositor {
     motion_rest: (i32, i32),
     buttons: u32,
     hover: Option<(WindowId, Part)>,
+    /// Eased fade-in of the hovered title bar button highlight.
+    hover_fade: Option<(WindowId, Part, Fade)>,
+    /// Eased fade-out of the previously hovered button.
+    hover_out: Option<(WindowId, Part, Fade)>,
     pointer_in: Option<WindowId>,
     grab: Option<Grab>,
     file_drag: Option<(WindowId, String, i32, i32)>,
@@ -445,6 +449,8 @@ impl Compositor {
             motion_rest: (0, 0),
             buttons: 0,
             hover: None,
+            hover_fade: None,
+            hover_out: None,
             pointer_in: None,
             grab: None,
             file_drag: None,
@@ -460,7 +466,7 @@ impl Compositor {
             clipboard_seq: 0,
             palette: theme::Palette::DARK,
             shadow: ShadowTables::new(theme::SHADOW, theme::RADIUS),
-            popup_shadow: ShadowTables::new(12, theme::RADIUS),
+            popup_shadow: ShadowTables::new(16, theme::RADIUS),
             font: PropFont::parse(TITLE_FONT).expect("embedded title font"),
             last_title_click: None,
             alt_tab: None,
@@ -1115,7 +1121,7 @@ impl Compositor {
             cl.windows.remove(&w.local);
             if let Some(s) = cl.surfaces.get_mut(&w.surface) {
                 s.window = None;
-                if animate && w.visible() && w.role == Role::Normal && !s.pixels.is_empty() {
+                if animate && w.visible() && matches!(w.role, Role::Normal | Role::Popup) && !s.pixels.is_empty() {
                     self.ghosts.push(Ghost {
                         rect: w.rect,
                         decorated: w.decorated,
@@ -1348,7 +1354,7 @@ impl Compositor {
                 if let Some(w) = self.windows.get_mut(&id) {
                     if w.minimized {
                         w.minimized = false;
-                        w.fade = Some(Fade { start: self.now, from: 64, to: 256, dur: theme::FADE_IN_MS });
+                        w.fade = Some(Fade { start: self.now, from: 128, to: 256, dur: theme::FADE_IN_MS });
                         let b = w.bounds();
                         self.damage.add(b, self.screen);
                         self.list_dirty = true;
@@ -1371,6 +1377,25 @@ impl Compositor {
                 }
             }
             Action::Minimize => {
+                let ghost = self.windows.get(&id).and_then(|w| {
+                    if w.role != Role::Normal || w.minimized || !w.visible() {
+                        return None;
+                    }
+                    let s = self.clients.get(&w.client)?.surfaces.get(&w.surface)?;
+                    (!s.pixels.is_empty()).then(|| Ghost {
+                        rect: w.rect,
+                        decorated: w.decorated,
+                        title: w.title.clone(),
+                        pixels: s.pixels.clone(),
+                        width: s.width,
+                        height: s.height,
+                        alpha: s.alpha,
+                        fade: Fade { start: self.now, from: w.opacity(self.now), to: 0, dur: theme::FADE_OUT_MS },
+                    })
+                });
+                if let Some(g) = ghost {
+                    self.ghosts.push(g);
+                }
                 if let Some(w) = self.windows.get_mut(&id) {
                     if w.role != Role::Normal || w.minimized {
                         return;
@@ -1656,11 +1681,46 @@ impl Compositor {
         }
     }
 
+    fn button_hover_alpha(&self, win: WindowId, part: Part, now: u64) -> u32 {
+        if let Some((id, p, f)) = &self.hover_fade {
+            if *id == win && *p == part {
+                return f.value(now);
+            }
+        }
+        if let Some((id, p, f)) = &self.hover_out {
+            if *id == win && *p == part {
+                return f.value(now);
+            }
+        }
+        if self.hover == Some((win, part)) {
+            256
+        } else {
+            0
+        }
+    }
+
     /// Recomputes what is under the pointer: enter/leave events, button
     /// hover highlights and the cursor shape.
     fn update_hover(&mut self) {
         let hit = self.top_window_at(self.ptr_x, self.ptr_y);
         if hit != self.hover {
+            let is_button =
+                |h: Option<(WindowId, Part)>| matches!(h, Some((_, Part::Close | Part::Maximize | Part::Minimize)));
+            if is_button(self.hover) || is_button(hit) {
+                if let Some((id, part)) = self.hover {
+                    if is_button(self.hover) {
+                        let from = self.button_hover_alpha(id, part, self.now);
+                        self.hover_out = Some((id, part, Fade { start: self.now, from, to: 0, dur: theme::HOVER_MS }));
+                    }
+                    self.hover_fade = None;
+                }
+                if let Some((id, part)) = hit {
+                    if is_button(hit) {
+                        self.hover_fade =
+                            Some((id, part, Fade { start: self.now, from: 0, to: 256, dur: theme::HOVER_MS }));
+                    }
+                }
+            }
             for h in [self.hover, hit].into_iter().flatten() {
                 if matches!(h.1, Part::Close | Part::Maximize | Part::Minimize) {
                     if let Some(w) = self.windows.get(&h.0) {
@@ -2075,6 +2135,13 @@ impl Compositor {
             osyx_input::KEY_REPEAT => proto::key_state::REPEAT,
             _ => proto::key_state::DOWN,
         };
+        // Alt+Space opens the shell launcher, whoever has focus.
+        if usage == key::SPACE && mods & modifier::ALT != 0 {
+            if let Some((c, l)) = self.shell_panel() {
+                self.send(c, Event::Key { window: l, usage, state, modifiers: mods, text: None });
+            }
+            return;
+        }
         // The Super key, Super+key shortcuts and the volume keys belong to
         // the shell, whoever has focus.
         let shell_key = matches!(usage, key::LEFT_GUI | key::RIGHT_GUI | key::MUTE | key::VOLUME_UP | key::VOLUME_DOWN);
@@ -2096,7 +2163,10 @@ impl Compositor {
     /// Milliseconds until the next frame is needed: 0 = now (damage
     /// pending), `None` = idle.
     pub fn next_frame_in(&self, now: u64) -> Option<u64> {
-        let anim = self.windows.values().any(|w| w.fade.is_some()) || !self.ghosts.is_empty();
+        let anim = self.windows.values().any(|w| w.fade.is_some())
+            || !self.ghosts.is_empty()
+            || self.hover_fade.is_some()
+            || self.hover_out.is_some();
         if !self.damage.is_empty() || anim {
             return Some(0);
         }
@@ -2126,6 +2196,12 @@ impl Compositor {
         for g in &self.ghosts {
             anim_damage.push(g.bounds());
         }
+        for h in [&self.hover_fade, &self.hover_out].into_iter().flatten() {
+            if let Some(w) = self.windows.get(&h.0) {
+                let f = w.frame();
+                anim_damage.push(Rect::new(f.x, f.y, f.w, theme::TITLE_HEIGHT));
+            }
+        }
         for r in anim_damage {
             self.damage.add(r, screen);
         }
@@ -2134,6 +2210,12 @@ impl Compositor {
             self.compose(target, *r, now);
         }
         self.ghosts.retain(|g| !g.fade.done(now));
+        if self.hover_fade.as_ref().is_some_and(|h| h.2.done(now)) {
+            self.hover_fade = None;
+        }
+        if self.hover_out.as_ref().is_some_and(|h| h.2.done(now)) {
+            self.hover_out = None;
+        }
         // Frame callbacks for content that has now reached the screen.
         let mut done = Vec::new();
         for (cid, cl) in self.clients.iter_mut() {
@@ -2210,12 +2292,23 @@ impl Compositor {
             tables.draw(target, sr, frame, strength, clip);
         }
         if w.decorated {
-            self.draw_title_bar(target, w, focused, opacity, clip);
+            self.draw_title_bar(target, w, focused, opacity, clip, now);
         }
         self.draw_content(target, w, opacity, clip);
         if w.decorated {
-            let (c, a) = if focused { (self.palette.accent, 70) } else { (self.palette.outline_inactive, 22) };
+            let (c, a) = if focused { (self.palette.accent, 80) } else { (self.palette.outline_inactive, 26) };
             draw::outline_rounded(target, frame, theme::RADIUS, c, a * opacity / 256, clip);
+            if frame.w > 4 && frame.h > 4 {
+                let inner = Rect::new(frame.x + 1, frame.y + 1, frame.w - 2, frame.h - 2);
+                draw::outline_rounded(
+                    target,
+                    inner,
+                    theme::RADIUS.saturating_sub(1),
+                    theme::INNER_HIGHLIGHT,
+                    theme::INNER_HIGHLIGHT_ALPHA * opacity / 256,
+                    clip,
+                );
+            }
         }
     }
 
@@ -2251,9 +2344,11 @@ impl Compositor {
             if part.is_empty() {
                 continue;
             }
-            // Body behind uncovered or translucent content.
+            // Glass body behind uncovered content; translucent surfaces let
+            // the backdrop show through instead of painting an opaque body.
             if px.is_none_or(|p| p.alpha) || covered.intersect(&part) != part {
-                fill_body(target, part, covered, px.is_some_and(|p| p.alpha), opacity, self.palette.window_body);
+                let translucent = px.is_some_and(|p| p.alpha) && covered.intersect(&part) == part;
+                fill_body(target, part, covered, translucent, opacity, self.palette.window_body);
             }
             if let Some(p) = &px {
                 draw::blit(target, rect.x, rect.y, p, opacity, part.intersect(&covered));
@@ -2279,7 +2374,8 @@ impl Compositor {
                         let lx = (pxx - rect.x) as u32;
                         let ly = (py - rect.y) as u32;
                         let dst = &mut target.row_mut(py as u32)[pxx as usize];
-                        let body = draw::tint(*dst, self.palette.window_body, a);
+                        let glass = a * theme::GLASS_ALPHA / 256;
+                        let body = draw::tint(*dst, self.palette.window_body, glass);
                         *dst = match &px {
                             Some(p) if lx < p.width && ly < p.height => {
                                 let s = p.get(lx, ly);
@@ -2297,14 +2393,14 @@ impl Compositor {
         }
     }
 
-    fn draw_title_bar(&self, target: &mut Surface, w: &Window, focused: bool, opacity: u32, clip: Rect) {
+    fn draw_title_bar(&self, target: &mut Surface, w: &Window, focused: bool, opacity: u32, clip: Rect, now: u64) {
         let f = w.frame();
         let bar = Rect::new(f.x, f.y, f.w, theme::TITLE_HEIGHT);
         if bar.intersect(&clip).is_empty() {
             return;
         }
         let bg = if focused { self.palette.title_active } else { self.palette.title_inactive };
-        draw::fill_rounded(target, bar, theme::RADIUS, corner::TOP, bg, opacity, clip);
+        draw::fill_rounded(target, bar, theme::RADIUS, corner::TOP, bg, theme::GLASS_ALPHA * opacity / 256, clip);
         // Title text, ellipsized before the buttons.
         let buttons = w.buttons();
         let text_x = bar.x + 16;
@@ -2334,15 +2430,33 @@ impl Compositor {
             if part == Part::Maximize && !w.resizable {
                 continue;
             }
-            let is_hover = hovered == Some(part);
+            let hover_alpha = if hovered == Some(part) {
+                match &self.hover_fade {
+                    Some((id, p, f)) if *id == w.id && *p == part => f.value(now),
+                    _ => 256,
+                }
+            } else {
+                match &self.hover_out {
+                    Some((id, p, f)) if *id == w.id && *p == part => f.value(now),
+                    _ => 0,
+                }
+            };
             if pressed == Some(part) {
                 let c = if part == Part::Close { self.palette.close_hover } else { self.palette.button_pressed };
-                draw::fill_rounded(target, r, 7, corner::ALL, c, opacity, clip);
-            } else if is_hover {
+                draw::fill_rounded(target, r, 8, corner::ALL, c, opacity, clip);
+            } else if hover_alpha > 0 {
                 let c = if part == Part::Close { self.palette.close_hover } else { self.palette.button_hover };
-                draw::fill_rounded(target, r, 7, corner::ALL, c, opacity, clip);
+                draw::fill_rounded(
+                    target,
+                    r,
+                    if part == Part::Close { 12 } else { 8 },
+                    corner::ALL,
+                    c,
+                    hover_alpha * opacity / 256,
+                    clip,
+                );
             }
-            let glyph = if is_hover && part == Part::Close {
+            let glyph = if part == Part::Close && (pressed == Some(part) || hover_alpha >= 128) {
                 0xFFFFFF
             } else if focused {
                 self.palette.glyph
@@ -2369,7 +2483,15 @@ impl Compositor {
         );
         if g.decorated {
             let bar = Rect::new(frame.x, frame.y, frame.w, t);
-            draw::fill_rounded(target, bar, theme::RADIUS, corner::TOP, self.palette.title_inactive, opacity, clip);
+            draw::fill_rounded(
+                target,
+                bar,
+                theme::RADIUS,
+                corner::TOP,
+                self.palette.title_inactive,
+                theme::GLASS_ALPHA * opacity / 256,
+                clip,
+            );
             let ty = bar.y + ((t - self.font.line_height()) / 2) as i32;
             let (shown, _) = self.font.ellipsize(&g.title, frame.w.saturating_sub(120));
             self.font.draw_clipped(
@@ -2383,7 +2505,7 @@ impl Compositor {
             );
         }
         let body = Rect::new(g.rect.x, g.rect.y, g.rect.w, g.rect.h).intersect(&clip);
-        target.blend_rect(body, self.palette.window_body, 255 * opacity / 256);
+        target.blend_rect(body, self.palette.window_body, theme::GLASS_ALPHA * opacity / 256);
         if let Some(p) = Pixels::new(&g.pixels, g.width, g.height, g.width, g.alpha) {
             draw::blit(target, g.rect.x, g.rect.y, &p, opacity, g.rect.intersect(&clip));
         }
@@ -2397,7 +2519,7 @@ fn unknown() -> ProtocolError {
 /// Fills the window body colour in `part` where the surface does not
 /// cover it (or everywhere, under translucent content).
 fn fill_body(target: &mut Surface, part: Rect, covered: Rect, translucent: bool, opacity: u32, body: u32) {
-    let alpha = 255 * opacity / 256;
+    let alpha = theme::GLASS_ALPHA * opacity / 256;
     if translucent {
         target.blend_rect(part, body, alpha);
         return;
@@ -2421,53 +2543,36 @@ fn fill_body(target: &mut Surface, part: Rect, covered: Rect, translucent: bool,
     }
 }
 
-/// Minimize, maximize/restore and close glyphs.
+/// Minimize, maximize/restore and close glyphs from precomputed masks.
 fn draw_button_glyph(target: &mut Surface, part: Part, r: Rect, maximized: bool, c: u32, opacity: u32, clip: Rect) {
-    let cx = r.x + r.w as i32 / 2;
-    let cy = r.y + r.h as i32 / 2;
-    let a = opacity;
-    let mut px = |x: i32, y: i32, cov: u32| {
-        if x >= clip.x
-            && y >= clip.y
-            && (x as i64) < clip.right()
-            && (y as i64) < clip.bottom()
-            && target.bounds().intersect(&Rect::new(x, y, 1, 1)) == Rect::new(x, y, 1, 1)
-        {
-            let p = &mut target.row_mut(y as u32)[x as usize];
-            *p = draw::tint(*p, c, cov * a / 256);
-        }
+    let mask = match part {
+        Part::Minimize => &draw::GLYPH_MINIMIZE,
+        Part::Maximize if maximized => &draw::GLYPH_RESTORE,
+        Part::Maximize => &draw::GLYPH_MAXIMIZE,
+        Part::Close => &draw::GLYPH_CLOSE,
+        _ => return,
     };
-    match part {
-        Part::Minimize => {
-            for x in cx - 5..=cx + 5 {
-                px(x, cy + 1, 256);
-                px(x, cy + 2, 90);
+    let ox = r.x + (r.w as i32 - 16) / 2;
+    let oy = r.y + (r.h as i32 - 16) / 2;
+    let bounds = target.bounds();
+    for (my, row) in mask.iter().enumerate() {
+        let y = oy + my as i32;
+        if y < clip.y || (y as i64) >= clip.bottom() || y < 0 || y as u32 >= bounds.h {
+            continue;
+        }
+        for (mx, &m) in row.iter().enumerate() {
+            if m == 0 {
+                continue;
+            }
+            let x = ox + mx as i32;
+            if x < clip.x || (x as i64) >= clip.right() || x < 0 || x as u32 >= bounds.w {
+                continue;
+            }
+            let a = (m as u32 * opacity) / 255;
+            if a > 0 {
+                let p = &mut target.row_mut(y as u32)[x as usize];
+                *p = draw::tint(*p, c, a);
             }
         }
-        Part::Maximize => {
-            let box_at = |px: &mut dyn FnMut(i32, i32, u32), x0: i32, y0: i32, s: i32| {
-                for i in 0..=s {
-                    px(x0 + i, y0, 256);
-                    px(x0 + i, y0 + s, 256);
-                    px(x0, y0 + i, 256);
-                    px(x0 + s, y0 + i, 256);
-                }
-            };
-            if maximized {
-                box_at(&mut px, cx - 2, cy - 5, 7);
-                box_at(&mut px, cx - 5, cy - 2, 7);
-            } else {
-                box_at(&mut px, cx - 5, cy - 5, 10);
-            }
-        }
-        Part::Close => {
-            for i in -5..=5 {
-                px(cx + i, cy + i, 256);
-                px(cx + i, cy - i, 256);
-                px(cx + i + 1, cy + i, 110);
-                px(cx + i + 1, cy - i, 110);
-            }
-        }
-        _ => {}
     }
 }
