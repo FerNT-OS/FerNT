@@ -21,7 +21,7 @@ open pull requests — a quiet week does not mean the project is dead.
 ## How to follow the work
 
 - Commits on `main` and open pull requests are the ground truth.
-- [Releases](https://github.com/FerNTSoftware/FerNT/releases) contain signed
+- [Releases](https://github.com/FerNT-OS/FerNT/releases) contain signed
   live images and updates; see the "Updates" section of the
   [README](README.md).
 - Issues are the place for bug reports and feature requests.

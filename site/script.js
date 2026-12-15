@@ -1,5 +1,5 @@
 // The release link always works, even if the API is unavailable or rate-limited.
-fetch('https://api.github.com/repos/FerNTSoftware/FerNT/releases/latest', { headers: { Accept: 'application/vnd.github+json' } })
+fetch('https://api.github.com/repos/FerNT-OS/FerNT/releases/latest', { headers: { Accept: 'application/vnd.github+json' } })
   .then(response => response.ok ? response.json() : Promise.reject())
   .then(release => {
     if (typeof release.tag_name === 'string' && /^v?[0-9]+(?:\.[0-9]+){1,3}$/.test(release.tag_name)) {
