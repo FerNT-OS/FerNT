@@ -127,11 +127,12 @@ UTF-8). The inventory contains real PCI functions and attached HID inputs.
   not even one fits.
 - `MountArgs`: source, target and file system type strings (pointer +
   length each), `flags` (`MOUNT_READ_ONLY` 1) and `size_limit` (tmpfs
-  bytes). Types: `tmpfs`, `fat32`, `ext4` (source: a `/dev/disks/*` node).
+  bytes). Types: `tmpfs`, `ntfs`, `fat32`, `exfat`; legacy `ext4` only in
+  `legacy-ext4` builds (source: a `/dev/disks/*` node).
 - `FsStat`: block size, total/free blocks and inodes, volume id, mount
   flags, NUL-padded type name.
 - Every call that changes a volume is durable when it returns (FAT: written
-  through; ext4: journalled and checkpointed).
+  through; NTFS sets the volume dirty bit on mount and clears it on unmount; legacy ext4 is read-only).
 ### Threads
 
 - `thread_spawn` starts a thread in the calling process (at most 64 per
@@ -196,7 +197,7 @@ non-zero base also replaces the base 64-bit code sees until `set_fs_base`
 | 21 | CrossDevice | `rename` between volumes |
 | 22 | Busy | unmounting a volume in use, removing a mount point, raw writes to a mounted disk, removing an open file on FAT; `execve` with more than one thread |
 | 23 | Loop | more than 40 symbolic links in one path; `OPEN_NOFOLLOW` on a link; `spawn`/`execve` through more than 4 `#!` scripts |
-| 24 | Unsupported | a file system feature the driver refuses (e.g. ext4 inline data, adding to a hashed directory) |
+| 24 | Unsupported | a file system feature the driver refuses (e.g. an unsupported NTFS attribute) |
 | 25 | BadExecutable | `spawn`/`execve` of a file that is neither a loadable static ELF64 x86-64 executable nor a script with a valid `#!` line |
 
 ## Pointer validation

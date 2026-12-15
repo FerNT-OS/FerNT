@@ -336,8 +336,14 @@ fn writeback_worker(_: u64, _: u64) {
         sched::sleep_ticks(crate::arch::timer::ms_to_ticks(1000));
         if crate::has_boot_option("stats") {
             // TEMP I/O diagnostics.
-            let (wc, wb) = fernt_ext4::write_stats();
-            let (tc, tb) = fernt_ext4::commit_stats();
+            #[cfg(feature = "legacy-ext4")]
+            let (wc, wb, tc, tb) = {
+                let (wc, wb) = fernt_ext4::write_stats();
+                let (tc, tb) = fernt_ext4::commit_stats();
+                (wc, wb, tc, tb)
+            };
+            #[cfg(not(feature = "legacy-ext4"))]
+            let (wc, wb, tc, tb) = (0u64, 0u64, 0u64, 0u64);
             let (rb, _) = crate::block::io_bytes();
             let (_, waits, spin, max_spin) = crate::smp::lock_stats();
             let (holds, hold_cycles, hold_max, slow) = crate::smp::hold_stats();

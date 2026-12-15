@@ -36,8 +36,9 @@ and desktop, and a compatibility layer that runs Windows PE32+ programs.
 - **Kernel**: SMP (ACPI MADT, APIC), 4-level paging with W^X, preemptive
   scheduler, ring 3 processes and threads, futexes, a system call ABI with
   pointer validation; 26 in-kernel self-tests.
-- **Storage**: a native journalled **ext4** driver as `/`, FAT32, tmpfs,
-  devfs, GPT, NVMe, AHCI, VirtIO and USB mass storage.
+- **Storage**: a native **NTFS** driver as the system drive (`C:\`, mounted
+  at `/`), FAT32, tmpfs, devfs, GPT, NVMe, AHCI, VirtIO and USB mass storage.
+  ext4 is legacy and feature-gated read-only (`legacy-ext4`).
 - **Network**: Ethernet, ARP, IPv4, ICMP, DHCP, DNS, UDP and TCP with
   ring-3 sockets; HTTPS (rustls) for downloads and updates; Wi-Fi with WPA2.
 - **Desktop**: PRISM, a compositor running as an ordinary process, with a
@@ -107,7 +108,7 @@ from clean `v*` tags.
 ## Build
 
 On a Windows 11 host with Rust, MSYS2 (QEMU, OVMF, clang) and WSL
-(Ubuntu 24.04 with e2fsprogs):
+(Ubuntu 24.04 for root tree staging; e2fsprogs only for legacy ext4 fixtures):
 
 ```powershell
 .\scripts\check-env.ps1          # verify Rust targets, QEMU, OVMF
@@ -126,7 +127,7 @@ Only image files under `build/` are written; no host disk is touched.
 | `boot/` | UEFI boot manager, ELF validation, boot graphics |
 | `kernel/` | the kernel and its drivers |
 | `drivers/bsd/` | OpenBSD drivers and their compatibility layer |
-| `storage/` | ext4, FAT32, VFS, tmpfs, GPT, 7-Zip reader |
+| `storage/` | NTFS, FAT32/exFAT, legacy ext4, VFS, tmpfs, GPT, 7-Zip reader |
 | `network/` | the network stack |
 | `graphics/` | PRISM compositor, protocol, UI toolkit |
 | `compatibility/` | PE parser and loader, Win32 subsystem (`winrun`) |

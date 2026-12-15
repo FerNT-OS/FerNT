@@ -6,7 +6,7 @@
 //! a partition is as large as its image unless a size is given. Only the
 //! output file is written.
 
-use fernt_part::{build, Guid, NewPartition, TYPE_ESP, TYPE_LINUX_DATA, TYPE_ROOT_X86_64};
+use fernt_part::{build, Guid, NewPartition, TYPE_ESP, TYPE_MS_BASIC_DATA};
 use std::io::{Seek, SeekFrom, Write};
 
 const MIB: u64 = 1 << 20;
@@ -34,8 +34,8 @@ fn main() {
         let size = size_mib.map_or(len, |m| m * MIB).max(len).div_ceil(MIB) * MIB;
         let (type_guid, name) = match kind {
             "esp" => (TYPE_ESP, "EFI system partition"),
-            "root" => (TYPE_ROOT_X86_64, "FerNT root"),
-            "data" => (TYPE_LINUX_DATA, "FerNT data"),
+            "root" => (TYPE_MS_BASIC_DATA, "FerNT root"),
+            "data" => (TYPE_MS_BASIC_DATA, "FerNT data"),
             _ => panic!("unknown partition kind {kind}"),
         };
         parts.push((type_guid, name, next, size, image, len, i));

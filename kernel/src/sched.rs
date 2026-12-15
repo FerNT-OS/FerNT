@@ -37,7 +37,7 @@ pub type Tid = u64;
 /// Timer ticks (1 ms each) a thread may run before it can be preempted.
 pub const TIME_SLICE_TICKS: u32 = 10;
 const KERNEL_STACK_SIZE: usize = 64 * 1024;
-/// Kernel worker threads (no process) get more: write-back commits ext4
+/// Kernel worker threads (no process) get more: write-back flushes the root
 /// transactions and takes timer interrupts on top of that, which overran
 /// 64 KiB. There are only a handful of them.
 pub const WORKER_STACK_SIZE: usize = 256 * 1024;

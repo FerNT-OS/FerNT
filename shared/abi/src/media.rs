@@ -44,7 +44,7 @@ pub enum DiskState {
 pub struct Volume {
     /// Block device node name below `/dev/disks`.
     pub device: String,
-    /// `fat32`, `exfat`, `ext4` or `unknown`.
+    /// `ntfs`, `fat32`, `exfat`, `ext4` (legacy) or `unknown`.
     pub fstype: String,
     pub label: String,
     /// `None` if the volume is not mounted (no supported file system).
@@ -219,6 +219,7 @@ impl fmt::Display for Size {
 /// Upper-case name of a file system for display.
 pub fn fs_name(fstype: &str) -> &str {
     match fstype {
+        "ntfs" => "NTFS",
         "fat32" => "FAT32",
         "exfat" => "exFAT",
         "ext4" => "ext4",

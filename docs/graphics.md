@@ -285,7 +285,7 @@ cannot start, init exits and the kernel status screen stays.
   motion and clicks, the context menu, the launcher with Super and typed
   search, commands typed into the terminal (a program spawned by AXIS),
   moving, resizing, maximizing, focusing, minimizing from the dock and
-  closing windows, the file manager on ext4 (navigate, open, create a
+  closing windows, the file manager on NTFS (navigate, open, create a
   folder), a third application, killing a client while PRISM keeps running,
   unplugging the USB keyboard, and PRISM's frame statistics. Screenshots are
   kept in `build/test/desktop-*.png`.

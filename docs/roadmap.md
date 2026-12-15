@@ -17,7 +17,7 @@ on 2026-10-30.
 | 7b | Scheduler, kernel threads, preemption, FPU state, spawn/wait | Done (SMP) |
 | 7c | Threads per process, futexes, FS-base TLS, FerNT Std `thread`/`Mutex`/`Condvar` | Done (SMP) |
 | 7d | Storage: PCI, virtio-blk, block layer, FAT32, VFS, file handles, FerNT Std `fs` | Done (completion interrupts with a polling fallback; SMP) |
-| 7e | File system architecture: ext4 root (journalled), FAT32 `/boot`, tmpfs, devfs, GPT, permissions, cwd, symlinks, mount/umount | Done (see storage.md for limits) |
+| 7e | File system architecture: NTFS system root, FAT32 `/boot`, tmpfs, devfs, GPT, permissions, cwd, symlinks, mount/umount | Done (see storage.md for limits; legacy ext4 feature-gated) |
 | 7f | Native executable loader: ELF64 from the VFS (`/bin`, `/usr/bin`), `execve`, argv/envp/auxv, FerNT Std environment | Done (static `ET_EXEC` only; see kernel.md) |
 | 7g | Kernel objects and IPC: pipes, channels, shared memory, wait_handles (ABI v7) | Done |
 | 7h | Native xHCI driver, USB enumeration, HID keyboard/mouse, input core | Done (root ports, boot keyboards; see graphics.md) |
@@ -88,7 +88,7 @@ keyboard and mouse selection), `CreateSyntheticPointerDevice` with
 and `GetOutlineTextMetricsA`, the `msi.dll` database/view/record
 functions, `winspool.drv` ordinal 203, the `wsock32` legacy ordinals (the
 scanner now follows an ordinal table that delegates to another), plus
-`SetFileTime` (new `futimes` system call and ext4/tmpfs support),
+`SetFileTime` (new `futimes` system call and NTFS/tmpfs support),
 `TerminateThread` (per-thread kill status), `OpenProcess` with handle
 inheritance, `RegCreateKeyExW` with `REG_OPTION_CREATE_LINK` and link
 following, `ExitWindowsEx` logoff, and the remaining constant stubs.
@@ -212,12 +212,12 @@ Status on 2026-11-04 (`fix/steam-vgui2`):
     imports of Steam and Zen are listed under
     [Steam and Zen API gaps](#steam-and-zen-api-gaps). Windows 11 API-set
     research with REA (`research/windows11-apiset-and-forwarding.md`).
-13. **Storage**: page cache with delayed writes. Done: ext4 htree insertion
+13. **Storage**: page cache with delayed writes. Done: legacy ext4 htree insertion
     (splitting leaves and index nodes, hash collisions across nodes),
     deeper extent trees, completion interrupts for virtio-blk, AHCI and NVMe
     (MSI-X or MSI, polling fallback); FAT entries are stamped with the wall
     clock on create and write, and `stat` reports the stored time (2-second
-    DOS resolution); the write-back thread flushes ext4 after 5 s and exFAT
+    DOS resolution); the write-back thread flushes legacy ext4 after 5 s and exFAT
     and FAT32 after 2 s of quiet (FAT32 keeps dirty FAT sectors and FSInfo in
     memory until then).
 14. **SMP**: finer-grained kernel locking (still one kernel entry lock and

@@ -460,6 +460,9 @@ extern "C" fn fernt_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
             copy_to_user(f.rdx, &t.as_bytes()[..n]).map(|_| n as u64)
         }),
         nr::CHMOD => user_path(f.rdi, f.rsi).and_then(|p| vfs::chmod(&Lookup::current(), &p, f.rdx as u32)).map(|_| 0),
+        nr::SET_ATTRIBUTES => {
+            user_path(f.rdi, f.rsi).and_then(|p| vfs::set_attributes(&Lookup::current(), &p, f.rdx as u32)).map(|_| 0)
+        }
         nr::FUTIMES => {
             let known = fernt_abi::futimes::ATIME | fernt_abi::futimes::MTIME;
             if f.rsi & !known != 0 {

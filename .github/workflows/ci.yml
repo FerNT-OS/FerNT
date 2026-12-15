@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install Rust targets
         run: rustup show
-      - name: Generate the ext4 test images with e2fsprogs
+      - name: Generate the legacy ext4 test images with e2fsprogs
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends e2fsprogs

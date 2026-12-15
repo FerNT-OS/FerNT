@@ -89,15 +89,18 @@ function ConvertTo-WslPath([string]$Path) {
     return '/mnt/' + $full.Substring(0, 1).ToLower() + $full.Substring(2)
 }
 
-# Builds build/root.img (ext4) with mke2fs inside WSL; `$BinDir` holds the
-# user programs copied to /bin.
+# Builds build/root.img (NTFS) with the native Rust builder; `$BinDir` holds
+# the user programs copied to /bin. WSL only stages the tree and its Unix
+# metadata into an archive; no e2fsprogs are involved.
 function New-RootImage([string]$BinDir) {
     $wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
-    if (-not $wsl) { throw 'WSL with e2fsprogs is needed to build the ext4 root image' }
+    if (-not $wsl) { throw 'WSL is needed to stage the root tree metadata and archive' }
     $script = ConvertTo-WslPath (Join-Path $PSScriptRoot 'mkrootfs.sh')
     $bin = ConvertTo-WslPath $BinDir
-    $out = ConvertTo-WslPath $Script:RootImage
-    Invoke-Checked 'root image' { wsl.exe -d Ubuntu-24.04 -u root -- bash $script $bin $out $Script:RootSizeMiB }
+    $archive = Join-Path $BuildDir 'rootfs.arc'
+    $out = ConvertTo-WslPath $archive
+    Invoke-Checked 'root archive' { wsl.exe -d Ubuntu-24.04 -u root -- bash $script $bin $out $Script:RootSizeMiB archive }
+    Invoke-Checked 'root image' { cargo run -q --locked -p fernt-ntfs --example mkntfs -- $Script:RootImage $Script:RootSizeMiB FerNT $archive }
 }
 
 # Packs the system tree a live build installs (stripped, as Setup copies it)
@@ -155,7 +158,7 @@ function Save-RootPartition {
         [void]$src.Seek(512 + 72, 'Begin')
         $entriesLba = $reader.ReadUInt64(); $entryCount = $reader.ReadUInt32(); $entrySize = $reader.ReadUInt32()
         if ($entrySize -lt 128 -or $entrySize -gt 4096 -or $entryCount -gt 16384) { throw 'invalid GPT partition table' }
-        $rootType = [Guid]'4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709'
+        $rootType = [Guid]'EBD0A0A2-B9E5-4433-87C0-68B6B72699C7'
         $offset = $null; $len = $null
         for ($i = 0; $i -lt $entryCount; $i++) {
             $entryOffset = [long]$entriesLba * 512 + [long]$i * $entrySize
@@ -184,7 +187,7 @@ function Save-RootPartition {
 }
 
 # Packs build/esp into a FAT32 image and assembles build/fernt.img: GPT with
-# the EFI system partition and, if build/root.img exists, the ext4 root.
+# the EFI system partition and, if build/root.img exists, the NTFS root.
 function New-DiskImage {
     Invoke-Checked 'ESP image' { cargo run -q -p fernt-fat --example mkfat32 -- $Script:EspImage $Script:EspSizeMiB FERNT-ESP $Script:EspDir }
     $parts = @("esp:$($Script:EspImage)")

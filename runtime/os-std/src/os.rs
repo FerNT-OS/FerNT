@@ -37,8 +37,8 @@ pub fn statfs(path: &str) -> Result<fernt_abi::FsStat> {
 }
 
 /// Mounts a file system (root only): `fstype` is "tmpfs" (with an optional
-/// memory limit in bytes), "fat32" or "ext4" (with a block device node such
-/// as `/dev/disks/vda2` as `source`).
+/// memory limit in bytes), "ntfs", "fat32" or "exfat" (with a block device
+/// node such as `/dev/disks/vda2` as `source`).
 pub fn mount(source: &str, target: &str, fstype: &str, read_only: bool, size_limit: u64) -> Result<()> {
     let flags = if read_only { fernt_abi::MOUNT_READ_ONLY } else { 0 };
     sys::fs::mount(source, target, fstype, flags, size_limit)

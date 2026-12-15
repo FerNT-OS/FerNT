@@ -25,7 +25,7 @@ fn disk(mib: u64) -> (Mem, Vec<NewPartition<'static>>) {
             name: "EFI system",
         },
         NewPartition {
-            type_guid: TYPE_ROOT_X86_64,
+            type_guid: TYPE_MS_BASIC_DATA,
             unique_guid: Guid([2; 16]),
             first_lba: 10240,
             sectors: 4096,
@@ -43,6 +43,7 @@ fn disk(mib: u64) -> (Mem, Vec<NewPartition<'static>>) {
 fn guid_text_round_trip() {
     assert_eq!(TYPE_ESP.to_string(), "C12A7328-F81F-11D2-BA4B-00A0C93EC93B");
     assert_eq!(TYPE_ESP.0[0], 0x28, "first field is little-endian on disk");
+    assert_eq!(TYPE_MS_BASIC_DATA.to_string(), "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7");
     assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
 }
 
@@ -224,7 +225,7 @@ fn interoperates_with_sgdisk() {
     let theirs = dir.join("theirs.img");
     std::fs::write(&theirs, vec![0u8; 16 << 20]).unwrap();
     let o =
-        wsl(&format!("sgdisk -n 1:2048:+4M -t 1:EF00 -c 1:boot -n 2:0:0 -t 2:8304 -c 2:root '{}'", wsl_path(&theirs)))
+        wsl(&format!("sgdisk -n 1:2048:+4M -t 1:EF00 -c 1:boot -n 2:0:0 -t 2:0700 -c 2:root '{}'", wsl_path(&theirs)))
             .unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let t = parse(&mut Mem(std::fs::read(&theirs).unwrap())).unwrap();
@@ -233,7 +234,7 @@ fn interoperates_with_sgdisk() {
         (t.partitions[0].type_guid, t.partitions[0].first_lba, t.partitions[0].name.as_str()),
         (TYPE_ESP, 2048, "boot")
     );
-    assert_eq!(t.partitions[1].type_guid, TYPE_ROOT_X86_64);
+    assert_eq!(t.partitions[1].type_guid, TYPE_MS_BASIC_DATA);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

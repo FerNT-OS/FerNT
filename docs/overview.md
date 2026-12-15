@@ -16,14 +16,16 @@ compatibility layer; an initial tested subset is implemented (see
   4-level paging with W^X/NX, growable heap, preemptive round-robin scheduler
   with kernel threads and per-thread FPU/SSE and FS state, framebuffer status
   screen, 25 in-kernel self-tests.
-- Storage ([docs/storage.md](storage.md)): GPT boot disk; a native,
-  journalled **ext4** driver as `/` (crash recovery and orphan handling
-  tested by cutting power at every write), the EFI partition as FAT32
-  `/boot`, tmpfs `/tmp` and `/run`, devfs `/dev` (null, zero, a
-  ChaCha20-based `random`, console, root-only disks); a VFS with mounts,
-  symbolic links, current directories, Unix permissions and per-process
-  handles. What FerNT writes is verified on the host with e2fsck, debugfs
-  and mtools.
+- Storage ([docs/storage.md](storage.md)): GPT boot disk; a native **NTFS**
+  driver as the system drive (`C:\`, mounted at `/`) with MFT records,
+  resident/non-resident/sparse runs, `$Bitmap` allocation, directory
+  B-trees, reparse-point symlinks, Windows attributes and dirty-bit
+  mount/unmount handling; the EFI partition as FAT32 `/boot`, tmpfs `/tmp`
+  and `/run`, devfs `/dev` (null, zero, a ChaCha20-based `random`, console,
+  root-only disks); a VFS with mounts, symbolic links, current directories,
+  Unix permissions and per-process handles. Legacy ext4 is feature-gated
+  (`legacy-ext4`) and read-only. What FerNT writes is verified on the host
+  with the native `ntfscheck`, mtools and `fatcheck`.
 - User space: static ELF64 programs loaded from the file system
   (`/bin/init` starts the system; names are searched in `/bin` and
   `/usr/bin`), `spawn` and `execve` with argv, environment and a System V
@@ -58,7 +60,7 @@ compatibility layer; an initial tested subset is implemented (see
 
 ```powershell
 .\scripts\check-env.ps1   # verify Rust targets, QEMU, OVMF
-.\scripts\build.ps1       # build loader, kernel, programs; GPT disk build\fernt.img (ESP + ext4 root)
+.\scripts\build.ps1       # build loader, kernel, programs; GPT disk build\fernt.img (ESP + NTFS root)
 .\scripts\build.ps1 -Live # build\fernt-<channel>--live.iso: compressed live system image (CD/DVD, runs in RAM)
 .\scripts\run-qemu.ps1    # boot in a QEMU window (serial log: build\serial.log)
 .\scripts\test.ps1        # host unit tests, clippy, QEMU boot/fault/user tests
@@ -118,8 +120,9 @@ root filesystem directories, so a test build cannot remove a Zen build's files.
 The session image is kept after exit. `-NoBuild` boots a private copy of the
 current base image, including that image's saved boot command line.
 
-Building the ext4 root image and checking it needs WSL (Ubuntu 24.04) with
-e2fsprogs; MSYS2 provides QEMU, OVMF and mtools. Only image files under
+Building the root image stages the tree and its Unix metadata with WSL
+(Ubuntu 24.04) and formats NTFS with the native Rust `mkntfs` builder; the
+host checks use `ntfscheck`. MSYS2 provides QEMU, OVMF and mtools. Only image files under
 `build/` are written; no host disk or partition is touched.
 
 ## Layout
@@ -132,7 +135,8 @@ e2fsprogs; MSYS2 provides QEMU, OVMF and mtools. Only image files under
 | `boot/assets` | generated logo/font assets (`scripts/gen-assets.py`) |
 | `kernel` | the kernel; `kernel/mm` holds host-tested memory algorithms |
 | `compatibility/pe-parser`, `compatibility/pe-loader`, `compatibility/win32` | PE parser/linker and winrun; tests and Windows application sources |
-| `storage/ext4` | ext4 driver (`fernt-ext4`), e2fsprogs-made test images |
+| `storage/ntfs` | NTFS driver (`fernt-ntfs`), native `mkntfs` and `ntfscheck` tools |
+| `storage/ext4` | legacy ext4 driver (`fernt-ext4`), feature-gated read-only on external drives |
 | `storage/fat` | FAT32 driver (`fernt-fat`), `mkfat32` / `fatcheck` tools |
 | `storage/vfs`, `storage/tmpfs`, `storage/part` | VFS building blocks, tmpfs, GPT (`mkdisk`) |
 | `shared/crypto` | ChaCha20 DRBG and SHA-256 for `/dev/random` |

@@ -186,7 +186,7 @@ pub fn draw(p: &mut Painter, view: &View) {
                 let text = if d.state == DiskState::Ejected {
                     "You can unplug it now."
                 } else {
-                    "No supported file system (FAT32, exFAT or ext4)."
+                    "No supported file system (NTFS, FAT32 or exFAT)."
                 };
                 p.text_in(
                     FontKind::Ui,
@@ -219,7 +219,7 @@ pub fn connected_text(d: &Disk) -> (String, String) {
     );
     let mounted: Vec<&Volume> = d.volumes.iter().filter(|v| v.mount.is_some()).collect();
     let body = match mounted.as_slice() {
-        [] => String::from("No supported file system (FAT32, exFAT or ext4), so it was not mounted."),
+        [] => String::from("No supported file system (NTFS, FAT32 or exFAT), so it was not mounted."),
         [v] => format!("{}, {}. Open it from the drives button in the task bar.", fs_name(&v.fstype), Size(v.bytes)),
         many => format!("{} volumes mounted. Open them from the drives button in the task bar.", many.len()),
     };

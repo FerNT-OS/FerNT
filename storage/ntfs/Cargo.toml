@@ -1,0 +1,11 @@
+[package]
+name = "fernt-ntfs"
+description = "Native NTFS file system driver (MKNTFS formatter, read/write, MFT attributes, directory B-trees, reparse points)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+fernt-crypto = { path = "../../shared/crypto" }

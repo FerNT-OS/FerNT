@@ -695,6 +695,10 @@ mod imp {
         decode(syscall3(nr::CHMOD, path.as_ptr() as u64, path.len() as u64, mode as u64)).map(|_| ())
     }
 
+    pub fn set_attributes(path: &str, attrs: u32) -> Result<(), Errno> {
+        decode(syscall3(nr::SET_ATTRIBUTES, path.as_ptr() as u64, path.len() as u64, attrs as u64)).map(|_| ())
+    }
+
     pub fn mount(source: &str, target: &str, fstype: &str, flags: u64, size_limit: u64) -> Result<(), Errno> {
         let a = fernt_abi::MountArgs {
             source: source.as_ptr() as u64,

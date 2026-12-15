@@ -759,7 +759,7 @@ impl App for Setup {
                     "until you confirm the summary.",
                     "",
                     "Installed system: UEFI boot loader on a FAT32 EFI system partition,",
-                    "FerNT on a journalled ext4 partition, the PRISM desktop and the",
+                    "FerNT on an NTFS partition, the PRISM desktop and the",
                     "Windows program runtime.",
                 ];
                 for (i, l) in lines.iter().enumerate() {
@@ -862,7 +862,7 @@ impl App for Setup {
                         c.x,
                         y + 32,
                         &format!(
-                            "EFI system partition {} MiB (FAT32)   ·   FerNT {} MiB (ext4)",
+                            "EFI system partition {} MiB (FAT32)   ·   FerNT {} MiB (NTFS)",
                             plan.esp_mib(),
                             plan.root_mib()
                         ),
@@ -915,7 +915,7 @@ impl App for Setup {
                     (
                         "Partitions",
                         plan.map_or(String::new(), |p| {
-                            format!("EFI {} MiB FAT32, FerNT {} MiB ext4", p.esp_mib(), p.root_mib())
+                            format!("EFI {} MiB FAT32, FerNT {} MiB NTFS", p.esp_mib(), p.root_mib())
                         }),
                     ),
                     ("Edition", format!("{} ({})", env!("FERNT_EDITION_TITLE"), env!("FERNT_CHANNEL_ID"))),

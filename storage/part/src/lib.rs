@@ -73,9 +73,12 @@ impl core::fmt::Display for Guid {
 
 /// EFI system partition.
 pub const TYPE_ESP: Guid = Guid::parse("C12A7328-F81F-11D2-BA4B-00A0C93EC93B");
+/// Microsoft Basic Data (NTFS system and data volumes on Windows/FerNT).
+pub const TYPE_MS_BASIC_DATA: Guid = Guid::parse("EBD0A0A2-B9E5-4433-87C0-68B6B72699C7");
 /// Root file system for x86-64 (Discoverable Partitions Specification).
+/// Kept for legacy ext4 volumes.
 pub const TYPE_ROOT_X86_64: Guid = Guid::parse("4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709");
-/// Generic Linux file system data.
+/// Generic Linux file system data (legacy ext4 volumes).
 pub const TYPE_LINUX_DATA: Guid = Guid::parse("0FC63DAF-8483-4772-8E79-3D69D8477DE4");
 
 #[derive(Clone, Debug, PartialEq, Eq)]

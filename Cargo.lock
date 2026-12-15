@@ -612,6 +612,356 @@ dependencies = [
 ]
 
 [[package]]
+name = "fernt-7z"
+version = "0.1.0"
+
+[[package]]
+name = "fernt-abi"
+version = "0.1.0"
+
+[[package]]
+name = "fernt-amdgpu"
+version = "0.1.0"
+
+[[package]]
+name = "fernt-apps"
+version = "0.1.0"
+dependencies = [
+ "fernt-abi",
+ "fernt-battery",
+ "fernt-i2c",
+ "fernt-i2chid",
+ "os-std",
+ "os-sys",
+]
+
+[[package]]
+name = "fernt-battery"
+version = "0.1.0"
+dependencies = [
+ "aml",
+ "fernt-abi",
+]
+
+[[package]]
+name = "fernt-bootinfo"
+version = "0.1.0"
+
+[[package]]
+name = "fernt-crypto"
+version = "0.1.0"
+dependencies = [
+ "codspeed-divan-compat",
+]
+
+[[package]]
+name = "fernt-desktop"
+version = "0.1.0"
+dependencies = [
+ "fernt-7z",
+ "fernt-abi",
+ "fernt-crypto",
+ "fernt-filekit",
+ "fernt-gfx",
+ "fernt-input",
+ "fernt-install",
+ "fernt-media",
+ "fernt-pe",
+ "fernt-shell",
+ "fernt-ui",
+ "miniz_oxide",
+ "os-std",
+ "prism-client",
+ "prism-core",
+ "prism-proto",
+ "qrcodegen-no-heap",
+]
+
+[[package]]
+name = "fernt-display"
+version = "0.1.0"
+
+[[package]]
+name = "fernt-elf"
+version = "0.1.0"
+
+[[package]]
+name = "fernt-exfat"
+version = "0.1.0"
+
+[[package]]
+name = "fernt-ext4"
+version = "0.1.0"
+
+[[package]]
+name = "fernt-fat"
+version = "0.1.0"
+
+[[package]]
+name = "fernt-filekit"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide",
+]
+
+[[package]]
+name = "fernt-font"
+version = "0.1.0"
+dependencies = [
+ "ttf-parser",
+]
+
+[[package]]
+name = "fernt-gfx"
+version = "0.1.0"
+dependencies = [
+ "codspeed-divan-compat",
+]
+
+[[package]]
+name = "fernt-gpu"
+version = "0.1.0"
+
+[[package]]
+name = "fernt-gpu-firmware"
+version = "0.1.0"
+
+[[package]]
+name = "fernt-i2c"
+version = "0.1.0"
+dependencies = [
+ "fernt-usb",
+]
+
+[[package]]
+name = "fernt-i2chid"
+version = "0.1.0"
+dependencies = [
+ "aml",
+ "fernt-battery",
+ "fernt-i2c",
+ "spinning_top",
+]
+
+[[package]]
+name = "fernt-input"
+version = "0.1.0"
+
+[[package]]
+name = "fernt-install"
+version = "0.1.0"
+dependencies = [
+ "fernt-crypto",
+ "fernt-fat",
+ "fernt-ntfs",
+ "fernt-part",
+]
+
+[[package]]
+name = "fernt-interrupts"
+version = "0.1.0"
+
+[[package]]
+name = "fernt-kernel"
+version = "0.1.0"
+dependencies = [
+ "fernt-abi",
+ "fernt-amdgpu",
+ "fernt-bootinfo",
+ "fernt-crypto",
+ "fernt-display",
+ "fernt-elf",
+ "fernt-exfat",
+ "fernt-ext4",
+ "fernt-fat",
+ "fernt-gfx",
+ "fernt-gpu",
+ "fernt-gpu-firmware",
+ "fernt-i2c",
+ "fernt-input",
+ "fernt-interrupts",
+ "fernt-mm",
+ "fernt-net",
+ "fernt-ntfs",
+ "fernt-nvidia",
+ "fernt-part",
+ "fernt-tmpfs",
+ "fernt-usb",
+ "fernt-vfs",
+ "fernt-wireless",
+ "miniz_oxide",
+ "ruzstd",
+]
+
+[[package]]
+name = "fernt-media"
+version = "0.1.0"
+dependencies = [
+ "aes 0.8.4",
+ "libm",
+ "miniz_oxide",
+ "sha2 0.10.9",
+ "ttf-parser",
+ "zune-core",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "fernt-mm"
+version = "0.1.0"
+dependencies = [
+ "fernt-bootinfo",
+]
+
+[[package]]
+name = "fernt-net"
+version = "0.1.0"
+dependencies = [
+ "codspeed-divan-compat",
+]
+
+[[package]]
+name = "fernt-nettools"
+version = "0.1.0"
+dependencies = [
+ "os-std",
+]
+
+[[package]]
+name = "fernt-ntfs"
+version = "0.1.0"
+dependencies = [
+ "fernt-crypto",
+]
+
+[[package]]
+name = "fernt-nvidia"
+version = "0.1.0"
+
+[[package]]
+name = "fernt-part"
+version = "0.1.0"
+
+[[package]]
+name = "fernt-pe"
+version = "0.1.0"
+dependencies = [
+ "codspeed-divan-compat",
+]
+
+[[package]]
+name = "fernt-pe-loader"
+version = "0.1.0"
+dependencies = [
+ "fernt-pe",
+]
+
+[[package]]
+name = "fernt-shell"
+version = "0.1.0"
+
+[[package]]
+name = "fernt-tmpfs"
+version = "0.1.0"
+dependencies = [
+ "fernt-abi",
+ "fernt-vfs",
+]
+
+[[package]]
+name = "fernt-uefi-loader"
+version = "0.1.0"
+dependencies = [
+ "fernt-bootinfo",
+ "fernt-elf",
+ "fernt-gfx",
+]
+
+[[package]]
+name = "fernt-ui"
+version = "0.1.0"
+dependencies = [
+ "fernt-gfx",
+ "fernt-input",
+ "miniz_oxide",
+]
+
+[[package]]
+name = "fernt-update"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek 3.0.0",
+ "getrandom 0.2.17",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "fernt-usb"
+version = "0.1.0"
+
+[[package]]
+name = "fernt-vfs"
+version = "0.1.0"
+dependencies = [
+ "fernt-abi",
+]
+
+[[package]]
+name = "fernt-web"
+version = "0.1.0"
+dependencies = [
+ "fernt-7z",
+ "fernt-crypto",
+ "fernt-update",
+ "getrandom 0.2.17",
+ "os-std",
+ "rustls",
+ "rustls-rustcrypto",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+ "webpki-roots",
+]
+
+[[package]]
+name = "fernt-win32"
+version = "0.1.0"
+dependencies = [
+ "fernt-abi",
+ "fernt-crypto",
+ "fernt-font",
+ "fernt-gfx",
+ "fernt-input",
+ "fernt-pe",
+ "fernt-pe-loader",
+ "fernt-ui",
+ "getrandom 0.2.17",
+ "os-std",
+ "os-sys",
+ "p256",
+ "p384",
+ "prism-client",
+ "rand_core",
+ "rsa",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-rustcrypto",
+ "rustls-webpki 0.103.16",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+ "webpki-roots",
+]
+
+[[package]]
+name = "fernt-wireless"
+version = "0.1.0"
+dependencies = [
+ "aes 0.9.3",
+ "hmac 0.13.0",
+ "pbkdf2",
+ "sha1 0.11.0",
+]
+
+[[package]]
 name = "ff"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -920,9 +1270,9 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 name = "os-std"
 version = "0.1.0"
 dependencies = [
- "os-sys",
  "fernt-abi",
  "fernt-mm",
+ "os-sys",
 ]
 
 [[package]]
@@ -930,348 +1280,6 @@ name = "os-sys"
 version = "0.1.0"
 dependencies = [
  "fernt-abi",
-]
-
-[[package]]
-name = "fernt-7z"
-version = "0.1.0"
-
-[[package]]
-name = "fernt-abi"
-version = "0.1.0"
-
-[[package]]
-name = "fernt-amdgpu"
-version = "0.1.0"
-
-[[package]]
-name = "fernt-apps"
-version = "0.1.0"
-dependencies = [
- "os-std",
- "os-sys",
- "fernt-abi",
- "fernt-battery",
- "fernt-i2c",
- "fernt-i2chid",
-]
-
-[[package]]
-name = "fernt-battery"
-version = "0.1.0"
-dependencies = [
- "aml",
- "fernt-abi",
-]
-
-[[package]]
-name = "fernt-bootinfo"
-version = "0.1.0"
-
-[[package]]
-name = "fernt-crypto"
-version = "0.1.0"
-dependencies = [
- "codspeed-divan-compat",
-]
-
-[[package]]
-name = "fernt-desktop"
-version = "0.1.0"
-dependencies = [
- "miniz_oxide",
- "os-std",
- "fernt-7z",
- "fernt-abi",
- "fernt-crypto",
- "fernt-filekit",
- "fernt-gfx",
- "fernt-input",
- "fernt-install",
- "fernt-media",
- "fernt-pe",
- "fernt-shell",
- "fernt-ui",
- "prism-client",
- "prism-core",
- "prism-proto",
- "qrcodegen-no-heap",
-]
-
-[[package]]
-name = "fernt-display"
-version = "0.1.0"
-
-[[package]]
-name = "fernt-elf"
-version = "0.1.0"
-
-[[package]]
-name = "fernt-exfat"
-version = "0.1.0"
-
-[[package]]
-name = "fernt-ext4"
-version = "0.1.0"
-
-[[package]]
-name = "fernt-fat"
-version = "0.1.0"
-
-[[package]]
-name = "fernt-filekit"
-version = "0.1.0"
-dependencies = [
- "miniz_oxide",
-]
-
-[[package]]
-name = "fernt-font"
-version = "0.1.0"
-dependencies = [
- "ttf-parser",
-]
-
-[[package]]
-name = "fernt-gfx"
-version = "0.1.0"
-dependencies = [
- "codspeed-divan-compat",
-]
-
-[[package]]
-name = "fernt-gpu"
-version = "0.1.0"
-
-[[package]]
-name = "fernt-gpu-firmware"
-version = "0.1.0"
-
-[[package]]
-name = "fernt-i2c"
-version = "0.1.0"
-dependencies = [
- "fernt-usb",
-]
-
-[[package]]
-name = "fernt-i2chid"
-version = "0.1.0"
-dependencies = [
- "aml",
- "fernt-battery",
- "fernt-i2c",
- "spinning_top",
-]
-
-[[package]]
-name = "fernt-input"
-version = "0.1.0"
-
-[[package]]
-name = "fernt-install"
-version = "0.1.0"
-dependencies = [
- "fernt-crypto",
- "fernt-ext4",
- "fernt-fat",
- "fernt-part",
-]
-
-[[package]]
-name = "fernt-interrupts"
-version = "0.1.0"
-
-[[package]]
-name = "fernt-kernel"
-version = "0.1.0"
-dependencies = [
- "miniz_oxide",
- "fernt-abi",
- "fernt-amdgpu",
- "fernt-bootinfo",
- "fernt-crypto",
- "fernt-display",
- "fernt-elf",
- "fernt-exfat",
- "fernt-ext4",
- "fernt-fat",
- "fernt-gfx",
- "fernt-gpu",
- "fernt-gpu-firmware",
- "fernt-i2c",
- "fernt-input",
- "fernt-interrupts",
- "fernt-mm",
- "fernt-net",
- "fernt-nvidia",
- "fernt-part",
- "fernt-tmpfs",
- "fernt-usb",
- "fernt-vfs",
- "fernt-wireless",
- "ruzstd",
-]
-
-[[package]]
-name = "fernt-media"
-version = "0.1.0"
-dependencies = [
- "aes 0.8.4",
- "libm",
- "miniz_oxide",
- "sha2 0.10.9",
- "ttf-parser",
- "zune-core",
- "zune-jpeg",
-]
-
-[[package]]
-name = "fernt-mm"
-version = "0.1.0"
-dependencies = [
- "fernt-bootinfo",
-]
-
-[[package]]
-name = "fernt-net"
-version = "0.1.0"
-dependencies = [
- "codspeed-divan-compat",
-]
-
-[[package]]
-name = "fernt-nettools"
-version = "0.1.0"
-dependencies = [
- "os-std",
-]
-
-[[package]]
-name = "fernt-nvidia"
-version = "0.1.0"
-
-[[package]]
-name = "fernt-part"
-version = "0.1.0"
-
-[[package]]
-name = "fernt-pe"
-version = "0.1.0"
-dependencies = [
- "codspeed-divan-compat",
-]
-
-[[package]]
-name = "fernt-pe-loader"
-version = "0.1.0"
-dependencies = [
- "fernt-pe",
-]
-
-[[package]]
-name = "fernt-shell"
-version = "0.1.0"
-
-[[package]]
-name = "fernt-tmpfs"
-version = "0.1.0"
-dependencies = [
- "fernt-abi",
- "fernt-vfs",
-]
-
-[[package]]
-name = "fernt-uefi-loader"
-version = "0.1.0"
-dependencies = [
- "fernt-bootinfo",
- "fernt-elf",
- "fernt-gfx",
-]
-
-[[package]]
-name = "fernt-ui"
-version = "0.1.0"
-dependencies = [
- "miniz_oxide",
- "fernt-gfx",
- "fernt-input",
-]
-
-[[package]]
-name = "fernt-update"
-version = "0.1.0"
-dependencies = [
- "ed25519-dalek 3.0.0",
- "getrandom 0.2.17",
- "sha2 0.10.9",
-]
-
-[[package]]
-name = "fernt-usb"
-version = "0.1.0"
-
-[[package]]
-name = "fernt-vfs"
-version = "0.1.0"
-dependencies = [
- "fernt-abi",
-]
-
-[[package]]
-name = "fernt-web"
-version = "0.1.0"
-dependencies = [
- "getrandom 0.2.17",
- "os-std",
- "fernt-7z",
- "fernt-crypto",
- "fernt-update",
- "rustls",
- "rustls-rustcrypto",
- "sha1 0.10.7",
- "sha2 0.10.9",
- "webpki-roots",
-]
-
-[[package]]
-name = "fernt-win32"
-version = "0.1.0"
-dependencies = [
- "getrandom 0.2.17",
- "os-std",
- "os-sys",
- "fernt-abi",
- "fernt-crypto",
- "fernt-font",
- "fernt-gfx",
- "fernt-input",
- "fernt-pe",
- "fernt-pe-loader",
- "fernt-ui",
- "p256",
- "p384",
- "prism-client",
- "rand_core",
- "rsa",
- "rustls",
- "rustls-pki-types",
- "rustls-rustcrypto",
- "rustls-webpki 0.103.16",
- "sha1 0.10.7",
- "sha2 0.10.9",
- "webpki-roots",
-]
-
-[[package]]
-name = "fernt-wireless"
-version = "0.1.0"
-dependencies = [
- "aes 0.9.3",
- "hmac 0.13.0",
- "pbkdf2",
- "sha1 0.11.0",
 ]
 
 [[package]]
@@ -1400,9 +1408,9 @@ dependencies = [
 name = "prism-client"
 version = "0.1.0"
 dependencies = [
- "os-std",
  "fernt-gfx",
  "fernt-ui",
+ "os-std",
  "prism-proto",
 ]
 

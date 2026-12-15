@@ -29,7 +29,7 @@ Official release: https://github.com/zen-browser/desktop/releases/tag/1.23.4b
 - Downloaded/vendor files remain ignored under `build/zen`.
 
 Run `powershell -ExecutionPolicy Bypass -File scripts/zen-test.ps1 -MemoryMiB 8192 -TimeoutSec 900`.
-It verifies/downloads the pinned package, builds a 1 GiB ext4 root image,
+It verifies/downloads the pinned package, builds a 1 GiB NTFS root image,
 installs the full payload in `/opt/zen`, then boots QEMU. The default RAM
 setting is 6144 MiB; recent functional probes use 8192 MiB. Init starts
 PRISM and invokes `/bin/winrun -v /opt/zen/zen.exe --no-remote -profile
@@ -882,7 +882,7 @@ lookup remains process-local. FlushViewOfFile does not promise physical
 storage durability; callers can follow it with FlushFileBuffers.
 
 Native Windows fixtures pass mapping 45/0 and childproc 18/0. The full FerNT
-Win32 suite passes 2080/0, including direct kernel checks on tmpfs and ext4
+Win32 suite passes 2080/0, including direct kernel checks on tmpfs and NTFS
 for rights, bounds, aliases, deferred writeback and truncation. Host tests
 pass 360/0 and all clippy targets pass with -D warnings. Evidence:
 build/zen/filemap-native.log, filemap-child-native.log,
