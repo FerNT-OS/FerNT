@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 v3nn7 -->
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # Zen performance profile (2026-10-30)
 
 Measured in QEMU (WHPX, 4 CPUs, 6 GiB, SLIRP network, fresh Zen profile, the
@@ -108,3 +110,29 @@ The scalar column for memory primitives is a byte-loop baseline and the
 `rep movsq` column is the instruction sequence emitted by the target's
 `compiler_builtins` `memcpy` on the host CPU. Real Zen timing still needs a
 QEMU boot run on the Windows host.
+
+
+## PRISM SSE2 pixel kernels (2026-12-15)
+
+`graphics/prism-core/src/simd.rs` adds explicit SSE2 pixel kernels for the
+user-space compositor (the `x86_64-unknown-none` user target has no
+auto-vectorizer and no SSE feature enabled, so the old loops were scalar):
+
+- `mask_xrgb`: the opaque `draw::blit` path now copies four pixels per 16-byte
+  `movdqu`/`pand`/`movdqu` instead of two pixels per 64-bit load/store.
+- `convert_bgrx_to_rgbx`: PRISM's RGBX present path swaps red/blue four pixels
+  per 16-byte vector instead of one scalar `to_device` call per pixel. A
+  full-width, full-stride RGBX present now converts the whole rectangle in one
+  contiguous pass.
+
+Both kernels have scalar fallbacks (non-x86-64 or Windows host builds) and
+unit tests compare every tail length against the scalar formula. The host
+microbenchmark below measures the SSE2 kernels against the scalar loops on
+the same x86-64 CPU; it is not a QEMU/Zen run.
+
+| Workload | Scalar | SSE2 | Speedup |
+|---|---:|---:|---:|
+| opaque blit mask, 1280x720 | 0.225 ms | 0.116 ms | ~1.9x |
+| RGBX present conversion, 1280x720 | 1.686 ms | 0.210 ms | ~8.0x |
+| opaque blit mask, 1920x1080 | 2.545 ms | 2.138 ms | ~1.2x |
+| RGBX present conversion, 1920x1080 | 4.490 ms | 2.490 ms | ~1.8x |
