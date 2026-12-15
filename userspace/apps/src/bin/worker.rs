@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 v3nn7
+// SPDX-License-Identifier: MPL-2.0
 //! Child program used by `init` to exercise processes and the scheduler.
 //!
 //! Modes (first argument):
@@ -257,6 +259,12 @@ fn main() -> i32 {
             }
             if raw::open("/tmp/sandbox-secret", raw::OPEN_READ, 0) != Err(raw::Errno::PermissionDenied) {
                 return 11;
+            }
+            if raw::raw_syscall(raw::nr::PROC_INFO, 0, 0) != Err(raw::Errno::PermissionDenied) {
+                return 41;
+            }
+            if os_sys::proc_info(pid).is_err() {
+                return 42;
             }
             if raw::raw_syscall(raw::nr::GETTID, 0, 0, 0).is_err() {
                 return 12;

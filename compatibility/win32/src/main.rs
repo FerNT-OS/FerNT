@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 v3nn7
+// SPDX-License-Identifier: MPL-2.0
 //! `winrun` — runs Windows x64 (PE32+) and 32-bit (PE32) programs on OSyx.
 //!
 //! `winrun [-v] program.exe [arguments...]` loads the program and the DLLs
@@ -214,6 +216,7 @@ fn main() -> i32 {
     // CreateProcessW's working directory for a Windows child.
     let mut env: Vec<(String, String)> = os_std::env::vars().collect();
     inherit::start_service();
+    let mut direct_channel = false;
     // Inherited handles come first, at their own values (see inherit.rs).
     if let Some(i) = env.iter().position(|(k, _)| k == inherit::ENV) {
         let (_, name) = env.remove(i);
@@ -225,16 +228,24 @@ fn main() -> i32 {
                 return 126;
             }
         }
-        if name == inherit::DIRECT_CHANNEL && inherit::start_direct_service().is_err() {
-            eprintln!("winrun: cannot start direct handle service");
-            return 126;
+        if name == inherit::DIRECT_CHANNEL {
+            direct_channel = true;
+            if inherit::start_direct_service().is_err() {
+                eprintln!("winrun: cannot start direct handle service");
+                return 126;
+            }
         }
     }
     if let Some(i) = env.iter().position(|(k, _)| k == "OSYX_WINRUN_CWD") {
         let (_, dir) = env.remove(i);
         if let Err(e) = os_sys::chdir(&dir) {
-            eprintln!("winrun: cannot enter {dir}: {e:?}");
-            return 126;
+            // A sandboxed child is confined to its read-only roots. It starts
+            // at the inherited working directory and relative opens still go
+            // through the policy, so a denied chdir must not stop startup.
+            if !direct_channel {
+                eprintln!("winrun: cannot enter {dir}: {e:?}");
+                return 126;
+            }
         }
     }
     // The profile variables every Windows process has, matching shell32's

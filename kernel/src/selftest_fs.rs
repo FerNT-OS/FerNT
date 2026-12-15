@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 v3nn7
+// SPDX-License-Identifier: MPL-2.0
 //! In-kernel self-tests of the VFS and the file systems mounted at boot.
 //! They work below `/tmp` and `/boot/kselftest` and remove what they create.
 
@@ -649,6 +651,34 @@ pub fn restricted_opens() -> TestResult {
             "rename escape allowed"
         );
         vfs::unlink(&writable, &renamed).map_err(|err| e("allowed unlink", err))?;
+        // A hard link must not escape a read-only or writable subtree.
+        ensure!(
+            matches!(vfs::link(&writable, outside, &format!("{dir}/stolen")), Err(Errno::PermissionDenied)),
+            "hard link from outside allowed"
+        );
+        ensure!(matches!(vfs::stat(&root, &format!("{dir}/stolen")), Err(Errno::NotFound)), "denied hard link created");
+        ensure!(
+            matches!(vfs::link(&restricted, &inside, &format!("{dir}/readonly-link")), Err(Errno::PermissionDenied)),
+            "hard link in read-only subtree allowed"
+        );
+        ensure!(
+            matches!(vfs::link(&writable, &inside, "/tmp/kst-sandbox-link-outside"), Err(Errno::PermissionDenied)),
+            "hard link to outside path allowed"
+        );
+        ensure!(
+            matches!(vfs::stat(&root, "/tmp/kst-sandbox-link-outside"), Err(Errno::NotFound)),
+            "outside hard link created"
+        );
+        let linked = format!("{dir}/allowed-link");
+        vfs::link(&writable, &inside, &linked).map_err(|err| e("allowed hard link", err))?;
+        vfs::unlink(&writable, &linked).map_err(|err| e("unlink allowed hard link", err))?;
+        let mut read_handle =
+            vfs::open(&restricted, &inside, OPEN_READ, 0).map_err(|err| e("open allowed read", err))?;
+        ensure!(
+            matches!(read_handle.set_times(&restricted, Some(1), Some(1)), Err(Errno::PermissionDenied)),
+            "timestamps changed through a read-only policy"
+        );
+        drop(read_handle);
         let _ = vfs::unlink(&root, outside);
         Ok(())
     })();

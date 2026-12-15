@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 v3nn7 -->
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # Roadmap
 
 Status of the milestones from the project brief. Audited against the code
@@ -24,7 +26,7 @@ on 2026-10-30.
 | 9 | Native networking | Implemented (VirtIO-Net and IPv4 stack; see network/net) |
 | 10 | VirtIO-GPU display backend | Implemented (2D scanout/damage/cursor; software composition) |
 | 11 | Task Manager, Settings and four PE32+ desktop utilities | Implemented initial versions |
-| 12 | Unmodified Windows browser (Zen) on OSyx | Runs and plays YouTube in QEMU; software rendering, Gecko sandbox off (see research/zen-bringup.md, research/performance-profile.md) |
+| 12 | Unmodified Windows browser (Zen) on OSyx | Runs and plays YouTube in QEMU; software rendering, OSyx kernel content-process sandbox enabled, Gecko Windows broker off (QEMU validation pending; see research/zen-bringup.md, research/browser-sandbox-design.md) |
 | 13 | Signed system updates and live image | Done (`/bin/osyx-update`, GitHub releases, `scripts/release.ps1`) |
 | 14 | Battery indicator (ACPI/EC) | Done in code (multi-battery, hotplug, EC tolerance, AML tests); unverified on most hardware |
 | 15 | Kernel profiler and flame graphs | Done (`prof=N`, `scripts/flamegraph.py`) |
@@ -189,9 +191,12 @@ Status on 2026-11-04 (`fix/steam-vgui2`):
 
 ### Security
 
-10. Enable a sandbox for browser content processes: Gecko's own sandbox
-    needs restricted tokens, job objects and a broker; an OSyx-native
-    alternative is per-process file system views and syscall filters.
+10. Enable a sandbox for browser content processes: Zen content processes
+    now get OSyx-native read-only filesystem views, a syscall filter and a
+    brokered IPC channel, and the installed launcher enables remote content.
+    Still open: validate a real Gecko content process under the policy in
+    QEMU, extend restrictions to other browser process types, and decide
+    whether Gecko's own token/job broker can be supported.
 
 ### Longer term
 

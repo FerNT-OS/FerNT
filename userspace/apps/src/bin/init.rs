@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 v3nn7
+// SPDX-License-Identifier: MPL-2.0
 //! The init program (`/bin/init` on the root file system). Runs in ring 3
 //! and checks OSyx Std, the kernel's system call validation, processes
 //! (spawn / wait / zombies / orphans) and the preemptive scheduler from the
@@ -666,7 +668,7 @@ user_pref("network.connectivity-service.enabled", false);
     }
     if sandbox {
         prefs.push_str("user_pref(\"browser.tabs.remote.autostart\", true);\nuser_pref(\"browser.tabs.remote.autostart.2\", true);\n");
-        println!("zen-probe: experimental content sandbox requested; result is not verified");
+        println!("zen-probe: OSyx kernel content sandbox requested; result is not verified");
     }
     if os_std::fs::create_dir_all(&profile).and_then(|_| os_std::fs::write(
         format!("{profile}/user.js"),
@@ -699,7 +701,7 @@ user_pref("network.connectivity-service.enabled", false);
             }
             return 1;
         }
-        zen.env("HOME", &profile).env("OSYX_EXPERIMENTAL_CONTENT_SANDBOX", "1");
+        zen.env("HOME", &profile);
     }
     // The session runs as root, so Gecko's launcher would start the browser
     // with a de-elevated token, which OSyx cannot run: keep its own. The
@@ -755,7 +757,8 @@ user_pref("network.connectivity-service.enabled", false);
     }
     // Gecko's Windows sandbox broker starts its children suspended and
     // patches their memory, which OSyx gives no process the right to do:
-    // Mozilla's own switches start them unsandboxed instead.
+    // disable Gecko's own sandbox. winrun still enforces OSyx's kernel
+    // sandbox on every Zen content process.
     if network_trace || mozlog {
         if network_trace {
             // Every failing Windows API call goes to the serial log (bring-up).

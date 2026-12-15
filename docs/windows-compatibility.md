@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 v3nn7 -->
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # Windows compatibility
 
 **Status: initial PE32+ runtime implemented and tested in QEMU.** The first
@@ -256,8 +258,13 @@ sections and connected pipes; DuplicateHandle transfers these objects
 between Windows processes. File, mutex and semaphore inheritance is not
 implemented. Shared events use shared memory and kernel futexes keyed by
 the shared object, so a signal in one process wakes a waiter in another.
-The Zen diagnostic launcher disables Gecko's Windows sandboxes through
-Mozilla's environment switches; the Windows sandbox broker is unsupported.
+Gecko's Windows sandbox broker remains disabled through Mozilla's environment
+switches (restricted tokens, job objects and suspended-process patching are
+unsupported). The installed Zen launcher now enables remote content processes
+and OSyx enforces its own kernel sandbox around every `zen.exe -contentproc`
+child: a read-only path allowlist, deny-by-default syscall filter and
+brokered IPC handles (see `research/browser-sandbox-design.md`). End-to-end
+Gecko validation under this OSyx policy is still pending in QEMU.
 
 A program whose manifest requests `requireAdministrator` or `highestAvailable`
 (an installer writing to `C:\Program Files`) is not started as the desktop

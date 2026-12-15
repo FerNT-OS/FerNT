@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 v3nn7
+// SPDX-License-Identifier: MPL-2.0
 //! Immutable, deny-by-default system call allowlists.
 //!
 //! A policy is useful only when the kernel enforces it on every syscall,
@@ -72,6 +74,96 @@ impl SyscallPolicy {
     }
 }
 
+/// OSyx-native read-only filesystem policy for Zen content processes.
+///
+/// The browser parent waits in `winrun`, which asks the kernel to install
+/// this policy together with [`ZEN_CONTENT_SYSCALLS`] before a
+/// `/opt/zen/zen.exe -contentproc` child can execute. No rule grants write
+/// access; `/etc` is exposed only as specific read-only files so the content
+/// process cannot read user credentials, profile data or device configs.
+pub const ZEN_CONTENT_PATHS: &[(&str, u64)] = &[
+    // The kernel executes the restricted child as winrun itself.
+    ("/bin/winrun", PATH_READ | PATH_EXEC),
+    // Gecko's CSPRNG (ProcessPrng) reads this device; no other device is allowed.
+    ("/dev/random", PATH_READ),
+    // winrun's timezone, hostname and machine-registry lookups.
+    ("/etc/TZ", PATH_READ),
+    ("/etc/hostname", PATH_READ),
+    ("/etc/osyx/registry/machine.reg", PATH_READ),
+    // Browser payload, resources and Gecko's system fonts.
+    ("/Windows", PATH_READ),
+    ("/opt/zen", PATH_READ),
+];
+
+/// Deny-by-default system call allowlist for Zen content processes.
+///
+/// It covers process-local memory, threads, filesystem reads, shared memory,
+/// pipes, the brokered IPC channel and a process's own `PROC_INFO`. Process
+/// creation/exec, sockets and DNS, direct display access, global IPC
+/// listeners/connectors, mounts, privileged devices, signals to other
+/// processes, handle publishing and user/clock changes are deliberately absent
+/// and therefore fail with `PermissionDenied`. The kernel refuses `PROC_INFO`
+/// for any process except the caller.
+pub const ZEN_CONTENT_SYSCALLS: &[u64] = &[
+    crate::nr::EXIT,
+    crate::nr::WRITE,
+    crate::nr::MAP,
+    crate::nr::UNMAP,
+    crate::nr::SYSINFO,
+    crate::nr::CLOCK,
+    crate::nr::YIELD,
+    crate::nr::SLEEP,
+    crate::nr::THREAD_SPAWN,
+    crate::nr::THREAD_EXIT,
+    crate::nr::FUTEX_WAIT,
+    crate::nr::FUTEX_WAKE,
+    crate::nr::SET_FS_BASE,
+    crate::nr::GETTID,
+    crate::nr::OPEN,
+    crate::nr::CLOSE,
+    crate::nr::READ,
+    crate::nr::SEEK,
+    crate::nr::FSTAT,
+    crate::nr::STAT,
+    crate::nr::READDIR,
+    crate::nr::CHDIR,
+    crate::nr::GETCWD,
+    crate::nr::READLINK,
+    crate::nr::LSTAT,
+    crate::nr::GETUID,
+    crate::nr::STATFS,
+    crate::nr::PIPE,
+    crate::nr::CHANNEL_SEND,
+    crate::nr::CHANNEL_RECV,
+    crate::nr::CHANNEL_PEER,
+    crate::nr::SHM_CREATE,
+    crate::nr::SHM_MAP,
+    crate::nr::SHM_SIZE,
+    crate::nr::WAIT_HANDLES,
+    crate::nr::SET_GS_BASE,
+    crate::nr::PROTECT,
+    crate::nr::MAP_EX,
+    crate::nr::FAULT_HANDLER,
+    crate::nr::FAULT_RETURN,
+    crate::nr::DISCARD,
+    crate::nr::FILEMAP_CREATE,
+    crate::nr::FILEMAP_MAP,
+    crate::nr::CPU_INFO,
+    crate::nr::THREAD_AFFINITY,
+    crate::nr::PROCESS_WRITE_BARRIER,
+    crate::nr::PREFAULT,
+    crate::nr::PROC_INFO,
+    crate::nr::TIME_CALIB,
+    crate::nr::IMAGE_MAP,
+    crate::nr::IMAGE_QUERY,
+    crate::nr::THREAD_PRIORITY,
+    crate::nr::FUTEX_WAIT_OWNED,
+    crate::nr::SET_FS32_BASE,
+    crate::nr::THREAD_SUSPEND,
+    crate::nr::THREAD_TIMES,
+    crate::nr::THREAD_KILL,
+];
+
 #[cfg(test)]
 mod tests {
     use super::{PathRule, SpawnPolicy, SyscallPolicy};
@@ -82,6 +174,84 @@ mod tests {
         assert_eq!(core::mem::size_of::<SpawnPolicy>(), 64);
         assert_eq!(SpawnPolicy::default().broker_handle, crate::HANDLE_NONE);
         assert_eq!(SpawnPolicy::default().channel_count, 0);
+    }
+
+    #[test]
+    fn zen_content_policy_is_read_only_and_deny_by_default() {
+        use super::{ZEN_CONTENT_PATHS, ZEN_CONTENT_SYSCALLS};
+        use crate::{nr, sandbox::SyscallPolicy};
+        let allowed = SyscallPolicy::new(ZEN_CONTENT_SYSCALLS);
+        for required in [
+            nr::OPEN,
+            nr::READ,
+            nr::MAP,
+            nr::THREAD_SPAWN,
+            nr::PIPE,
+            nr::CHANNEL_SEND,
+            nr::CHANNEL_RECV,
+            nr::SHM_CREATE,
+            nr::SHM_MAP,
+            nr::WAIT_HANDLES,
+            nr::FILEMAP_MAP,
+        ] {
+            assert!(allowed.allows(required), "required syscall {required} is not allowed");
+        }
+        for denied in [
+            nr::SPAWN,
+            nr::SPAWN_STDIO,
+            nr::SPAWN_STDIO_SUSPENDED,
+            nr::SPAWN_RESTRICTED,
+            nr::EXECVE,
+            nr::SOCKET,
+            nr::SOCK_BIND,
+            nr::SOCK_CONNECT,
+            nr::SOCK_LISTEN,
+            nr::SOCK_ACCEPT,
+            nr::SOCK_SEND,
+            nr::SOCK_RECV,
+            nr::RESOLVE,
+            nr::CHANNEL_LISTEN,
+            nr::CHANNEL_CONNECT,
+            nr::CHANNEL_ACCEPT,
+            nr::GRANT_CHILD_CHANNEL,
+            nr::MOUNT,
+            nr::UMOUNT,
+            nr::KILL,
+            nr::SETUID,
+            nr::SET_TIME,
+            nr::DISPLAY_ACQUIRE,
+            nr::DISPLAY_FLUSH,
+            nr::IMAGE_PUBLISH,
+            nr::LINK,
+            nr::PROC_LIST,
+            nr::DEVICE_LIST,
+            nr::MOUNT_LIST,
+            nr::WORKING_SET,
+            nr::FIRMWARE,
+            nr::MKDIR,
+            nr::UNLINK,
+            nr::RENAME,
+            nr::CHMOD,
+            nr::FUTIMES,
+        ] {
+            assert!(!allowed.allows(denied), "dangerous syscall {denied} is allowed");
+        }
+        assert!(ZEN_CONTENT_SYSCALLS.windows(2).all(|w| w[0] < w[1]), "allowlist must be sorted without duplicates");
+        for &(path, access) in ZEN_CONTENT_PATHS {
+            assert!(path.starts_with('/') && path.len() > 1 && !path.ends_with('/'));
+            assert!(!path.split('/').skip(1).any(|c| c.is_empty() || c == "." || c == ".."));
+            assert_ne!(access, 0);
+            assert_eq!(access & super::PATH_WRITE, 0, "{path} is writable");
+        }
+        assert!(ZEN_CONTENT_PATHS.contains(&("/bin/winrun", super::PATH_READ | super::PATH_EXEC)));
+        for forbidden in ["/etc", "/home", "/tmp", "/run", "/dev", "/system", "/usr"] {
+            assert!(!ZEN_CONTENT_PATHS.iter().any(|&(p, _)| p == forbidden), "{forbidden} must not be a broad rule");
+        }
+        assert_eq!(
+            ZEN_CONTENT_PATHS.iter().filter(|&&(p, _)| p.starts_with("/etc/")).count(),
+            3,
+            "only named /etc files may be readable"
+        );
     }
 
     #[test]
