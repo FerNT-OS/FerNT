@@ -20,6 +20,7 @@ use crate::sync::KMutex;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use osyx_gpu::{CopyError, EngineSelection, GpuRuntime, UnavailableReason};
 
 /// Upper bound on one firmware image loaded through the VFS.
 pub const FIRMWARE_MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -117,6 +118,37 @@ pub struct LoadedFirmware {
 }
 
 static LOADED: KMutex<Vec<LoadedFirmware>> = KMutex::new(Vec::new());
+
+static GPU_RUNTIME: KMutex<GpuRuntime> = KMutex::new(GpuRuntime::new());
+
+/// Applies firmware/bring-up state to the shared GPU runtime and returns the
+/// resulting copy-engine selection. Until hardware bring-up is implemented the
+/// probes pass `Err(CopyError::Unsupported)`, keeping the CPU/GOP fallback.
+pub fn runtime_select(firmware_loaded: bool, bringup: Result<(), CopyError>) -> EngineSelection {
+    let mut runtime = GPU_RUNTIME.lock();
+    runtime.set_firmware_loaded(firmware_loaded);
+    runtime.activate(bringup);
+    runtime.selection()
+}
+
+/// Logs the final GPU runtime state (called from `log_subsystems`).
+pub fn log_runtime() {
+    let runtime = GPU_RUNTIME.lock();
+    let stats = runtime.stats();
+    if stats.firmware_loaded || stats.fallback_reason != Some(UnavailableReason::NoSupportedGpu) {
+        let reason = stats.fallback_reason.map(|r| r.as_str()).unwrap_or("ready");
+        crate::kprintln!(
+            "gpu: runtime firmware_loaded={} copy_engine={} reason={} submitted={} fallbacks={} failures={} self_tests={}",
+            stats.firmware_loaded,
+            if stats.engine_ready { "gpu" } else { "cpu/gop-fallback" },
+            reason,
+            stats.submitted,
+            stats.fallbacks,
+            stats.failures,
+            stats.self_tests
+        );
+    }
+}
 
 /// Number of firmware blobs retained in DMA memory (diagnostics).
 #[allow(dead_code)]

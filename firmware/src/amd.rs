@@ -292,6 +292,114 @@ impl GfxFirmwareHeaderV1_0 {
     }
 }
 
+/// `struct smc_firmware_header_v1_0` (Polaris/Vega SMU firmware container).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SmcFirmwareHeaderV1_0 {
+    pub header: CommonFirmwareHeader,
+    pub ucode_start_addr: u32,
+}
+
+impl SmcFirmwareHeaderV1_0 {
+    pub fn parse<'a>(bytes: &'a [u8]) -> Result<Parsed<'a, Self>, Error> {
+        let blob = CommonFirmwareHeader::parse(bytes)?;
+        require_header(&blob, 36)?;
+        let header = Self { header: blob.header, ucode_start_addr: u32_at(blob.raw, 32)? };
+        read_sub(blob, |_| Ok(header))
+    }
+}
+
+/// `struct mc_firmware_header_v1_0` (Polaris/GCN MC firmware container).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct McFirmwareHeaderV1_0 {
+    pub header: CommonFirmwareHeader,
+    pub io_debug_size_bytes: u32,
+    pub io_debug_array_offset_bytes: u32,
+}
+
+impl McFirmwareHeaderV1_0 {
+    pub fn parse<'a>(bytes: &'a [u8]) -> Result<Parsed<'a, Self>, Error> {
+        let blob = CommonFirmwareHeader::parse(bytes)?;
+        require_header(&blob, 40)?;
+        let header = Self {
+            header: blob.header,
+            io_debug_size_bytes: u32_at(blob.raw, 32)?,
+            io_debug_array_offset_bytes: u32_at(blob.raw, 36)?,
+        };
+        let _ = checked_span(blob.raw.len(), header.io_debug_array_offset_bytes, header.io_debug_size_bytes)?;
+        read_sub(blob, |_| Ok(header))
+    }
+}
+
+/// `struct ta_firmware_header_v1_0` (PSP trusted-application payloads).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaFirmwareHeaderV1_0 {
+    pub header: CommonFirmwareHeader,
+    pub xgmi: PspLegacyBinDesc,
+    pub ras: PspLegacyBinDesc,
+    pub hdcp: PspLegacyBinDesc,
+    pub dtm: PspLegacyBinDesc,
+    pub securedisplay: PspLegacyBinDesc,
+}
+
+impl TaFirmwareHeaderV1_0 {
+    pub fn parse<'a>(bytes: &'a [u8]) -> Result<Parsed<'a, Self>, Error> {
+        let blob = CommonFirmwareHeader::parse(bytes)?;
+        require_header(&blob, 92)?;
+        let xgmi = desc_at(blob.raw, 32)?;
+        let ras = desc_at(blob.raw, 44)?;
+        let hdcp = desc_at(blob.raw, 56)?;
+        let dtm = desc_at(blob.raw, 68)?;
+        let securedisplay = desc_at(blob.raw, 80)?;
+        for desc in [&xgmi, &ras, &hdcp, &dtm, &securedisplay] {
+            validate_desc(blob.raw, desc)?;
+        }
+        let header = Self { header: blob.header, xgmi, ras, hdcp, dtm, securedisplay };
+        read_sub(blob, |_| Ok(header))
+    }
+}
+
+/// `struct ta_firmware_header_v2_0` (fixed prefix; descriptors follow).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaFirmwareHeaderV2_0 {
+    pub header: CommonFirmwareHeader,
+    pub ta_fw_bin_count: u32,
+}
+
+impl TaFirmwareHeaderV2_0 {
+    pub fn parse<'a>(bytes: &'a [u8]) -> Result<Parsed<'a, Self>, Error> {
+        let blob = CommonFirmwareHeader::parse(bytes)?;
+        require_header(&blob, 36)?;
+        let count = u32_at(blob.raw, 32)?;
+        if count == 0 || count > 1024 {
+            return Err(Error::TooManyEntries);
+        }
+        let table_end = 36usize
+            .checked_add((count as usize).checked_mul(16).ok_or(Error::InvalidBound)?)
+            .ok_or(Error::InvalidBound)?;
+        if table_end > blob.raw.len() {
+            return Err(Error::InvalidBound);
+        }
+        for index in 0..count {
+            let offset = 36usize.checked_add(index as usize * 16).ok_or(Error::InvalidBound)?;
+            let _ = PspFwBinDesc::parse(blob.raw, offset)?;
+        }
+        let header = Self { header: blob.header, ta_fw_bin_count: count };
+        read_sub(blob, |_| Ok(header))
+    }
+
+    pub fn descriptor(&self, blob: &CommonBlob<'_>, index: u32) -> Result<PspFwBinDesc, Error> {
+        if index >= self.ta_fw_bin_count {
+            return Err(Error::InvalidBound);
+        }
+        let offset = 36usize.checked_add(index as usize * 16).ok_or(Error::InvalidBound)?;
+        PspFwBinDesc::parse(blob.raw, offset)
+    }
+}
+
 /// `struct sdma_firmware_header_v1_0`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -586,5 +694,45 @@ mod tests {
         assert_eq!(parsed.header.reg_list_format_size_bytes, 16);
         put_u32(&mut rlc, 76, 152);
         assert_eq!(RlcFirmwareHeaderV2_0::parse(&rlc).err(), Some(Error::InvalidBound));
+    }
+    #[test]
+    fn smc_mc_and_ta_headers() {
+        let mut smc = build_blob(36, 64, 16, (1, 0));
+        put_u32(&mut smc, 32, 0x20000);
+        let parsed = must(SmcFirmwareHeaderV1_0::parse(&smc));
+        assert_eq!(parsed.header.ucode_start_addr, 0x20000);
+        let mut mc = build_blob(40, 64, 16, (1, 0));
+        put_u32(&mut mc, 32, 8);
+        put_u32(&mut mc, 36, 60);
+        let parsed = must(McFirmwareHeaderV1_0::parse(&mc));
+        assert_eq!(parsed.header.io_debug_size_bytes, 8);
+        put_u32(&mut mc, 36, 80);
+        assert_eq!(McFirmwareHeaderV1_0::parse(&mc).err(), Some(Error::InvalidBound));
+
+        let mut ta = build_blob(92, 160, 32, (1, 0));
+        for (index, offset) in [32usize, 44, 56, 68, 80].into_iter().enumerate() {
+            put_u32(&mut ta, offset, index as u32 + 1);
+            put_u32(&mut ta, offset + 4, 160);
+            put_u32(&mut ta, offset + 8, 8);
+        }
+        let parsed = must(TaFirmwareHeaderV1_0::parse(&ta));
+        assert_eq!(parsed.header.xgmi.fw_version, 1);
+        assert_eq!(parsed.header.securedisplay.fw_version, 5);
+        put_u32(&mut ta, 80 + 8, 80);
+        assert_eq!(TaFirmwareHeaderV1_0::parse(&ta).err(), Some(Error::InvalidBound));
+
+        let mut ta2 = build_blob(68, 128, 32, (2, 0));
+        put_u32(&mut ta2, 32, 1);
+        put_u32(&mut ta2, 36, 3);
+        put_u32(&mut ta2, 40, 0x44);
+        put_u32(&mut ta2, 44, 128);
+        put_u32(&mut ta2, 48, 16);
+        let parsed = must(TaFirmwareHeaderV2_0::parse(&ta2));
+        let desc = must(parsed.header.descriptor(&parsed.blob, 0));
+        assert_eq!(desc.fw_type, 3);
+        assert_eq!(desc.fw_version, 0x44);
+        assert_eq!(parsed.header.descriptor(&parsed.blob, 1).err(), Some(Error::InvalidBound));
+        put_u32(&mut ta2, 32, 0);
+        assert_eq!(TaFirmwareHeaderV2_0::parse(&ta2).err(), Some(Error::TooManyEntries));
     }
 }

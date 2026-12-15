@@ -19,11 +19,13 @@ access and logging.
 little-endian parsers with no `unsafe` and no panics on malformed input:
 
 - AMD: `common_firmware_header`, `psp_firmware_header_v1_0`/`v1_1`/`v2_0`,
-  `sdma_firmware_header_v1_0`/`v2_0`, `rlc_firmware_header_v2_0` and
-  `gfx_firmware_header_v1_0`. Total size, header size, ucode range, PSP
-  descriptor ranges, RLC arrays and SDMA/GFX jump-table offsets are checked.
-  `crc32_ieee` exposes the stored header CRC; strict rejection uses upstream's
-  `size_bytes` rule because upstream blobs do not all use a uniform CRC range.
+  `sdma_firmware_header_v1_0`/`v2_0`, `rlc_firmware_header_v2_0`,
+  `gfx_firmware_header_v1_0`, `smc_firmware_header_v1_0`,
+  `mc_firmware_header_v1_0` and `ta_firmware_header_v1_0`/`v2_0`. Total size,
+  header size, ucode range, PSP/TA descriptor ranges, MC debug range, RLC
+  arrays and SDMA/GFX jump-table offsets are checked. `crc32_ieee` exposes the
+  stored header CRC; strict rejection uses upstream's `size_bytes` rule because
+  upstream blobs do not all use a uniform CRC range.
 - NVIDIA: `FwBinHeaderV1` (`nvfw_bin_hdr`), `FwBlDesc` (`nvfw_bl_desc`),
   `FwHsHeader`/`FwHsHeaderV2` (signature/patch ranges), `FwHsLoadHeader`/
   `FwHsLoadHeaderV2` (app code/data tables) and `FalconCtxswDesc` (FECS/GPCCS
@@ -35,11 +37,14 @@ little-endian parsers with no `unsafe` and no panics on malformed input:
 before copying, and allocates physically contiguous, 4 KiB-aligned DMA memory
 below 4 GiB (`DmaBuffer`, retained per GPU). It also provides
 `enable_pci_dma` (`MEMORY_SPACE | BUS_MASTER` with readback check).
-`osyx-amdgpu` carries the AMD manifest (Navi 10/14 and Polaris names) and
-`osyx-nvidia` carries manifests for Turing TU10x/TU11x, Ampere GA100/GA10x and
-Ada AD10x (GSP container, bootloader/booters, ACR, SEC2, FECS and GPCCS).
-Each loaded blob logs its parsed version/fields and DMA physical address;
-missing or invalid blobs are summarized once and select the fallback path.
+`osyx-amdgpu` carries the AMD manifests for Navi 10/14 (SOS, ASD, TA, SDMA,
+RLC, PFP/ME/CE/MEC, VCN) and Polaris 10/Polaris 11 (SMU, kicker SMU, MC, SDMA,
+RLC, PFP/ME/CE/MEC). `osyx-nvidia` carries manifests for Turing
+TU10x/TU11x, Ampere GA100/GA10x, Ada AD10x, Hopper GH100 and Blackwell
+GB100/GB202 (GSP container, bootloader/booters where applicable, ACR, SEC2,
+FECS and GPCCS). Each loaded blob logs its parsed version/fields and DMA
+physical address; missing or invalid blobs are summarized once and select the
+fallback path.
 
 `kernel/src/mem/mod.rs` maps MMIO registers uncached (`map_mmio`) and adds
 `map_mmio_wc` for write-combining VRAM apertures.
@@ -47,11 +52,15 @@ missing or invalid blobs are summarized once and select the fallback path.
 ## Copy-engine contract and fallback
 
 `drivers/gpu/` (`osyx-gpu`) defines `GpuCopyEngine::copy_buffer_to_fb`, the
-validated `CopyRequest`, `CopyError` and `select_engine`. The GPU path is
-selected only after firmware loaded and bring-up/self-test succeeded; missing
-firmware, unsupported bring-up, timeout or self-test failure keep CPU
-composition and the GOP framebuffer active. The current kernel probes log the
-explicit fallback reason because engine bring-up is still unsupported.
+validated `CopyRequest`, `CopyError`, `select_engine` and the `GpuRuntime`
+state machine with `RuntimeStats`. `GpuRuntime::bringup` runs the engine's
+bounded self-test; only success selects GPU copies. `copy_buffer_to_fb`
+returns `NotReady` while fallback is active, and a failing GPU job demotes the
+engine back to fallback until a new self-test passes. Missing firmware,
+unsupported bring-up, timeout or self-test failure keep CPU composition and
+the GOP framebuffer active. The kernel probes register their state in
+`GPU_RUNTIME` and log stats from `log_subsystems`; engine bring-up is still
+unsupported, so jobs stay on the CPU path.
 
 ## Vendor hardware notes
 
@@ -64,10 +73,11 @@ Source of the ported tables/register map/SDMA builders: TrustOS
 (`drivers/amdgpu/LICENSE-APACHE`, changes in `OSYX-CHANGES.md`).
 
 The probe logs product, family, DCN generation, PCIe link/MSI capabilities,
-BAR0/BAR2/BAR5, enables PCI DMA, attempts the manifest load and keeps the
-VFCT/PCI-ROM VBIOS + ATOM scan. IP Discovery parsing from the end of VRAM,
-PSP SOS/ring setup, SDMA0 GART/ring/doorbell submission and DCN programming
-are not implemented yet; no AMD engine register is written.
+BAR0/BAR2/BAR5, enables PCI DMA, attempts the manifest load (including SMU/MC
+and the extra Polaris 10/11 payload set) and keeps the VFCT/PCI-ROM VBIOS +
+ATOM scan. IP Discovery parsing from the end of VRAM, PSP SOS/ring setup,
+SDMA0 GART/ring/doorbell submission and DCN programming are not implemented
+yet; no AMD engine register is written.
 
 ### NVIDIA (`drivers/nvidia`, `osyx-nvidia`)
 
@@ -78,10 +88,10 @@ Eric Hartford (`drivers/nvidia/LICENSE-MIT`, changes in `OSYX-CHANGES.md`).
 
 The probe applies the PCI admission gate, logs product/route, wakes D0, reads
 `PMC_BOOT_0/1/42`, rejects fallen-off-bus values, logs architecture/MMU/GSP
-capability, enables PCI DMA and attempts the architecture manifest. BAR2/GPU
-instance setup, page tables, Falcon IMEM/DMEM loading, GSP-RM, GPFIFO/CE
-submission and the doorbell self-test are not implemented yet; no NVIDIA
-engine register is written.
+capability, enables PCI DMA and attempts the architecture manifest (Turing
+through Blackwell/Rubin). BAR2/GPU instance setup, page tables, Falcon
+IMEM/DMEM loading, GSP-RM, GPFIFO/CE submission and the doorbell self-test are
+not implemented yet; no NVIDIA engine register is written.
 
 ## Licensing and attribution
 
