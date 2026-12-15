@@ -1,9 +1,12 @@
+// SPDX-FileCopyrightText: 2026 v3nn7
+// SPDX-License-Identifier: MPL-2.0
 //! Device drivers.
 
 pub mod ahci;
 pub mod amdgpu;
 pub mod e1000;
 pub mod ehci;
+pub mod gpu;
 pub mod i2c;
 pub mod nvidia;
 pub mod nvme;

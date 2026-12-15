@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 v3nn7
+// SPDX-License-Identifier: MPL-2.0
 //! NVIDIA GPU identification via nvdriver's hardware tables and boot registers.
 //!
 //! Portions of the admission/product matrix, boot-register reader trait and
@@ -7,14 +9,20 @@
 //! `PMC_BOOT_0`, `PMC_BOOT_1` and `PMC_BOOT_42` and logs the architecture and
 //! GSP capability.
 //!
-//! Identification only: no GPU engines are initialized, no firmware is loaded
-//! and no display output is changed. The firmware GOP framebuffer stays in
-//! use. BAR mapping and the D0 transition are the only side effects; the PCI
-//! command register is restored afterwards.
+//! Official `linux-firmware` blobs named by the architecture manifest are
+//! read from the VFS, validated with `osyx-gpu-firmware` and copied into
+//! contiguous DMA buffers when present. Falcon/GSP/CE hardware bring-up is not
+//! enabled yet: the firmware GOP framebuffer stays in use and the CPU path
+//! remains active.
 
 use crate::arch::timer;
+use crate::drivers::gpu as gpu_support;
 use crate::kprintln;
 use crate::pci::{self, Bar};
+use alloc::format;
+use alloc::string::String;
+use osyx_gpu_firmware::nvidia as fw_nvidia;
+use osyx_gpu_firmware::Error as FirmwareParseError;
 use osyx_nvidia::{BootRegisters, IdentifyError, RegisterReader};
 
 /// Read-only view of the mapped BAR0 register window.
@@ -37,8 +45,8 @@ impl RegisterReader for MmioReader {
     }
 }
 
-/// Probes NVIDIA display functions and logs identification. Returns how many
-/// functions passed the nvdriver PCI admission gate.
+/// Probes NVIDIA display functions and logs identification and firmware
+/// loading. Returns how many functions passed the nvdriver PCI gate.
 pub fn probe(devices: &[pci::Device]) -> u32 {
     let mut found = 0;
     for dev in devices {
@@ -156,17 +164,23 @@ fn probe_registers(dev: &pci::Device) {
         boot.boot42
     );
     match osyx_nvidia::identify(boot) {
-        Ok(id) => kprintln!(
-            "nvidia: {}: {} (arch {:#05x}.{:#x}, chip {:#05x}), MMU {:?}, GSP {} (default {}); identification only, no GPU init or modesetting",
-            dev.addr,
-            id.family.name(),
-            id.boot_id.boot42_arch(),
-            id.boot_id.implementation,
-            id.boot_id.chip_id,
-            id.family.mmu_format(),
-            if id.gsp.supported { "supported" } else { "not supported" },
-            if id.gsp.default_enabled { "yes" } else { "no" }
-        ),
+        Ok(id) => {
+            kprintln!(
+                "nvidia: {}: {} (arch {:#05x}.{:#x}, chip {:#05x}), MMU {:?}, GSP {} (default {}); identification only, no GPU init or modesetting",
+                dev.addr,
+                id.family.name(),
+                id.boot_id.boot42_arch(),
+                id.boot_id.implementation,
+                id.boot_id.chip_id,
+                id.family.mmu_format(),
+                if id.gsp.supported { "supported" } else { "not supported" },
+                if id.gsp.default_enabled { "yes" } else { "no" }
+            );
+            if let Err(error) = gpu_support::enable_pci_dma(dev) {
+                kprintln!("nvidia: {}: {error}", dev.addr);
+            }
+            load_firmware(dev, &id);
+        }
         Err(IdentifyError::FallenOffBus) => {
             kprintln!("nvidia: {}: boot registers look like a fallen-off-bus read; GPU left untouched", dev.addr)
         }
@@ -177,4 +191,82 @@ fn probe_registers(dev: &pci::Device) {
             kprintln!("nvidia: {}: PMC_BOOT_42 names an unknown architecture", dev.addr)
         }
     }
+}
+
+fn load_firmware(dev: &pci::Device, identification: &osyx_nvidia::Identification) {
+    let files = osyx_nvidia::firmware_files(identification);
+    if files.is_empty() {
+        kprintln!("nvidia: {}: no firmware manifest for this architecture (pre-GSP bring-up not implemented); GOP fallback active", dev.addr);
+        return;
+    }
+    let mut loaded = 0u32;
+    let mut missing = 0u32;
+    let mut first_missing = None;
+    for spec in files {
+        match gpu_support::read_firmware_file(spec.path) {
+            Ok((resolved, bytes)) => match describe_firmware(spec.kind, &bytes) {
+                Ok(detail) => match gpu_support::retain_firmware(dev.addr, spec.path, resolved.clone(), &bytes) {
+                    Ok(phys) => {
+                        loaded += 1;
+                        kprintln!(
+                            "nvidia: firmware {}: {} bytes from {}, {}; DMA phys {:#x}",
+                            spec.path,
+                            bytes.len(),
+                            resolved,
+                            detail,
+                            phys
+                        );
+                    }
+                    Err(error) => kprintln!("nvidia: firmware {}: {}", spec.path, error.describe()),
+                },
+                Err(error) => {
+                    kprintln!("nvidia: firmware {}: header validation failed: {:?}", spec.path, error)
+                }
+            },
+            Err(gpu_support::FirmwareError::NotFound) => {
+                missing += 1;
+                if first_missing.is_none() {
+                    first_missing = Some(spec.path);
+                }
+            }
+            Err(error) => kprintln!("nvidia: firmware {}: {}", spec.path, error.describe()),
+        }
+    }
+    let choice = osyx_gpu::select_engine(loaded > 0, Err(osyx_gpu::CopyError::Unsupported));
+    let reason = choice.reason.map(|r| r.as_str()).unwrap_or("ready");
+    let first = first_missing.unwrap_or("-");
+    kprintln!(
+        "nvidia: firmware {}/{} blobs loaded ({} missing, first: {}); copy engine unavailable ({}), UEFI GOP fallback active",
+        loaded,
+        files.len(),
+        missing,
+        first,
+        reason
+    );
+}
+
+fn describe_firmware(kind: osyx_nvidia::FirmwareKind, bytes: &[u8]) -> Result<String, FirmwareParseError> {
+    if bytes.is_empty() {
+        return Err(FirmwareParseError::Truncated);
+    }
+    let starts_elf = bytes.get(..4) == Some(b"\x7fELF".as_slice());
+    let starts_nvfw = bytes.get(..4) == Some(&[0xde, 0x10, 0x00, 0x00]);
+    if starts_elf {
+        if bytes.len() < 64 || bytes.get(4) != Some(&2) || bytes.get(5) != Some(&1) {
+            return Err(FirmwareParseError::UnsupportedVersion);
+        }
+        return Ok(format!("ELF64 container, {} bytes", bytes.len()));
+    }
+    if starts_nvfw || matches!(kind, osyx_nvidia::FirmwareKind::Gsp | osyx_nvidia::FirmwareKind::AcrUcode) {
+        let parsed = fw_nvidia::FwBinHeaderV1::parse(bytes)?;
+        return Ok(format!(
+            "fw_bin_header_v1 ver {} bin_size {} header {} data {} data_size {}",
+            parsed.header.bin_ver,
+            parsed.header.bin_size,
+            parsed.header_region.len(),
+            parsed.header.data_offset,
+            parsed.header.data_size
+        ));
+    }
+    Ok(format!("raw firmware image, {} bytes", bytes.len()))
 }

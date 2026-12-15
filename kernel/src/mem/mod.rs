@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 v3nn7
+// SPDX-License-Identifier: MPL-2.0
 //! Physical memory: HHDM translation and the global frame allocator.
 
 pub mod heap;
@@ -100,6 +102,18 @@ static MMIO_NEXT: IrqSpinLock<u64> = IrqSpinLock::new(MMIO_BASE);
 /// non-executable) and returns the virtual address of `phys`. Mappings are
 /// permanent (devices stay attached).
 pub fn map_mmio(phys: u64, len: u64) -> Result<u64, paging::MapError> {
+    map_mmio_attrs(phys, len, true, false)
+}
+
+/// Maps a VRAM/scanout BAR window write-combining (PAT WC, non-executable),
+/// used for GPU VRAM apertures. MMIO registers and doorbells must continue to
+/// use [`map_mmio`] so accesses stay strongly ordered and uncached.
+#[allow(dead_code)]
+pub fn map_mmio_wc(phys: u64, len: u64) -> Result<u64, paging::MapError> {
+    map_mmio_attrs(phys, len, false, true)
+}
+
+fn map_mmio_attrs(phys: u64, len: u64, uncached: bool, write_combining: bool) -> Result<u64, paging::MapError> {
     let start = phys & !(PAGE_SIZE - 1);
     let end = phys.checked_add(len).ok_or(paging::MapError::NonCanonical)?.next_multiple_of(PAGE_SIZE);
     let pages = (end - start) / PAGE_SIZE;
@@ -112,8 +126,7 @@ pub fn map_mmio(phys: u64, len: u64) -> Result<u64, paging::MapError> {
         *next = base + pages * PAGE_SIZE;
         base
     };
-    let flags =
-        paging::Flags { writable: true, executable: false, user: false, uncached: true, write_combining: false };
+    let flags = paging::Flags { writable: true, executable: false, user: false, uncached, write_combining };
     for i in 0..pages {
         paging::map(base + i * PAGE_SIZE, start + i * PAGE_SIZE, flags)?;
     }

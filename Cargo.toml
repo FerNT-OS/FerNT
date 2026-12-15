@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 v3nn7
+# SPDX-License-Identifier: MPL-2.0
 [workspace]
 resolver = "2"
 members = [
@@ -16,6 +18,7 @@ members = [
     "kernel/mm",
     "drivers/amdgpu",
     "drivers/display",
+    "drivers/gpu",
     "drivers/interrupts",
     "drivers/i2c",
     "drivers/nvidia",
@@ -47,6 +50,7 @@ members = [
     "userspace/shell",
     "userspace/web",
     "third_party/aml",
+    "firmware",
 ]
 # Host-testable crates only. The loader, kernel and user programs are freestanding and are
 # built with an explicit --target by scripts/build.ps1. CI runs plain `cargo test` on this
@@ -64,6 +68,7 @@ default-members = [
     "kernel/mm",
     "drivers/amdgpu",
     "drivers/display",
+    "drivers/gpu",
     "drivers/interrupts",
     "drivers/i2c",
     "drivers/nvidia",
@@ -89,6 +94,7 @@ default-members = [
     "userspace/battery",
     "userspace/i2chid",
     "userspace/install",
+    "firmware",
 ]
 
 [workspace.package]

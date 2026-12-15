@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 v3nn7
+// SPDX-License-Identifier: MPL-2.0
 //! NVIDIA GPU admission, product matrix and boot-register identification.
 //!
 //! Portions ported from nvdriver (`nv-rs-core`, MIT) and adapted to OSyx.
@@ -102,6 +104,76 @@ pub fn identify(boot: BootRegisters) -> Result<Identification, IdentifyError> {
     Ok(Identification { boot, boot_id, family, gsp })
 }
 
+/// Firmware families referenced by the NVIDIA probe manifest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirmwareKind {
+    Gsp,
+    Bootloader,
+    BooterLoad,
+    BooterUnload,
+    AcrUcode,
+    Sec2Desc,
+    Sec2Image,
+    Sec2Sig,
+    Fecs,
+    Gpccs,
+}
+
+/// One firmware path relative to a VFS firmware root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FirmwareSpec {
+    pub path: &'static str,
+    pub kind: FirmwareKind,
+}
+
+macro_rules! firmware_set {
+    ($name:ident, $dir:literal, $gsp:literal) => {
+        static $name: &[FirmwareSpec] = &[
+            FirmwareSpec { path: concat!("nvidia/580.178.04/", $gsp), kind: FirmwareKind::Gsp },
+            FirmwareSpec { path: concat!("nvidia/", $dir, "/gsp/bootloader-580.bin"), kind: FirmwareKind::Bootloader },
+            FirmwareSpec { path: concat!("nvidia/", $dir, "/gsp/booter_load-580.bin"), kind: FirmwareKind::BooterLoad },
+            FirmwareSpec {
+                path: concat!("nvidia/", $dir, "/gsp/booter_unload-580.bin"),
+                kind: FirmwareKind::BooterUnload,
+            },
+            FirmwareSpec { path: concat!("nvidia/", $dir, "/acr/ucode_ahesasc.bin"), kind: FirmwareKind::AcrUcode },
+            FirmwareSpec { path: concat!("nvidia/", $dir, "/acr/ucode_asb.bin"), kind: FirmwareKind::AcrUcode },
+            FirmwareSpec { path: concat!("nvidia/", $dir, "/acr/ucode_unvesc.bin"), kind: FirmwareKind::AcrUcode },
+            FirmwareSpec { path: concat!("nvidia/", $dir, "/sec2/desc.bin"), kind: FirmwareKind::Sec2Desc },
+            FirmwareSpec { path: concat!("nvidia/", $dir, "/sec2/image.bin"), kind: FirmwareKind::Sec2Image },
+            FirmwareSpec { path: concat!("nvidia/", $dir, "/sec2/sig.bin"), kind: FirmwareKind::Sec2Sig },
+            FirmwareSpec { path: concat!("nvidia/", $dir, "/gr/fecs_bl.bin"), kind: FirmwareKind::Fecs },
+            FirmwareSpec { path: concat!("nvidia/", $dir, "/gr/fecs_inst.bin"), kind: FirmwareKind::Fecs },
+            FirmwareSpec { path: concat!("nvidia/", $dir, "/gr/fecs_data.bin"), kind: FirmwareKind::Fecs },
+            FirmwareSpec { path: concat!("nvidia/", $dir, "/gr/fecs_sig.bin"), kind: FirmwareKind::Fecs },
+            FirmwareSpec { path: concat!("nvidia/", $dir, "/gr/gpccs_bl.bin"), kind: FirmwareKind::Gpccs },
+            FirmwareSpec { path: concat!("nvidia/", $dir, "/gr/gpccs_inst.bin"), kind: FirmwareKind::Gpccs },
+            FirmwareSpec { path: concat!("nvidia/", $dir, "/gr/gpccs_data.bin"), kind: FirmwareKind::Gpccs },
+            FirmwareSpec { path: concat!("nvidia/", $dir, "/gr/gpccs_sig.bin"), kind: FirmwareKind::Gpccs },
+        ];
+    };
+}
+
+firmware_set!(TU102_FIRMWARE, "tu102", "gsp_tu10x.bin");
+firmware_set!(TU116_FIRMWARE, "tu116", "gsp_tu10x.bin");
+firmware_set!(GA100_FIRMWARE, "ga100", "gsp_tu10x.bin");
+firmware_set!(GA102_FIRMWARE, "ga102", "gsp_ga10x.bin");
+firmware_set!(AD102_FIRMWARE, "ad102", "gsp_ga10x.bin");
+
+/// Firmware manifest for GSP-capable Turing/Ampere/Ada chips. Pre-GSP
+/// architectures and SoCs return an empty slice until their bring-up path is
+/// implemented.
+pub fn firmware_files(identification: &Identification) -> &'static [FirmwareSpec] {
+    match (identification.family, identification.boot_id.implementation) {
+        (ArchFamily::Turing, 7 | 8) => TU116_FIRMWARE,
+        (ArchFamily::Turing, _) => TU102_FIRMWARE,
+        (ArchFamily::Ampere, 0) => GA100_FIRMWARE,
+        (ArchFamily::Ampere, _) => GA102_FIRMWARE,
+        (ArchFamily::Ada, _) => AD102_FIRMWARE,
+        _ => &[],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,5 +241,43 @@ mod tests {
         assert_eq!(PMC_BOOT_0, 0);
         assert_eq!(PMC_BOOT_1, 4);
         assert_eq!(PMC_BOOT_42, 0xa00);
+    }
+    #[test]
+    fn firmware_manifest_covers_turing_ampere_ada() {
+        let id = |arch: u32, implementation: u32| BootId::decode(0, ((arch << 4) | implementation) << 20);
+        for (arch, implementation, expected) in [
+            (0x16, 0, "gsp_tu10x.bin"),
+            (0x16, 7, "gsp_tu10x.bin"),
+            (0x17, 0, "gsp_tu10x.bin"),
+            (0x17, 2, "gsp_ga10x.bin"),
+            (0x19, 0, "gsp_ga10x.bin"),
+        ] {
+            let id = id(arch, implementation);
+            let family = id.arch_family();
+            assert!(family.is_some());
+            let family = match family {
+                Some(f) => f,
+                None => panic!("unknown test family"),
+            };
+            let identification = Identification {
+                boot: BootRegisters { boot0: 0, boot1: 0, boot42: 0 },
+                boot_id: id,
+                family,
+                gsp: hardware::firmware_capability(0, false, false),
+            };
+            let files = firmware_files(&identification);
+            assert!(!files.is_empty());
+            assert!(files[0].path.ends_with(expected));
+            assert_eq!(files[0].kind, FirmwareKind::Gsp);
+            assert!(files.iter().any(|f| f.kind == FirmwareKind::Fecs));
+            assert!(files.iter().any(|f| f.kind == FirmwareKind::Gpccs));
+        }
+        let pre = Identification {
+            boot: BootRegisters { boot0: 0, boot1: 0, boot42: 0 },
+            boot_id: BootId::decode(0, 0),
+            family: ArchFamily::Pascal,
+            gsp: hardware::firmware_capability(0, false, false),
+        };
+        assert!(firmware_files(&pre).is_empty());
     }
 }

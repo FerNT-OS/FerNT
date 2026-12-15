@@ -1040,6 +1040,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "osyx-gpu"
+version = "0.1.0"
+
+[[package]]
+name = "osyx-gpu-firmware"
+version = "0.1.0"
+
+[[package]]
 name = "osyx-i2c"
 version = "0.1.0"
 dependencies = [
@@ -1089,6 +1097,8 @@ dependencies = [
  "osyx-ext4",
  "osyx-fat",
  "osyx-gfx",
+ "osyx-gpu",
+ "osyx-gpu-firmware",
  "osyx-i2c",
  "osyx-input",
  "osyx-interrupts",
