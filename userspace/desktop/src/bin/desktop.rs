@@ -43,7 +43,16 @@ os_std::entry!(main);
 const PANEL_H: u32 = 28;
 const DOCK_H: u32 = 56;
 const DOCK_MARGIN: u32 = 10;
+/// The dock window extends into the bottom margin so the pointer can move
+/// between the bottom edge and the icons without leaving the dock.
+const DOCK_WINDOW_H: u32 = DOCK_H + DOCK_MARGIN;
+/// How much of the dock stays visible at the bottom edge while hidden.
+const DOCK_PEEK: u32 = 8;
 const DOCK_RADIUS: u32 = 18;
+const DOCK_ANIM_MS: u64 = 180;
+const DOCK_FRAME_MS: u64 = 16;
+const DOCK_HIDE_DELAY_MS: u64 = 650;
+const DOCK_GRACE_MS: u64 = 2500;
 const POPUP_RADIUS: u32 = 14;
 const NOTE_RADIUS: u32 = 12;
 const PANEL_GLASS: u32 = 222;
@@ -512,6 +521,28 @@ struct IconDrag {
     moved: bool,
 }
 
+struct DockReveal {
+    open: bool,
+    progress: u32,
+    hovered: bool,
+    hide_at: Option<u64>,
+    anim_start: u64,
+    anim_from: u32,
+}
+
+impl DockReveal {
+    fn shown() -> Self {
+        DockReveal {
+            open: true,
+            progress: 256,
+            hovered: false,
+            hide_at: Some(DOCK_GRACE_MS),
+            anim_start: 0,
+            anim_from: 256,
+        }
+    }
+}
+
 enum PanelAction {
     Launcher,
     Power,
@@ -551,6 +582,8 @@ struct Shell {
     dock: Window,
     dock_x: i32,
     dock_w: u32,
+    dock_reveal: DockReveal,
+    dock_sent: Option<(i32, i32, u32, u32)>,
     launcher_btn: Button,
     power_btn: Button,
     tasks: Vec<Button>,
@@ -669,13 +702,14 @@ fn main() -> i32 {
     let (w, h) = (conn.screen_width, conn.screen_height);
     let initial_dock_w = (w / 3).clamp(320, (w / 2).saturating_sub(16));
     let initial_dock_x = (w.saturating_sub(initial_dock_w) / 2) as i32;
-    let initial_dock_y = (h.saturating_sub(DOCK_H + DOCK_MARGIN)) as i32;
+    let initial_dock_y = (h.saturating_sub(DOCK_WINDOW_H)) as i32;
     let windows = conn.create_window(WindowSpec::with_role(Role::Desktop, 0, 0, w, h)).and_then(|d| {
         let mut top = WindowSpec::with_role(Role::Panel, 0, 0, w, PANEL_H);
         top.alpha = true;
         top.title = String::from("top bar");
         conn.create_window(top).and_then(|p| {
-            let mut dock = WindowSpec::with_role(Role::Panel, initial_dock_x, initial_dock_y, initial_dock_w, DOCK_H);
+            let mut dock =
+                WindowSpec::with_role(Role::Panel, initial_dock_x, initial_dock_y, initial_dock_w, DOCK_WINDOW_H);
             dock.alpha = true;
             dock.title = String::from("dock");
             conn.create_window(dock).map(|dock| (d, p, dock))
@@ -711,6 +745,8 @@ fn main() -> i32 {
         dock,
         dock_x: initial_dock_x,
         dock_w: initial_dock_w,
+        dock_reveal: DockReveal::shown(),
+        dock_sent: Some((initial_dock_x, initial_dock_y, initial_dock_w, DOCK_WINDOW_H)),
         launcher_btn: Button::new(0, "", ButtonStyle::Flat).with_icon(Icon::Apps),
         power_btn: Button::new(0, "", ButtonStyle::Flat).with_icon(Icon::Power),
         tasks: Vec::new(),
@@ -797,13 +833,124 @@ impl Shell {
         self.start.elapsed().as_millis() as u64
     }
 
+    fn loop_timeout(&self) -> u64 {
+        let mut timeout =
+            if self.notes.is_empty() && !self.elevation.busy() && self.elevation_prompt.is_none() { 1000 } else { 250 };
+        let target = if self.dock_reveal.open { 256 } else { 0 };
+        if self.dock_reveal.progress != target {
+            timeout = timeout.min(DOCK_FRAME_MS);
+        }
+        if let Some(at) = self.dock_reveal.hide_at {
+            timeout = timeout.min(at.saturating_sub(self.now()).max(1));
+        }
+        timeout
+    }
+
+    fn dock_held(&self) -> bool {
+        self.dock_reveal.hovered
+            || self.popup.as_ref().is_some_and(|p| {
+                matches!(
+                    &p.kind,
+                    PopupKind::Launcher { .. }
+                        | PopupKind::Menu { purpose: MenuPurpose::Power | MenuPurpose::Pinned(_), .. }
+                )
+            })
+    }
+
+    fn dock_settled(&self) -> bool {
+        self.dock_reveal.progress == 256
+    }
+
+    fn reveal_dock(&mut self, now: u64) {
+        let d = &mut self.dock_reveal;
+        d.hovered = true;
+        d.hide_at = None;
+        if !d.open {
+            d.open = true;
+            d.anim_from = d.progress;
+            d.anim_start = now;
+        }
+    }
+
+    fn leave_dock(&mut self, now: u64) {
+        self.dock_reveal.hovered = false;
+        if self.dock_held() {
+            self.dock_reveal.hide_at = None;
+        } else if !self.dock_reveal.open {
+            self.dock_reveal.hide_at = None;
+        } else if self.dock_reveal.progress < 256 {
+            let d = &mut self.dock_reveal;
+            d.open = false;
+            d.hide_at = None;
+            d.anim_from = d.progress;
+            d.anim_start = now;
+        } else {
+            self.dock_reveal.hide_at = Some(now + DOCK_HIDE_DELAY_MS);
+        }
+    }
+
+    fn show_dock_briefly(&mut self, now: u64) {
+        let d = &mut self.dock_reveal;
+        d.hovered = false;
+        d.hide_at = Some(now + DOCK_GRACE_MS);
+        if !d.open {
+            d.open = true;
+            d.anim_from = d.progress;
+            d.anim_start = now;
+        }
+    }
+
+    fn dock_tick(&mut self) {
+        let now = self.now();
+        let held = self.dock_held();
+        if held {
+            self.dock_reveal.hide_at = None;
+        } else if self.dock_reveal.open {
+            if self.dock_reveal.hide_at.is_none() {
+                self.dock_reveal.hide_at = Some(now + DOCK_HIDE_DELAY_MS);
+            }
+            if self.dock_reveal.hide_at.is_some_and(|at| now >= at) {
+                let d = &mut self.dock_reveal;
+                d.open = false;
+                d.hide_at = None;
+                d.anim_from = d.progress;
+                d.anim_start = now;
+            }
+        } else {
+            self.dock_reveal.hide_at = None;
+        }
+        let target = if self.dock_reveal.open { 256 } else { 0 };
+        let was_collapsed = self.dock_reveal.progress < 256;
+        if self.dock_reveal.progress != target {
+            let elapsed = now.saturating_sub(self.dock_reveal.anim_start);
+            let t = (elapsed.saturating_mul(256) / DOCK_ANIM_MS).min(256) as i32;
+            let eased = t * (512 - t) / 256;
+            let delta = target as i32 - self.dock_reveal.anim_from as i32;
+            let next = (self.dock_reveal.anim_from as i32 + delta * eased / 256).clamp(0, 256) as u32;
+            self.dock_reveal.progress = if elapsed >= DOCK_ANIM_MS { target } else { next };
+        }
+        if was_collapsed != (self.dock_reveal.progress < 256) {
+            self.dock.dirty = true;
+        }
+        self.sync_dock_geometry();
+    }
+
+    fn sync_dock_geometry(&mut self) {
+        let expanded = self.h.saturating_sub(DOCK_WINDOW_H) as i32;
+        let hidden = self.h.saturating_sub(DOCK_PEEK) as i32;
+        let y = hidden - ((hidden - expanded) as i64 * self.dock_reveal.progress as i64 / 256) as i32;
+        let geo = (self.dock_x, y, self.dock_w, DOCK_WINDOW_H);
+        if self.dock_sent != Some(geo) {
+            if self.dock.set_geometry(&mut self.conn, geo.0, geo.1, geo.2, geo.3).is_ok() {
+                self.dock_sent = Some(geo);
+            }
+        }
+    }
+
     fn run(&mut self) -> i32 {
         loop {
-            let timeout = if self.notes.is_empty() && !self.elevation.busy() && self.elevation_prompt.is_none() {
-                1000
-            } else {
-                250
-            };
+            self.dock_tick();
+            let timeout = self.loop_timeout();
             if let Err(e) = self.conn.wait(&mut [], Some(Duration::from_millis(timeout))) {
                 eprintln!("desktop: lost PRISM: {e}");
                 return 2;
@@ -875,6 +1022,7 @@ impl Shell {
                 self.update_checked = self.now();
                 self.check_update();
             }
+            self.dock_tick();
             if let Err(e) = self.redraw() {
                 eprintln!("desktop: drawing failed: {e}");
             }
@@ -1000,6 +1148,9 @@ impl Shell {
         }
         self.close_popup();
         self.hide_dock_tip();
+        let now = self.now();
+        self.dock_reveal.hovered = false;
+        self.dock_reveal.hide_at = Some(now + 250);
         match self.conn.create_window(WindowSpec::with_role(Role::Lock, 0, 0, self.w, self.h)) {
             Ok(win) => {
                 let mut field = TextField::new("");
@@ -1031,6 +1182,7 @@ impl Shell {
                     self.desktop.dirty = true;
                     self.panel.dirty = true;
                     self.dock.dirty = true;
+                    self.show_dock_briefly(now);
                 } else {
                     println!("desktop: wrong password on the lock screen");
                     l.last_failure = self.start.elapsed().as_millis() as u64;
@@ -1203,16 +1355,26 @@ impl Shell {
     }
 
     fn dock_input(&mut self, ui: Ui) {
-        match ui {
-            Ui::PointerMove { x, y } => {
-                if let Some((label, cx)) = self.dock_tip_target(x, y) {
+        let now = self.now();
+        match &ui {
+            Ui::PointerMove { .. } | Ui::PointerDown { .. } => self.reveal_dock(now),
+            Ui::PointerLeave => self.leave_dock(now),
+            _ => {}
+        }
+        let settled = self.dock_settled();
+        match &ui {
+            Ui::PointerMove { x, y } if settled => {
+                if let Some((label, cx)) = self.dock_tip_target(*x, *y) {
                     self.show_dock_tip(label, cx);
                 } else {
                     self.hide_dock_tip();
                 }
             }
-            Ui::PointerLeave | Ui::PointerDown { .. } => self.hide_dock_tip(),
+            Ui::PointerMove { .. } | Ui::PointerLeave | Ui::PointerDown { .. } => self.hide_dock_tip(),
             _ => {}
+        }
+        if !settled {
+            return;
         }
         let mut action = None;
         let mut redraw = false;
@@ -2555,13 +2717,10 @@ impl Shell {
         let max_w = (self.w / 2).saturating_sub(16).max(160).min(self.w.saturating_sub(32));
         let item = ((max_w.saturating_sub(16 + gaps)) / n_items.max(1)).clamp(24, 44);
         let total = (16 + gaps + item * n_items).min(max_w);
-        let y = self.h as i32 - (DOCK_H + DOCK_MARGIN) as i32;
         let dock_x = ((self.w.saturating_sub(total)) / 2) as i32;
-        if dock_x != self.dock_x || total != self.dock_w {
-            self.dock_x = dock_x;
-            self.dock_w = total;
-            let _ = self.dock.set_geometry(&mut self.conn, dock_x, y, total, DOCK_H);
-        }
+        self.dock_x = dock_x;
+        self.dock_w = total;
+        self.sync_dock_geometry();
         let bh = 44u32;
         let by = ((DOCK_H - bh) / 2) as i32;
         let mut left = 8i32;
@@ -2673,12 +2832,17 @@ impl Shell {
             self.panel.present(&mut self.conn, None)?;
         }
         if dock_dirty && self.dock.can_draw() {
+            let collapsed = self.dock_reveal.progress < 256;
             let mut s = self.dock.surface()?;
             {
                 let mut p = Painter::new(&mut s, &theme, &fonts);
-                draw_dock(&mut p, &self.launcher_btn, &self.power_btn, &self.pin_buttons, &self.tasks);
+                draw_dock(&mut p, &self.launcher_btn, &self.power_btn, &self.pin_buttons, &self.tasks, collapsed);
             }
-            finish_glass(&mut s, DOCK_GLASS, DOCK_RADIUS);
+            let bar_h = DOCK_H.min(s.height());
+            finish_glass_rows(&mut s, bar_h, DOCK_GLASS, DOCK_RADIUS);
+            for y in bar_h..s.height() {
+                s.row_mut(y).fill(0);
+            }
             self.dock.present(&mut self.conn, None)?;
         }
         if let Some(pop) = &mut self.popup {
@@ -2734,7 +2898,13 @@ impl Shell {
 /// glass layer with rounded corners. The surface is finished once, right
 /// before it is presented to PRISM.
 fn finish_glass(s: &mut Surface, alpha: u32, radius: u32) {
-    let (w, h) = (s.width(), s.height());
+    let h = s.height();
+    finish_glass_rows(s, h, alpha, radius);
+}
+
+fn finish_glass_rows(s: &mut Surface, h: u32, alpha: u32, radius: u32) {
+    let w = s.width();
+    let h = h.min(s.height());
     let r = radius.min(w / 2).min(h / 2) as i32;
     let reach = r as i64 * 256 + 128;
     for y in 0..h {
@@ -3128,16 +3298,17 @@ fn draw_dock_button(p: &mut Painter, b: &Button) {
     }
     if b.active {
         let cx = r.x + r.w as i32 / 2;
-        let cy = p.s.bounds().h as i32 - 5;
+        let cy = DOCK_H as i32 - 5;
         p.disc(cx, cy, 2, t.accent, 255);
     }
 }
 
-fn draw_dock(p: &mut Painter, launcher: &Button, power: &Button, pins: &[Button], tasks: &[Button]) {
+fn draw_dock(p: &mut Painter, launcher: &Button, power: &Button, pins: &[Button], tasks: &[Button], collapsed: bool) {
     let t = *p.theme;
     let full = p.s.bounds();
-    p.rounded(full, DOCK_RADIUS, t.border, 255);
-    p.rounded(inset(full, 1), DOCK_RADIUS.saturating_sub(1), dock_bg(&t), 255);
+    let bar = Rect::new(0, 0, full.w, DOCK_H.min(full.h));
+    p.rounded(bar, DOCK_RADIUS, t.border, 255);
+    p.rounded(inset(bar, 1), DOCK_RADIUS.saturating_sub(1), dock_bg(&t), 255);
     let mut seps: Vec<(i32, i32)> = Vec::new();
     if let Some(first) = pins.first() {
         seps.push((launcher.rect.right() as i32, first.rect.x));
@@ -3158,7 +3329,7 @@ fn draw_dock(p: &mut Painter, launcher: &Button, power: &Button, pins: &[Button]
     }
     for (a, b) in seps {
         let x = (a + b) / 2;
-        p.vline(x, 14, full.h.saturating_sub(28), panel_line(&t));
+        p.vline(x, 14, DOCK_H.saturating_sub(28), panel_line(&t));
     }
     draw_dock_button(p, launcher);
     for b in pins {
@@ -3168,6 +3339,10 @@ fn draw_dock(p: &mut Painter, launcher: &Button, power: &Button, pins: &[Button]
         draw_dock_button(p, b);
     }
     draw_dock_button(p, power);
+    if collapsed {
+        let cx = bar.w as i32 / 2;
+        p.rounded(Rect::new(cx - 18, 2, 36, 4), 2, t.text_faint, 220);
+    }
 }
 
 fn draw_tooltip(p: &mut Painter, label: &str) {

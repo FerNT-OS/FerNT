@@ -147,7 +147,8 @@ clients and their resources, protocol validation, window stacking by role
 server-side decorations (title, minimize/maximize/close, rounded frame,
 table-driven shadow), move/resize grabs, pointer capture, keyboard routing
 (Alt+Tab, Alt+F4, Super to the shell), damage tracking, fade animations and
-per-client limits. Client pixels are copied at commit, so a client can
+per-client limits. Normal windows open, move and resize below full-width top
+panels. Client pixels are copied at commit, so a client can
 neither change the screen afterwards nor make PRISM read outside its buffer.
 
 `userspace/desktop/src/bin/prism.rs` is the platform: it waits on the
@@ -218,12 +219,15 @@ contents.
 The shell draws the wallpaper (`/system/share/wallpapers/default.osxi`,
 converted at build time from `graphics/assets/wallpaper/osyx-default.png` by
 `scripts/png2osxi.py`; three drawn alternatives via the context menu), the
-task bar (launcher, one button per window with the active one marked,
-minimize/activate on click, clock from the RTC in the zone of `/etc/TZ`,
-power button), the launcher (entries from `/system/share/applications/*.app`
-on the root file system, search, Enter), the desktop context menu,
-notification bubbles (from any client, the clock, crashed applications) and
-the restart / shut down confirmation (kernel `power`).
+top status bar (quick settings, drives, battery, clock from the RTC in the
+zone of `/etc/TZ`), a centered dock (launcher, pinned apps, one button per
+window with the active one marked, minimize/activate on click, power menu)
+that slides down to a narrow lip and comes back on pointer hover or while
+its popup stays open, the launcher (entries from
+`/system/share/applications/*.app` on the root file system, search, Enter),
+the desktop context menu, notification bubbles (from any client, the clock,
+crashed applications) and the restart / shut down confirmation (kernel
+`power`).
 
 ### Files
 
@@ -281,7 +285,7 @@ cannot start, init exits and the kernel status screen stays.
   controller, and drives it only through QMP input injection: pointer
   motion and clicks, the context menu, the launcher with Super and typed
   search, commands typed into the terminal (a program spawned by AXIS),
-  moving, resizing, maximizing, focusing, minimizing from the task bar and
+  moving, resizing, maximizing, focusing, minimizing from the dock and
   closing windows, the file manager on ext4 (navigate, open, create a
   folder), a third application, killing a client while PRISM keeps running,
   unplugging the USB keyboard, and PRISM's frame statistics. Screenshots are
