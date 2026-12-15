@@ -2,10 +2,10 @@
 //! zen.exe use them): CreateFile2, CopyFile2/CopyFileW, extended
 //! attribute and handle information, symbolic links.
 //!
-//! FerNT's file systems keep POSIX metadata: only the read-only attribute
-//! maps to something stored (the owner write bit); setting timestamps,
-//! hidden/system attributes and hard links are not supported by the
-//! kernel interface and fail with ERROR_NOT_SUPPORTED.
+//! NTFS stores and returns the Windows file attributes directly through the
+//! kernel's SET_ATTRIBUTES call; FAT and tmpfs keep POSIX metadata, where the
+//! read-only attribute maps to the owner write bit and other attributes are
+//! refused with ERROR_NOT_SUPPORTED.
 #![allow(non_snake_case)]
 use crate::{
     error::*,
@@ -15,9 +15,19 @@ use crate::{
 use alloc::{string::String, vec::Vec};
 use core::sync::atomic::Ordering;
 
-const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
-const FILE_ATTRIBUTE_ARCHIVE: u32 = 0x20;
-const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+const KNOWN_ATTRIBUTES: u32 = kernel32::FILE_ATTRIBUTE_READONLY
+    | kernel32::FILE_ATTRIBUTE_HIDDEN
+    | kernel32::FILE_ATTRIBUTE_SYSTEM
+    | kernel32::FILE_ATTRIBUTE_DIRECTORY
+    | kernel32::FILE_ATTRIBUTE_ARCHIVE
+    | kernel32::FILE_ATTRIBUTE_NORMAL
+    | kernel32::FILE_ATTRIBUTE_TEMPORARY
+    | kernel32::FILE_ATTRIBUTE_SPARSE_FILE
+    | kernel32::FILE_ATTRIBUTE_REPARSE_POINT
+    | kernel32::FILE_ATTRIBUTE_COMPRESSED
+    | kernel32::FILE_ATTRIBUTE_OFFLINE
+    | kernel32::FILE_ATTRIBUTE_NOT_CONTENT_INDEXED
+    | kernel32::FILE_ATTRIBUTE_ENCRYPTED;
 
 fn name(p: *const u16) -> Option<String> {
     // SAFETY: NULL or a NUL-terminated string from the caller.
@@ -116,7 +126,17 @@ fn copy(from: &str, to: &str, fail_if_exists: bool) -> Result<(), u32> {
     }
     let _ = os_sys::close(input);
     let _ = os_sys::close(output);
-    if result.is_ok() && st.mode & 0o200 == 0 {
+    if result.is_ok() && st.attributes != 0 {
+        match os_sys::set_attributes(&dst, st.attributes) {
+            Ok(()) => {}
+            Err(fernt_abi::Errno::NotSupported | fernt_abi::Errno::Unsupported) => {
+                if st.mode & 0o200 == 0 {
+                    result = os_sys::chmod(&dst, st.mode).map_err(errno_to_win32);
+                }
+            }
+            Err(e) => result = Err(errno_to_win32(e)),
+        }
+    } else if result.is_ok() && st.mode & 0o200 == 0 {
         result = os_sys::chmod(&dst, st.mode).map_err(errno_to_win32);
     }
     if result.is_err() {
@@ -563,16 +583,33 @@ extern "win64" fn UnlockFileEx(h: u64, reserved: u32, len_low: u32, len_high: u3
     result(unlock(h, kernel32::overlapped_offset(ov).unwrap_or(0), split(len_low, len_high)))
 }
 
-/// Only read-only can be stored; ARCHIVE and NORMAL carry no state here.
-fn set_attributes(p: &str, st: &fernt_abi::FileStat, attrs: u32) -> Result<(), u32> {
-    if attrs & !(FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NORMAL | 0x10) != 0 {
-        return Err(ERROR_NOT_SUPPORTED);
+fn set_attributes(p: &str, st: &fernt_abi::FileStat, mut attrs: u32) -> Result<(), u32> {
+    if attrs & !KNOWN_ATTRIBUTES != 0 {
+        return Err(ERROR_INVALID_PARAMETER);
     }
-    let mode = if attrs & FILE_ATTRIBUTE_READONLY != 0 { st.mode & !0o222 } else { st.mode | 0o200 };
-    if mode == st.mode {
-        return Ok(());
+    if attrs & kernel32::FILE_ATTRIBUTE_DIRECTORY != 0 && st.kind != fernt_abi::KIND_DIR {
+        attrs &= !kernel32::FILE_ATTRIBUTE_DIRECTORY;
     }
-    os_sys::chmod(p, mode).map_err(errno_to_win32)
+    match os_sys::set_attributes(p, attrs) {
+        Ok(()) => Ok(()),
+        Err(fernt_abi::Errno::NotSupported | fernt_abi::Errno::Unsupported) => {
+            if attrs
+                & !(kernel32::FILE_ATTRIBUTE_READONLY
+                    | kernel32::FILE_ATTRIBUTE_ARCHIVE
+                    | kernel32::FILE_ATTRIBUTE_NORMAL
+                    | kernel32::FILE_ATTRIBUTE_DIRECTORY)
+                != 0
+            {
+                return Err(ERROR_NOT_SUPPORTED);
+            }
+            let mode = if attrs & kernel32::FILE_ATTRIBUTE_READONLY != 0 { st.mode & !0o222 } else { st.mode | 0o200 };
+            if mode == st.mode {
+                return Ok(());
+            }
+            os_sys::chmod(p, mode).map_err(errno_to_win32)
+        }
+        Err(e) => Err(errno_to_win32(e)),
+    }
 }
 
 pub(crate) extern "win64" fn SetFileAttributesW(name_w: *const u16, attrs: u32) -> i32 {
@@ -742,7 +779,7 @@ extern "win64" fn SetFileInformationByHandle(h: u64, class: u32, data: u64, size
                 }
                 if flags & IGNORE_READ_ONLY != 0 {
                     let st = os_sys::fstat(f.fd).map_err(errno_to_win32)?;
-                    set_attributes(&f.path, &st, FILE_ATTRIBUTE_NORMAL)?;
+                    set_attributes(&f.path, &st, kernel32::FILE_ATTRIBUTE_NORMAL)?;
                 }
                 if flags & POSIX != 0 {
                     // POSIX semantics: the name disappears now even if the

@@ -468,53 +468,60 @@ pub fn fat_boot() -> TestResult {
     Ok(())
 }
 
-fn root_ext4() -> Option<Arc<vfs::Mount>> {
-    vfs::mounts().into_iter().find(|m| m.path == "/" && m.fs.fs_type() == "ext4" && !m.read_only())
+fn root_ntfs() -> Option<Arc<vfs::Mount>> {
+    vfs::mounts().into_iter().find(|m| m.path == "/" && m.fs.fs_type() == "ntfs" && !m.read_only())
 }
 
-pub fn ext4_root() -> TestResult {
-    let Some(m) = root_ext4() else {
-        kprintln!("[test]   skipped: no writable ext4 root");
+pub fn ntfs_root() -> TestResult {
+    let Some(m) = root_ntfs() else {
+        kprintln!("[test]   skipped: no writable NTFS root");
         return Ok(());
     };
     let cx = root();
     let release = format!("FerNT {}\n", include_str!("../../VERSION").trim());
     ensure!(read_file(&cx, "/etc/fernt-release") == Ok(release.into_bytes()), "/etc/fernt-release");
     let st = vfs::stat(&cx, "/fernt-seed/secret").map_err(|x| e("stat secret", x))?;
-    ensure!((st.mode, st.uid, st.kind) == (0o600, 0, KIND_FILE), "ext4 ownership and mode {st:?}");
+    ensure!((st.mode, st.uid, st.kind) == (0o600, 0, KIND_FILE), "NTFS ownership and mode {st:?}");
     ensure!(
         vfs::open(&user(1000), "/fernt-seed/secret", OPEN_READ, 0).err() == Some(Errno::PermissionDenied),
-        "ext4 permissions"
+        "NTFS permissions"
     );
     ensure!(vfs::stat(&cx, "/home/user").map(|s| s.uid) == Ok(1000), "home directory owner");
-    ensure!(vfs::readlink(&cx, "/fernt-seed/link").as_deref() == Ok("hello.txt"), "ext4 symlink");
+    ensure!(vfs::readlink(&cx, "/fernt-seed/link").as_deref() == Ok("hello.txt"), "NTFS symlink");
     ensure!(vfs::stat(&cx, "/fernt-seed/sparse.bin").map(|s| s.size) == Ok((5 << 30) + 3), "large sparse file");
-    let d = "/kselftest-ext4";
+    let d = "/kselftest-ntfs";
     remove_tree(d);
     vfs::mkdir(&cx, d, 0o755).map_err(|x| e("mkdir", x))?;
     let data: Vec<u8> = (0..100_000u32).map(|i| (i * 13 + 1) as u8).collect();
-    write_file(&cx, "/kselftest-ext4/data.bin", &data).map_err(|x| e("write", x))?;
-    ensure!(read_file(&cx, "/kselftest-ext4/data.bin") == Ok(data.clone()), "read back 100 KB");
-    vfs::rename(&cx, "/kselftest-ext4/data.bin", "/kselftest-ext4/renamed.bin").map_err(|x| e("rename", x))?;
-    vfs::symlink(&cx, "renamed.bin", "/kselftest-ext4/link").map_err(|x| e("symlink", x))?;
-    ensure!(vfs::stat(&cx, "/kselftest-ext4/link").map(|s| s.size) == Ok(100_000), "ext4 symlink to a new file");
-    vfs::chmod(&cx, "/kselftest-ext4/renamed.bin", 0o600).map_err(|x| e("chmod", x))?;
-    ensure!(vfs::stat(&cx, "/kselftest-ext4/renamed.bin").map(|s| s.mode) == Ok(0o600), "chmod persisted");
-    // Removed while open: data stays until the handle closes.
-    let mut h = vfs::open(&cx, "/kselftest-ext4/renamed.bin", OPEN_READ, 0).map_err(|x| e("open", x))?;
-    vfs::unlink(&cx, "/kselftest-ext4/renamed.bin").map_err(|x| e("unlink open file", x))?;
+    write_file(&cx, "/kselftest-ntfs/data.bin", &data).map_err(|x| e("write", x))?;
+    ensure!(read_file(&cx, "/kselftest-ntfs/data.bin") == Ok(data.clone()), "read back 100 KB");
+    vfs::rename(&cx, "/kselftest-ntfs/data.bin", "/kselftest-ntfs/renamed.bin").map_err(|x| e("rename", x))?;
+    vfs::symlink(&cx, "renamed.bin", "/kselftest-ntfs/link").map_err(|x| e("symlink", x))?;
+    ensure!(vfs::stat(&cx, "/kselftest-ntfs/link").map(|s| s.size) == Ok(100_000), "NTFS symlink to a new file");
+    vfs::chmod(&cx, "/kselftest-ntfs/renamed.bin", 0o600).map_err(|x| e("chmod", x))?;
+    ensure!(vfs::stat(&cx, "/kselftest-ntfs/renamed.bin").map(|s| s.mode) == Ok(0o600), "chmod persisted");
+    vfs::set_attributes(&cx, "/kselftest-ntfs/renamed.bin", fernt_abi::ATTR_HIDDEN | fernt_abi::ATTR_SYSTEM)
+        .map_err(|x| e("set attributes", x))?;
+    ensure!(
+        vfs::stat(&cx, "/kselftest-ntfs/renamed.bin").map(|s| s.attributes)
+            == Ok(fernt_abi::ATTR_HIDDEN | fernt_abi::ATTR_SYSTEM),
+        "NTFS attributes persisted"
+    );
+    let mut h = vfs::open(&cx, "/kselftest-ntfs/renamed.bin", OPEN_READ, 0).map_err(|x| e("open", x))?;
+    ensure!(vfs::unlink(&cx, "/kselftest-ntfs/renamed.bin") == Err(Errno::Busy), "NTFS refuses to remove an open file");
     let mut buf = [0u8; 16];
-    ensure!(h.read(&mut buf) == Ok(16) && buf[..] == data[..16], "orphaned data readable");
-    let before = vfs::statfs(&cx, "/").map_err(|x| e("statfs", x))?.free_blocks;
+    ensure!(h.read(&mut buf) == Ok(16) && buf[..] == data[..16], "open data readable");
     drop(h);
+    let before = vfs::statfs(&cx, "/").map_err(|x| e("statfs", x))?.free_blocks;
+    vfs::unlink(&cx, "/kselftest-ntfs/renamed.bin").map_err(|x| e("unlink after close", x))?;
     let after = vfs::statfs(&cx, "/").map_err(|x| e("statfs", x))?.free_blocks;
-    ensure!(after > before, "blocks of the removed file freed on close ({before} -> {after})");
+    ensure!(after > before, "blocks freed after unlink ({before} -> {after})");
     remove_tree(d);
     ensure!(vfs::stat(&cx, d) == Err(Errno::NotFound), "cleanup");
     match m.fs.fsck() {
         Some(Ok(s)) => kprintln!("[test]   / ({}): {s}", m.source),
-        Some(Err(p)) => return Err(format!("ext4 root inconsistent: {p}")),
-        None => return Err(String::from("ext4 driver has no checker")),
+        Some(Err(p)) => return Err(format!("NTFS root inconsistent: {p}")),
+        None => return Err(String::from("NTFS driver has no checker")),
     }
     Ok(())
 }
@@ -568,7 +575,7 @@ pub fn concurrent() -> TestResult {
     if boot_fat().is_some() {
         slots.extend([2, 3]);
     }
-    if root_ext4().is_some() {
+    if root_ntfs().is_some() {
         slots.extend([4, 5]);
     }
     let tids: Vec<_> = slots.iter().map(|&s| sched::spawn_kernel("vfs-worker", worker, s, 0)).collect();
@@ -578,7 +585,7 @@ pub fn concurrent() -> TestResult {
     for s in slots {
         ensure!(WORKER_OK[s as usize].load(Ordering::Relaxed), "worker {s} failed");
     }
-    for m in [boot_fat(), root_ext4()].into_iter().flatten() {
+    for m in [boot_fat(), root_ntfs()].into_iter().flatten() {
         if let Some(Err(p)) = m.fs.fsck() {
             return Err(format!("{} inconsistent after concurrent writes: {p}", m.path));
         }

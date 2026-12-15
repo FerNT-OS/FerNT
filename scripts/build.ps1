@@ -189,7 +189,7 @@ if (-not $NoZen -and -not $NoInit -and -not $KeepRoot) {
             New-LiveImage $stage
             if ($ReleaseTar) { New-ReleaseTar $stage $ReleaseTar }
         } else {
-            Write-Host '==> building ext4 root file system (mke2fs in WSL)'
+            Write-Host '==> building NTFS root file system (native builder)'
             New-RootImage $stage
         }
     }

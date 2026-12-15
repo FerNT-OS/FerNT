@@ -12,7 +12,7 @@
 //!
 //! Paths are absolute or relative to the current directory
 //! ([`crate::env::set_current_dir`]). On FerNT the kernel VFS resolves them
-//! across the mounted file systems (ext4 `/`, FAT32 `/boot`, tmpfs `/tmp`
+//! across the mounted file systems (NTFS `/`, FAT32 `/boot`, tmpfs `/tmp`
 //! and `/run`, devfs `/dev`); FAT32 names are case-insensitive and have no
 //! owners, symbolic links or permission bits beyond read-only. Files and
 //! directories are created with modes 0644 / 0755 unless
@@ -334,7 +334,7 @@ impl Metadata {
         self.0.blocks
     }
 
-    /// FAT attribute bits (`fernt_abi::ATTR_*`), 0 on other file systems.
+    /// Windows/FAT attribute bits (`fernt_abi::ATTR_*`).
     pub fn attributes(&self) -> u32 {
         self.0.attributes
     }

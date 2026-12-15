@@ -22,8 +22,9 @@ fernt-display = { path = "../drivers/display" }
 fernt-nvidia = { path = "../drivers/nvidia" }
 fernt-interrupts = { path = "../drivers/interrupts" }
 fernt-elf = { path = "../boot/elf" }
-fernt-ext4 = { path = "../storage/ext4" }
+fernt-ext4 = { path = "../storage/ext4", optional = true }
 fernt-fat = { path = "../storage/fat" }
+fernt-ntfs = { path = "../storage/ntfs" }
 fernt-exfat = { path = "../storage/exfat" }
 fernt-gfx = { path = "../boot/gfx" }
 fernt-gpu = { path = "../drivers/gpu" }
@@ -41,3 +42,7 @@ fernt-vfs = { path = "../storage/vfs" }
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 # Zstandard decoder (pure Rust, MIT) for the live root (FERNTL2).
 ruzstd = { version = "0.9.1", default-features = false }
+
+[features]
+default = []
+legacy-ext4 = ["dep:fernt-ext4"]

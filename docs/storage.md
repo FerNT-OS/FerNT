@@ -4,29 +4,34 @@
 
 | Mount point | File system | Source | Notes |
 |---|---|---|---|
-| `/` | ext4 | GPT partition "Linux root (x86-64)" (`root=<dev>` overrides) | read-write, journalled; `ro` on the command line mounts it read-only |
+| `/` | NTFS | GPT partition of type "Microsoft Basic Data" (`EBD0A0A2-B9E5-4433-87C0-68B6B72699C7`), preferring label `FerNT` (`root=<dev>` overrides) | read-write, dirty-bit tracked; `ro` on the command line mounts it read-only |
 | `/boot` | FAT32 | the EFI system partition | read-write for root, case-insensitive |
 | `/tmp` | tmpfs | RAM, 64 MiB, mode 1777 | independent instance |
 | `/run` | tmpfs | RAM, 8 MiB, mode 0755 | independent instance |
 | `/dev` | devfs | device registry | read-only view |
-| `/mnt/<dev>` | FAT32 / ext4 | other recognised volumes on fixed disks | |
-| `/media/<label>` | FAT32 / exFAT / ext4 | volumes on removable media (USB sticks and disks), mounted when they appear | owned by the desktop user (FAT32, exFAT); see [Removable media](#removable-media) |
+| `/mnt/<dev>` | NTFS / FAT32 / exFAT (legacy ext4) | other recognised volumes on fixed disks | |
+| `/media/<label>` | NTFS / FAT32 / exFAT (legacy ext4) | volumes on removable media (USB sticks and disks), mounted when they appear | owned by the desktop user for FAT32/exFAT; see [Removable media](#removable-media) |
 
 Without a usable root partition a 16 MiB tmpfs becomes `/` (with the mount
 point directories created), and the log says so. Root can also mount and
 unmount volumes at run time (`mount` / `umount`).
 
 The boot disk `build/fernt.img` is a GPT disk built by `scripts/build.ps1`:
-the ESP (FAT32, `fernt-fat` `mkfat32`) and the root partition (ext4,
-`mke2fs -d` in WSL via `scripts/mkrootfs.sh`), assembled by
-`fernt-part`'s `mkdisk`. OVMF boots from the ESP; the kernel finds both
-partitions by their GPT type GUIDs.
+the ESP (FAT32, `fernt-fat` `mkfat32`) and the root partition (NTFS, built
+by the native Rust `mkntfs` example from a metadata-preserving archive that
+`scripts/mkrootfs.sh` and `scripts/mkrootfs-archive.py` stage in WSL),
+assembled by `fernt-part`'s `mkdisk`. OVMF boots from the ESP; the kernel
+finds both partitions by their GPT type GUIDs. `mkntfs` also creates the
+Windows layout (`/FerNT`, `/Program Files`, `/ProgramData`, `/Windows`,
+`/Users`, and the `Users/All Users`, `Users/user` and
+`Documents and Settings` reparse-point links).
 
 ```
 ring 3     os_std::fs, env::current_dir, os::mount ── os-sys ── ABI v6 (open … statfs)
 ring 0     process: handle table, credentials (uid/gid), current directory
            vfs/mod.rs   resolution, permissions, mount table, open files
-           ├─ vfs/ext4.rs   ── fernt-ext4  (storage/ext4)
+           ├─ vfs/ntfs.rs   ── fernt-ntfs  (storage/ntfs)
+           ├─ vfs/ext4.rs   ── fernt-ext4  (storage/ext4, legacy-ext4 feature)
            ├─ vfs/fat.rs    ── fernt-fat   (storage/fat)
            ├─ vfs/exfat.rs  ── fernt-exfat (storage/exfat)
            ├─ vfs/tmpfs.rs  ── fernt-tmpfs (storage/tmpfs)
@@ -37,8 +42,9 @@ ring 0     process: handle table, credentials (uid/gid), current directory
 ```
 
 Host-testable building blocks live in no_std crates: `fernt-vfs` (path
-syntax, permission checks, mount table), `fernt-tmpfs`, `fernt-ext4`,
-`fernt-fat`, `fernt-exfat`, `fernt-part`, `fernt-crypto`.
+syntax, permission checks, mount table), `fernt-tmpfs`, `fernt-ntfs`,
+`fernt-fat`, `fernt-exfat`, `fernt-part`, `fernt-crypto`; `fernt-ext4` is
+legacy.
 
 ## AHCI completion interrupts
 
@@ -114,15 +120,61 @@ NVMe controllers and the MSI and polling fallback paths still need testing.
   shared open files; directory handles list with `readdir`. An open file
   keeps its mount alive (unmount → `Busy`) and its node alive in the driver
   (removed-while-open files keep their data until the last close on tmpfs
-  and ext4; FAT refuses with `Busy`).
+  and legacy ext4; NTFS and FAT refuse with `Busy`).
 - **Locking**: one sleeping mutex per volume, one per open file (order open
   file → volume → disk); the mount table is a spinlock never held while a
   driver runs.
 
-## ext4 (`storage/ext4`, crate `fernt-ext4`)
+## NTFS (`storage/ntfs`, crate `fernt-ntfs`)
 
-Written from the on-disk format description; tested against images made by
-e2fsprogs 1.47 (`storage/ext4/tests/gen-fixtures.sh`).
+FerNT's native system file system, mounted at `/` (the Windows system drive
+`C:\`). The driver reads and writes NTFS volumes formatted by the native
+builder or created by Windows:
+
+- **On-disk structures**: NTFS boot sector and geometry, `$MFT` records (with
+  sequence numbers and fixup validation), `$MFTMirr` mirror sync, `$Bitmap`
+  cluster allocation, `$UpCase` names, `$AttrDef`, `$Volume` label/serial
+  and dirty flag, `$LogFile` placeholder (no journal replay; consistency is
+  the `$Volume` dirty bit plus `Ntfs::check`).
+- **Data**: resident and non-resident `$DATA` runs, sparse runs and the
+  sparse attribute, read/write/truncate, holes returned as zeros, and
+  allocation accounting in `$Bitmap`.
+- **Directories**: `$INDEX_ROOT` resident entries and `$INDEX_ALLOCATION`
+  B-tree index blocks (`$I30`) with create, sorted insert, delete and
+  enumeration; case-insensitive lookups (`$UpCase`) that preserve the
+  original name spelling on creation.
+- **Attributes and links**: Windows file attributes (`READONLY`, `HIDDEN`,
+  `SYSTEM`, `ARCHIVE`, `DIRECTORY`, `NORMAL`, `REPARSE_POINT`, ...),
+  reparse-point symlinks for FerNT symlinks and Windows layouts, and POSIX
+  mode/uid/gid metadata stored in the `fernt.meta` alternate data stream.
+- **Consistency**: writable mounts set the `$Volume` dirty bit and clear it
+  on `sync`/unmount; read-only mounts only report it (`was_dirty`,
+  `is_dirty`). The kernel logs `ntfs <dev>: volume was not cleanly unmounted
+  (dirty bit set)` on mount. `Ntfs::check` verifies the MFT bitmap, index
+  reachability and cluster allocation; `ntfscheck` exposes `check`, `cat`,
+  `info`, `readlink` and `ls` on host images.
+- **Formatting**: `FormatOptions { label, serial, time_ns }` creates a fresh
+  volume (4 KiB clusters by default, system records 0..15, root directory);
+  `examples/mkntfs.rs` formats, populates from a directory or the
+  `FNTARC1` archive (preserving modes, owners, symlinks and sparse extents),
+  adds the Windows layout and verifies the result.
+- **Limits**: no journal replay, compression, encryption, quotas, security
+  descriptors/ACLs or hard links; no `$LogFile` restart analysis. Volumes
+  are limited to the cluster/MFT geometry produced by the formatter; Windows
+  `$MFT` growth beyond the initial table is not implemented.
+
+## Legacy ext4 (`storage/ext4`, crate `fernt-ext4`)
+
+Deprecated and feature-gated behind `legacy-ext4` (disabled by default).
+When enabled, external ext4 volumes are mounted **read-only**; it is no
+longer used for the system drive, installer or disk formatter.
+
+
+
+The legacy crate retains the driver work below for host tests; through the
+VFS it is mounted read-only. Written from the on-disk format description;
+tested against images made by e2fsprogs 1.47
+(`storage/ext4/tests/gen-fixtures.sh`).
 
 Reading:
 - block sizes 1–64 KiB, 32/64-byte descriptors (`64bit`), `flex_bg`,
@@ -163,9 +215,11 @@ volume stays read-only and the reason is logged):
   adding entries to hashed directories (removing from them works), extent
   trees needing more than 4 leaves.
 
-The root partition is mounted read-write; `vfs::shutdown` (used by
-`test.exit`) leaves it clean (journal empty, `needs_recovery` cleared,
-state clean), which `e2fsck -fn` confirms after every QEMU test run.
+The legacy driver still implements the ext4 features described above when
+the `legacy-ext4` feature is enabled (read-only through the VFS). The NTFS
+root partition is mounted read-write; `vfs::shutdown` (used by `test.exit`)
+clears the NTFS `$Volume` dirty bit, which `ntfscheck` confirms after every
+QEMU test run.
 
 ## FAT32, tmpfs, devfs
 
@@ -220,7 +274,7 @@ files that are open cannot be removed (`Busy`).
 storage) is not mounted under `/mnt` but handled here.
 
 - **Automount.** When the block layer has scanned the disk (GPT, else MBR as
-  Windows writes it), each volume with FAT32, exFAT or ext4 is mounted at
+  Windows writes it), each volume with NTFS, FAT32, exFAT (or legacy ext4 when enabled) is mounted at
   `/media/<label>` (`/run/media/<label>` if `/media` cannot be created). The
   label is the volume's own, made safe as a file name; the device name stands
   in for a missing label, `-2`, `-3` keep names unique. A volume with another
@@ -256,26 +310,28 @@ bytes. QEMU's `qemu64` CPU has no RDRAND; the test VM gets
 
 ## Tests
 
-- Host: `fernt-ext4` (read: 6 image variants, sparse 6 GiB files, refused
-  features, journal replay; corruption and fuzz; write: three feature sets
-  checked by e2fsck and debugfs, extent trees, ENOSPC, orphans, journal
-  replay to disk, **power cut after every device write of a workload**,
-  model-based random operations), `fernt-tmpfs` (limits, reclamation,
-  rename semantics, model test), `fernt-vfs`, `fernt-part` (sgdisk interop,
-  corruption), `fernt-crypto` (vectors), `os-std` fs/env.
+- Host: `fernt-ntfs` (format, create/read/write/rename/unlink, attributes,
+  sparse files, directory indexes, corruption checker; `mkntfs`/`ntfscheck`
+  image round-trip), `fernt-tmpfs` (limits, reclamation, rename semantics,
+  model test), `fernt-vfs`, `fernt-part` (sgdisk interop, corruption),
+  `fernt-crypto` (vectors), `os-std` fs/env, `fernt-install` (GPT/FAT32/NTFS
+  layout and verify). Legacy `fernt-ext4` tests remain when enabled and need
+  e2fsprogs fixtures.
 - Kernel self-tests: tmpfs through the VFS, symlinks/cwd/permissions/
   case-insensitive lookup, mount/unmount/limits, devfs and `/dev/random`,
-  FAT32 `/boot`, ext4 `/`, concurrent writers on all three.
+  FAT32 `/boot`, NTFS `/`, concurrent writers on all three.
 - `init` (ring 3): 19 file system checks across all mounts, and a child
   that drops to uid 1000 and checks 12 permission rules.
 - After QEMU exits, the host checks the ESP with mtools + `fatcheck` and
-  the root with `e2fsck -fn` + `debugfs`, and runs a power-cut scenario
-  (QEMU stopped with an open removed file, recovery at the next boot).
+  the root with `ntfscheck` (consistency, dirty bit, label, contents,
+  SHA-256, modes and symlinks), and runs a power-cut scenario (QEMU stopped
+  without unmount, dirty bit remains on disk, next boot logs the unclean
+  mount and clears it on shutdown).
 
 ## Not implemented
 
-NTFS (out of scope), ext4 inline data/encryption/case folding/xattrs,
-htree insertion, delayed allocation and caching (every operation is
-synchronous), hard-link creation, FIFOs/sockets/device nodes on disk,
-`statx`-style birth times, `/dev/input` (no input driver), interrupt-driven
-disk I/O.
+NTFS journal replay, compression, encryption, ACLs/security descriptors
+and hard links; ext4 inline data/encryption/case folding/xattrs (legacy),
+delayed allocation and caching (every operation is synchronous), hard-link
+creation, FIFOs/sockets/device nodes on disk, `statx`-style birth times,
+`/dev/input` (no input driver), interrupt-driven disk I/O.

@@ -9,7 +9,7 @@ Defined in `shared/bootinfo` (`repr(C)`, layout checked by unit tests:
 |---|---|---|
 | `\EFI\BOOT\BOOTX64.EFI` | yes | FerNT Boot Manager |
 | `\EFI\FERNT\KERNEL.ELF` | yes | kernel, static ELF64 `ET_EXEC` |
-| `\EFI\FERNT\BIN\*` | no | boot modules: user programs the kernel installs as `/bin/*` when it has no usable root partition (normally programs come from the ext4 root) |
+| `\EFI\FERNT\BIN\*` | no | boot modules: user programs the kernel installs as `/bin/*` when it has no usable root partition (normally programs come from the NTFS root) |
 | `\EFI\FERNT\CMDLINE.TXT` | no | command line (≤ 4096 bytes) |
 
 ## Boot manager stages

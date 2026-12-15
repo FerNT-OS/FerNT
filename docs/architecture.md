@@ -10,7 +10,7 @@ UEFI firmware (OVMF)
        ▼
   kernel (ring 0)  ── kernel (+ kernel/mm, boot/gfx, shared/abi)
        │  GDT/IDT, memory, timer, scheduler, display, self-tests, processes
-       │  PCI, virtio-blk/-rng, GPT, VFS: ext4 /, FAT32 /boot, tmpfs, devfs (+ storage/*)
+       │  PCI, virtio-blk/-rng, GPT, VFS: NTFS /, FAT32 /boot, tmpfs, devfs (+ storage/*)
        │  SYSCALL/SYSRET (shared/abi), ELF loader: spawn/execve from /bin, /usr/bin
        ▼
   /bin/init, /bin/worker, /usr/bin/probe (ring 3) ── userspace/apps  (+ runtime/os-std, runtime/os-sys)
@@ -57,7 +57,8 @@ UEFI firmware (OVMF)
 | virtio-blk (modern virtio-pci, polled) + block layer | Implemented | in-kernel tests, QEMU |
 | GPT partitions (`storage/part`), GPT boot disk with ESP + root | Implemented | host tests incl. sgdisk; QEMU boot |
 | FAT32 driver (`storage/fat`), ESP at `/boot` | Implemented (no timestamps) | host tests incl. mtools both ways; QEMU, mtools check of the ESP |
-| ext4 driver (`storage/ext4`): read, journalled write, recovery | Implemented (see storage.md for refused features) | host tests on e2fsprogs images, e2fsck after writes and power cuts; QEMU root, e2fsck/debugfs of the root |
+| NTFS driver (`storage/ntfs`): native system drive, MFT, runs, sparse files, attributes, reparse points | Implemented (see storage.md for limits) | host tests incl. sparse files, corruption/checker; QEMU root verified with `ntfscheck` |
+| ext4 driver (`storage/ext4`): legacy, feature-gated read-only (`legacy-ext4`) | Deprecated | host tests on e2fsprogs images; not used for the system drive |
 | tmpfs (`/tmp`, `/run`), devfs (`/dev`), device manager | Implemented | host + in-kernel + QEMU user tests |
 | VFS: driver interface, mounts, symlinks, cwd, permissions, uid/gid | Implemented | in-kernel + QEMU user tests |
 | `/dev/random` (ChaCha20 DRBG, virtio-rng / RDRAND seeded) | Implemented | test vectors; QEMU with and without an entropy source |

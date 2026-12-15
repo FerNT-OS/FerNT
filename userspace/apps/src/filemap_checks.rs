@@ -43,7 +43,7 @@ fn checks(path: &str) -> Result<(), Errno> {
     raw::close(ro)?;
     raw::close(ro_fd)?;
     // Handles can close before their views; delayed writeback must retain
-    // modifications when the last view disappears, on tmpfs and ext4.
+    // modifications when the last view disappears, on tmpfs and NTFS.
     unsafe {
         raw::unmap(alias, 4096)?;
         raw::unmap(view, 8192)?;

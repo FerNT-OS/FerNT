@@ -3,8 +3,8 @@
 //!
 //! Files left for the host to verify after QEMU exits:
 //! * `/boot/fernt-out/*` on the FAT32 EFI partition (read with mtools);
-//! * `/fernt-out/*` on the ext4 root, when the root is ext4 and writable
-//!   (read with debugfs / e2fsck).
+//! * `/fernt-out/*` on the NTFS root, when the root is writable
+//!   (read back with the native ntfscheck tool).
 
 use super::{worker, Tests};
 use os_std::error::ErrorKind;
@@ -49,13 +49,13 @@ pub fn run(t: &mut Tests) {
         let table: Vec<(&str, String)> =
             ["/", "/boot", "/tmp", "/run", "/dev"].iter().map(|p| (*p, fstype(p))).collect();
         println!("mounts: {table:?}");
-        table[0].1 == "ext4"
+        table[0].1 == "ntfs"
             && table[1].1 == "fat32"
             && table[2].1 == "tmpfs"
             && table[3].1 == "tmpfs"
             && table[4].1 == "devfs"
     });
-    t.check("fs: ext4 root: files from mke2fs, owners, links, sparse", || {
+    t.check("fs: NTFS root: seeded files, owners, links, sparse", || {
         let pattern: Vec<u8> = (0..300_000usize).map(|i| ((i * 11 + 3) % 253) as u8).collect();
         let hello =
             fs::read_to_string("/fernt-seed/hello.txt").as_deref() == Ok("Hello from the FerNT root file system!\n");
@@ -79,7 +79,7 @@ pub fn run(t: &mut Tests) {
         let programs = fs::metadata("/bin/init").is_ok_and(|m| m.is_file() && m.permissions().mode() == 0o755);
         hello && bin && link && sparse && owners && programs
     });
-    t.check("fs: ext4 root: write, rename, links, chmod; files for the host", || {
+    t.check("fs: NTFS root: write, rename, links, chmod; files for the host", || {
         if !fresh_dir("/fernt-out") {
             return false;
         }

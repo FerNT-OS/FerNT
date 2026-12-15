@@ -2,10 +2,10 @@
 #   1. host unit tests (cargo test) and clippy
 #   2. QEMU boot test: loader -> kernel -> in-kernel self-tests (incl. threads,
 #      preemption, FPU, PCI, virtio-blk, VFS, program loader) -> /bin/init
-#      from the ext4 root in ring 3 running its checks (incl. os_std::fs on
+#      from the NTFS root in ring 3 running its checks (incl. os_std::fs on
 #      every mount, spawn/execve of worker and /usr/bin/probe) -> exit 33;
 #      leak and preemption checks on the log; the files FerNT wrote are then
-#      read back on the host with mtools and e2fsprogs; variants for user
+#      read back on the host with mtools and the native ntfscheck tool; variants for user
 #      faults, user panics, exit codes, power cut, no entropy, a boot
 #      without programs and one on the fallback root
 #   3. controlled CPU exception tests (#PF, #GP, #UD, #DE) -> diagnostics + exit 37
@@ -41,6 +41,20 @@ function Record([string]$Name, [bool]$Ok, [string]$Detail) {
 function Clean-Log([string]$Path) {
     if (-not (Test-Path $Path)) { return '' }
     return ([IO.File]::ReadAllText($Path) -replace '\x1b\[[0-9;?]*[a-zA-Z]', '' -replace "`r", '')
+}
+
+function Parse-Kv([string]$Text) {
+    $kv = @{}
+    foreach ($line in $Text -split "`n") { if ($line -match '^(\w+)=(.*)$') { $kv[$Matches[1]] = $Matches[2] } }
+    return $kv
+}
+
+function Ntfs-Check([string]$Image, [int64]$Offset, [string]$Command, [string]$Path = '') {
+    $cargoArgs = @('run', '-q', '--locked', '-p', 'fernt-ntfs', '--example', 'ntfscheck', '--', $Image, "$Offset", $Command)
+    if ($Path) { $cargoArgs += $Path }
+    $out = & cargo @cargoArgs 2>$null
+    if ($LASTEXITCODE -ne 0) { throw "ntfscheck $Command failed with exit code $LASTEXITCODE" }
+    return ($out -join "`n")
 }
 
 # Boots the current build/esp and waits for QEMU to exit (or kills it).
@@ -134,15 +148,15 @@ try {
             -and $r.Log -match 'vfs: tmpfs tmpfs mounted at /tmp' -and $r.Log -match 'vfs: tmpfs tmpfs mounted at /run' `
             -and $r.Log -match 'vfs: devfs devfs mounted at /dev' -and $r.Log -match 'random: ChaCha20 DRBG seeded from' `
             -and $r.Log -match '\[test\] PCI enumeration \.\.\. ok' -and $r.Log -match '\[test\] block device I/O \.\.\. ok' `
-            -and ([regex]::Matches($r.Log, '\[test\] (VFS|devfs|FAT32|ext4|concurrent)[^\n]*\.\.\. ok').Count -eq 7)
-        $ok = $ok -and $r.Log -match 'vfs: ext4 /dev/disks/vda2 mounted at / \(read-write' -and $r.Log -match '\[test\] ext4 root through the VFS \.\.\. ok'
-        Record 'GPT, ext4 /, FAT32 /boot, tmpfs, devfs and VFS self-tests' $ok ([regex]::Match($r.Log, 'storage: [^\n]*').Value)
+            -and ([regex]::Matches($r.Log, '\[test\] (VFS|devfs|FAT32|NTFS|concurrent)[^\n]*\.\.\. ok').Count -eq 8)
+        $ok = $ok -and $r.Log -match 'vfs: ntfs /dev/disks/vda2 mounted at / \(read-write' -and $r.Log -match '\[test\] NTFS root through the VFS \.\.\. ok'
+        Record 'GPT, NTFS /, FAT32 /boot, tmpfs, devfs and VFS self-tests' $ok ([regex]::Match($r.Log, 'storage: [^\n]*').Value)
         $fsOk = [regex]::Matches($r.Log, '\[user\] fs: [^\n]* \.\.\. ok').Count
         $ok = $fsOk -eq $ExpectedFsChecks -and $r.Log -notmatch '\[user\] fs: [^\n]*FAILED' -and $r.Log -match 'closed 11 open handles' `
             -and $r.Log -match 'as-user 1000: 12 of 12 permission checks passed'
         Record 'FerNT Std fs from ring 3 (all mounts, perms, devices)' $ok "$fsOk of $ExpectedFsChecks fs checks passed"
 
-        # Program loader: init from /bin/init on the ext4 root, probe from
+        # Program loader: init from /bin/init on the NTFS root, probe from
         # /usr/bin, argv / envp / auxv, execve (5 in a chain + 1), refusals.
         $execOk = [regex]::Matches($r.Log, '\[user\] exec: [^\n]* \.\.\. ok').Count
         $oldImages = [regex]::Matches($r.Log, 'process \d+ \(probe\): old image released \d+ frames, no leak').Count
@@ -195,33 +209,47 @@ try {
         }
         Record 'host reads FerNT-written ESP files (mtools + fsck)' $ok $detail
 
-        # The ext4 root FerNT wrote to, checked after shutdown by e2fsck and
-        # read back by debugfs (e2fsprogs in WSL).
+        # The NTFS root FerNT wrote to, checked after shutdown by the native
+        # read-only ntfscheck tool.
         $rootOffset = (1 + $EspSizeMiB) * 1MB
-        $out = (Invoke-Checked 'check-root' { wsl.exe -d Ubuntu-24.04 -- bash (ConvertTo-WslPath (Join-Path $PSScriptRoot 'check-root.sh')) (ConvertTo-WslPath $DiskImage) $rootOffset }) -join "`n"
-        $kv = @{}
-        foreach ($line in $out -split "`n") { if ($line -match '^(\w+)=(.*)$') { $kv[$Matches[1]] = $Matches[2] } }
-        $ok = $kv['e2fsck'] -eq '0' -and $kv['hello'] -eq 'Written by FerNT init through os_std::fs.' `
-            -and $kv['worker'] -match '^written by worker \d+$' -and $kv['pattern_sha256'] -eq $kv['expected_sha256'] `
-            -and $kv['deep'] -eq 'deep' -and $kv['link'] -eq 'Fast link dest: "moved/c/deep.txt"' `
-            -and $kv['private_mode'] -eq 'Mode: 0640' -and $kv['temp_gone'] -eq '1'
-        Record 'host checks the ext4 root FerNT wrote (e2fsck + debugfs)' $ok "e2fsck=$($kv['e2fsck']): $($kv['e2fsck_summary'])"
+        $checkText = Ntfs-Check $DiskImage $rootOffset 'check'
+        $kv = Parse-Kv $checkText
+        $hello = Ntfs-Check $DiskImage $rootOffset 'cat' '/fernt-out/hello-from-fernt.txt'
+        $workerText = Ntfs-Check $DiskImage $rootOffset 'cat' '/fernt-out/from-worker.txt'
+        $patternInfo = Parse-Kv (Ntfs-Check $DiskImage $rootOffset 'info' '/fernt-out/pattern.bin')
+        $deep = Ntfs-Check $DiskImage $rootOffset 'cat' '/fernt-out/moved/c/deep.txt'
+        $link = (Ntfs-Check $DiskImage $rootOffset 'readlink' '/fernt-out/deep-link').Trim()
+        $permInfo = Parse-Kv (Ntfs-Check $DiskImage $rootOffset 'info' '/fernt-out/private.txt')
+        $tempInfo = Parse-Kv (Ntfs-Check $DiskImage $rootOffset 'info' '/fernt-out/temp.txt')
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try {
+            $patternBytes = New-Object byte[] 200000
+            for ($i = 0; $i -lt $patternBytes.Length; $i++) { $patternBytes[$i] = [byte](($i * 31 + 5) % 256) }
+            $expectedSha = -join ($sha.ComputeHash($patternBytes) | ForEach-Object { $_.ToString('x2') })
+        } finally { $sha.Dispose() }
+        $ok = $kv['check'] -eq '0' -and $kv['dirty'] -eq '0' -and $kv['label'] -eq 'FerNT' `
+            -and $hello -eq 'Written by FerNT init through os_std::fs.' `
+            -and $workerText -match '^written by worker \d+$' -and $patternInfo['sha256'] -eq $expectedSha `
+            -and $deep -eq 'deep' -and $link -eq 'moved/c/deep.txt' `
+            -and $permInfo['mode'] -eq '0640' -and $tempInfo['exists'] -eq '0'
+        Record 'host checks the NTFS root FerNT wrote (ntfscheck)' $ok "check=$($kv['check']) dirty=$($kv['dirty']) $($kv['summary'])"
 
-        # Power cut on the ext4 root while a removed file is still open: the
-        # next boot must recover (journal, orphan list) to a clean volume.
+        # Power cut on the NTFS root: the volume keeps its dirty bit on disk;
+        # the next boot reports the unclean mount and clears the bit on shutdown.
         & (Join-Path $PSScriptRoot 'build.ps1') -NoZen -Cmdline 'test.exit boot.fast test.power-cut init.args=tests,crash-prep' | Out-Null
         $r = Invoke-Boot 'power-cut' $TimeoutSec
-        $cut = $r.Exit -eq 33 -and $r.Log -match 'hold-orphan \d+: holding removed /crash-orphan.bin open' `
+        $cut = $r.Exit -eq 33 -and $r.Log -match 'crash-prep: wrote /crash-dirty\.txt; exiting' `
             -and $r.Log -match 'test.power-cut: stopping without unmounting'
-        $dump = (Invoke-Checked 'dumpe2fs' { wsl.exe -d Ubuntu-24.04 -- dumpe2fs -h "$(ConvertTo-WslPath $DiskImage)?offset=$rootOffset" }) -join "`n"
-        $dirty = $dump -match 'needs_recovery' -and $dump -match 'First orphan inode:\s+[1-9]' -and $dump -match 'Filesystem state:\s+not clean'
+        $cutKv = Parse-Kv (Ntfs-Check $DiskImage $rootOffset 'check')
+        $dirty = $cutKv['check'] -eq '0' -and $cutKv['dirty'] -eq '1'
         & (Join-Path $PSScriptRoot 'build.ps1') -NoZen -Cmdline 'test.exit boot.fast init.args=tests,exit,0' -KeepRoot | Out-Null
         $r = Invoke-Boot 'after-power-cut' $TimeoutSec
-        $recovered = $r.Exit -eq 33 -and $r.Log -match 'ext4 vda2: recovery replayed \d+ journal blocks, freed 1 orphaned inodes' `
+        $recovered = $r.Exit -eq 33 -and $r.Log -match 'ntfs vda2: volume was not cleanly unmounted \(dirty bit set\)' `
             -and $r.Log -match 'self-tests: \d+ passed, 0 failed'
-        $out = (Invoke-Checked 'check-root' { wsl.exe -d Ubuntu-24.04 -- bash (ConvertTo-WslPath (Join-Path $PSScriptRoot 'check-root.sh')) (ConvertTo-WslPath $DiskImage) $rootOffset }) -join "`n"
-        $clean = $out -match '(?m)^e2fsck=0$'
-        Record 'power cut with an open removed file, recovery at next boot' ($cut -and $dirty -and $recovered -and $clean) "cut=$cut dirty-on-disk=$dirty recovered=$recovered e2fsck-clean=$clean"
+        $cleanKv = Parse-Kv (Ntfs-Check $DiskImage $rootOffset 'check')
+        $marker = (Ntfs-Check $DiskImage $rootOffset 'cat' '/crash-dirty.txt').Trim()
+        $clean = $cleanKv['check'] -eq '0' -and $cleanKv['dirty'] -eq '0' -and $marker -eq 'dirty marker'
+        Record 'power cut leaves NTFS dirty; next boot clears it' ($cut -and $dirty -and $recovered -and $clean) "cut=$cut dirty-on-disk=$dirty recovered=$recovered clean=$clean marker=$marker"
 
         # Without an entropy source /dev/random must not exist (no
         # predictable bytes); everything else still works.

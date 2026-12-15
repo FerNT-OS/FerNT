@@ -17,7 +17,8 @@
 //! * An [`OpenFile`] keeps its [`Mount`] alive; a volume with open files
 //!   cannot be unmounted (`Busy`). Drivers are told about open nodes, so a
 //!   file that is removed while open keeps its data until the last close
-//!   (tmpfs, ext4) or refuses the removal (FAT, which cannot represent it).
+//!   (tmpfs, legacy ext4) or refuses the removal (FAT, NTFS, which cannot
+//!   represent it).
 //!
 //! Lock order: open file `KMutex` -> volume `KMutex` -> block device. The
 //! mount table is a spinlock that is never held while a driver runs.
@@ -31,8 +32,11 @@
 
 pub mod devfs;
 pub mod exfat;
+#[cfg(feature = "legacy-ext4")]
+#[deprecated(note = "ext4 is legacy in FerNT; use NTFS for system and data partitions")]
 pub mod ext4;
 pub mod fat;
+pub mod ntfs;
 pub mod tmpfs;
 
 use crate::devices::DeviceFile;
@@ -112,6 +116,10 @@ pub trait Filesystem: Send + Sync {
     /// the Unix epoch); `None` leaves that time alone. File systems without
     /// stored times refuse it.
     fn set_times(&self, _ino: u64, _atime_ns: Option<i64>, _mtime_ns: Option<i64>) -> Result<()> {
+        Err(Errno::NotSupported)
+    }
+    /// Sets the Windows/FAT attribute bits (`ATTR_*`) of `ino`.
+    fn set_attributes(&self, _ino: u64, _attrs: u32) -> Result<()> {
         Err(Errno::NotSupported)
     }
     /// A handle to `ino` was opened.
@@ -601,7 +609,7 @@ pub fn detach_volumes(paths: &[String], force: bool) -> Result<Vec<Arc<Mount>>> 
 }
 
 /// Starts the write-back thread: once a second it lets every volume write
-/// what it has held in memory for too long (ext4: 5 s), so data written
+/// what it has held in memory for too long (legacy ext4: 5 s), so data written
 /// without `fsync` reaches the disk within seconds instead of only at the
 /// next sync, a full buffer or unmount.
 pub fn start_writeback() {
@@ -820,6 +828,18 @@ pub fn chmod(cx: &Lookup, p: &str, mode: u32) -> Result<()> {
 }
 
 /// Resolves a new current directory; returns its canonical path.
+pub fn set_attributes(cx: &Lookup, p: &str, attrs: u32) -> Result<()> {
+    let n = walk(cx, p, true)?;
+    cx.check_path(&n.path, Access::WRITE)?;
+    n.mount.writable()?;
+    if !perm::may_chmod(&n.stat()?, &cx.cred) {
+        return Err(Errno::PermissionDenied);
+    }
+    n.mount.fs.set_attributes(n.ino, attrs)?;
+    cache_invalidate();
+    Ok(())
+}
+
 pub fn chdir(cx: &Lookup, p: &str) -> Result<String> {
     let n = walk(cx, p, true)?;
     cx.check_traverse(&n.path)?;
@@ -1245,8 +1265,9 @@ impl OpenFile {
 
 // ---- mount from user space ----------------------------------------------------
 
-/// `mount(2)`: `fstype` is "tmpfs", "fat32", "exfat" or "ext4"; disk file systems
-/// take a block device node path as `source`.
+/// `mount(2)`: `fstype` is "tmpfs", "ntfs", "fat32" or "exfat" (legacy ext4
+/// only in builds with the `legacy-ext4` feature); disk file systems take a
+/// block device node path as `source`.
 pub fn mount(cx: &Lookup, source: &str, target: &str, fstype: &str, flags: u64, size_limit: u64) -> Result<()> {
     if cx.path_policy.is_some() {
         return Err(Errno::PermissionDenied);
@@ -1266,7 +1287,7 @@ pub fn mount(cx: &Lookup, source: &str, target: &str, fstype: &str, flags: u64, 
             let limit = if size_limit == 0 { tmpfs::DEFAULT_LIMIT } else { size_limit };
             Arc::new(tmpfs::TmpfsVolume::new(limit, 0o1777))
         }
-        "fat32" | "ext4" | "exfat" => {
+        f if is_disk_fs(f) => {
             let dev = walk(cx, source, true)?;
             let disk = dev.mount.fs.device(dev.ino).and_then(|d| d.block()).ok_or(Errno::InvalidArgument)?;
             if device_in_use(disk.name()) {
@@ -1285,9 +1306,20 @@ pub fn mount_disk(fstype: &str, disk: Arc<dyn crate::block::BlockDev>, read_only
     mount_disk_owned(fstype, disk, read_only, None)
 }
 
+/// Disk file systems mountable through the VFS.
+fn is_disk_fs(fstype: &str) -> bool {
+    match fstype {
+        "fat32" | "exfat" | "ntfs" => true,
+        #[cfg(feature = "legacy-ext4")]
+        "ext4" => true,
+        _ => false,
+    }
+}
+
 /// Like [`mount_disk`]; `owner` (uid, gid) becomes the owner of every file
 /// and directory of a FAT32 or exFAT volume, which have no owners of their
-/// own (ext4 keeps the ones on disk). Root owns them otherwise.
+/// own (NTFS keeps the ones in its metadata stream; legacy ext4 keeps the
+/// inode owners). Root owns them otherwise.
 pub fn mount_disk_owned(
     fstype: &str,
     disk: Arc<dyn crate::block::BlockDev>,
@@ -1297,7 +1329,15 @@ pub fn mount_disk_owned(
     match fstype {
         "fat32" => Ok(Arc::new(fat::FatVolume::mount(disk, read_only, owner)?)),
         "exfat" => Ok(Arc::new(exfat::ExfatVolume::mount(disk, read_only, owner)?)),
-        "ext4" => Ok(Arc::new(ext4::Ext4Volume::mount(disk, read_only)?)),
+        "ntfs" => Ok(Arc::new(ntfs::NtfsVolume::mount(disk, read_only)?)),
+        #[cfg(feature = "legacy-ext4")]
+        "ext4" => {
+            if !read_only {
+                return Err(Errno::ReadOnly);
+            }
+            #[allow(deprecated)]
+            Ok(Arc::new(ext4::Ext4Volume::mount(disk, true)?))
+        }
         _ => Err(Errno::InvalidArgument),
     }
 }

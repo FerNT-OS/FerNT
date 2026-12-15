@@ -1,5 +1,5 @@
 //! Files (`/system/bin/files`): the FerNT file manager. Everything goes
-//! through `os_std::fs` on the mounted file systems (ext4 `/`, FAT32
+//! through `os_std::fs` on the mounted file systems (NTFS `/`, FAT32
 //! `/boot`, tmpfs `/tmp` and `/run`, devfs `/dev`).
 //!
 //! Double click / Enter opens: folders are entered, programs started,
@@ -298,7 +298,7 @@ fn main() -> i32 {
         (String::from("Home"), String::from(USER_HOME), Icon::Home),
         (String::from("Desktop"), String::from(common::DESKTOP_DIR), Icon::Apps),
         (String::from("Trash"), String::from(TRASH_FILES), Icon::Trash),
-        (String::from("Root (ext4)"), String::from("/"), Icon::Drive),
+        (String::from("Root (NTFS)"), String::from("/"), Icon::Drive),
     ];
     let _ = fs::create_dir_all(TRASH_FILES);
     let _ = fs::create_dir_all(format!("{TRASH}/info"));

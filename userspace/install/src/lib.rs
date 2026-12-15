@@ -1,16 +1,16 @@
 //! The FerNT installation engine, shared by the graphical installer and its
 //! host tests. It writes a complete, bootable FerNT system onto a whole disk:
 //!
-//! 1. a new GPT with an EFI system partition and an ext4 root partition of
-//!    type "Linux root (x86-64)" (the kernel's default root);
-//! 2. FAT32 on the ESP, ext4 (with a journal) on the root;
+//! 1. a new GPT with an EFI system partition and an NTFS root partition of
+//!    type "Microsoft basic data" (the kernel's default root);
+//! 2. FAT32 on the ESP, NTFS on the root;
 //! 3. a copy of the running system's tree, then the host name, the user
 //!    account and the first-boot configuration;
 //! 4. the boot files last: an interrupted installation leaves a disk the
 //!    firmware does not boot instead of a half-written system that does.
 //!
 //! Everything goes through the existing storage crates (`fernt-part`,
-//! `fernt-fat`, `fernt-ext4`) on top of [`Disk`], so the same code runs on a
+//! `fernt-fat`, `fernt-ntfs`) on top of [`Disk`], so the same code runs on a
 //! raw `/dev/disks/*` node in FerNT and on a disk image in the host tests.
 //! Nothing here decides *which* disk to use; callers must have the user's
 //! explicit confirmation before calling [`install`].
@@ -24,7 +24,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicI64, Ordering};
-use fernt_ext4::{Ext4, MountOptions, NewKind, ROOT_INO};
+use fernt_ntfs::{FormatOptions, MountOptions, NewKind, Ntfs, ROOT_INO};
 use fernt_part::{Guid, NewPartition};
 
 pub const SECTOR: u64 = 512;
@@ -131,24 +131,24 @@ impl<'a, D: Disk> Window<'a, D> {
     }
 }
 
-impl<D: Disk> fernt_ext4::BlockDevice for Window<'_, D> {
+impl<D: Disk> fernt_ntfs::BlockDevice for Window<'_, D> {
     fn sector_count(&self) -> u64 {
         self.sectors
     }
-    fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> fernt_ext4::Result<()> {
+    fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> fernt_ntfs::Result<()> {
         if !self.check(lba, buf.len()) {
-            return Err(fernt_ext4::Error::Io);
+            return Err(fernt_ntfs::FsError::Io);
         }
-        self.disk.read(self.first + lba, buf).map_err(|_| fernt_ext4::Error::Io)
+        self.disk.read(self.first + lba, buf).map_err(|_| fernt_ntfs::FsError::Io)
     }
-    fn write_sectors(&mut self, lba: u64, buf: &[u8]) -> fernt_ext4::Result<()> {
+    fn write_sectors(&mut self, lba: u64, buf: &[u8]) -> fernt_ntfs::Result<()> {
         if !self.check(lba, buf.len()) {
-            return Err(fernt_ext4::Error::Io);
+            return Err(fernt_ntfs::FsError::Io);
         }
-        self.disk.write(self.first + lba, buf).map_err(|_| fernt_ext4::Error::Io)
+        self.disk.write(self.first + lba, buf).map_err(|_| fernt_ntfs::FsError::Io)
     }
-    fn flush(&mut self) -> fernt_ext4::Result<()> {
-        self.disk.flush().map_err(|_| fernt_ext4::Error::Io)
+    fn flush(&mut self) -> fernt_ntfs::Result<()> {
+        self.disk.flush().map_err(|_| fernt_ntfs::FsError::Io)
     }
 }
 
@@ -368,7 +368,7 @@ impl Stage {
         match self {
             Stage::Partitioning => "Writing the partition table",
             Stage::FormatEsp => "Formatting the EFI system partition (FAT32)",
-            Stage::FormatRoot => "Formatting the system partition (ext4)",
+            Stage::FormatRoot => "Formatting the system partition (NTFS)",
             Stage::Copying => "Copying the system",
             Stage::Configuring => "Configuring the computer name and user account",
             Stage::BootFiles => "Installing the boot loader",
@@ -396,8 +396,8 @@ pub struct Report {
 
 static CLOCK: AtomicI64 = AtomicI64::new(0);
 
-fn clock() -> (i64, u32) {
-    (CLOCK.load(Ordering::Relaxed), 0)
+fn ntfs_clock() -> i64 {
+    CLOCK.load(Ordering::Relaxed)
 }
 
 fn guid(seed: &[u8; 32], n: u8) -> Guid {
@@ -413,7 +413,7 @@ fn guid(seed: &[u8; 32], n: u8) -> Guid {
     Guid(g)
 }
 
-fn ext4_err(what: &str, e: fernt_ext4::Error) -> Error {
+fn ntfs_err(what: &str, e: fernt_ntfs::FsError) -> Error {
     Error::Io(format!("{what}: {e}"))
 }
 
@@ -455,7 +455,7 @@ pub fn install<D: Disk, S: Source, P: Progress>(
             name: "EFI system partition",
         },
         NewPartition {
-            type_guid: fernt_part::TYPE_ROOT_X86_64,
+            type_guid: fernt_part::TYPE_MS_BASIC_DATA,
             unique_guid: guid(&config.seed, 2),
             first_lba: plan.root_first,
             sectors: plan.root_sectors,
@@ -525,26 +525,22 @@ pub fn install<D: Disk, S: Source, P: Progress>(
     progress.log("ESP formatted as FAT32");
 
     progress.stage(Stage::FormatRoot, 0.04);
-    let mut uuid = [0u8; 16];
-    uuid.copy_from_slice(&guid(&config.seed, 3).0);
-    let opts = fernt_ext4::FormatOptions { label: "FerNT", uuid, time: config.time as u32 };
-    let f = fernt_ext4::format(&mut Window::new(disk, plan.root_first, plan.root_sectors), &opts)
-        .map_err(|e| ext4_err("formatting the root", e))?;
+    let serial = u64::from_le_bytes(guid(&config.seed, 3).0[..8].try_into().expect("8 bytes"));
+    let opts = FormatOptions { label: "FerNT", serial, time_ns: config.time };
+    let f = fernt_ntfs::format(&mut Window::new(disk, plan.root_first, plan.root_sectors), &opts)
+        .map_err(|e| ntfs_err("formatting the root", e))?;
     progress.log(&format!(
-        "root formatted as ext4: {} blocks, {} groups, {} inodes, journal {} blocks",
-        f.blocks, f.groups, f.inodes, f.journal_blocks
+        "root formatted as NTFS: {} clusters of {} bytes, {} MFT records",
+        f.clusters, f.cluster_bytes, f.mft_records
     ));
 
     let mut report = Report { plan: *plan, files: 0, dirs: 0, links: 0, bytes: 0 };
     {
-        let mut fs = Ext4::mount(
+        let mut fs = Ntfs::mount(
             Window::new(disk, plan.root_first, plan.root_sectors),
-            MountOptions { read_only: false, clock: Some(clock) },
+            MountOptions { read_only: false, clock: Some(ntfs_clock) },
         )
-        .map_err(|e| ext4_err("mounting the new root", e))?;
-        if let Some(why) = fs.write_refusal() {
-            return Err(Error::Io(format!("the new root is not writable: {why}")));
-        }
+        .map_err(|e| ntfs_err("mounting the new root", e))?;
         progress.stage(Stage::Copying, 0.06);
         progress.log(&format!("copying {} MiB of system files", total / MIB));
         let mut copy =
@@ -552,8 +548,8 @@ pub fn install<D: Disk, S: Source, P: Progress>(
         copy.dir("/", ROOT_INO)?;
         progress.stage(Stage::Configuring, 0.90);
         configure(&mut fs, config)?;
-        fs.sync().map_err(|e| ext4_err("writing the root", e))?;
-        fs.unmount().map_err(|e| ext4_err("unmounting the root", e))?;
+        fs.sync().map_err(|e| ntfs_err("writing the root", e))?;
+        fs.unmount().map_err(|e| ntfs_err("unmounting the root", e))?;
     }
     progress.log(&format!(
         "copied {} files ({} MiB), {} directories, {} links",
@@ -634,8 +630,8 @@ fn estimate<S: Source>(source: &mut S, path: &str, config: &Config) -> core::res
     Ok(sum)
 }
 
-struct Copy<'a, D: fernt_ext4::BlockDevice, S: Source, P: Progress> {
-    fs: &'a mut Ext4<D>,
+struct Copy<'a, D: fernt_ntfs::BlockDevice, S: Source, P: Progress> {
+    fs: &'a mut Ntfs<D>,
     source: &'a mut S,
     config: &'a Config,
     report: &'a mut Report,
@@ -644,8 +640,8 @@ struct Copy<'a, D: fernt_ext4::BlockDevice, S: Source, P: Progress> {
     buf: Vec<u8>,
 }
 
-impl<D: fernt_ext4::BlockDevice, S: Source, P: Progress> Copy<'_, D, S, P> {
-    fn dir(&mut self, path: &str, ino: u32) -> Result<()> {
+impl<D: fernt_ntfs::BlockDevice, S: Source, P: Progress> Copy<'_, D, S, P> {
+    fn dir(&mut self, path: &str, ino: u64) -> Result<()> {
         let mut entries = self.source.list(path).map_err(|e| Error::Source(format!("{path}: {e}")))?;
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         for e in entries {
@@ -658,7 +654,7 @@ impl<D: fernt_ext4::BlockDevice, S: Source, P: Progress> Copy<'_, D, S, P> {
                     let child = self
                         .fs
                         .create(ino, &e.name, NewKind::Dir, e.mode, e.uid, e.gid)
-                        .map_err(|x| ext4_err(&p, x))?;
+                        .map_err(|x| ntfs_err(&p, x))?;
                     self.report.dirs += 1;
                     if !EMPTY_DIRS.contains(&p.as_str()) {
                         self.dir(&p, child)?;
@@ -667,14 +663,14 @@ impl<D: fernt_ext4::BlockDevice, S: Source, P: Progress> Copy<'_, D, S, P> {
                 Kind::Symlink(target) => {
                     self.fs
                         .create(ino, &e.name, NewKind::Symlink(target), 0o777, e.uid, e.gid)
-                        .map_err(|x| ext4_err(&p, x))?;
+                        .map_err(|x| ntfs_err(&p, x))?;
                     self.report.links += 1;
                 }
                 Kind::File => {
                     let f = self
                         .fs
                         .create(ino, &e.name, NewKind::File, e.mode, e.uid, e.gid)
-                        .map_err(|x| ext4_err(&p, x))?;
+                        .map_err(|x| ntfs_err(&p, x))?;
                     let mut at = 0u64;
                     loop {
                         let n =
@@ -685,14 +681,18 @@ impl<D: fernt_ext4::BlockDevice, S: Source, P: Progress> Copy<'_, D, S, P> {
                         if n == 0 {
                             break;
                         }
-                        let mut done = 0;
-                        while done < n {
-                            let w =
-                                self.fs.write(f, at + done as u64, &self.buf[done..n]).map_err(|x| ext4_err(&p, x))?;
-                            if w == 0 {
-                                return Err(Error::Io(format!("{p}: short write")));
+                        if self.buf[..n].iter().any(|&b| b != 0) {
+                            let mut done = 0;
+                            while done < n {
+                                let w = self
+                                    .fs
+                                    .write(f, at + done as u64, &self.buf[done..n])
+                                    .map_err(|x| ntfs_err(&p, x))?;
+                                if w == 0 {
+                                    return Err(Error::Io(format!("{p}: short write")));
+                                }
+                                done += w;
                             }
-                            done += w;
                         }
                         at += n as u64;
                         let before = self.report.bytes;
@@ -706,6 +706,9 @@ impl<D: fernt_ext4::BlockDevice, S: Source, P: Progress> Copy<'_, D, S, P> {
                     if at != e.size {
                         return Err(Error::Source(format!("{p} changed size while copying ({} -> {at})", e.size)));
                     }
+                    if at != 0 {
+                        self.fs.truncate(f, at).map_err(|x| ntfs_err(&p, x))?;
+                    }
                     self.report.files += 1;
                 }
             }
@@ -715,23 +718,36 @@ impl<D: fernt_ext4::BlockDevice, S: Source, P: Progress> Copy<'_, D, S, P> {
 }
 
 /// Creates `path` (with parents) or returns the existing inode.
-fn ensure_dir<D: fernt_ext4::BlockDevice>(fs: &mut Ext4<D>, path: &str, mode: u16, uid: u32, gid: u32) -> Result<u32> {
+fn ensure_dir<D: fernt_ntfs::BlockDevice>(fs: &mut Ntfs<D>, path: &str, mode: u16, uid: u32, gid: u32) -> Result<u64> {
     let mut ino = ROOT_INO;
     for part in path.split('/').filter(|p| !p.is_empty()) {
         ino = match fs.lookup(ino, part) {
             Ok(i) => i,
-            Err(fernt_ext4::Error::NotFound) => {
-                fs.create(ino, part, NewKind::Dir, mode, uid, gid).map_err(|e| ext4_err(path, e))?
+            Err(fernt_ntfs::FsError::NotFound) => {
+                fs.create(ino, part, NewKind::Dir, mode, uid, gid).map_err(|e| ntfs_err(path, e))?
             }
-            Err(e) => return Err(ext4_err(path, e)),
+            Err(e) => return Err(ntfs_err(path, e)),
         };
     }
     Ok(ino)
 }
 
+/// Creates a symbolic link at `path` (with parents) unless it already exists.
+fn ensure_link<D: fernt_ntfs::BlockDevice>(fs: &mut Ntfs<D>, path: &str, target: &str) -> Result<()> {
+    let (dir, name) = path.rsplit_once('/').ok_or_else(|| Error::Invalid(format!("{path}: not absolute")))?;
+    let d = ensure_dir(fs, dir, 0o755, 0, 0)?;
+    match fs.lookup(d, name) {
+        Ok(_) => Ok(()),
+        Err(fernt_ntfs::FsError::NotFound) => {
+            fs.create(d, name, NewKind::Symlink(target), 0o777, 0, 0).map(|_| ()).map_err(|e| ntfs_err(path, e))
+        }
+        Err(e) => Err(ntfs_err(path, e)),
+    }
+}
+
 /// Writes (or replaces) a whole file.
-fn put_file<D: fernt_ext4::BlockDevice>(
-    fs: &mut Ext4<D>,
+fn put_file<D: fernt_ntfs::BlockDevice>(
+    fs: &mut Ntfs<D>,
     path: &str,
     data: &[u8],
     mode: u16,
@@ -741,19 +757,22 @@ fn put_file<D: fernt_ext4::BlockDevice>(
     let (dir, name) = path.rsplit_once('/').ok_or_else(|| Error::Invalid(format!("{path}: not absolute")))?;
     let d = ensure_dir(fs, dir, 0o755, 0, 0)?;
     if fs.lookup(d, name).is_ok() {
-        fs.unlink(d, name).map_err(|e| ext4_err(path, e))?;
+        fs.unlink(d, name).map_err(|e| ntfs_err(path, e))?;
     }
-    let f = fs.create(d, name, NewKind::File, mode, uid, gid).map_err(|e| ext4_err(path, e))?;
+    let f = fs.create(d, name, NewKind::File, mode, uid, gid).map_err(|e| ntfs_err(path, e))?;
     let mut done = 0;
     while done < data.len() {
-        let n = fs.write(f, done as u64, &data[done..]).map_err(|e| ext4_err(path, e))?;
+        let n = fs.write(f, done as u64, &data[done..]).map_err(|e| ntfs_err(path, e))?;
+        if n == 0 {
+            return Err(Error::Io(format!("{path}: short write")));
+        }
         done += n;
     }
     Ok(())
 }
 
-/// Host name, account, first-boot settings and the installation record.
-fn configure<D: fernt_ext4::BlockDevice>(fs: &mut Ext4<D>, c: &Config) -> Result<()> {
+/// Host name, account, first-boot settings, Windows layout and the installation record.
+fn configure<D: fernt_ntfs::BlockDevice>(fs: &mut Ntfs<D>, c: &Config) -> Result<()> {
     put_file(fs, "/etc/hostname", format!("{}\n", c.hostname).as_bytes(), 0o664, 0, ADMIN_GID)?;
     let gecos = if c.full_name.is_empty() { c.user_name.clone() } else { c.full_name.clone() };
     let passwd = format!(
@@ -775,6 +794,12 @@ fn configure<D: fernt_ext4::BlockDevice>(fs: &mut Ext4<D>, c: &Config) -> Result
     ensure_dir(fs, "/home/user/Desktop", 0o755, USER_ID, USER_ID)?;
     ensure_dir(fs, "/var/log", 0o755, 0, 0)?;
     ensure_dir(fs, "/etc/fernt", 0o755, 0, 0)?;
+    for dir in ["/FerNT", "/Program Files", "/ProgramData", "/Windows", "/Users"] {
+        ensure_dir(fs, dir, 0o755, 0, 0)?;
+    }
+    ensure_link(fs, "/Users/All Users", "/ProgramData")?;
+    ensure_link(fs, "/Users/user", USER_HOME)?;
+    ensure_link(fs, "/Documents and Settings", "/Users")?;
     put_file(
         fs,
         "/etc/fernt/firstboot.conf",
@@ -851,6 +876,14 @@ fn verify_boot_contents<D: fernt_fat::BlockDevice>(
     Ok(())
 }
 
+fn lookup_path<D: fernt_ntfs::BlockDevice>(fs: &mut Ntfs<D>, path: &str) -> fernt_ntfs::Result<u64> {
+    let mut ino = ROOT_INO;
+    for part in path.split('/').filter(|p| !p.is_empty()) {
+        ino = fs.lookup(ino, part)?;
+    }
+    Ok(ino)
+}
+
 /// Reads the new system back: partition table, ESP files and sizes, root
 /// consistency and the configuration files.
 pub fn verify<D: Disk>(disk: &mut D, plan: &Plan, config: &Config, boot: &[(String, u64)]) -> Result<()> {
@@ -872,7 +905,7 @@ pub fn verify<D: Disk>(disk: &mut D, plan: &Plan, config: &Config, boot: &[(Stri
     let root = table
         .partitions
         .iter()
-        .find(|p| p.type_guid == fernt_part::TYPE_ROOT_X86_64)
+        .find(|p| p.type_guid == fernt_part::TYPE_MS_BASIC_DATA)
         .ok_or_else(|| Error::Verify("no root partition".into()))?;
     if (esp.first_lba, esp.sectors(), root.first_lba, root.sectors())
         != (plan.esp_first, plan.esp_sectors, plan.root_first, plan.root_sectors)
@@ -889,18 +922,37 @@ pub fn verify<D: Disk>(disk: &mut D, plan: &Plan, config: &Config, boot: &[(Stri
             }
         }
     }
-    let mut fs = Ext4::mount(
+    let mut fs = Ntfs::mount(
         Window::new(disk, plan.root_first, plan.root_sectors),
         MountOptions { read_only: true, clock: None },
     )
-    .map_err(|e| ext4_err("root", e))?;
+    .map_err(|e| ntfs_err("root", e))?;
     fs.check().map_err(|e| Error::Verify(format!("root consistency: {e}")))?;
-    for path in ["/etc/hostname", "/etc/passwd", "/etc/fernt/firstboot.conf", "/etc/fernt/installed"] {
-        fs.resolve(path).map_err(|e| Error::Verify(format!("{path}: {e}")))?;
+    for path in [
+        "/etc/hostname",
+        "/etc/passwd",
+        "/etc/fernt/firstboot.conf",
+        "/etc/fernt/installed",
+        "/FerNT",
+        "/Program Files",
+        "/ProgramData",
+        "/Windows",
+        "/Users",
+    ] {
+        lookup_path(&mut fs, path).map_err(|e| Error::Verify(format!("{path}: {e}")))?;
     }
-    let host = fs.resolve("/etc/hostname").map_err(|e| ext4_err("hostname", e))?;
+    for (path, target) in
+        [("/Users/All Users", "/ProgramData"), ("/Users/user", USER_HOME), ("/Documents and Settings", "/Users")]
+    {
+        let ino = lookup_path(&mut fs, path).map_err(|e| Error::Verify(format!("{path}: {e}")))?;
+        let link = fs.readlink(ino).map_err(|e| Error::Verify(format!("{path}: {e}")))?;
+        if link != target {
+            return Err(Error::Verify(format!("{path} points to {link} instead of {target}")));
+        }
+    }
+    let host = lookup_path(&mut fs, "/etc/hostname").map_err(|e| Error::Verify(format!("hostname: {e}")))?;
     let mut b = [0u8; 64];
-    let n = fs.read(host, 0, &mut b).map_err(|e| ext4_err("hostname", e))?;
+    let n = fs.read(host, 0, &mut b).map_err(|e| ntfs_err("hostname", e))?;
     if b[..n] != *format!("{}\n", config.hostname).as_bytes() {
         return Err(Error::Verify("/etc/hostname has the wrong contents".into()));
     }

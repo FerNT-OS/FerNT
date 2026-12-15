@@ -21,7 +21,7 @@ as a static ELF at `0xFFFF_FFFF_8000_0000` with three W^X segments
 7. PCI enumeration; wall clock from the CMOS RTC (`time.rs`); virtio-blk
    disks (`vda`, …) and their GPT partitions (`vda1`, …); `/dev/random`
    seeded (`random.rs`); device nodes registered (`devices.rs`); the file
-   system tree mounted: ext4 `/`, devfs, tmpfs `/tmp` `/run`, FAT32 `/boot`
+   system tree mounted: NTFS `/`, devfs, tmpfs `/tmp` `/run`, FAT32 `/boot`
    ([storage.md](storage.md)).
 8. Secondary CPUs discovered through ACPI MADT are started with INIT/SIPI.
    Each gets CPU-local GS state, GDT/TSS, an idle thread and an APIC timer.
@@ -188,8 +188,8 @@ validation · address space lifecycle · preemptive kernel threads (two
 threads that never yield both make progress) · sleep and join · FPU/SSE
 state per thread · FS base per thread · PCI enumeration · block device I/O ·
 VFS on tmpfs · symlinks, cwd, permissions and case-insensitive lookup ·
-mount, unmount and limits · devfs and `/dev/random` · FAT32 `/boot` · ext4
-`/` · concurrent writers on tmpfs, FAT32 and ext4 followed by volume checks ·
+mount, unmount and limits · devfs and `/dev/random` · FAT32 `/boot` · NTFS
+`/` · concurrent writers on tmpfs, FAT32 and NTFS followed by volume checks ·
 program loader (search path, execute permission, directories, non-ELF
 files, relative paths, argument limits).
 Tests of volumes that are not mounted skip with a log line.

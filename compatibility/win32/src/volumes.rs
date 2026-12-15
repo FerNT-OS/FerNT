@@ -170,11 +170,35 @@ extern "win64" fn GetVolumeInformationW(
             *max_component = 255;
         }
         if !flags.is_null() {
-            *flags = 2 | 4 | if s.flags & fernt_abi::MOUNT_READ_ONLY != 0 { 0x80000 } else { 0 };
+            const FILE_CASE_PRESERVED_NAMES: u32 = 0x2;
+            const FILE_UNICODE_ON_DISK: u32 = 0x4;
+            const FILE_PERSISTENT_ACLS: u32 = 0x8;
+            const FILE_SUPPORTS_REPARSE_POINTS: u32 = 0x80;
+            const FILE_NAMED_STREAMS: u32 = 0x40000;
+            const FILE_READ_ONLY_VOLUME: u32 = 0x80000;
+            let mut f = 2 | 4;
+            if fstype == "ntfs" {
+                f |= FILE_CASE_PRESERVED_NAMES
+                    | FILE_UNICODE_ON_DISK
+                    | FILE_PERSISTENT_ACLS
+                    | FILE_SUPPORTS_REPARSE_POINTS
+                    | FILE_NAMED_STREAMS;
+            }
+            if s.flags & fernt_abi::MOUNT_READ_ONLY != 0 {
+                f |= FILE_READ_ONLY_VOLUME;
+            }
+            *flags = f;
         }
     }
     out_w(name, label, label_cap);
-    out_w(fstype, fsname, fs_cap);
+    let fs_display: &str = match fstype {
+        "ntfs" => "NTFS",
+        "fat32" => "FAT32",
+        "exfat" => "exFAT",
+        "ext4" => "EXT4",
+        _ => fstype,
+    };
+    out_w(fs_display, fsname, fs_cap);
     1
 }
 
@@ -224,7 +248,7 @@ fn write_find(out: u64, name: &str, st: &FileStat) -> i32 {
     // WIN32_FIND_DATAW: DWORDs/FILETIMEs followed by 260 WCHARs + 14 WCHARs.
     unsafe {
         core::ptr::write_bytes(out as *mut u8, 0, 592);
-        teb::put(out, 0, kernel32::attributes(st) | if st.kind == fernt_abi::KIND_SYMLINK { 0x400 } else { 0 });
+        teb::put(out, 0, kernel32::attributes(st));
         for (off, ns) in [(4, st.ctime_ns), (12, st.atime_ns), (20, st.mtime_ns)] {
             teb::put(out, off, kernel32::filetime(ns));
         }

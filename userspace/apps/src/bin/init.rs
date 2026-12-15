@@ -16,7 +16,7 @@
 //! * `exit,<code>`: exit with `<code>`
 //! * `i2c`:         run /bin/i2chidd (HID over I2C discovery) and exit with its status
 //! * `swap-stress`: exercise compressible anonymous pages under memory pressure
-//! * `crash-prep`:  leave an open, removed file on / for the power-cut test
+//! * `crash-prep`:  write and sync a marker on / for the power-cut test
 //! * `net,<tcp>,<udp>`: network checks against the host's echo servers on
 //!   10.0.2.2 (see `net_checks.rs`); exit status = failed checks
 //! * `netbench,<tcp>,<udp>[,<MiB>[,<only>]]`: network throughput and latency against
@@ -317,11 +317,15 @@ fn main() -> i32 {
         }
         Some("memory-locks") => return memory_lock_checks::run(),
         Some("crash-prep") => {
-            // Leave a removed-but-open file on the ext4 root, then exit
-            // (the kernel's test.power-cut stops the machine right after).
-            let _holder = worker(&["hold-orphan", "/crash-orphan.bin"]).spawn();
-            thread::sleep(Duration::from_millis(500));
-            println!("crash-prep: orphan held by a child; exiting");
+            // Persist a marker, then exit; the kernel's test.power-cut stops
+            // the machine without unmounting, leaving the NTFS dirty bit set.
+            let ok = fs::File::create("/crash-dirty.txt")
+                .is_ok_and(|mut f| f.write_all(b"dirty marker\n").is_ok() && f.sync_all().is_ok());
+            if !ok {
+                println!("crash-prep: could not write /crash-dirty.txt");
+                return 1;
+            }
+            println!("crash-prep: wrote /crash-dirty.txt; exiting");
             return 0;
         }
         _ => {}

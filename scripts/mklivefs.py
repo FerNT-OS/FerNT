@@ -5,7 +5,7 @@ Format: b"FERNTL2\\0" + u64le(uncompressed size) + Zstandard frame of the
 cpio newc archive (`zstd -19`, needs the zstd command), or with --zlib the
 older b"FERNTL1\\0" + u64le + zlib stream. The kernel (kernel/src/live.rs)
 reads either and replays the archive into the tmpfs root. Run inside WSL as
-root, on an ext4 tree, so ownership and modes are the ones chown/chmod left
+root, on a staged root tree, so ownership and modes are the ones chown/chmod left
 in the tree.
 
     mklivefs.py [--zlib] <root dir> <output .z>
