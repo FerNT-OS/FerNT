@@ -101,9 +101,10 @@ desktop watermark and system information (hidden by default on `release`,
 where Settings can enable it), log with channel-appropriate diagnostics, and
 name their live images `fernt-<channel>--live-usb.img` / `.iso` (`fernt--live.*`
 on `release`). GitHub Actions builds `canary` from the `canary` branch into
-`canary-latest`, `dev` from `main` into `dev-latest`, `beta` from `v*-beta*`
-tags, `preview` from `v*-preview*` and `v*-rc*` tags, and standard releases
-from clean `v*` tags.
+`canary-latest`, `dev` from the `dev` branch into `dev-latest`, `beta` from
+the `beta` branch into `beta-latest`, `preview` from the `preview` branch
+into `preview-latest`, tagged pre-releases (`v*-beta*`, `v*-preview*`,
+`v*-rc*`), and standard releases from clean `v*` tags.
 
 ## Build
 
