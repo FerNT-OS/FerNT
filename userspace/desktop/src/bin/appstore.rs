@@ -337,6 +337,10 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter)
         AppId::Pwsh => match unpack_zip(PWSH_CACHE, PWSH_DIR) {
             Ok(n) => {
                 let _ = fs::remove_file(PWSH_CACHE);
+                let entry =
+                    "Name=PowerShell 7 (LTS)\nExec=/Program Files/PowerShell/7/pwsh.exe\nIcon=terminal\nComment=PowerShell 7.6.11 LTS\n";
+                let _ = fs::write("/FerNT/Share/Applications/97-pwsh.app", entry.as_bytes());
+                let _ = fs::write("/Users/user/Desktop/97-pwsh.app", entry.as_bytes());
                 if let Ok(mut g) = shared.lock() {
                     g.files_unpacked = n;
                 }
