@@ -374,7 +374,7 @@ pub fn walk(cx: &Lookup, p: &str, follow_last: bool) -> Result<Node> {
     validate(p)?;
     cx.check_traverse("/")?;
     let mut queue: VecDeque<String> = VecDeque::new();
-    if !p.starts_with('/') {
+    if !path::is_absolute(p) {
         queue.extend(path::components(&cx.cwd).map(String::from));
     }
     queue.extend(path::components(p).map(String::from));
@@ -451,7 +451,7 @@ pub fn walk(cx: &Lookup, p: &str, follow_last: bool) -> Result<Node> {
                     return Err(Errno::Loop);
                 }
                 let target = child.mount.fs.readlink(child.ino)?;
-                if target.starts_with('/') {
+                if path::is_absolute(&target) {
                     stack.truncate(1);
                 }
                 for comp in path::components(&target).collect::<Vec<_>>().into_iter().rev() {

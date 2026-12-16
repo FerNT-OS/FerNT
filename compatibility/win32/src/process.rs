@@ -406,8 +406,8 @@ pub(crate) extern "win64" fn CreateProcessW(
     // Every Zen content process is sandboxed by the kernel. The policy is
     // chosen by this trusted, unrestricted parent; a restricted child that
     // reaches this code is refused by the kernel (`PermissionDenied`).
-    let restricted =
-        exe.eq_ignore_ascii_case("/opt/zen/zen.exe") && rest.iter().any(|arg| arg.eq_ignore_ascii_case("-contentproc"));
+    let restricted = exe.eq_ignore_ascii_case("/Program Files/Zen/zen.exe")
+        && rest.iter().any(|arg| arg.eq_ignore_ascii_case("-contentproc"));
     if crate::VERBOSE.load(Ordering::Relaxed) && rest.iter().any(|arg| arg.eq_ignore_ascii_case("-contentproc")) {
         os_std::eprintln!(
             "winrun: content child {exe}, flags {flags:#x}, inherit {}, sandbox {restricted}",
@@ -486,14 +486,14 @@ pub(crate) extern "win64" fn CreateProcessW(
         }
     }
     let (path, argv): (String, Vec<String>) = if is_pe(&exe) {
-        let mut a = alloc::vec![String::from("/bin/winrun")];
+        let mut a = alloc::vec![String::from("/FerNT/System32/winrun")];
         // A traced winrun traces its Windows children too.
         if crate::VERBOSE.load(Ordering::Relaxed) {
             a.push(String::from("-v"));
         }
         a.push(exe.clone());
         a.extend(rest);
-        (String::from("/bin/winrun"), a)
+        (String::from("/FerNT/System32/winrun"), a)
     } else {
         let mut a = alloc::vec![exe.clone()];
         a.extend(rest);

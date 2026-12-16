@@ -6,7 +6,7 @@ use super::*;
 
 /// Reads `buf.len()` bytes from the kernel's random device.
 pub(crate) fn entropy(buf: &mut [u8]) -> bool {
-    let Ok(fd) = os_sys::open("/dev/random", fernt_abi::OPEN_READ, 0) else { return false };
+    let Ok(fd) = os_sys::open("/Device/random", fernt_abi::OPEN_READ, 0) else { return false };
     let mut done = 0;
     while done < buf.len() {
         match os_sys::read_raw(fd, buf[done..].as_mut_ptr() as usize, buf.len() - done) {

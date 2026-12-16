@@ -83,16 +83,16 @@ impl SyscallPolicy {
 /// process cannot read user credentials, profile data or device configs.
 pub const ZEN_CONTENT_PATHS: &[(&str, u64)] = &[
     // The kernel executes the restricted child as winrun itself.
-    ("/bin/winrun", PATH_READ | PATH_EXEC),
+    ("/FerNT/System32/winrun", PATH_READ | PATH_EXEC),
     // Gecko's CSPRNG (ProcessPrng) reads this device; no other device is allowed.
-    ("/dev/random", PATH_READ),
+    ("/Device/Random", PATH_READ),
     // winrun's timezone, hostname and machine-registry lookups.
-    ("/etc/TZ", PATH_READ),
-    ("/etc/hostname", PATH_READ),
-    ("/etc/fernt/registry/machine.reg", PATH_READ),
+    ("/ProgramData/FerNT/System/TZ", PATH_READ),
+    ("/ProgramData/FerNT/System/hostname", PATH_READ),
+    ("/ProgramData/FerNT/Registry/machine.reg", PATH_READ),
     // Browser payload, resources and Gecko's system fonts.
     ("/FerNT", PATH_READ),
-    ("/opt/zen", PATH_READ),
+    ("/Program Files/Zen", PATH_READ),
 ];
 
 /// Deny-by-default system call allowlist for Zen content processes.
@@ -243,14 +243,14 @@ mod tests {
             assert_ne!(access, 0);
             assert_eq!(access & super::PATH_WRITE, 0, "{path} is writable");
         }
-        assert!(ZEN_CONTENT_PATHS.contains(&("/bin/winrun", super::PATH_READ | super::PATH_EXEC)));
-        for forbidden in ["/etc", "/home", "/tmp", "/run", "/dev", "/system", "/usr"] {
+        assert!(ZEN_CONTENT_PATHS.contains(&("/FerNT/System32/winrun", super::PATH_READ | super::PATH_EXEC)));
+        for forbidden in ["/ProgramData", "/Users", "/Temp", "/Device", "/Windows", "/Program Files"] {
             assert!(!ZEN_CONTENT_PATHS.iter().any(|&(p, _)| p == forbidden), "{forbidden} must not be a broad rule");
         }
         assert_eq!(
-            ZEN_CONTENT_PATHS.iter().filter(|&&(p, _)| p.starts_with("/etc/")).count(),
+            ZEN_CONTENT_PATHS.iter().filter(|&&(p, _)| p.starts_with("/ProgramData/")).count(),
             3,
-            "only named /etc files may be readable"
+            "only named /ProgramData files may be readable"
         );
     }
 

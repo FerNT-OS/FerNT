@@ -163,6 +163,15 @@ impl ExecRequest {
         r.check()?;
         Ok(r)
     }
+
+    /// Wraps a PE32+ (`MZ`) executable in `/FerNT/System32/winrun`.
+    pub fn through_winrun(&self, pe_path: &str) -> Result<ExecRequest, Errno> {
+        let mut argv = alloc::vec![String::from("/FerNT/System32/winrun"), String::from(pe_path)];
+        argv.extend(self.argv.iter().skip(1).cloned());
+        let r = ExecRequest { path: String::from("/FerNT/System32/winrun"), argv, envp: self.envp.clone() };
+        r.check()?;
+        Ok(r)
+    }
 }
 
 fn user_bytes(ptr: u64, len: u64) -> Result<Vec<u8>, Errno> {
@@ -269,17 +278,27 @@ pub fn shared_pages(prog: &Program, seg: &Segment) -> Result<Vec<Arc<SharedMemor
 }
 
 /// Finds `name` as described in the module documentation and reads it.
+/// True when `image` starts with a PE/MZ header.
+pub fn is_pe_image(image: &[u8]) -> bool {
+    image.starts_with(b"MZ")
+}
+
 pub fn load(cx: &Lookup, name: &str) -> Result<Program, Errno> {
-    if name.contains('/') {
+    if name.contains('/') || name.contains('\\') {
         return read_executable(cx, name);
     }
     fernt_vfs::path::validate_name(name)?;
     let mut denied = false;
     for dir in PROGRAM_PATH {
-        match read_executable(cx, &alloc::format!("{dir}/{name}")) {
-            Err(Errno::NotFound | Errno::NotADirectory) => {}
-            Err(Errno::PermissionDenied) => denied = true,
-            r => return r,
+        for candidate in [alloc::format!("{dir}/{name}"), alloc::format!("{dir}/{name}.exe")] {
+            match read_executable(cx, &candidate) {
+                Err(Errno::NotFound | Errno::NotADirectory) => {}
+                Err(Errno::PermissionDenied) => denied = true,
+                r => return r,
+            }
+            if name.ends_with(".exe") {
+                break;
+            }
         }
     }
     Err(if denied { Errno::PermissionDenied } else { Errno::NotFound })

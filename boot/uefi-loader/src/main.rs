@@ -34,6 +34,8 @@ use screen::Screen;
 use serial::StrBuf;
 
 const KERNEL_PATH: &str = "\\EFI\\FERNT\\KERNEL.ELF";
+const KERNEL_OLD_PATH: &str = "\\EFI\\FERNT\\KERNEL.OLD";
+const BOOT_PENDING_PATH: &str = "\\EFI\\FERNT\\BOOT.PENDING";
 const CMDLINE_PATH: &str = "\\EFI\\FERNT\\CMDLINE.TXT";
 const BIN_PATH: &str = "\\EFI\\FERNT\\BIN";
 const MODULE_MAX: u64 = 64 << 20;
@@ -133,35 +135,31 @@ fn boot(
     }
     stage(screen, 1, "Locating kernel");
 
-    // ---- Stage 2: locate kernel ------------------------------------------
-    let file = match open_file(root, KERNEL_PATH) {
-        Ok(f) => f,
-        Err(st) => fail!(st, "Kernel not found", "{} could not be opened ({})", KERNEL_PATH, st.name()),
+    // ---- Stage 2: locate kernel (A/B trial & automatic fallback) ----------
+    let rollback = check_boot_pending(root);
+    let primary = if rollback { KERNEL_OLD_PATH } else { KERNEL_PATH };
+    let fallback = if rollback { KERNEL_PATH } else { KERNEL_OLD_PATH };
+    if rollback {
+        log!("previous boot did not confirm; rolling back to {}", primary);
+    }
+    let (chosen_path, data) = match load_kernel_bytes(bs, root, primary) {
+        Ok(d) => (primary, d),
+        Err(err) => {
+            log!("{} failed ({}); trying {}", primary, err.title, fallback);
+            match load_kernel_bytes(bs, root, fallback) {
+                Ok(d) => (fallback, d),
+                Err(_) => return Err(err),
+            }
+        }
     };
-    let size = file_size(file).map_err(|st| BootError {
-        status: st,
-        title: "Kernel not readable",
-        detail: fmt_buf!(128, "cannot query size of {} ({})", KERNEL_PATH, st.name()),
-    })?;
-    if size == 0 || size > 256 << 20 {
-        fail!(Status::LOAD_ERROR, "Kernel image is invalid", "{} has implausible size {} bytes", KERNEL_PATH, size);
-    }
+    log!("kernel file {}: {} bytes", chosen_path, data.len());
     stage(screen, 2, "Loading kernel");
-
-    // ---- Stage 3: read kernel --------------------------------------------
-    let data = alloc_pool(bs, size as usize)?;
-    if let Err(st) = read_exact(file, data) {
-        fail!(st, "Kernel not readable", "read of {} failed ({})", KERNEL_PATH, st.name());
-    }
-    // SAFETY: file handle opened above; closing is best-effort.
-    unsafe { ((*file).close)(file) };
-    log!("kernel file: {} bytes", size);
     stage(screen, 3, "Verifying kernel image");
 
     // ---- Stage 4: validate and load segments ------------------------------
     let kernel = match KernelImage::parse(data) {
         Ok(k) => k,
-        Err(e) => fail!(Status::LOAD_ERROR, "Kernel image is invalid", "{}: {}", KERNEL_PATH, e.describe()),
+        Err(e) => fail!(Status::LOAD_ERROR, "Kernel image is invalid", "{}: {}", chosen_path, e.describe()),
     };
     let span = kernel.virt_span();
     let kphys = alloc_pages(bs, memtype::LOADER_DATA, span / PAGE_SIZE)?;
@@ -497,6 +495,61 @@ fn open_boot_volume(bs: &BootServices, image: Handle) -> Result<*mut File, BootE
         fail!(st, "Boot volume unavailable", "OpenVolume failed ({})", st.name());
     }
     Ok(root)
+}
+
+fn check_boot_pending(root: *mut File) -> bool {
+    let name = efi::ucs2::<128>(BOOT_PENDING_PATH);
+    let mut f: *mut File = null_mut();
+    let st = unsafe { ((*root).open)(root, &mut f, name.as_ptr(), efi::FILE_MODE_READ | efi::FILE_MODE_WRITE, 0) };
+    if st.ok().is_err() || f.is_null() {
+        return false;
+    }
+    let mut byte = [0u8; 1];
+    let mut n = 1usize;
+    let rst = unsafe { ((*f).read)(f, &mut n, byte.as_mut_ptr() as *mut c_void) };
+    let rollback = if rst.ok().is_ok() && n == 1 && byte[0] == b'1' {
+        let _ = unsafe { ((*f).set_position)(f, 0) };
+        let mut wn = 1usize;
+        let next = [b'2'; 1];
+        let _ = unsafe { ((*f).write)(f, &mut wn, next.as_ptr() as *const c_void) };
+        let _ = unsafe { ((*f).flush)(f) };
+        false
+    } else {
+        true
+    };
+    unsafe { ((*f).close)(f) };
+    rollback
+}
+
+fn load_kernel_bytes<'a>(bs: &BootServices, root: *mut File, path: &str) -> Result<&'a [u8], BootError> {
+    let file = match open_file(root, path) {
+        Ok(f) => f,
+        Err(st) => fail!(st, "Kernel not found", "{} could not be opened ({})", path, st.name()),
+    };
+    let size = match file_size(file) {
+        Ok(s) => s,
+        Err(st) => {
+            unsafe { ((*file).close)(file) };
+            fail!(st, "Kernel not readable", "cannot query size of {} ({})", path, st.name());
+        }
+    };
+    if size == 0 || size > 256 << 20 {
+        unsafe { ((*file).close)(file) };
+        fail!(Status::LOAD_ERROR, "Kernel image is invalid", "{} has implausible size {} bytes", path, size);
+    }
+    let data = match alloc_pool(bs, size as usize) {
+        Ok(d) => d,
+        Err(e) => {
+            unsafe { ((*file).close)(file) };
+            return Err(e);
+        }
+    };
+    if let Err(st) = read_exact(file, data) {
+        unsafe { ((*file).close)(file) };
+        fail!(st, "Kernel not readable", "read of {} failed ({})", path, st.name());
+    }
+    unsafe { ((*file).close)(file) };
+    Ok(data)
 }
 
 fn open_file(root: *mut File, path: &str) -> Result<*mut File, Status> {

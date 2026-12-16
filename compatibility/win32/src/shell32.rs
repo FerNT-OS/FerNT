@@ -144,7 +144,7 @@ const FOLDERS: &[Folder] = &[
 
 /// The profile directory as a Windows path.
 fn profile() -> String {
-    let home = os_std::env::var("HOME").unwrap_or_else(|_| String::from("/home/user"));
+    let home = os_std::env::var("HOME").unwrap_or_else(|_| String::from("/Users/user"));
     let home = home.trim_end_matches('/');
     path::to_windows(if home.is_empty() { "/" } else { home })
 }
@@ -1206,7 +1206,7 @@ extern "win64" fn SHOpenFolderAndSelectItems(folder: u64, _count: u32, _items: u
     let Some(path) = crate::commdlg::pidl_file_path(folder) else { return E_FAIL };
     let dir = parent_dir(&path).trim_end_matches('/');
     let dir = if dir.is_empty() { "/" } else { dir };
-    match spawn_line(&format!("/system/bin/files {}", quote_win_arg(dir)), None) {
+    match spawn_line(&format!("/FerNT/System32/files {}", quote_win_arg(dir)), None) {
         Ok(handle) => {
             crate::objects::close(handle);
             S_OK
@@ -1424,7 +1424,8 @@ fn shell_launch(verb: &str, file: &str, params: Option<&str>, dir: Option<&str>)
         return Err((SE_ERR_FNF, ERROR_FILE_NOT_FOUND));
     }
     if ["http://", "https://", "file://", "about:"].iter().any(|p| file.starts_with(p)) {
-        return spawn_line(&format!("/bin/open {}", quote_win_arg(file)), None).map_err(|e| (se_error(e), e));
+        return spawn_line(&format!("/FerNT/System32/open {}", quote_win_arg(file)), None)
+            .map_err(|e| (se_error(e), e));
     }
     // SAFETY: a NUL-terminated path from the caller.
     let Ok((fernt, true)) = kernel32::locate(file) else {
@@ -1433,13 +1434,13 @@ fn shell_launch(verb: &str, file: &str, params: Option<&str>, dir: Option<&str>)
     let Ok(stat) = os_sys::stat(&fernt) else { return Err((SE_ERR_FNF, ERROR_FILE_NOT_FOUND)) };
     if stat.kind == fernt_abi::KIND_DIR {
         if matches!(verb, "" | "open" | "explore") {
-            return spawn_line(&format!("/system/bin/files {}", quote_win_arg(&fernt)), None)
+            return spawn_line(&format!("/FerNT/System32/files {}", quote_win_arg(&fernt)), None)
                 .map_err(|e| (se_error(e), e));
         }
         return Err((SE_ERR_NOASSOC, ERROR_NO_ASSOCIATION));
     }
     if verb == "explore" {
-        return spawn_line(&format!("/system/bin/files {}", quote_win_arg(parent_dir(&fernt))), None)
+        return spawn_line(&format!("/FerNT/System32/files {}", quote_win_arg(parent_dir(&fernt))), None)
             .map_err(|e| (se_error(e), e));
     }
     let lower = fernt.to_ascii_lowercase();
@@ -1463,7 +1464,8 @@ fn shell_launch(verb: &str, file: &str, params: Option<&str>, dir: Option<&str>)
         return spawn_line(&line, dir).map_err(|e| (se_error(e), e));
     }
     if [".html", ".htm", ".xhtml"].iter().any(|e| lower.ends_with(e)) {
-        return spawn_line(&format!("/bin/open {}", quote_win_arg(&fernt)), None).map_err(|e| (se_error(e), e));
+        return spawn_line(&format!("/FerNT/System32/open {}", quote_win_arg(&fernt)), None)
+            .map_err(|e| (se_error(e), e));
     }
     Err((SE_ERR_NOASSOC, ERROR_NO_ASSOCIATION))
 }
@@ -1614,15 +1616,114 @@ pub(crate) extern "win64" fn ShellExecuteExW32(info: *mut u8) -> i32 {
     }
 }
 
-extern "win64" fn Shell_NotifyIconW(_message: u32, _data: u64) -> i32 {
-    // There is no notification area: the icon cannot be added, changed or removed.
-    crate::kernel32::fail(crate::error::ERROR_NOT_SUPPORTED, 0)
+fn read_u16_str(ptr: *const u16, max: usize) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    let mut len = 0;
+    while len < max && unsafe { *ptr.add(len) } != 0 {
+        len += 1;
+    }
+    String::from_utf16_lossy(unsafe { core::slice::from_raw_parts(ptr, len) })
 }
 
-/// Shell_NotifyIconA: as Shell_NotifyIconW (there is no notification area
-/// to read the NOTIFYICONDATAA for).
+fn read_u8_str(ptr: *const u8, max: usize) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    let mut len = 0;
+    while len < max && unsafe { *ptr.add(len) } != 0 {
+        len += 1;
+    }
+    String::from_utf8_lossy(unsafe { core::slice::from_raw_parts(ptr, len) }).into_owned()
+}
+
+fn write_tray_entry(
+    message: u32,
+    hwnd: u64,
+    id: u32,
+    flags: u32,
+    callback_msg: u32,
+    hicon: u64,
+    tip: &str,
+    info: &str,
+    title: &str,
+) -> i32 {
+    const NIM_ADD: u32 = 0;
+    const NIM_MODIFY: u32 = 1;
+    const NIM_DELETE: u32 = 2;
+    const NIM_SETFOCUS: u32 = 3;
+    const NIM_SETVERSION: u32 = 4;
+
+    let dir = "/ProgramData/FerNT/Run/tray";
+    let _ = os_std::fs::create_dir_all(dir);
+    let pid = os_std::process::id().unwrap_or(0);
+    let path = format!("{dir}/{pid}-{hwnd:x}-{id}.tray");
+    match message {
+        NIM_DELETE => {
+            let _ = os_std::fs::remove_file(&path);
+            1
+        }
+        NIM_ADD | NIM_MODIFY | NIM_SETFOCUS | NIM_SETVERSION => {
+            let clean = |s: &str| s.replace(['\r', '\n'], " ");
+            let body = format!(
+                "pid={pid}\nhwnd={hwnd}\nid={id}\nflags={flags}\nmsg={callback_msg}\nhicon={hicon}\ntip={}\ninfo={}\ntitle={}\n",
+                clean(tip),
+                clean(info),
+                clean(title)
+            );
+            if os_std::fs::write(&path, body.as_bytes()).is_ok() {
+                1
+            } else {
+                0
+            }
+        }
+        _ => crate::kernel32::fail(crate::error::ERROR_INVALID_PARAMETER, 0),
+    }
+}
+
+extern "win64" fn Shell_NotifyIconW(message: u32, data: u64) -> i32 {
+    if data == 0 {
+        return crate::kernel32::fail(crate::error::ERROR_INVALID_PARAMETER, 0);
+    }
+    let p = data as *const u8;
+    // NOTIFYICONDATAW (x64): cbSize@0(u32), hWnd@8(u64), uID@16(u32), uFlags@20(u32),
+    // uCallbackMessage@24(u32), hIcon@32(u64), szTip@40([u16;128]), szInfo@304([u16;256]), szInfoTitle@820([u16;64])
+    let cb = unsafe { *(p as *const u32) };
+    if cb < 40 {
+        return crate::kernel32::fail(crate::error::ERROR_INVALID_PARAMETER, 0);
+    }
+    let hwnd = unsafe { *(p.add(8) as *const u64) };
+    let id = unsafe { *(p.add(16) as *const u32) };
+    let flags = unsafe { *(p.add(20) as *const u32) };
+    let callback_msg = unsafe { *(p.add(24) as *const u32) };
+    let hicon = unsafe { *(p.add(32) as *const u64) };
+    let tip = if cb >= 296 { read_u16_str(unsafe { p.add(40) as *const u16 }, 128) } else { String::new() };
+    let info = if cb >= 816 { read_u16_str(unsafe { p.add(304) as *const u16 }, 256) } else { String::new() };
+    let title = if cb >= 948 { read_u16_str(unsafe { p.add(820) as *const u16 }, 64) } else { String::new() };
+    write_tray_entry(message, hwnd, id, flags, callback_msg, hicon, &tip, &info, &title)
+}
+
 extern "win64" fn Shell_NotifyIconA(message: u32, data: u64) -> i32 {
-    Shell_NotifyIconW(message, data)
+    if data == 0 {
+        return crate::kernel32::fail(crate::error::ERROR_INVALID_PARAMETER, 0);
+    }
+    let p = data as *const u8;
+    // NOTIFYICONDATAA (x64): cbSize@0(u32), hWnd@8(u64), uID@16(u32), uFlags@20(u32),
+    // uCallbackMessage@24(u32), hIcon@32(u64), szTip@40([u8;128]), szInfo@176([u8;256]), szInfoTitle@436([u8;64])
+    let cb = unsafe { *(p as *const u32) };
+    if cb < 40 {
+        return crate::kernel32::fail(crate::error::ERROR_INVALID_PARAMETER, 0);
+    }
+    let hwnd = unsafe { *(p.add(8) as *const u64) };
+    let id = unsafe { *(p.add(16) as *const u32) };
+    let flags = unsafe { *(p.add(20) as *const u32) };
+    let callback_msg = unsafe { *(p.add(24) as *const u32) };
+    let hicon = unsafe { *(p.add(32) as *const u64) };
+    let tip = if cb >= 168 { read_u8_str(unsafe { p.add(40) }, 128) } else { String::new() };
+    let info = if cb >= 432 { read_u8_str(unsafe { p.add(176) }, 256) } else { String::new() };
+    let title = if cb >= 500 { read_u8_str(unsafe { p.add(436) }, 64) } else { String::new() };
+    write_tray_entry(message, hwnd, id, flags, callback_msg, hicon, &tip, &info, &title)
 }
 
 /// ShellExecuteA: the strings in UTF-16, as ShellExecuteW.
@@ -1931,7 +2032,7 @@ extern "win64" fn SHOpenWithDialog(_parent: u64, info: *const u8) -> u32 {
     };
     let Some(file) = file.filter(|f| !f.is_empty()) else { return E_INVALIDARG };
     let Ok((fernt, true)) = kernel32::locate(&file) else { return hresult(ERROR_FILE_NOT_FOUND) };
-    match spawn_line(&format!("/system/bin/files --open-with {}", quote_win_arg(&fernt)), None) {
+    match spawn_line(&format!("/FerNT/System32/files --open-with {}", quote_win_arg(&fernt)), None) {
         Ok(_) => S_OK,
         Err(e) => hresult(e),
     }

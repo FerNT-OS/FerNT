@@ -8,10 +8,10 @@ use fernt_ui::time::{civil_from_days, days_from_civil, Tz};
 use os_std::fs;
 
 /// The user's choice of scheme: `dark`, `light` or `auto`.
-pub const THEME_FILE: &str = "/etc/fernt/theme";
+pub const THEME_FILE: &str = "/ProgramData/FerNT/theme";
 /// Optional `latitude longitude` in degrees (north and east positive) for
 /// the automatic scheme.
-pub const LOCATION_FILE: &str = "/etc/fernt/location";
+pub const LOCATION_FILE: &str = "/ProgramData/FerNT/location";
 
 fn unix_now() -> i64 {
     os_std::time::SystemTime::now()
@@ -34,7 +34,10 @@ pub fn location() -> (f64, f64) {
             return (lat, lon);
         }
     }
-    let tz = fs::read_to_string("/etc/TZ").ok().and_then(|s| Tz::parse(s.trim())).unwrap_or_else(Tz::utc);
+    let tz = fs::read_to_string("/ProgramData/FerNT/System/TZ")
+        .ok()
+        .and_then(|s| Tz::parse(s.trim()))
+        .unwrap_or_else(Tz::utc);
     // The offset in the middle of January: standard time in the north, an
     // hour off at worst in the south.
     let year = civil_from_days(unix_now().div_euclid(86_400)).0;

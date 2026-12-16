@@ -243,7 +243,7 @@ fn key_dir(machine: bool) -> String {
         crate::path::to_fernt("C:\\ProgramData\\Microsoft\\Crypto\\Keys", "C:\\")
             .unwrap_or_else(|_| String::from("/ProgramData/Microsoft/Crypto/Keys"))
     } else {
-        let home = os_std::env::var("HOME").unwrap_or_else(|_| String::from("/home/user"));
+        let home = os_std::env::var("HOME").unwrap_or_else(|_| String::from("/Users/user"));
         alloc::format!("{}/AppData/Roaming/Microsoft/Crypto/Keys", home.trim_end_matches('/'))
     }
 }

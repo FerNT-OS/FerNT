@@ -30,11 +30,11 @@ use prism_client::WindowSpec;
 
 os_std::entry!(main);
 
-const SHELL: &str = "/bin/axis";
+const SHELL: &str = "/FerNT/System32/axis";
 const SCROLLBACK: usize = 3000;
 const PAD: u32 = 10;
-const CONFIG_DIR: &str = "/home/user/.config/fernt";
-const HISTORY_FILE: &str = "/home/user/.config/fernt/terminal_history";
+const CONFIG_DIR: &str = "/Users/user/.config/fernt";
+const HISTORY_FILE: &str = "/Users/user/.config/fernt/terminal_history";
 
 const BG: Color = rgb(9, 12, 18);
 const FG: Color = rgb(214, 221, 234);

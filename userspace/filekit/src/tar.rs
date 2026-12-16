@@ -196,7 +196,7 @@ mod tests {
     fn extraction_paths() {
         assert!(safe_path("a/b.txt"));
         assert!(!safe_path("../x"));
-        assert!(!safe_path("/etc/passwd"));
+        assert!(!safe_path("/ProgramData/FerNT/System/passwd"));
         assert!(!safe_path("a/../../x"));
         assert!(!safe_path("a//b"));
         assert!(!safe_path(""));

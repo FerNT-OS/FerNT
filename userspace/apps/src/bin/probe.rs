@@ -109,7 +109,7 @@ fn main() -> i32 {
                 println!("chain: done");
                 return 42;
             }
-            let e = Command::new("/usr/bin/probe").args(["chain", &format!("{}", n - 1)]).exec();
+            let e = Command::new("/FerNT/System32/probe").args(["chain", &format!("{}", n - 1)]).exec();
             eprintln!("chain {n}: exec failed: {e}");
             3
         }

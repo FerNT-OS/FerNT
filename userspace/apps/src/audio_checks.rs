@@ -32,28 +32,30 @@ fn record(node: &str, ms: u64) -> Option<(usize, bool, u128)> {
 }
 
 fn mixer(line: &str) -> bool {
-    OpenOptions::new().write(true).open("/dev/mixer").and_then(|mut f| f.write_all(line.as_bytes())).is_ok()
+    OpenOptions::new().write(true).open("/Device/mixer").and_then(|mut f| f.write_all(line.as_bytes())).is_ok()
 }
 
 pub fn run(t: &mut Tests) {
-    let status = fs::read_to_string("/run/audio.status").unwrap_or_default();
+    let status = fs::read_to_string("/ProgramData/FerNT/Run/audio.status").unwrap_or_default();
     println!("audio: status {}", status.trim_end().replace('\n', " | "));
     let output = field(&status, "device").unwrap_or_default();
     let input = field(&status, "input").unwrap_or_default();
     t.check("the status names the default output and input cards", || !output.is_empty() && !input.is_empty());
     t.check("each card has its nodes, listed in the status", || {
-        fs::metadata("/dev/audio0").is_ok()
-            && fs::metadata("/dev/audioin0").is_ok()
+        fs::metadata("/Device/audio0").is_ok()
+            && fs::metadata("/Device/audioin0").is_ok()
             && field(&status, "audio0").is_some()
             && field(&status, "audioin0").is_some()
     });
-    t.check("the default nodes exist", || fs::metadata("/dev/audio").is_ok() && fs::metadata("/dev/audioin").is_ok());
+    t.check("the default nodes exist", || {
+        fs::metadata("/Device/audio").is_ok() && fs::metadata("/Device/audioin").is_ok()
+    });
     t.check("a recording node refuses writes and reads shorter than a frame", || {
-        let Ok(mut f) = OpenOptions::new().read(true).write(true).open("/dev/audioin0") else { return false };
+        let Ok(mut f) = OpenOptions::new().read(true).write(true).open("/Device/audioin0") else { return false };
         f.write(&[0u8; 4]).is_err() && f.read(&mut [0u8; 3]).is_err()
     });
     t.check("recording delivers whole frames at the card's pace (48 kHz)", || {
-        let Some((bytes, aligned, ms)) = record("/dev/audioin", 1500) else { return false };
+        let Some((bytes, aligned, ms)) = record("/Device/audioin", 1500) else { return false };
         let rate = bytes as u128 / 4 * 1000 / ms.max(1);
         println!("audio: recorded {bytes} bytes in {ms} ms ({rate} frames/s)");
         // Emulated cards do not keep perfect time; the count must still be
@@ -62,7 +64,7 @@ pub fn run(t: &mut Tests) {
     });
     t.check("playback and recording run at the same time on one card", || {
         let player = thread::spawn(|| {
-            let Ok(mut f) = OpenOptions::new().write(true).open("/dev/audio0") else { return false };
+            let Ok(mut f) = OpenOptions::new().write(true).open("/Device/audio0") else { return false };
             // One second of a 375 Hz square wave, 48 kHz stereo.
             let mut pcm = Vec::with_capacity(48_000 * 4);
             for i in 0..48_000u32 {
@@ -72,7 +74,7 @@ pub fn run(t: &mut Tests) {
             }
             f.write_all(&pcm).is_ok()
         });
-        let rec = record("/dev/audioin0", 1000);
+        let rec = record("/Device/audioin0", 1000);
         let played = player.join().unwrap_or(false);
         println!("audio: duplex recorded {:?}, played {played}", rec.map(|r| r.0));
         played && rec.is_some_and(|(bytes, aligned, _)| aligned && bytes >= 48_000 * 4 / 2)
@@ -84,11 +86,11 @@ pub fn run(t: &mut Tests) {
         !mixer("output=7\n") && !mixer("input=nosuchcard\n")
     });
     t.check("the mixer keeps the default output while /dev/audio is open", || {
-        let Ok(_f) = OpenOptions::new().write(true).open("/dev/audio") else { return false };
+        let Ok(_f) = OpenOptions::new().write(true).open("/Device/audio") else { return false };
         // Choosing the same card is no change and is allowed.
         mixer(&format!("output={output}\n"))
     });
-    if fs::metadata("/opt/wintests/wavedev.exe").is_ok() {
+    if fs::metadata("/Program Files/WinTests/wavedev.exe").is_ok() {
         t.check("winmm wave devices on the card (wavedev.exe)", || {
             crate::win_checks::run("wavedev.exe", &[]) == Some(0)
         });

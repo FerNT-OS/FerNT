@@ -79,12 +79,12 @@ if (-not $NoZen -and -not $NoInit -and -not $KeepRoot) {
     # Program -> directory on the root file system. The graphical session
     # (PRISM, the desktop shell and its applications) lives in /system/bin.
     $installDirs = [ordered]@{
-        init = 'bin'; worker = 'bin'; probe = 'usr/bin'; axis = 'bin'; firstboot = 'bin'; fetch = 'bin'; get = 'bin'; 'fernt-update' = 'bin'; pkg = 'bin'; batteryd = 'bin'; i2chidd = 'bin'
-        prism = 'system/bin'; desktop = 'system/bin'; terminal = 'system/bin'; files = 'system/bin'; sysinfo = 'system/bin'
-        ping = 'bin'; net = 'bin'; netstat = 'bin'; dns = 'bin'; nc = 'bin'; timesync = 'bin'; 'wifi-watch' = 'bin'
-        winrun = 'bin'
-        taskmgr = 'system/bin'; settings = 'system/bin'; setup = 'system/bin'
-        zen = 'system/bin'; open = 'bin'; 'run-app' = 'system/bin'; elevate = 'bin'; edit = 'system/bin'
+        init = 'FerNT\System32'; worker = 'FerNT\System32'; probe = 'FerNT\System32'; axis = 'FerNT\System32'; firstboot = 'FerNT\System32'; fetch = 'FerNT\System32'; get = 'FerNT\System32'; 'fernt-update' = 'FerNT\System32'; pkg = 'FerNT\System32'; batteryd = 'FerNT\System32'; i2chidd = 'FerNT\System32'
+        prism = 'FerNT\System32'; desktop = 'FerNT\System32'; terminal = 'FerNT\System32'; files = 'FerNT\System32'; sysinfo = 'FerNT\System32'
+        ping = 'FerNT\System32'; net = 'FerNT\System32'; netstat = 'FerNT\System32'; dns = 'FerNT\System32'; nc = 'FerNT\System32'; timesync = 'FerNT\System32'; 'wifi-watch' = 'FerNT\System32'
+        winrun = 'FerNT\System32'
+        taskmgr = 'FerNT\System32'; settings = 'FerNT\System32'; setup = 'FerNT\System32'
+        zen = 'FerNT\System32'; open = 'FerNT\System32'; 'run-app' = 'FerNT\System32'; elevate = 'FerNT\System32'; edit = 'FerNT\System32'
     }
     $userBins = @($installDirs.Keys)
     # Only these are also boot modules (the fallback root's /bin).
@@ -130,14 +130,14 @@ if (-not $NoZen -and -not $NoInit -and -not $KeepRoot) {
     } else {
         # Programs for /bin and /usr/bin of the root (none with -NoInit).
         $stage = Join-Path $BuildDir ('rootfs-programs-' + [Guid]::NewGuid().ToString('N'))
-        foreach ($d in 'bin', 'usr\bin', 'system\bin') { New-Item -ItemType Directory -Force (Join-Path $stage $d) | Out-Null }
+        New-Item -ItemType Directory -Force (Join-Path $stage 'FerNT\System32') | Out-Null
         # The default desktop wallpaper, converted from PNG to OSXI (cached).
         $wallSrc = Join-Path $Root 'graphics\assets\wallpaper\fernt-default.png'
         $wallOut = Join-Path $BuildDir 'wallpaper-default.osxi'
         if (-not (Test-Path $wallOut) -or (Get-Item $wallSrc).LastWriteTime -gt (Get-Item $wallOut).LastWriteTime) {
             Invoke-Checked 'wallpaper' { python (Join-Path $PSScriptRoot 'png2osxi.py') $wallSrc $wallOut }
         }
-        $wallDir = Join-Path $stage 'system\share\wallpapers'
+        $wallDir = Join-Path $stage 'FerNT\Share\Wallpapers'
         New-Item -ItemType Directory -Force $wallDir | Out-Null
         Copy-Item $wallOut (Join-Path $wallDir 'default.osxi')
         # Fonts for Windows programs (C:\FerNT\Fonts) and the registry's
@@ -148,7 +148,7 @@ if (-not $NoZen -and -not $NoInit -and -not $KeepRoot) {
         $sysDir = Join-Path $stage 'FerNT\System32'
         New-Item -ItemType Directory -Force $sysDir | Out-Null
         Invoke-Checked 'system DLLs' { python (Join-Path $PSScriptRoot 'gen-system-dlls.py') $sysDir }
-        $regDir = Join-Path $stage 'etc\fernt\registry'
+        $regDir = Join-Path $stage 'ProgramData\FerNT\Registry'
         New-Item -ItemType Directory -Force $regDir | Out-Null
         $registryArgs = @(if ($ZenDirectory -and -not $NoInit) { '--zen' })
         Invoke-Checked 'registry seed' { python (Join-Path $PSScriptRoot 'seed-registry.py') (Join-Path $regDir 'machine.reg') @registryArgs }
@@ -157,14 +157,14 @@ if (-not $NoZen -and -not $NoInit -and -not $KeepRoot) {
             $zenSource = (Resolve-Path -LiteralPath $ZenDirectory).Path
             if (-not (Test-Path -LiteralPath (Join-Path $zenSource 'zen.exe'))) { throw 'ZenDirectory has no zen.exe' }
             if ($RootMiB -lt 1024) { throw 'The complete Zen package requires -RootMiB 1024 or larger' }
-            $zenStage = Join-Path $stage 'opt/zen'
+            $zenStage = Join-Path $stage 'Program Files\Zen'
             New-Item -ItemType Directory -Force $zenStage | Out-Null
             Get-ChildItem -LiteralPath $zenSource -Force | Copy-Item -Destination $zenStage -Recurse
         }
         & (Join-Path $PSScriptRoot 'build-winapps.ps1') | Out-Null
         $winApps = Join-Path $BuildDir 'winapps'
         if (Test-Path (Join-Path $winApps 'textedit.exe')) {
-            $appDir = Join-Path $stage 'opt\apps'
+            $appDir = Join-Path $stage 'Program Files\Apps'
             New-Item -ItemType Directory -Force $appDir | Out-Null
             Copy-Item (Join-Path $winApps '*.exe') $appDir
         }
@@ -172,7 +172,7 @@ if (-not $NoZen -and -not $NoInit -and -not $KeepRoot) {
         if ($testBuild) { & (Join-Path $PSScriptRoot 'build-wintests.ps1') | Out-Null }
         $winTests = Join-Path $BuildDir 'wintests'
         if ($testBuild -and (Test-Path (Join-Path $winTests 'hello.exe'))) {
-            $winDir = Join-Path $stage 'opt\wintests'
+            $winDir = Join-Path $stage 'Program Files\WinTests'
             New-Item -ItemType Directory -Force $winDir | Out-Null
             Copy-Item (Join-Path $winTests '*') $winDir -Include *.exe, *.dll
         }
@@ -180,11 +180,18 @@ if (-not $NoZen -and -not $NoInit -and -not $KeepRoot) {
             foreach ($bin in $userBins) {
                 Copy-Item (Join-Path $Root "target\user\x86_64-unknown-none\$profileDir\$bin") (Join-Path $stage "$($installDirs[$bin])\$bin")
             }
+            $peOut = Join-Path $stage 'FerNT\System32'
+            $peTarget = Join-Path $Root 'target\pe\x86_64-pc-windows-gnullvm\release'
+            $peLibs = Join-Path $Root 'target\pe-libs'
+            New-Item -ItemType Directory -Force $peLibs | Out-Null
+            if (Get-Command bash -ErrorAction SilentlyContinue) {
+                Invoke-Checked 'native PE32+ build' { bash (Join-Path $PSScriptRoot 'build-pe.sh') $peOut }
+            }
         }
         if ($Live) {
             # The installer's payload: the boot files it writes to the new
             # EFI system partition (the kernel is stripped with the tree).
-            $payload = Join-Path $stage 'system\share\fernt-setup\esp'
+            $payload = Join-Path $stage 'FerNT\Share\fernt-setup\esp'
             New-Item -ItemType Directory -Force (Join-Path $payload 'EFI\BOOT'), (Join-Path $payload 'EFI\FERNT') | Out-Null
             Copy-Item (Join-Path $EspDir 'EFI\BOOT\BOOTX64.EFI') (Join-Path $payload 'EFI\BOOT\BOOTX64.EFI')
             Copy-Item (Join-Path $EspDir 'EFI\FERNT\KERNEL.ELF') (Join-Path $payload 'EFI\FERNT\KERNEL.ELF')

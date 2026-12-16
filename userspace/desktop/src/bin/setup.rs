@@ -35,10 +35,10 @@ use prism_client::WindowSpec;
 os_std::entry!(main);
 
 const SIDEBAR: u32 = 230;
-const PAYLOAD: &str = "/system/share/fernt-setup";
-const LOG: &str = "/tmp/fernt-install.log";
+const PAYLOAD: &str = "/FerNT/Share/fernt-setup";
+const LOG: &str = "/Temp/fernt-install.log";
 /// The live system's "Install FerNT" entries (not part of the installed system).
-const LIVE_ENTRIES: [&str; 2] = ["/home/user/Desktop/05-setup.app", "/system/share/applications/05-setup.app"];
+const LIVE_ENTRIES: [&str; 2] = ["/Users/user/Desktop/05-setup.app", "/FerNT/Share/Applications/05-setup.app"];
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Step {
@@ -82,7 +82,7 @@ fn c_str(b: &[u8]) -> &str {
 /// Mount points of the volumes on `disk` (the disk itself or one of its
 /// partitions), innermost first.
 fn mounts_of(disk: &str) -> Vec<String> {
-    let prefix = format!("/dev/disks/{disk}");
+    let prefix = format!("/Device/disks/{disk}");
     let mut v: Vec<String> = system::mounts()
         .unwrap_or_default()
         .iter()
@@ -103,7 +103,7 @@ fn mounts_of(disk: &str) -> Vec<String> {
 /// Unmounts every volume of `disk` so its raw node can be opened for writing.
 fn release_disk(disk: &str) -> Result<(), String> {
     for at in mounts_of(disk) {
-        if at == "/" || at == "/boot" {
+        if at == "/" || at == "/Boot" {
             return Err(format!("{disk} holds the running system ({at})"));
         }
         os::unmount(&at).map_err(|e| format!("cannot unmount {at}: {e} (close programs that use it)"))?;
@@ -115,7 +115,7 @@ fn release_disk(disk: &str) -> Result<(), String> {
 /// Whole disks below `/dev/disks` (partition nodes are named after their
 /// disk plus a number, optionally after a `p`).
 fn scan_disks() -> Vec<DiskInfo> {
-    let mut names: Vec<String> = match fs::read_dir("/dev/disks") {
+    let mut names: Vec<String> = match fs::read_dir("/Device/disks") {
         Ok(d) => d.map(|e| String::from(e.file_name())).collect(),
         Err(_) => Vec::new(),
     };
@@ -131,7 +131,7 @@ fn scan_disks() -> Vec<DiskInfo> {
         if names.iter().any(|d| is_part_of(n, d)) {
             continue;
         }
-        let path = format!("/dev/disks/{n}");
+        let path = format!("/Device/disks/{n}");
         let bytes = fs::metadata(&path).map_or(0, |m| m.len());
         let partitions = names.iter().filter(|p| is_part_of(p, n)).count();
         let mut mounted = Vec::new();
@@ -142,7 +142,7 @@ fn scan_disks() -> Vec<DiskInfo> {
                 Ok(_) => None,
                 Err(e) if e.kind() == os_std::error::ErrorKind::ResourceBusy => {
                     mounted = mounts_of(n);
-                    if mounted.iter().any(|m| m == "/" || m == "/boot") {
+                    if mounted.iter().any(|m| m == "/" || m == "/Boot") {
                         Some(String::from("FerNT is running from this disk"))
                     } else if mounted.is_empty() {
                         Some(String::from("in use by the running system"))
@@ -166,7 +166,7 @@ struct RawDisk {
 
 impl RawDisk {
     fn open(name: &str) -> Result<RawDisk, String> {
-        let path = format!("/dev/disks/{name}");
+        let path = format!("/Device/disks/{name}");
         let file = fs::OpenOptions::new().read(true).write(true).open(&path).map_err(|e| format!("{path}: {e}"))?;
         let sectors = file.metadata().map_err(|e| format!("{path}: {e}"))?.len() / fernt_install::SECTOR;
         Ok(RawDisk { file, sectors })
@@ -289,7 +289,7 @@ impl Progress for Reporter {
 
 fn random_seed() -> [u8; 32] {
     let mut seed = [0u8; 32];
-    if let Ok(mut f) = fs::File::open("/dev/random") {
+    if let Ok(mut f) = fs::File::open("/Device/random") {
         if f.read_exact(&mut seed).is_ok() {
             return seed;
         }
@@ -801,7 +801,7 @@ impl App for Setup {
                         FontKind::Bold,
                         r.x + 50,
                         r.y + 6,
-                        &format!("/dev/disks/{}", d.name),
+                        &format!("/Device/disks/{}", d.name),
                         if d.blocked.is_some() { t.text_faint } else { t.text },
                     );
                     let info = format!("{}  ·  {} partition(s)", human_size(d.bytes), d.partitions);
@@ -909,7 +909,7 @@ impl App for Setup {
                     (
                         "Disk",
                         d.map_or(String::new(), |d| {
-                            format!("/dev/disks/{} ({}) — will be ERASED", d.name, human_size(d.bytes))
+                            format!("/Device/disks/{} ({}) — will be ERASED", d.name, human_size(d.bytes))
                         }),
                     ),
                     (
@@ -1009,7 +1009,8 @@ fn arg_value(args: &[String], name: &str) -> Option<String> {
 
 fn main() -> i32 {
     let args: Vec<String> = env::args().collect();
-    let hostname = fs::read_to_string("/etc/hostname").map(|s| String::from(s.trim())).unwrap_or_default();
+    let hostname =
+        fs::read_to_string("/ProgramData/FerNT/System/hostname").map(|s| String::from(s.trim())).unwrap_or_default();
     let field = |s: &str| TextField::new(s);
     let mut password = field("");
     password.masked = true;

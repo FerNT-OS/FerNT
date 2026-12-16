@@ -131,9 +131,11 @@ fn changed(r: &mut Registry, hive: Hive, path: &str, kind: u32) {
 
 fn hive_file(h: Hive) -> (String, String) {
     match h {
-        Hive::Machine => (String::from("/etc/fernt/registry"), String::from("/etc/fernt/registry/machine.reg")),
+        Hive::Machine => {
+            (String::from("/ProgramData/FerNT/Registry"), String::from("/ProgramData/FerNT/Registry/machine.reg"))
+        }
         Hive::User => {
-            let home = os_std::env::var("HOME").unwrap_or_else(|_| String::from("/home/user"));
+            let home = os_std::env::var("HOME").unwrap_or_else(|_| String::from("/Users/user"));
             let dir = format!("{}/.fernt-registry", home.trim_end_matches('/'));
             let file = format!("{dir}/user.reg");
             (dir, file)

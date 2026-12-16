@@ -166,7 +166,7 @@ extern "win64" fn GetNetworkParams(out: u64, len: *mut u32) -> u32 {
     unsafe {
         core::ptr::write_bytes(out as *mut u8, 0, need as usize);
     }
-    let host = os_std::fs::read_to_string("/etc/hostname").unwrap_or_default();
+    let host = os_std::fs::read_to_string("/ProgramData/FerNT/System/hostname").unwrap_or_default();
     out_a(host.trim(), out as *mut u8, 132);
     for (k, server) in servers.iter().enumerate() {
         let p = if k == 0 { out + 272 } else { out + 600 + (k - 1) as u64 * 48 };

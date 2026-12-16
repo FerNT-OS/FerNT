@@ -121,10 +121,12 @@ pub fn sync_log_file() {
     let mut on_stick = ON_STICK.lock();
     let cx = crate::vfs::Lookup::kernel();
     // The live stick's EFI partition, or the installed system's /var/log.
-    let path = if crate::vfs::stat(&cx, "/boot/EFI/FERNT/BIN/rootfs.z").is_ok() {
-        "/boot/fernt-kernel.log"
-    } else if crate::vfs::stat(&cx, "/etc/fernt/installed").is_ok() && crate::vfs::stat(&cx, "/var/log").is_ok() {
-        "/var/log/fernt-kernel.log"
+    let path = if crate::vfs::stat(&cx, "/Boot/EFI/FERNT/BIN/rootfs.z").is_ok() {
+        "/Boot/fernt-kernel.log"
+    } else if crate::vfs::stat(&cx, "/ProgramData/FerNT/installed").is_ok()
+        && crate::vfs::stat(&cx, "/ProgramData/FerNT/Logs").is_ok()
+    {
+        "/ProgramData/FerNT/Logs/fernt-kernel.log"
     } else {
         return;
     };

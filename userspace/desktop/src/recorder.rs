@@ -19,7 +19,7 @@ use crate::user_save;
 /// Where a recording is written while it is made: a folder only root can
 /// reach. The finished file is handed to the desktop user (`user_save`);
 /// root writes nothing in the user's home.
-const SPOOL: &str = "/var/cache/fernt-prism";
+const SPOOL: &str = "/ProgramData/FerNT/Cache/prism";
 /// Name prefix that an earlier build of this code gave to recordings
 /// waiting in the spool; such files are delivered under the plain name.
 const KEPT: &str = "kept ";

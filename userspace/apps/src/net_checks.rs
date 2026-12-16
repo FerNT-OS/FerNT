@@ -95,7 +95,9 @@ pub fn run(t: &mut Tests, tcp_port: u16, udp_port: u16) {
         }
         ok == 3
     });
-    t.check("net: /bin/ping -c 3 10.0.2.2 exits 0", || run_tool(&["/bin/ping", "-c", "3", "-i", "200", "10.0.2.2"]));
+    t.check("net: /bin/ping -c 3 10.0.2.2 exits 0", || {
+        run_tool(&["/FerNT/System32/ping", "-c", "3", "-i", "200", "10.0.2.2"])
+    });
     t.check("net: ping a host that does not answer ARP reports an error", || {
         let Ok(p) = PingSocket::new() else { return false };
         let _ = p.set_read_timeout(Some(Duration::from_secs(6)));
@@ -123,7 +125,7 @@ pub fn run(t: &mut Tests, tcp_port: u16, udp_port: u16) {
         "net: a name that does not exist is HostNotFound",
         || matches!(net::lookup_host("fernt-does-not-exist.invalid"), Err(e) if e.kind() == ErrorKind::HostNotFound),
     );
-    t.check("net: /bin/dns lookup example.com exits 0", || run_tool(&["/bin/dns", "lookup", "example.com"]));
+    t.check("net: /bin/dns lookup example.com exits 0", || run_tool(&["/FerNT/System32/dns", "lookup", "example.com"]));
     t.check("net: UDP echo with the host (5 datagrams)", || {
         let Ok(s) = UdpSocket::bind("0.0.0.0:0") else { return false };
         let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
@@ -245,8 +247,8 @@ pub fn run(t: &mut Tests, tcp_port: u16, udp_port: u16) {
         }
         served == 2
     });
-    let _ = run_tool(&["/bin/netstat", "-a"]);
-    let _ = run_tool(&["/bin/net", "info"]);
+    let _ = run_tool(&["/FerNT/System32/netstat", "-a"]);
+    let _ = run_tool(&["/FerNT/System32/net", "info"]);
     t.check("net: every socket is released (TIME-WAIT expires)", || {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(30) {
@@ -258,5 +260,5 @@ pub fn run(t: &mut Tests, tcp_port: u16, udp_port: u16) {
         }
         false
     });
-    let _ = run_tool(&["/bin/netstat", "-s"]);
+    let _ = run_tool(&["/FerNT/System32/netstat", "-s"]);
 }

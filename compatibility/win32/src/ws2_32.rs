@@ -1038,7 +1038,7 @@ fn hostent(n: &str, addrs: &[[u8; 4]]) -> u64 {
 }
 
 fn host_name() -> String {
-    os_std::fs::read_to_string("/etc/hostname")
+    os_std::fs::read_to_string("/ProgramData/FerNT/System/hostname")
         .map(|s| String::from(s.trim()))
         .unwrap_or_else(|_| String::from("fernt"))
 }

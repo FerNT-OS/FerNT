@@ -40,7 +40,7 @@ pub(crate) fn computer_name() -> String {
 }
 
 fn computer() -> String {
-    let name = os_std::fs::read_to_string("/etc/hostname")
+    let name = os_std::fs::read_to_string("/ProgramData/FerNT/System/hostname")
         .map(|s| String::from(s.trim()))
         .unwrap_or_else(|_| String::from("fernt"));
     name.to_uppercase().chars().take(15).collect()
@@ -232,7 +232,7 @@ pub(crate) struct Account {
 }
 
 pub(crate) fn local_accounts() -> Vec<Account> {
-    let Ok(text) = os_std::fs::read_to_string("/etc/passwd") else { return Vec::new() };
+    let Ok(text) = os_std::fs::read_to_string("/ProgramData/FerNT/System/passwd") else { return Vec::new() };
     text.lines()
         .filter_map(|l| {
             let mut f = l.split(':');
@@ -290,7 +290,7 @@ fn secret_matches(secret: &str, password: &str) -> bool {
 pub(crate) fn logon(user: &str, password: &str) -> Result<(u32, u32), LogonFailure> {
     let account =
         local_accounts().into_iter().find(|a| a.name.eq_ignore_ascii_case(user)).ok_or(LogonFailure::NoSuchUser)?;
-    let secret = os_std::fs::read_to_string("/etc/shadow").ok().and_then(|text| {
+    let secret = os_std::fs::read_to_string("/ProgramData/FerNT/System/shadow").ok().and_then(|text| {
         text.lines().find_map(|l| {
             let mut f = l.split(':');
             let (name, secret) = (f.next()?, f.next()?);

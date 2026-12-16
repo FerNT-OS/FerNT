@@ -521,6 +521,18 @@ pub(crate) fn frame(hwnd: u64) -> Option<(u32, u32, Vec<u32>)> {
 
 // ---- WGL -----------------------------------------------------------------------------------
 
+extern "win64" fn wglCreateContextAttribsARB(dc: u64, _share: u64, _attribs: *const i32) -> u64 {
+    wglCreateContext(dc)
+}
+
+extern "win64" fn wglSwapIntervalEXT(_interval: i32) -> i32 {
+    1
+}
+
+extern "win64" fn wglGetExtensionsStringARB(_dc: u64) -> *const u8 {
+    b"WGL_ARB_create_context WGL_ARB_create_context_profile WGL_EXT_swap_control WGL_ARB_extensions_string ".as_ptr()
+}
+
 extern "win64" fn wglCreateContext(dc: u64) -> u64 {
     let Some(hwnd) = crate::user32::dc_window(dc) else {
         return crate::kernel32::fail(crate::error::ERROR_INVALID_HANDLE, 0);
@@ -1093,6 +1105,9 @@ extern "win64" fn glGetIntegerv(name: Enum, out: *mut i32) {
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         wglCreateContext,
+        wglCreateContextAttribsARB,
+        wglSwapIntervalEXT,
+        wglGetExtensionsStringARB,
         wglDeleteContext,
         wglMakeCurrent,
         wglGetCurrentContext,
