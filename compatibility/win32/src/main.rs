@@ -85,6 +85,7 @@ mod propsys;
 mod psapi;
 mod registry;
 mod rtl;
+mod scm;
 mod security;
 mod seh;
 mod setupapi;

@@ -270,6 +270,7 @@ fn builtins() -> Vec<Arc<Builtin>> {
                 crate::etw::exports(),
                 crate::credman::exports(),
                 crate::accounts::exports(),
+                crate::scm::exports(),
                 crate::capi::exports(),
                 crate::cryptbase::exports(),
                 crate::apiextra::advapi32_exports(),
