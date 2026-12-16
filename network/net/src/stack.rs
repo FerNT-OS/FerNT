@@ -313,6 +313,8 @@ pub struct Stack {
     secret: u64,
     now: u64,
     tx: VecDeque<(usize, Vec<u8>)>,
+    /// Frame buffers handed back by the transmitter, reused by output.
+    tx_pool: Vec<Vec<u8>>,
     /// IP packets to ourselves: (buffer, offset of the packet in it).
     loopback: VecDeque<(Vec<u8>, usize)>,
     /// Inside `receive_burst`: TCP output waits for the end of the burst.
@@ -351,6 +353,7 @@ impl Stack {
             secret: seed.rotate_left(17) ^ 0x9E37_79B9_7F4A_7C15,
             now: 0,
             tx: VecDeque::new(),
+            tx_pool: Vec::new(),
             loopback: VecDeque::new(),
             in_burst: false,
             tcp_hint: None,
@@ -427,6 +430,17 @@ impl Stack {
     /// Frames to transmit: (interface index, frame).
     pub fn take_tx(&mut self) -> Vec<(usize, Vec<u8>)> {
         self.tx.drain(..).collect()
+    }
+
+    /// Returns transmitted frame buffers for reuse by later output: one
+    /// heap allocation per burst instead of one per segment (the kernel
+    /// heap lock runs with interrupts off).
+    pub fn recycle_tx(&mut self, frames: impl IntoIterator<Item = Vec<u8>>) {
+        for f in frames {
+            if self.tx_pool.len() < 1024 && f.capacity() <= 65_536 {
+                self.tx_pool.push(f);
+            }
+        }
     }
 
     /// Whether any socket or query changed state since the last call
@@ -1358,7 +1372,7 @@ impl Stack {
             let mut out: Vec<(Ipv4Addr, Ipv4Addr, Vec<u8>)> = Vec::new();
             for s in self.sockets.values_mut() {
                 if let Socket::Tcp(t) = s {
-                    let changed = Self::collect_output(&mut t.tcb, now, &mut out, &mut self.stats);
+                    let changed = Self::collect_output(&mut t.tcb, now, &mut out, &mut self.stats, &mut self.tx_pool);
                     self.changed |= changed;
                 }
             }
@@ -1381,12 +1395,15 @@ impl Stack {
         now: u64,
         out: &mut Vec<(Ipv4Addr, Ipv4Addr, Vec<u8>)>,
         stats: &mut Stats,
+        pool: &mut Vec<Vec<u8>>,
     ) -> bool {
         let before = tcb.stats.fast_retransmits;
         let (l, r) = (tcb.local, tcb.remote);
         tcb.output_with(now, &mut |seg, a, b| {
             stats.tcp_out += 1;
-            out.push((l.addr, r.addr, seg.encode_parts_with_headroom(l, r, a, b, HEADROOM)));
+            let mut frame = pool.pop().unwrap_or_default();
+            seg.encode_parts_into(&mut frame, l, r, a, b, HEADROOM);
+            out.push((l.addr, r.addr, frame));
         });
         stats.tcp_retransmits += tcb.stats.fast_retransmits - before;
         core::mem::take(&mut tcb.changed)
@@ -1397,7 +1414,7 @@ impl Stack {
         let now = self.now;
         let Some(Socket::Tcp(t)) = self.sockets.get_mut(&id) else { return };
         let mut out = Vec::new();
-        let changed = Self::collect_output(&mut t.tcb, now, &mut out, &mut self.stats);
+        let changed = Self::collect_output(&mut t.tcb, now, &mut out, &mut self.stats, &mut self.tx_pool);
         self.changed |= changed;
         for (src, dst, frame) in out {
             let _ = self.send_ip_in_place(src, dst, PROTO_TCP, frame);

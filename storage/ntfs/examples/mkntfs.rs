@@ -158,33 +158,35 @@ fn copy_archive(fs: &mut Ntfs<Vec<u8>>, path: &Path) -> Result<(), String> {
                     .create(parent, name, NewKind::File, mode, uid, gid)
                     .map_err(|e| format!("create file {rel}: {e}"))?;
                 let mut written_end = 0u64;
-                loop {
-                    let offset = read_u64(&mut r)?;
-                    let len = read_u32(&mut r)? as usize;
-                    if len == 0 {
-                        break;
-                    }
-                    let mut buf = vec![0u8; len];
-                    r.read_exact(&mut buf).map_err(|e| format!("archive data {rel}: {e}"))?;
-                    if offset.checked_add(len as u64).is_none_or(|end| end > size) {
-                        return Err(format!("{rel}: chunk outside file size {size}"));
-                    }
-                    let mut done = 0;
-                    while done < len {
-                        let n = fs
-                            .write(ino, offset + done as u64, &buf[done..])
-                            .map_err(|e| format!("write {rel}: {e}"))?;
-                        if n == 0 {
-                            return Err(format!("{rel}: short write"));
-                        }
-                        done += n;
-                    }
-                    written_end = written_end.max(offset + len as u64);
-                }
-                if size != 0 && written_end > size {
-                    return Err(format!("{rel}: data beyond file size {size}"));
-                }
+                // The archive writer emits a chunk stream only for non-empty
+                // files: an empty file has no terminator to read.
                 if size != 0 {
+                    loop {
+                        let offset = read_u64(&mut r)?;
+                        let len = read_u32(&mut r)? as usize;
+                        if len == 0 {
+                            break;
+                        }
+                        let mut buf = vec![0u8; len];
+                        r.read_exact(&mut buf).map_err(|e| format!("archive data {rel}: {e}"))?;
+                        if offset.checked_add(len as u64).is_none_or(|end| end > size) {
+                            return Err(format!("{rel}: chunk outside file size {size}"));
+                        }
+                        let mut done = 0;
+                        while done < len {
+                            let n = fs
+                                .write(ino, offset + done as u64, &buf[done..])
+                                .map_err(|e| format!("write {rel}: {e}"))?;
+                            if n == 0 {
+                                return Err(format!("{rel}: short write"));
+                            }
+                            done += n;
+                        }
+                        written_end = written_end.max(offset + len as u64);
+                    }
+                    if written_end > size {
+                        return Err(format!("{rel}: data beyond file size {size}"));
+                    }
                     fs.truncate(ino, size).map_err(|e| format!("size {rel}: {e}"))?;
                 }
             }

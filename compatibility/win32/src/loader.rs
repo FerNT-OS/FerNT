@@ -1582,28 +1582,94 @@ pub fn module_file_name(h: Option<u64>, exe_path: &str) -> Option<String> {
 
 /// `GetProcAddress`: a name, or an ordinal (`name` < 0x10000).
 pub fn get_proc_address(h: u64, sym: Symbol<'_>) -> Result<u64, u32> {
-    with(|l| {
+    // Resolving a forwarded export can load another DLL at run time. Such a
+    // module needs the same registration and DLL_PROCESS_ATTACH delivery as
+    // LoadLibrary's (loader state, LDR entry, TLS, DllMain); otherwise the
+    // loader state falls behind the module table and later lookups panic.
+    let (result, todo, loaded) = match with(|l| {
         let i = module_by_handle(l, h).ok_or(ERROR_MOD_NOT_FOUND)?;
         let importer = l.linker.modules[l.exe].name.clone();
-        let address = l.linker.resolve(i, sym, &importer, 0).map_err(|_| ERROR_PROC_NOT_FOUND)?;
-        if !wow64::is_active()
-            || l.linker.host.images.iter().any(|img| address >= img.base && address < img.base + img.size)
-        {
-            return Ok(address);
-        }
-        let name = match sym {
-            Symbol::Name(name) => Some(name),
-            Symbol::Ordinal(_) => l
-                .linker
-                .host
-                .builtins
+        let before = l.linker.modules.len();
+        let resolved = l.linker.resolve(i, sym, &importer, 0);
+        let (todo, loaded) = if l.linker.modules.len() != before {
+            let todo = register_new(l, i);
+            let loaded = todo
                 .iter()
-                .chain(l.linker.host.backends.iter())
-                .flat_map(|b| b.by_name.iter())
-                .find_map(|(n, a)| (*a == address).then_some(*n)),
+                .filter_map(|t| {
+                    (0..l.linker.modules.len())
+                        .find(|&k| l.linker.modules[k].base == t.0)
+                        .map(|k| (l.state[k].ldr, t.0))
+                })
+                .collect();
+            (todo, loaded)
+        } else {
+            (Vec::new(), Vec::new())
         };
-        name.and_then(|name| wow64::import_active(name, address)).map(u64::from).ok_or(ERROR_PROC_NOT_FOUND)
-    })
+        let address = match resolved {
+            Err(_) => Err(ERROR_PROC_NOT_FOUND),
+            Ok(address) => {
+                let active = !wow64::is_active()
+                    || l.linker.host.images.iter().any(|img| address >= img.base && address < img.base + img.size);
+                if active {
+                    Ok(address)
+                } else {
+                    let name = match sym {
+                        Symbol::Name(name) => Some(name),
+                        Symbol::Ordinal(_) => l
+                            .linker
+                            .host
+                            .builtins
+                            .iter()
+                            .chain(l.linker.host.backends.iter())
+                            .flat_map(|b| b.by_name.iter())
+                            .find_map(|(n, a)| (*a == address).then_some(*n)),
+                    };
+                    name.and_then(|name| wow64::import_active(name, address)).map(u64::from).ok_or(ERROR_PROC_NOT_FOUND)
+                }
+            }
+        };
+        Ok((address, todo, loaded))
+    }) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    if !todo.is_empty() {
+        if !wow64::is_active() {
+            setup_tls_everywhere();
+        } else {
+            for teb32 in wow64::thread_tebs32() {
+                setup_thread_tls32(teb32);
+            }
+        }
+        notify_dlls(1, &loaded);
+        let attached = if wow64::is_active() {
+            todo.iter().enumerate().try_for_each(|(index, (base, entry, callbacks, _))| {
+                for &callback in callbacks {
+                    wow64::call32(callback as u32, &[*base as u32, DLL_PROCESS_ATTACH, 0]);
+                }
+                if *entry == 0 || wow64::call32(*entry as u32, &[*base as u32, DLL_PROCESS_ATTACH, 0]) != 0 {
+                    Ok(())
+                } else {
+                    Err(index)
+                }
+            })
+        } else {
+            deliver_attach_checked(&todo)
+        };
+        let detach = with(|l| {
+            if let Err(failed) = attached {
+                for (base, _, _, _) in &todo[failed..] {
+                    if let Some(k) = l.linker.modules.iter().position(|m| m.base == *base) {
+                        l.state[k].attached = false;
+                    }
+                }
+            }
+            collect_unreferenced(l)
+        });
+        deliver_detach(&detach);
+        attached.map_err(|_| ERROR_DLL_INIT_FAILED)?;
+    }
+    result
 }
 
 /// A resource type or name: a 16-bit id or a string.
