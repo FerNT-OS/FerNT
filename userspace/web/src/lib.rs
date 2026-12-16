@@ -143,9 +143,9 @@ impl Tls {
         let mut t = Tls {
             conn,
             sock,
-            incoming: vec![0; 32 * 1024],
+            incoming: vec![0; 128 * 1024],
             used: 0,
-            outgoing: vec![0; 32 * 1024],
+            outgoing: vec![0; 64 * 1024],
             out_len: 0,
             plain: Vec::new(),
             plain_at: 0,
@@ -452,9 +452,19 @@ pub fn download(
 ) -> Result<u64, String> {
     struct FileSink<'a> {
         file: os_std::fs::File,
+        buf: Vec<u8>,
         done: u64,
         total: Option<u64>,
         progress: &'a mut dyn FnMut(u64, Option<u64>),
+    }
+    impl FileSink<'_> {
+        fn flush_buf(&mut self) -> Result<(), String> {
+            if !self.buf.is_empty() {
+                self.file.write_all(&self.buf).map_err(|e| format!("write: {e}"))?;
+                self.buf.clear();
+            }
+            Ok(())
+        }
     }
     impl Sink for FileSink<'_> {
         fn start(&mut self, _url: &str, length: Option<u64>) -> Result<(), String> {
@@ -463,10 +473,13 @@ pub fn download(
             Ok(())
         }
         fn data(&mut self, bytes: &[u8]) -> Result<(), String> {
-            self.file.write_all(bytes).map_err(|e| format!("write: {e}"))?;
+            self.buf.extend_from_slice(bytes);
+            if self.buf.len() >= 256 * 1024 {
+                self.flush_buf()?;
+            }
             let before = self.done;
             self.done += bytes.len() as u64;
-            if before >> 20 != self.done >> 20 {
+            if before >> 18 != self.done >> 18 {
                 (self.progress)(self.done, self.total);
             }
             Ok(())
@@ -474,8 +487,9 @@ pub fn download(
     }
     let part = format!("{path}.part");
     let file = os_std::fs::File::create(&part).map_err(|e| format!("{part}: {e}"))?;
-    let mut sink = FileSink { file, done: 0, total: None, progress };
+    let mut sink = FileSink { file, buf: Vec::with_capacity(256 * 1024), done: 0, total: None, progress };
     let n = get(url, &mut sink)?;
+    sink.flush_buf()?;
     sink.file.sync_all().map_err(|e| format!("{part}: {e}"))?;
     drop(sink);
     if let Some(want) = sha256 {
