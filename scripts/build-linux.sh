@@ -138,7 +138,7 @@ cp "$esp/EFI/BOOT/BOOTX64.EFI" "$live/esp/EFI/BOOT/BOOTX64.EFI"
 cp "$esp/EFI/FERNT/CMDLINE.TXT" "$live/esp/EFI/FERNT/CMDLINE.TXT"
 cp "$esp/EFI/FERNT/KERNEL.ELF" "$live/esp/EFI/FERNT/KERNEL.ELF"
 strip --strip-all "$live/esp/EFI/FERNT/KERNEL.ELF"
-as_root bash scripts/mkrootfs.sh "$stage" "$live/esp/EFI/FERNT/BIN/rootfs.z" 0 live
+as_root env FERNT_CHANNEL="$CHANNEL" bash scripts/mkrootfs.sh "$stage" "$live/esp/EFI/FERNT/BIN/rootfs.z" 0 live
 run python3 scripts/mkfat16.py "$live/esp.img" "$live/esp"
 run python3 scripts/mkiso.py "$BUILD/$iso_name" "$live/esp.img" "$live/esp"
 esp_mib=$(find "$live/esp" -type f -printf '%s\n' |
@@ -147,7 +147,7 @@ run $CARGO run -q --locked -p fernt-fat --example mkfat32 -- "$live/usb-esp.img"
 run $CARGO run -q --locked -p fernt-part --example mkdisk -- "$BUILD/$usb_name" "$((esp_mib + 2))" "esp:$live/usb-esp.img"
 
 echo '==> packing the update tar'
-as_root bash scripts/mkrootfs.sh "$stage" "$OUT/rootfs.tar" 0 tar
+as_root env FERNT_CHANNEL="$CHANNEL" bash scripts/mkrootfs.sh "$stage" "$OUT/rootfs.tar" 0 tar
 
 cp "$BUILD/$iso_name" "$OUT/$iso_name"
 cp "$BUILD/$usb_name" "$OUT/$usb_name"

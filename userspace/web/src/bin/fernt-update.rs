@@ -225,7 +225,17 @@ fn run_once(log: &mut Log, check_only: bool) -> Result<&'static str, String> {
         log.line(&format!("updates are not configured (no url= in {CONF})"));
         return Ok("up-to-date");
     };
-    let url = fernt_update::update_url(&url);
+    let mut url = String::from(fernt_update::update_url(&url));
+    if url == "https://github.com/FerNT-OS/FerNT/releases/latest/download" {
+        if let Ok(inst) = fs::read_to_string(INSTALLED) {
+            if let Some(ch) = setting(&inst, "channel") {
+                if matches!(ch.as_str(), "canary" | "dev" | "beta" | "preview") {
+                    url = format!("https://github.com/FerNT-OS/FerNT/releases/download/{ch}-latest");
+                }
+            }
+        }
+    }
+    let url = url.as_str();
     let key = fernt_update::public_key().ok_or("this system has no release key built in")?;
     let current_text = fs::read_to_string(RELEASE).unwrap_or_default();
     let current = fernt_update::release_version(&current_text).unwrap_or("0");
