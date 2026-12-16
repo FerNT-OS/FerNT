@@ -46,6 +46,7 @@ enum AppId {
     VsCode,
     Pwsh,
     VcRedist,
+    GpuFirmware,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -227,6 +228,12 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter)
         AppId::VsCode => (VSCODE_URL, VSCODE_CACHE, None, 130_000_000u64),
         AppId::Pwsh => (PWSH_URL, PWSH_CACHE, None, 108_000_000u64),
         AppId::VcRedist => (VCREDIST_URL, VCREDIST_CACHE, None, 25_000_000u64),
+        AppId::GpuFirmware => (
+            "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/amdgpu/navi10_sdma.bin",
+            "/FerNT/Firmware/amdgpu/navi10_sdma.bin",
+            None,
+            64_000u64,
+        ),
     };
     if let Ok(mut g) = shared.lock() {
         g.stage = Stage::Downloading(id);
@@ -236,6 +243,10 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter)
     }
     let _ = notify_tx.write(&[1]);
     let _ = fs::create_dir_all("/ProgramData/FerNT/Cache");
+    if id == AppId::GpuFirmware {
+        let _ = fs::create_dir_all("/FerNT/Firmware/amdgpu");
+        let _ = fs::create_dir_all("/FerNT/Firmware/nvidia/tu102/gr");
+    }
     let mut last_ping = 0u64;
     let res = fernt_web::download(url, cache, sha, &mut |done, total| {
         if let Ok(mut g) = shared.lock() {
@@ -347,6 +358,32 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter)
             );
             println!("appstore: VC++ Redistributable x64 setup finished (ok={ok})");
         }
+        AppId::GpuFirmware => {
+            let base = "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain";
+            let blobs = [
+                "amdgpu/navi10_sos.bin",
+                "amdgpu/navi10_asd.bin",
+                "amdgpu/navi10_pfp.bin",
+                "amdgpu/navi10_me.bin",
+                "amdgpu/navi10_ce.bin",
+                "amdgpu/navi10_rlc.bin",
+                "amdgpu/navi10_mec.bin",
+                "amdgpu/navi10_smc.bin",
+                "nvidia/tu102/gr/fecs_bl.bin",
+                "nvidia/tu102/gr/gpccs_bl.bin",
+            ];
+            let mut count = 1usize;
+            for rel in blobs {
+                let dst = format!("/FerNT/Firmware/{rel}");
+                if fernt_web::download(&format!("{base}/{rel}"), &dst, None, &mut |_, _| {}).is_ok() {
+                    count += 1;
+                }
+            }
+            if let Ok(mut g) = shared.lock() {
+                g.files_unpacked = count;
+            }
+            println!("appstore: downloaded {count} GPU firmware blobs into /FerNT/Firmware");
+        }
     }
     if let Ok(mut g) = shared.lock() {
         g.stage = Stage::Done(id);
@@ -362,6 +399,7 @@ struct AppStore {
     vscode_btn: Button,
     pwsh_btn: Button,
     vcredist_btn: Button,
+    gpu_btn: Button,
 }
 
 impl AppStore {
@@ -376,6 +414,9 @@ impl AppStore {
     }
     fn is_vcredist_installed() -> bool {
         fs::metadata("/ProgramData/FerNT/vcredist.installed").is_ok()
+    }
+    fn is_gpu_fw_installed() -> bool {
+        fs::metadata("/FerNT/Firmware/amdgpu/navi10_sdma.bin").is_ok()
     }
 
     fn start_install(&mut self, id: AppId) {
@@ -398,6 +439,7 @@ impl App for AppStore {
         self.vscode_btn.rect = Rect::new(x, 214, 160, 32);
         self.pwsh_btn.rect = Rect::new(x, 314, 160, 32);
         self.vcredist_btn.rect = Rect::new(x, 414, 160, 32);
+        self.gpu_btn.rect = Rect::new(x, 514, 160, 32);
     }
 
     fn wait_items(&self) -> Vec<WaitItem> {
@@ -425,6 +467,10 @@ impl App for AppStore {
         }
         if matches!(self.vcredist_btn.event(&ev, false), Response::Activated(_)) {
             self.start_install(AppId::VcRedist);
+            return true;
+        }
+        if matches!(self.gpu_btn.event(&ev, false), Response::Activated(_)) {
+            self.start_install(AppId::GpuFirmware);
             return true;
         }
         false
@@ -473,6 +519,14 @@ impl App for AppStore {
                 Self::is_vcredist_installed(),
                 388i32,
                 &self.vcredist_btn,
+            ),
+            (
+                AppId::GpuFirmware,
+                "AMD & NVIDIA GPU Firmware (linux-firmware)",
+                r"Official amdgpu & nvidia blobs -> C:FerNTFirmware",
+                Self::is_gpu_fw_installed(),
+                488i32,
+                &self.gpu_btn,
             ),
         ];
 
@@ -542,7 +596,12 @@ fn main() -> i32 {
             if AppStore::is_vcredist_installed() { "Reinstall" } else { "Install" },
             ButtonStyle::Primary,
         ),
+        gpu_btn: Button::new(
+            5,
+            if AppStore::is_gpu_fw_installed() { "Reinstall" } else { "Install" },
+            ButtonStyle::Primary,
+        ),
     };
-    let spec = WindowSpec::normal("FerNT App Installer", 760, 540);
+    let spec = WindowSpec::normal("FerNT App Installer", 760, 620);
     run_app("appstore", spec, &mut app)
 }
