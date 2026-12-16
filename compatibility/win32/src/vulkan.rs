@@ -272,7 +272,50 @@ extern "win64" fn vkAcquireNextImageKHR(_dev: u64, _sc: u64, _to: u64, _sem: u64
     VK_SUCCESS
 }
 
-extern "win64" fn vkQueuePresentKHR(_q: u64, _info: *const u8) -> i32 {
+extern "win64" fn vkCmdClearColorImage(
+    _cmd: u64,
+    _img: u64,
+    _layout: u32,
+    color: *const f32,
+    _n: u32,
+    _ranges: *const u8,
+) {
+    if color.is_null() {
+        return;
+    }
+    let c = unsafe {
+        fernt_gfx::rgb(
+            ((*color).clamp(0.0, 1.0) * 255.0) as u8,
+            ((*color.add(1)).clamp(0.0, 1.0) * 255.0) as u8,
+            ((*color.add(2)).clamp(0.0, 1.0) * 255.0) as u8,
+        )
+    };
+    with(|s| {
+        for &(hwnd, w, h) in s.swapchains.values() {
+            if hwnd != 0 && w > 0 && h > 0 {
+                let px = alloc::vec![c; (w * h) as usize];
+                let _ = crate::user32::blit_from_other_process(hwnd, 0, 0, w, h, &px);
+            }
+        }
+    });
+}
+
+extern "win64" fn vkQueuePresentKHR(_q: u64, info: *const u8) -> i32 {
+    if !info.is_null() {
+        let count = unsafe { *(info.add(24) as *const u32) };
+        let scs = unsafe { *(info.add(32) as *const *const u64) };
+        if count > 0 && !scs.is_null() {
+            let sc = unsafe { *scs };
+            with(|s| {
+                if let Some(&(hwnd, w, h)) = s.swapchains.get(&sc) {
+                    if hwnd != 0 && w > 0 && h > 0 {
+                        let px = alloc::vec![fernt_gfx::rgb(16, 24, 40); (w * h) as usize];
+                        let _ = crate::user32::blit_from_other_process(hwnd, 0, 0, w, h, &px);
+                    }
+                }
+            });
+        }
+    }
     VK_SUCCESS
 }
 
@@ -325,6 +368,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         vkCreateSwapchainKHR,
         vkDestroySwapchainKHR,
         vkAcquireNextImageKHR,
+        vkCmdClearColorImage,
         vkQueuePresentKHR,
     ]
 }
