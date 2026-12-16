@@ -669,6 +669,7 @@ dependencies = [
  "fernt-pe",
  "fernt-shell",
  "fernt-ui",
+ "fernt-web",
  "miniz_oxide",
  "os-std",
  "prism-client",

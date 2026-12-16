@@ -94,6 +94,7 @@ app() { # file name exec icon comment [handles]
 }
 app 10-terminal "AXIS Terminal" /FerNT/System32/terminal terminal "Run commands in the AXIS shell"
 app 20-files "Files" /FerNT/System32/files files "Browse and manage files on every mounted volume"
+app 25-appstore "App Installer" /FerNT/System32/appstore apps "Download and install applications (Zen Browser)"
 app 30-sysinfo "System Information" /FerNT/System32/sysinfo info "Version, processor, memory, volumes and processes"
 app 40-taskmgr "Task Manager" /FerNT/System32/taskmgr info "Processes, CPU, memory, disk and network performance"
 app 50-settings "Settings" /FerNT/System32/settings info "Configure appearance, keyboard, time and networking"
@@ -116,7 +117,7 @@ if [ "$MODE" = live ]; then
     app 05-setup "Install FerNT" /FerNT/System32/setup apps "Install FerNT on a disk of this computer"
     printf 'fernt-live\n' > "$R/ProgramData/FerNT/System/hostname"
 fi
-for shortcut in 05-setup 10-terminal 20-files 95-zen; do
+for shortcut in 05-setup 10-terminal 20-files 25-appstore 95-zen; do
     if [ -f "$R/FerNT/Share/Applications/$shortcut.app" ]; then
         cp "$R/FerNT/Share/Applications/$shortcut.app" "$R/Users/user/Desktop/"
     fi

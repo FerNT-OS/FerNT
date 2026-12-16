@@ -277,7 +277,7 @@ fn zen_registry() -> String {
         let data: Vec<u8> = text.encode_utf16().chain(core::iter::once(0)).flat_map(|u| u.to_le_bytes()).collect();
         lines.push(format!("V\t{}\t{}\t1\t{}", hex(path.as_bytes()), hex(name.as_bytes()), hex(&data)));
     };
-    let command = r#""C:\system\bin\zen" "%1""#;
+    let command = r#""C:\FerNT\System32\zen" "%1""#;
     let classes = r"SOFTWARE\Classes";
     for scheme in ["http", "https"] {
         value(&format!(r"{classes}\{scheme}"), "", "URL:Zen Browser");
@@ -292,7 +292,7 @@ fn zen_registry() -> String {
     let client = r"SOFTWARE\Clients\StartMenuInternet";
     value(client, "", "Zen");
     value(&format!(r"{client}\Zen"), "", "Zen Browser");
-    value(&format!(r"{client}\Zen\shell\open\command"), "", r#""C:\system\bin\zen""#);
+    value(&format!(r"{client}\Zen\shell\open\command"), "", r#""C:\FerNT\System32\zen""#);
     let caps = format!(r"{client}\Zen\Capabilities");
     value(&caps, "ApplicationName", "Zen Browser");
     value(&caps, "ApplicationDescription", "Browse the web with Zen");
@@ -313,7 +313,8 @@ fn register(log: &mut Log) -> Result<(), String> {
     if fs::metadata("/FerNT/System32/zen").is_err() {
         return Err(String::from("the Zen launcher /system/bin/zen is missing"));
     }
-    let entry = "Name=Zen Browser\nExec=/system/bin/zen\nIcon=zen\nComment=Browse the web with Zen (default browser)\n";
+    let entry =
+        "Name=Zen Browser\nExec=/FerNT/System32/zen\nIcon=zen\nComment=Browse the web with Zen (default browser)\n";
     let w = |path: &str, data: &str| fs::write(path, data.as_bytes()).map_err(|e| format!("{path}: {e}"));
     w("/FerNT/Share/Applications/95-zen.app", entry)?;
     w("/ProgramData/FerNT/default-browser", "/FerNT/System32/zen\n")?;
