@@ -385,7 +385,7 @@ impl Rtl8168 {
         *self.counters.lock()
     }
 
-    pub fn receive(&self, out: &mut Vec<Vec<u8>>) {
+    pub fn receive(&self, out: &mut Vec<Vec<u8>>, pool: &mut Vec<Vec<u8>>) {
         // Acknowledge whatever was signalled (write 1 to clear).
         let status = self.r16(INTR_STATUS);
         if status != 0 && status != 0xffff {
@@ -406,9 +406,16 @@ impl Rtl8168 {
             if opts & FIRST != 0 && opts & LAST != 0 && opts & RX_ERROR == 0 && len > 4 && len <= RX_BUF {
                 // The length includes the frame check sequence.
                 let len = len - 4;
-                let mut f = alloc::vec![0u8; len];
-                // SAFETY: the buffer page holds `len` received bytes.
-                unsafe { core::ptr::copy_nonoverlapping(phys_to_virt(r.rx_buf[i]) as *const u8, f.as_mut_ptr(), len) };
+                let mut f = pool.pop().unwrap_or_default();
+                f.clear();
+                if f.capacity() < len {
+                    f.reserve(len);
+                }
+                // SAFETY: the buffer page holds len received bytes.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(phys_to_virt(r.rx_buf[i]) as *const u8, f.as_mut_ptr(), len);
+                    f.set_len(len);
+                }
                 c.rx_frames += 1;
                 c.rx_bytes += len as u64;
                 out.push(f);

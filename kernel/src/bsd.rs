@@ -118,7 +118,7 @@ impl BsdNic {
         crate::drivers::virtio_net::Counters { rx_frames: c[0], tx_frames: c[1], rx_errors: c[2], ..Default::default() }
     }
 
-    pub fn receive(&self, out: &mut Vec<Vec<u8>>) {
+    pub fn receive(&self, out: &mut Vec<Vec<u8>>, _pool: &mut Vec<Vec<u8>>) {
         out.extend(self.rx.lock().drain(..));
     }
 

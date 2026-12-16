@@ -243,7 +243,7 @@ impl E1000 {
         *self.counters.lock()
     }
 
-    pub fn receive(&self, out: &mut Vec<Vec<u8>>) {
+    pub fn receive(&self, out: &mut Vec<Vec<u8>>, pool: &mut Vec<Vec<u8>>) {
         if self.vector.is_some() {
             // Reading ICR acknowledges (and re-arms) the interrupt.
             let _ = self.read(ICR);
@@ -264,8 +264,11 @@ impl E1000 {
             let (len, errors) =
                 unsafe { (read_volatile((d + 8) as *const u16) as usize, read_volatile((d + 13) as *const u8)) };
             if status & RX_EOP != 0 && errors == 0 && len > 0 && len <= RX_BUF {
-                // Filled by the copy below, so not zeroed first.
-                let mut f = Vec::with_capacity(len);
+                let mut f = pool.pop().unwrap_or_default();
+                f.clear();
+                if f.capacity() < len {
+                    f.reserve(len);
+                }
                 // SAFETY: the buffer page holds `len` received bytes; the
                 // copy initialises all `len` bytes of the vector's capacity.
                 unsafe {
