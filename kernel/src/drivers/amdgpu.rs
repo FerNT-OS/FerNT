@@ -421,3 +421,43 @@ impl fernt_gpu::GpuCopyEngine for AmdSdmaEngine {
         Err(fernt_gpu::CopyError::Timeout)
     }
 }
+
+/// Native AMD DCN primary surface modesetting controller.
+#[allow(dead_code)]
+pub struct AmdDcnDisplay {
+    mmio: u64,
+    version: DcnVersion,
+}
+
+#[allow(dead_code)]
+impl AmdDcnDisplay {
+    pub fn new(dev: &pci::Device) -> Result<Self, &'static str> {
+        let version = DcnVersion::for_device(dev.device).ok_or("unsupported DCN device")?;
+        let Some(Bar::Memory { base, size, .. }) = dev.bar(gpu::bar::MMIO_REGISTERS) else {
+            return Err("missing BAR5 MMIO");
+        };
+        let mmio = crate::mem::map_mmio(base, size.min(0x2_0000)).map_err(|_| "MMIO map failed")?;
+        Ok(Self { mmio, version })
+    }
+
+    pub fn set_primary_surface(&self, phys: u64, width: u32, height: u32, pitch_px: u32) -> Result<(), &'static str> {
+        if phys == 0 || width == 0 || height == 0 {
+            return Err("invalid scanout surface");
+        }
+        let regs = self.version.surface_regs();
+        let aligned_pitch = amd::align_dcn_pitch(pitch_px.max(width), 4).ok_or("pitch overflow")?;
+        unsafe {
+            core::ptr::write_volatile((self.mmio + regs.hubp_surface_addr_lo as u64) as *mut u32, phys as u32);
+            core::ptr::write_volatile((self.mmio + regs.hubp_surface_addr_hi as u64) as *mut u32, (phys >> 32) as u32);
+            core::ptr::write_volatile(
+                (self.mmio + regs.hubp_surface_pitch as u64) as *mut u32,
+                aligned_pitch.saturating_sub(1),
+            );
+            core::ptr::write_volatile(
+                (self.mmio + regs.hubp_surface_size as u64) as *mut u32,
+                ((height - 1) << 16) | (width - 1),
+            );
+        }
+        Ok(())
+    }
+}

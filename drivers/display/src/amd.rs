@@ -225,3 +225,42 @@ mod tests {
         assert!(vfct_vbios(&table, 1, 0, 0, AMD_VENDOR, 0x15d8).is_none());
     }
 }
+
+/// DCN HUBP0 primary surface and OTG control register byte offsets (MMIO).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DcnSurfaceRegs {
+    pub hubp_surface_addr_lo: u32,
+    pub hubp_surface_addr_hi: u32,
+    pub hubp_surface_pitch: u32,
+    pub hubp_surface_size: u32,
+    pub otg_control: u32,
+}
+
+impl DcnVersion {
+    /// Returns DCN HUBP0/OTG0 register offsets for primary framebuffer scanout.
+    pub const fn surface_regs(self) -> DcnSurfaceRegs {
+        match self {
+            DcnVersion::Dcn1 => DcnSurfaceRegs {
+                hubp_surface_addr_lo: 0x0500 * 4,
+                hubp_surface_addr_hi: 0x0501 * 4,
+                hubp_surface_pitch: 0x0504 * 4,
+                hubp_surface_size: 0x0506 * 4,
+                otg_control: 0x1B00 * 4,
+            },
+            DcnVersion::Dcn21 | DcnVersion::Dcn31 => DcnSurfaceRegs {
+                hubp_surface_addr_lo: 0x0580 * 4,
+                hubp_surface_addr_hi: 0x0581 * 4,
+                hubp_surface_pitch: 0x0584 * 4,
+                hubp_surface_size: 0x0586 * 4,
+                otg_control: 0x1B80 * 4,
+            },
+        }
+    }
+}
+
+/// Validates and aligns a linear scanout pitch (256-byte aligned for DCN HUBP).
+pub fn align_dcn_pitch(width: u32, bpp: u32) -> Option<u32> {
+    let raw = width.checked_mul(bpp)?;
+    let aligned = (raw + 255) & !255;
+    Some(aligned / bpp.max(1))
+}
