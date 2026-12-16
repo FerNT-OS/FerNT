@@ -197,7 +197,7 @@ impl Picker {
                 self.focus = 2;
                 return;
             }
-            let win = if text.starts_with('/') { format!("C:{}", text.replace('/', "\\")) } else { String::from(text) };
+            let win = if text.starts_with('/') { path::to_windows(text) } else { String::from(text) };
             match path::to_fernt(&win, &path::to_windows(&self.cwd)).and_then(|p| path::resolve(&p).map(|(p, _)| p)) {
                 Ok(p) => p,
                 Err(_) => {

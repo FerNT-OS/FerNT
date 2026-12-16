@@ -61,7 +61,7 @@ pub const ESP_PREFIX: &str = "esp/";
 /// The boot files an update may replace on the EFI system partition.
 pub const ESP_FILES: &[&str] = &["esp/EFI/FERNT/KERNEL.ELF", "esp/EFI/BOOT/BOOTX64.EFI"];
 /// Parts of the root file system that belong to the system.
-pub const SYSTEM_DIRS: &[&str] = &["bin/", "usr/", "system/", "Windows/", "opt/apps/", "etc/firmware/"];
+pub const SYSTEM_DIRS: &[&str] = &["bin/", "usr/", "system/", "FerNT/", "opt/apps/", "etc/firmware/"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -308,7 +308,7 @@ mod tests {
         for ok in [
             "bin/axis",
             "system/bin/desktop",
-            "Windows/Fonts/Lato.ttf",
+            "FerNT/Fonts/Lato.ttf",
             "esp/EFI/BOOT/BOOTX64.EFI",
             "etc/firmware/iwm-9260-46",
         ] {
@@ -324,6 +324,7 @@ mod tests {
             "home/user/a",
             "esp/EFI/FERNT/CMDLINE.TXT",
             "opt/zen/zen.exe",
+            "Windows/Fonts/Lato.ttf",
             "bin\\x",
         ] {
             assert!(!allowed_path(bad), "{bad}");

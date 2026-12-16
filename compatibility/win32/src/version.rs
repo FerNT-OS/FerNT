@@ -78,7 +78,9 @@ fn read_version(filename: *const u16) -> Result<Vec<u8>, u32> {
     let name = unsafe { path::wide_to_string(filename) }.ok_or(ERROR_INVALID_PARAMETER)?;
     let from_file = read_file_version(&name);
     match from_file {
-        Err(ERROR_FILE_NOT_FOUND) | Err(ERROR_PATH_NOT_FOUND) if builtin_named(&name) => Ok(builtin_version()),
+        Err(ERROR_FILE_NOT_FOUND) | Err(ERROR_PATH_NOT_FOUND) | Err(1812) | Err(1813) if builtin_named(&name) => {
+            Ok(builtin_version())
+        }
         r => r,
     }
 }

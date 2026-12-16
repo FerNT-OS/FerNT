@@ -652,7 +652,7 @@ Windows broker's suspended-process patching is not implemented.
 The new DirectWrite subset provides the original factory and font/face
 interfaces, local and custom font loaders, metrics, cmap lookup, sfnt
 tables, TrueType outlines and grayscale glyph coverage. Build scripts
-install the unmodified OFL-licensed Lato and KaTeX fonts in C:\Windows\Fonts
+install the unmodified OFL-licensed Lato and KaTeX fonts in C:\FerNT\Fonts
 and seed HKLM FontSubstitutes. Text layout/analysis, CFF outlines, hinting
 and newer factory interfaces are unsupported. GDI's existing atlas font
 model remains separate; this does not turn GetFontData into a TrueType API.

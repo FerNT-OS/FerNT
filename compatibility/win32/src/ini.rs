@@ -1,7 +1,7 @@
 //! Initialization files: GetPrivateProfileStringW and
 //! WritePrivateProfileStringW (kernel32). Section and key names compare
 //! case-insensitively; a file name without a directory lives in
-//! C:\Windows, as on Windows. Files are read as UTF-16 (with a BOM), UTF-8
+//! C:\FerNT, as on Windows. Files are read as UTF-16 (with a BOM), UTF-8
 //! or ANSI (Latin-1), and written back in the encoding they had (UTF-8
 //! for new files). Values in matching single or double quotes are
 //! returned without them.
@@ -38,7 +38,7 @@ enum Encoding {
 }
 
 fn file_path(name: &str) -> Result<String, u32> {
-    let win = if name.contains(['\\', '/', ':']) { String::from(name) } else { alloc::format!("C:\\Windows\\{name}") };
+    let win = if name.contains(['\\', '/', ':']) { String::from(name) } else { alloc::format!("C:\\FerNT\\{name}") };
     path::to_fernt(&win, &cwd_win())
 }
 

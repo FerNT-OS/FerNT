@@ -91,7 +91,7 @@ pub const ZEN_CONTENT_PATHS: &[(&str, u64)] = &[
     ("/etc/hostname", PATH_READ),
     ("/etc/fernt/registry/machine.reg", PATH_READ),
     // Browser payload, resources and Gecko's system fonts.
-    ("/Windows", PATH_READ),
+    ("/FerNT", PATH_READ),
     ("/opt/zen", PATH_READ),
 ];
 

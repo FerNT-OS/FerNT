@@ -4,7 +4,7 @@
    parameters); also runs on
    Windows, where the expected values were taken from DirectWrite itself.
    The font is FerNT's Lato Regular (graphics/assets/fonts/windows), at
-   C:\Windows\Fonts on FerNT or named by FERNT_TEST_FONT elsewhere. */
+   C:\FerNT\Fonts on FerNT or named by FERNT_TEST_FONT elsewhere. */
 #define COBJMACROS
 #include "common.h"
 #include <dwrite_2.h>
@@ -290,7 +290,7 @@ void __stdcall start(void) {
     check("bad gamma",IDWriteFactory_CreateCustomRenderingParams(f,0.0f,0.5f,0.5f,DWRITE_PIXEL_GEOMETRY_RGB,DWRITE_RENDERING_MODE_DEFAULT,&p)==E_INVALIDARG);
     WCHAR path[MAX_PATH];
     DWORD n=GetEnvironmentVariableW(L"FERNT_TEST_FONT",path,MAX_PATH);
-    if(!n) { const WCHAR *def=L"C:\\Windows\\Fonts\\Lato-Regular.ttf"; for(n=0;def[n];n++) path[n]=def[n]; path[n]=0; }
+    if(!n) { const WCHAR *def=L"C:\\FerNT\\Fonts\\Lato-Regular.ttf"; for(n=0;def[n];n++) path[n]=def[n]; path[n]=0; }
     IDWriteFontFile *none=NULL;
     check("missing font file",IDWriteFactory_CreateFontFileReference(f,L"C:\\no\\such.ttf",NULL,&none)==DWRITE_E_FILENOTFOUND && !none);
     IDWriteFontFace *face=face_from_file(f,path);

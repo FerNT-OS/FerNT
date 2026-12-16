@@ -771,7 +771,7 @@ fn put_file<D: fernt_ntfs::BlockDevice>(
     Ok(())
 }
 
-/// Host name, account, first-boot settings, Windows layout and the installation record.
+/// Host name, account, first-boot settings, compatibility layout and the installation record.
 fn configure<D: fernt_ntfs::BlockDevice>(fs: &mut Ntfs<D>, c: &Config) -> Result<()> {
     put_file(fs, "/etc/hostname", format!("{}\n", c.hostname).as_bytes(), 0o664, 0, ADMIN_GID)?;
     let gecos = if c.full_name.is_empty() { c.user_name.clone() } else { c.full_name.clone() };
@@ -794,7 +794,7 @@ fn configure<D: fernt_ntfs::BlockDevice>(fs: &mut Ntfs<D>, c: &Config) -> Result
     ensure_dir(fs, "/home/user/Desktop", 0o755, USER_ID, USER_ID)?;
     ensure_dir(fs, "/var/log", 0o755, 0, 0)?;
     ensure_dir(fs, "/etc/fernt", 0o755, 0, 0)?;
-    for dir in ["/FerNT", "/Program Files", "/ProgramData", "/Windows", "/Users"] {
+    for dir in ["/FerNT", "/Program Files", "/ProgramData", "/Users"] {
         ensure_dir(fs, dir, 0o755, 0, 0)?;
     }
     ensure_link(fs, "/Users/All Users", "/ProgramData")?;
@@ -936,7 +936,6 @@ pub fn verify<D: Disk>(disk: &mut D, plan: &Plan, config: &Config, boot: &[(Stri
         "/FerNT",
         "/Program Files",
         "/ProgramData",
-        "/Windows",
         "/Users",
     ] {
         lookup_path(&mut fs, path).map_err(|e| Error::Verify(format!("{path}: {e}")))?;

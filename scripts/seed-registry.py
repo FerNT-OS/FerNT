@@ -1,7 +1,7 @@
 """Writes the initial HKEY_LOCAL_MACHINE hive of the root file system
 (/etc/fernt/registry/machine.reg, the format of compatibility/win32/src/
 registry.rs): the font substitutes that map the usual Windows font names
-to the fonts FerNT ships in C:\\Windows\\Fonts (graphics/assets/fonts)."""
+to the fonts FerNT ships in C:\\FerNT\\Fonts (graphics/assets/fonts)."""
 import sys
 
 FONT_SUBSTITUTES = {

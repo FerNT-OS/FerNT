@@ -129,7 +129,7 @@ mod tests {
         for allowed in [
             "/opt/zen/zen.exe",
             "/opt/zen/xul.dll",
-            "/Windows/Fonts/Lato-Regular.ttf",
+            "/FerNT/Fonts/Lato-Regular.ttf",
             "/bin/winrun",
             "/etc/TZ",
             "/etc/hostname",

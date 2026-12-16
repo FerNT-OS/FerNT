@@ -1,11 +1,12 @@
-//! Windows path names on the FerNT VFS.
+//! Windows path names and drive letters on the FerNT VFS.
 //!
-//! `C:` is the FerNT root (`C:\home\user` is `/home/user`); `\` and `/`
-//! both separate components; `\\?\` prefixes are accepted; `NUL` is
-//! `/dev/null`. Names are matched ASCII case-insensitively, component by
-//! component, keeping each file's canonical spelling (an exact match
-//! wins, as on the VFS); new names keep the caller's spelling. Other drive
-//! letters and UNC paths do not exist (`ERROR_PATH_NOT_FOUND`).
+//! `C:` is the FerNT root; mounted volumes become `D:`, `E:`, ... in mount
+//! order. Virtual mounts (tmpfs, devfs), the ESP at `/boot` and `/tmp`/`/run`
+//! stay below `C:`. `\` and `/` both separate components; `\\?\` prefixes
+//! are accepted; `NUL` is `/dev/null`. Names are matched ASCII
+//! case-insensitively, component by component, keeping each file's canonical
+//! spelling (an exact match wins, as on the VFS); new names keep the
+//! caller's spelling. UNC paths do not exist (`ERROR_PATH_NOT_FOUND`).
 
 use crate::error::*;
 use alloc::string::String;
@@ -66,6 +67,158 @@ pub fn note_stat(path: &str, what: &str) {
 /// Longest path accepted (Windows `MAX_PATH` does not apply with `\\?\`).
 pub const MAX_PATH_CHARS: usize = 4096;
 
+static DRIVES: os_std::sync::Mutex<Option<Vec<(char, String)>>> = os_std::sync::Mutex::new(None);
+
+fn load_drives() -> Vec<(char, String)> {
+    let mut out = alloc::vec![('C', String::from("/"))];
+    let mut devs = Vec::new();
+    if let Ok(st) = os_sys::stat("/") {
+        devs.push(st.dev);
+    }
+    let Ok(mounts) = os_std::system::mounts() else { return out };
+    let mut letter = b'D';
+    for m in mounts {
+        let raw = fernt_abi::ipc::field_str(&m.path);
+        let path = if raw == "/" { "/" } else { raw.trim_end_matches('/') };
+        let fstype = fernt_abi::ipc::field_str(&m.fstype);
+        if path == "/" {
+            if !devs.contains(&m.dev) {
+                devs.push(m.dev);
+            }
+            continue;
+        }
+        if matches!(fstype, "tmpfs" | "devfs" | "proc" | "sysfs") {
+            continue;
+        }
+        if path == "/boot"
+            || path.starts_with("/boot/")
+            || path == "/dev"
+            || path.starts_with("/dev/")
+            || path == "/proc"
+            || path.starts_with("/proc/")
+            || path == "/sys"
+            || path.starts_with("/sys/")
+            || path == "/tmp"
+            || path.starts_with("/tmp/")
+            || path == "/run/media"
+            || path == "/run"
+            || (path.starts_with("/run/") && !path.starts_with("/run/media/"))
+        {
+            continue;
+        }
+        if devs.contains(&m.dev) {
+            continue;
+        }
+        if letter > b'Z' {
+            break;
+        }
+        devs.push(m.dev);
+        out.push((letter as char, String::from(path)));
+        letter += 1;
+    }
+    out
+}
+
+fn cached_drives() -> Vec<(char, String)> {
+    let mut g = DRIVES.lock().unwrap();
+    if g.is_none() {
+        *g = Some(load_drives());
+    }
+    g.as_ref().unwrap().clone()
+}
+
+fn mount_path(path: &str) -> bool {
+    path == "/mnt"
+        || path.starts_with("/mnt/")
+        || path == "/media"
+        || path.starts_with("/media/")
+        || path == "/run/media"
+        || path.starts_with("/run/media/")
+}
+
+fn maybe_refresh(path: &str) {
+    let path = if path.is_empty() { "/" } else { path };
+    let mut g = DRIVES.lock().unwrap();
+    let covered = match &*g {
+        None => false,
+        Some(list) => list.iter().skip(1).any(|(_, r)| {
+            path == r.as_str()
+                || (path.len() > r.len() && path.starts_with(r.as_str()) && path.as_bytes()[r.len()] == b'/')
+        }),
+    };
+    if g.is_none() || (mount_path(path) && !covered) {
+        *g = Some(load_drives());
+    }
+}
+
+/// Every Windows drive letter and the FerNT path at its root, refreshed
+/// from the mount table.
+pub fn drives() -> Vec<(char, String)> {
+    let list = load_drives();
+    *DRIVES.lock().unwrap() = Some(list.clone());
+    list
+}
+
+/// The FerNT path at the root of drive `letter`, if the drive exists.
+pub fn drive_root(letter: char) -> Option<String> {
+    let l = letter.to_ascii_uppercase();
+    if l == 'C' {
+        return Some(String::from("/"));
+    }
+    if let Some((_, r)) = cached_drives().into_iter().find(|(c, _)| *c == l) {
+        return Some(r);
+    }
+    drives().into_iter().find(|(c, _)| *c == l).map(|(_, r)| r)
+}
+
+/// The drive letter and mount root that contain a FerNT path.
+pub fn drive_for_fernt(path: &str) -> (char, String) {
+    let path = if path.is_empty() { "/" } else { path };
+    maybe_refresh(path);
+    let mut best = ('C', String::from("/"));
+    let mut best_len = 0usize;
+    for (l, r) in cached_drives() {
+        if l == 'C' || r == "/" {
+            continue;
+        }
+        if path == r || (path.len() > r.len() && path.starts_with(r.as_str()) && path.as_bytes()[r.len()] == b'/') {
+            if r.len() > best_len {
+                best_len = r.len();
+                best = (l, r);
+            }
+        }
+    }
+    best
+}
+
+pub fn is_drive_root(path: &str) -> bool {
+    let path = if path.is_empty() { "/" } else { path };
+    let (_, root) = drive_for_fernt(path);
+    path == root
+}
+
+/// `X:` as its DOS device name (`\Device\HarddiskVolumeN`).
+pub fn dos_device(letter: char) -> Option<String> {
+    let l = letter.to_ascii_uppercase();
+    if !l.is_ascii_uppercase() {
+        return None;
+    }
+    let i = cached_drives().iter().position(|(c, _)| *c == l)?;
+    Some(alloc::format!("\\Device\\HarddiskVolume{}", i + 1))
+}
+
+/// A Windows path in NT device form (`\Device\HarddiskVolumeN\...`).
+pub fn nt_path(win: &str) -> String {
+    let b = win.as_bytes();
+    let letter = if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+        b[0].to_ascii_uppercase() as char
+    } else {
+        'C'
+    };
+    let dev = dos_device(letter).unwrap_or_else(|| String::from("\\Device\\HarddiskVolume1"));
+    alloc::format!("{dev}{}", win.get(2..).unwrap_or(""))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Special {
     Null,
@@ -86,25 +239,26 @@ pub fn to_fernt(win: &str, cwd: &str) -> Result<String, u32> {
     if p.starts_with("\\\\") {
         return Err(ERROR_PATH_NOT_FOUND); // UNC
     }
+    let cwd_drive = if cwd.len() >= 2 && cwd.as_bytes()[1] == b':' && cwd.as_bytes()[0].is_ascii_alphabetic() {
+        cwd.as_bytes()[0].to_ascii_uppercase() as char
+    } else {
+        'C'
+    };
     let b = p.as_bytes();
-    let (rooted, rest): (bool, &str) = if b.len() >= 2 && b[1] == b':' {
-        if !b[0].eq_ignore_ascii_case(&b'c') {
-            return Err(ERROR_PATH_NOT_FOUND);
+    let (target, rooted, rest): (char, bool, &str) = if b.len() >= 2 && b[1] == b':' {
+        if !b[0].is_ascii_alphabetic() {
+            return Err(ERROR_INVALID_NAME);
         }
         let r = &p[2..];
-        if r.starts_with('\\') {
-            (true, r)
-        } else {
-            // "C:foo" is relative to the current directory of drive C.
-            (false, r)
-        }
+        (b[0].to_ascii_uppercase() as char, r.starts_with('\\'), r)
     } else {
-        (p.starts_with('\\'), p.as_str())
+        (cwd_drive, p.starts_with('\\'), p.as_str())
     };
+    let root = drive_root(target).ok_or(ERROR_PATH_NOT_FOUND)?;
     let mut parts: Vec<&str> = Vec::new();
-    if !rooted {
-        let c = cwd.get(2..).unwrap_or("\\");
-        parts.extend(c.split('\\').filter(|s| !s.is_empty()));
+    if !rooted && target == cwd_drive {
+        let c = if cwd.len() >= 2 && cwd.as_bytes()[1] == b':' { &cwd[2..] } else { cwd };
+        parts.extend(c.split('\\').filter(|s| !s.is_empty() && *s != "." && *s != ".."));
     }
     for comp in rest.split('\\') {
         match comp {
@@ -122,8 +276,13 @@ pub fn to_fernt(win: &str, cwd: &str) -> Result<String, u32> {
             }
         }
     }
-    let mut out = String::from("/");
-    out.push_str(&parts.join("/"));
+    let mut out = root;
+    if !parts.is_empty() {
+        if out != "/" {
+            out.push('/');
+        }
+        out.push_str(&parts.join("/"));
+    }
     Ok(out)
 }
 
@@ -142,14 +301,23 @@ pub fn special(win: &str) -> Option<Special> {
     }
 }
 
-/// The FerNT path back as a Windows path.
+/// The FerNT path back as a Windows path on its drive.
 pub fn to_windows(fernt: &str) -> String {
-    let mut s = String::from("C:");
-    if fernt == "/" {
-        s.push('\\');
-    } else {
-        s.push_str(&fernt.replace('/', "\\"));
+    let path = if fernt.is_empty() { "/" } else { fernt };
+    let (letter, root) = drive_for_fernt(path);
+    let mut s = String::new();
+    s.push(letter);
+    s.push(':');
+    s.push('\\');
+    if path == root || (root == "/" && path == "/") {
+        return s;
     }
+    let rest = if root == "/" {
+        path.strip_prefix('/').unwrap_or(path)
+    } else {
+        path.strip_prefix(root.as_str()).unwrap_or("").trim_start_matches('/')
+    };
+    s.push_str(&rest.replace('/', "\\"));
     s
 }
 
