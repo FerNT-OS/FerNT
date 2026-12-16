@@ -400,6 +400,10 @@ struct AppStore {
     pwsh_btn: Button,
     vcredist_btn: Button,
     gpu_btn: Button,
+    uninstall_zen: Button,
+    uninstall_vscode: Button,
+    uninstall_pwsh: Button,
+    scroll: i32,
 }
 
 impl AppStore {
@@ -435,11 +439,16 @@ impl App for AppStore {
     fn layout(&mut self, w: u32, _h: u32, _cx: &mut Ctx) {
         let pad = 28i32;
         let x = w as i32 - pad - 180;
-        self.zen_btn.rect = Rect::new(x, 114, 160, 32);
-        self.vscode_btn.rect = Rect::new(x, 214, 160, 32);
-        self.pwsh_btn.rect = Rect::new(x, 314, 160, 32);
-        self.vcredist_btn.rect = Rect::new(x, 414, 160, 32);
-        self.gpu_btn.rect = Rect::new(x, 514, 160, 32);
+        let ux = x - 110;
+        let off = self.scroll;
+        self.zen_btn.rect = Rect::new(x, 114 - off, 160, 32);
+        self.uninstall_zen.rect = Rect::new(ux, 114 - off, 96, 32);
+        self.vscode_btn.rect = Rect::new(x, 214 - off, 160, 32);
+        self.uninstall_vscode.rect = Rect::new(ux, 214 - off, 96, 32);
+        self.pwsh_btn.rect = Rect::new(x, 314 - off, 160, 32);
+        self.uninstall_pwsh.rect = Rect::new(ux, 314 - off, 96, 32);
+        self.vcredist_btn.rect = Rect::new(x, 414 - off, 160, 32);
+        self.gpu_btn.rect = Rect::new(x, 514 - off, 160, 32);
     }
 
     fn wait_items(&self) -> Vec<WaitItem> {
@@ -471,6 +480,26 @@ impl App for AppStore {
         }
         if matches!(self.gpu_btn.event(&ev, false), Response::Activated(_)) {
             self.start_install(AppId::GpuFirmware);
+            return true;
+        }
+        if Self::is_zen_installed() && matches!(self.uninstall_zen.event(&ev, false), Response::Activated(_)) {
+            let _ = fs::remove_dir_all(ZEN_DIR);
+            let _ = fs::remove_file("/FerNT/Share/Applications/95-zen.app");
+            let _ = fs::remove_file("/Users/user/Desktop/95-zen.app");
+            return true;
+        }
+        if Self::is_vscode_installed() && matches!(self.uninstall_vscode.event(&ev, false), Response::Activated(_)) {
+            let _ = fs::remove_dir_all(VSCODE_DIR);
+            let _ = fs::remove_file("/FerNT/Share/Applications/96-vscode.app");
+            let _ = fs::remove_file("/Users/user/Desktop/96-vscode.app");
+            return true;
+        }
+        if Self::is_pwsh_installed() && matches!(self.uninstall_pwsh.event(&ev, false), Response::Activated(_)) {
+            let _ = fs::remove_dir_all(PWSH_DIR);
+            return true;
+        }
+        if let Ui::Wheel { dy, .. } = ev {
+            self.scroll = (self.scroll - dy * 24).clamp(0, 120);
             return true;
         }
         false
@@ -531,6 +560,10 @@ impl App for AppStore {
         ];
 
         for (id, title, desc, installed, y, btn) in items {
+            let y = y - self.scroll;
+            if y < 68 {
+                continue;
+            }
             let card = Rect::new(pad, y, w.saturating_sub(pad as u32 * 2), 88);
             p.card(card, 10, t.raised, t.border);
             p.text(FontKind::Bold, card.x + 16, card.y + 12, title, t.text);
@@ -561,6 +594,12 @@ impl App for AppStore {
                 p.card(Rect::new(bar.x, bar.y, fill_w.max(10), bar.h), 6, t.accent, t.accent);
             }
             btn.draw(p, false);
+            match id {
+                AppId::Zen if installed => self.uninstall_zen.draw(p, false),
+                AppId::VsCode if installed => self.uninstall_vscode.draw(p, false),
+                AppId::Pwsh if installed => self.uninstall_pwsh.draw(p, false),
+                _ => {}
+            }
         }
 
         if let Stage::Failed(e) = &stage {
@@ -601,6 +640,10 @@ fn main() -> i32 {
             if AppStore::is_gpu_fw_installed() { "Reinstall" } else { "Install" },
             ButtonStyle::Primary,
         ),
+        uninstall_zen: Button::new(6, "Uninstall", ButtonStyle::Secondary),
+        uninstall_vscode: Button::new(7, "Uninstall", ButtonStyle::Secondary),
+        uninstall_pwsh: Button::new(8, "Uninstall", ButtonStyle::Secondary),
+        scroll: 0,
     };
     let spec = WindowSpec::normal("FerNT App Installer", 760, 620);
     run_app("appstore", spec, &mut app)

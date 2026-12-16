@@ -47,6 +47,22 @@ path = "src/bin/ipconfig.rs"
 name = "whoami"
 path = "src/bin/whoami.rs"
 
+[[bin]]
+name = "ls"
+path = "src/bin/ls.rs"
+
+[[bin]]
+name = "cat"
+path = "src/bin/cat.rs"
+
+[[bin]]
+name = "rm"
+path = "src/bin/rm.rs"
+
+[[bin]]
+name = "systeminfo"
+path = "src/bin/systeminfo.rs"
+
 [dependencies]
 fernt-shell = { path = "../shell" }
 pe-rt = { path = "../../runtime/pe-rt" }
