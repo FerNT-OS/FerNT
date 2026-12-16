@@ -695,10 +695,15 @@ pub fn sys_accept(h: u64, peer: u64, flags: u64) -> Result<u64, Errno> {
     SOCKETS.lock().push(Arc::downgrade(&obj));
     // Readiness of the new socket.
     with_stack(|_| ());
-    let handle = process::add_object(Object::Socket(obj))?;
     if peer != 0 {
-        put_user(peer, &to_sa(remote))?;
+        if let Err(e) = put_user(peer, &to_sa(remote)) {
+            // Nobody can hold the connection: close it instead of leaking it.
+            CLOSING.lock().push((conn, false));
+            wake();
+            return Err(e);
+        }
     }
+    let handle = process::add_object(Object::Socket(obj))?;
     Ok(handle)
 }
 
@@ -731,13 +736,22 @@ pub fn sys_connect(h: u64, addr: u64) -> Result<u64, Errno> {
                     let local = s.state.lock().bound;
                     let id = stack_call(|st| st.tcp_connect(local, remote))?;
                     let mut g = s.state.lock();
-                    g.id = Some(id);
-                    // The stack socket now owns the local port; stop
-                    // reporting the bind reservation and never reuse it.
-                    g.bound = None;
-                    drop(g);
-                    with_stack(|_| ());
-                    (id, true)
+                    if let Some(existing) = g.id {
+                        // A concurrent connect won this socket: drop the
+                        // duplicate and follow the winner instead.
+                        drop(g);
+                        CLOSING.lock().push((id, true));
+                        wake();
+                        (existing, false)
+                    } else {
+                        g.id = Some(id);
+                        // The stack socket now owns the local port; stop
+                        // reporting the bind reservation and never reuse it.
+                        g.bound = None;
+                        drop(g);
+                        with_stack(|_| ());
+                        (id, true)
+                    }
                 }
             };
             if !started {
