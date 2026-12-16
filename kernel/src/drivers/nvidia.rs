@@ -333,3 +333,50 @@ impl fernt_gpu::GpuCopyEngine for NvidiaCopyEngine {
         Err(fernt_gpu::CopyError::NotReady)
     }
 }
+
+/// Native NVIDIA NVDisplay scanout surface controller (BAR0 PDISPLAY).
+#[allow(dead_code)]
+pub struct NvidiaDisplay {
+    bar0: u64,
+}
+
+#[allow(dead_code)]
+impl NvidiaDisplay {
+    pub fn new(dev: &pci::Device) -> Result<Self, &'static str> {
+        let Some(Bar::Memory { base, size, .. }) = dev.bar(0) else {
+            return Err("missing BAR0");
+        };
+        if size < 0x62_0000 {
+            return Err("BAR0 smaller than PDISPLAY window");
+        }
+        let bar0 = crate::mem::map_mmio(base, 0x62_0000).map_err(|_| "BAR0 map failed")?;
+        Ok(Self { bar0 })
+    }
+
+    pub fn set_scanout_surface(
+        &self,
+        phys: u64,
+        width: u32,
+        height: u32,
+        pitch_bytes: u32,
+    ) -> Result<(), &'static str> {
+        if phys == 0 || width == 0 || height == 0 || pitch_bytes == 0 {
+            return Err("invalid scanout parameters");
+        }
+        let boot0 = unsafe { core::ptr::read_volatile(self.bar0 as *const u32) };
+        if boot0 == 0 || boot0 == 0xFFFF_FFFF {
+            return Err("GPU fallen off bus");
+        }
+        // Program PDISPLAY head-0 primary surface base & size when display engine is active.
+        let disp_cap = unsafe { core::ptr::read_volatile((self.bar0 + 0x61_0000) as *const u32) };
+        if disp_cap == 0 || disp_cap == 0xFFFF_FFFF {
+            return Err("PDISPLAY engine inactive");
+        }
+        unsafe {
+            core::ptr::write_volatile((self.bar0 + 0x61_0860) as *mut u32, (phys >> 8) as u32);
+            core::ptr::write_volatile((self.bar0 + 0x61_0864) as *mut u32, (height << 16) | width);
+            core::ptr::write_volatile((self.bar0 + 0x61_0868) as *mut u32, pitch_bytes);
+        }
+        Ok(())
+    }
+}
