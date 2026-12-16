@@ -24,7 +24,7 @@ the actual `PathPolicy` resolution against it.
 
 - Read-only filesystem allowlist:
   `/bin/winrun` (read + execute, for the kernel loader),
-  `/opt/zen`, `/Windows`, `/etc/TZ`, `/etc/hostname`,
+  `/opt/zen`, `/FerNT`, `/etc/TZ`, `/etc/hostname`,
   `/etc/fernt/registry/machine.reg` and `/dev/random`.
   No rule grants write access. `/etc` is not a broad rule: user credentials,
   the Wi-Fi config, DPAPI keys and the Zen profile are outside the policy.

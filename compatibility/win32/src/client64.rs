@@ -107,7 +107,7 @@ fn module_rows() -> Vec<ModuleRow> {
             } else {
                 crate::loader::image_containing(base).map_or(0, |(_, s)| s as u32)
             };
-            let path = kernel32::module_name(base).unwrap_or_else(|| alloc::format!("C:\\Windows\\System32\\{name}"));
+            let path = kernel32::module_name(base).unwrap_or_else(|| alloc::format!("C:\\FerNT\\System32\\{name}"));
             Some((base, size, name, path))
         })
         .collect()
@@ -302,9 +302,9 @@ fn volume_guid_path(dev: u64) -> String {
 }
 
 /// GetVolumeNameForVolumeMountPointW: the GUID path of the volume mounted
-/// at a mount point. "C:\" is the FerNT root; a mount point is a root
-/// directory of a mounted volume ("C:\mnt\usb\"). The name needs its
-/// trailing backslash, as on Windows.
+/// at a mount point. "C:\" is the FerNT root; a mount point is a drive root
+/// of a mounted volume ("D:\"). The name needs its trailing backslash, as
+/// on Windows.
 extern "win64" fn GetVolumeNameForVolumeMountPointW(mount: *const u16, out: *mut u16, len: u32) -> Bool {
     const ERROR_NOT_A_REPARSE_POINT: u32 = 4390;
     // SAFETY: a NUL-terminated path.

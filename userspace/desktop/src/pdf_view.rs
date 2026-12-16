@@ -1,7 +1,7 @@
 //! The PDF viewer built into Files: pages rendered by `fernt_media::pdf` on
 //! a thread of their own, shown one under the other with scrolling,
 //! page navigation and zoom. Fonts a document does not embed are drawn
-//! with the system fonts in /Windows/Fonts.
+//! with the system fonts in /FerNT/Fonts.
 //!
 //! Keys: Up/Down and the wheel scroll, Page Up/Page Down move by a page,
 //! Home/End go to the first/last page, + and - zoom, 0 fits the width.
@@ -27,7 +27,7 @@ use os_std::thread;
 const GAP: i64 = 14;
 /// Rendered pages kept in memory.
 const KEEP: usize = 8;
-const FONT_DIR: &str = "/Windows/Fonts";
+const FONT_DIR: &str = "/FerNT/Fonts";
 
 const F3: u16 = key::F1 + 2;
 /// Matches kept from one search. A single letter in a long book matches

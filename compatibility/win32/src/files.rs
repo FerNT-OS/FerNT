@@ -314,7 +314,7 @@ extern "win64" fn GetShortPathNameW(src: *const u16, buf: *mut u16, len: u32) ->
 }
 
 /// The path an open handle was opened with, in DOS form (with the
-/// long-path prefix), NT device form (HarddiskVolume1) or volume-relative.
+/// long-path prefix), NT device form (HarddiskVolumeN) or volume-relative.
 extern "win64" fn GetFinalPathNameByHandleW(h: u64, buf: *mut u16, len: u32, flags: u32) -> u32 {
     let f = match objects::file(h) {
         Ok(f) if !f.path.is_empty() => f,
@@ -324,10 +324,10 @@ extern "win64" fn GetFinalPathNameByHandleW(h: u64, buf: *mut u16, len: u32, fla
     let win = path::to_windows(&f.path);
     let rest = win.get(2..).unwrap_or("\\");
     let s = match flags & 0x7 {
-        0 => alloc::format!("\\\\?\\{win}"),                    // VOLUME_NAME_DOS
-        2 => alloc::format!("\\Device\\HarddiskVolume1{rest}"), // VOLUME_NAME_NT
-        4 => String::from(rest),                                // VOLUME_NAME_NONE
-        _ => return fail(ERROR_NOT_SUPPORTED, 0),               // VOLUME_NAME_GUID
+        0 => alloc::format!("\\\\?\\{win}"),      // VOLUME_NAME_DOS
+        2 => path::nt_path(&win),                 // VOLUME_NAME_NT
+        4 => String::from(rest),                  // VOLUME_NAME_NONE
+        _ => return fail(ERROR_NOT_SUPPORTED, 0), // VOLUME_NAME_GUID
     };
     kernel32::out_w(&s, buf, len)
 }

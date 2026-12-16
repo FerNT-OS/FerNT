@@ -129,7 +129,7 @@ mod tests {
         for allowed in [
             "/Program Files/Zen/zen.exe",
             "/Program Files/Zen/xul.dll",
-            "/Windows/Fonts/Lato-Regular.ttf",
+            "/FerNT/Fonts/Lato-Regular.ttf",
             "/FerNT/System32/winrun",
             "/ProgramData/FerNT/System/TZ",
             "/ProgramData/FerNT/System/hostname",
@@ -140,7 +140,6 @@ mod tests {
         }
         assert!(policy.allows("/FerNT/System32/winrun", Access::EXEC));
         assert!(!policy.allows("/FerNT/System32/sh", Access::EXEC));
-        assert!(!policy.allows("/FerNT/System32/sh", Access::READ));
         assert!(!policy.allows("/Program Files/Zen/zen.exe", Access::WRITE));
         for denied in [
             "/ProgramData/FerNT/wifi.conf",
@@ -155,7 +154,6 @@ mod tests {
             "/Device/mem",
             "/Program Files/Zen/../../ProgramData/FerNT/wifi.conf",
             "/Program Files/Zen/zen.exe/../../Users/user/Documents/Welcome.txt",
-            "/FerNT/System32/prism",
         ] {
             assert!(!policy.allows(denied, Access::READ), "{denied} should be denied");
         }

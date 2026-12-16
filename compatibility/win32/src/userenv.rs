@@ -157,7 +157,7 @@ extern "win64" fn CreateEnvironmentBlock(out: *mut u64, token: u64, inherit: i32
         let root = all
             .iter()
             .find(|(n, _)| n.eq_ignore_ascii_case("SystemRoot"))
-            .map_or(String::from("C:\\Windows"), |(_, v)| v.clone());
+            .map_or(String::from("C:\\FerNT"), |(_, v)| v.clone());
         set(&mut vars, (String::from("TEMP"), alloc::format!("{root}\\TEMP")));
         set(&mut vars, (String::from("TMP"), alloc::format!("{root}\\TEMP")));
     } else {

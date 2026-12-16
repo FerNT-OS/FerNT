@@ -27,6 +27,7 @@ use ondisk::*;
 const META_STREAM: &str = "fernt.meta";
 const META_MAGIC: &[u8; 4] = b"FMT1";
 const RESIDENT_DATA_MAX: usize = 512;
+const MFT_BITMAP_RESIDENT_MAX: u64 = 512;
 
 #[derive(Debug, Clone)]
 pub struct FormatOptions<'a> {
@@ -302,6 +303,9 @@ pub fn format<D: BlockDevice>(disk: &mut D, opts: &FormatOptions<'_>) -> Result<
     let records_raw = core::cmp::max(1024u64, total_clusters / 64);
     let mft_records = ((records_raw + 3) / 4 * 4) as u32;
     let mft_clusters = mft_records as u64 / 4;
+    let mft_bits_len = ceil_div(mft_records as u64, 8);
+    let mft_bits_nonresident = mft_bits_len > MFT_BITMAP_RESIDENT_MAX;
+    let mft_bits_clusters = if mft_bits_nonresident { ceil_div(mft_bits_len, CLUSTER_SIZE as u64) } else { 0 };
     let mft_lcn = 4u64;
     let mftmirr_lcn = 1u64;
     let bitmap_lcn = mft_lcn + mft_clusters;
@@ -311,7 +315,8 @@ pub fn format<D: BlockDevice>(disk: &mut D, opts: &FormatOptions<'_>) -> Result<
     let attrdef_lcn = log_lcn + 1;
     let upcase_lcn = attrdef_lcn + 1;
     let upcase_clusters = 32u64;
-    let reserved_end = upcase_lcn + upcase_clusters;
+    let mft_bits_lcn = upcase_lcn + upcase_clusters;
+    let reserved_end = mft_bits_lcn + mft_bits_clusters;
     if reserved_end + 16 > total_clusters {
         return Err(FsError::NoSpace);
     }
@@ -350,6 +355,19 @@ pub fn format<D: BlockDevice>(disk: &mut D, opts: &FormatOptions<'_>) -> Result<
         write_cluster_raw(disk, upcase_lcn + i as u64, &data)?;
     }
 
+    let mft_bits_buf_len =
+        if mft_bits_nonresident { (mft_bits_clusters * CLUSTER_SIZE as u64) as usize } else { mft_bits_len as usize };
+    let mut mft_bits = vec![0u8; mft_bits_buf_len];
+    for bit in 0..16u64 {
+        set_bit(&mut mft_bits, bit);
+    }
+    if mft_bits_nonresident {
+        for i in 0..mft_bits_clusters {
+            let start = i as usize * CLUSTER_SIZE as usize;
+            write_cluster_raw(disk, mft_bits_lcn + i, &mft_bits[start..start + CLUSTER_SIZE as usize])?;
+        }
+    }
+
     let root_ref = mft_ref(ROOT_INO, 1);
     let system_flags = FILE_ATTR_HIDDEN | FILE_ATTR_SYSTEM;
     let dir_flags = system_flags | FILE_ATTR_I30_INDEX_PRESENT;
@@ -365,11 +383,16 @@ pub fn format<D: BlockDevice>(disk: &mut D, opts: &FormatOptions<'_>) -> Result<
         vec![Run { lcn: Some(mft_lcn), len: mft_clusters }],
         mft_records as u64 * MFT_RECORD_SIZE as u64,
     ));
-    let mut mft_bits = vec![0u8; ceil_div(mft_records as u64, 8) as usize];
-    for bit in 0..16u64 {
-        set_bit(&mut mft_bits, bit);
+    if mft_bits_nonresident {
+        mft.attrs.push(Attr::non_resident(
+            AT_BITMAP,
+            "",
+            vec![Run { lcn: Some(mft_bits_lcn), len: mft_bits_clusters }],
+            mft_bits_len,
+        ));
+    } else {
+        mft.attrs.push(Attr::resident(AT_BITMAP, "", mft_bits));
     }
-    mft.attrs.push(Attr::resident(AT_BITMAP, "", mft_bits));
     push_record(mft);
 
     // 1: $MFTMirr
@@ -850,10 +873,9 @@ impl<D: BlockDevice> Ntfs<D> {
     pub(crate) fn mft_bitmap_set(&mut self, ino: u32, used: bool) -> Result<()> {
         let mut rec0 = self.read_record(0)?;
         let i = rec0.find_attr(AT_BITMAP, "").ok_or(FsError::Corrupt("$MFT bitmap missing"))?;
-        let mut bits = match &rec0.attrs[i].data {
-            AttrData::Resident(v) => v.clone(),
-            _ => return Err(FsError::Corrupt("$MFT bitmap not resident")),
-        };
+        let attr = rec0.attrs[i].clone();
+        let mut bits = vec![0u8; attr.value_len() as usize];
+        self.attr_read_data(&attr, 0, &mut bits)?;
         let need = (ino as usize / 8) + 1;
         if bits.len() < need {
             bits.resize(need, 0);
@@ -863,15 +885,19 @@ impl<D: BlockDevice> Ntfs<D> {
         } else {
             clear_bit(&mut bits, ino as u64);
         }
-        rec0.attrs[i].data = AttrData::Resident(bits);
+        if matches!(&rec0.attrs[i].data, AttrData::Resident(_)) {
+            rec0.attrs[i].data = AttrData::Resident(bits);
+        } else {
+            self.attr_write_data(&attr, 0, &bits)?;
+        }
         self.write_record(&rec0)
     }
 
     pub(crate) fn alloc_mft_record(&mut self) -> Result<(u32, u16)> {
         let rec0 = self.read_record(0)?;
-        let v =
-            rec0.attr(AT_BITMAP, "").and_then(|a| a.resident_value()).ok_or(FsError::Corrupt("$MFT bitmap missing"))?;
-        let bits = v.to_vec();
+        let attr = rec0.attr(AT_BITMAP, "").ok_or(FsError::Corrupt("$MFT bitmap missing"))?.clone();
+        let mut bits = vec![0u8; attr.value_len() as usize];
+        self.attr_read_data(&attr, 0, &mut bits)?;
         let max = self.geo.mft_records;
         let mut found = None;
         for ino in 16..max {

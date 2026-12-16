@@ -198,12 +198,11 @@ fn copy_archive(fs: &mut Ntfs<Vec<u8>>, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn ensure_windows_layout(fs: &mut Ntfs<Vec<u8>>) -> Result<(), String> {
+fn ensure_compat_layout(fs: &mut Ntfs<Vec<u8>>) -> Result<(), String> {
     let root = ROOT_INO;
     ensure_dir(fs, root, "FerNT", 0o755)?;
     ensure_dir(fs, root, "Program Files", 0o755)?;
     ensure_dir(fs, root, "ProgramData", 0o755)?;
-    ensure_dir(fs, root, "Windows", 0o755)?;
     let users = ensure_dir(fs, root, "Users", 0o755)?;
     ensure_link(fs, users, "All Users", "/ProgramData")?;
     if let Ok((home, _)) = fs.lookup_case_insensitive(root, "home") {
@@ -242,7 +241,7 @@ fn main() {
             std::process::exit(1);
         }
     }
-    ensure_windows_layout(&mut fs).expect("windows layout");
+    ensure_compat_layout(&mut fs).expect("compatibility layout");
     let report = fs.check().expect("check NTFS image");
     println!(
         "check: records={} files={} dirs={} clusters used={} free={}",

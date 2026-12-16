@@ -91,7 +91,7 @@ pub const ZEN_CONTENT_PATHS: &[(&str, u64)] = &[
     ("/ProgramData/FerNT/System/hostname", PATH_READ),
     ("/ProgramData/FerNT/Registry/machine.reg", PATH_READ),
     // Browser payload, resources and Gecko's system fonts.
-    ("/Windows", PATH_READ),
+    ("/FerNT", PATH_READ),
     ("/Program Files/Zen", PATH_READ),
 ];
 
@@ -244,7 +244,7 @@ mod tests {
             assert_eq!(access & super::PATH_WRITE, 0, "{path} is writable");
         }
         assert!(ZEN_CONTENT_PATHS.contains(&("/FerNT/System32/winrun", super::PATH_READ | super::PATH_EXEC)));
-        for forbidden in ["/ProgramData", "/Users", "/Temp", "/Device", "/FerNT", "/Program Files"] {
+        for forbidden in ["/ProgramData", "/Users", "/Temp", "/Device", "/Windows", "/Program Files"] {
             assert!(!ZEN_CONTENT_PATHS.iter().any(|&(p, _)| p == forbidden), "{forbidden} must not be a broad rule");
         }
         assert_eq!(

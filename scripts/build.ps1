@@ -140,11 +140,14 @@ if (-not $NoZen -and -not $NoInit -and -not $KeepRoot) {
         $wallDir = Join-Path $stage 'FerNT\Share\Wallpapers'
         New-Item -ItemType Directory -Force $wallDir | Out-Null
         Copy-Item $wallOut (Join-Path $wallDir 'default.osxi')
-        # Fonts for Windows programs (C:\Windows\Fonts) and the registry's
+        # Fonts for Windows programs (C:\FerNT\Fonts) and the registry's
         # substitutes for the usual Windows font names.
-        $fontDir = Join-Path $stage 'Windows\Fonts'
+        $fontDir = Join-Path $stage 'FerNT\Fonts'
         New-Item -ItemType Directory -Force $fontDir | Out-Null
         Copy-Item (Join-Path $Root 'graphics\assets\fonts\windows\*') $fontDir
+        $sysDir = Join-Path $stage 'FerNT\System32'
+        New-Item -ItemType Directory -Force $sysDir | Out-Null
+        Invoke-Checked 'system DLLs' { python (Join-Path $PSScriptRoot 'gen-system-dlls.py') $sysDir }
         $regDir = Join-Path $stage 'ProgramData\FerNT\Registry'
         New-Item -ItemType Directory -Force $regDir | Out-Null
         $registryArgs = @(if ($ZenDirectory -and -not $NoInit) { '--zen' })

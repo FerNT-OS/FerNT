@@ -3,9 +3,10 @@
 //! and TLS-callback notifications, and the run-time loader API behind
 //! `LoadLibrary`, `GetProcAddress`, `GetModuleHandle` and `FreeLibrary`.
 //!
-//! Search order for a DLL name: the FerNT built-in system DLLs (ntdll,
-//! kernel32, kernelbase, user32, gdi32, ws2_32: like Windows' KnownDLLs,
-//! they cannot be replaced by a file), then the program's directory, then
+//! System DLLs are PE32+ forwarder files in `/FerNT/System32` whose exports
+//! target hidden width-agnostic built-in backends (winrun's compiled tables).
+//! Search order for a DLL name: the System32 forwarder (64-bit), the built-in
+//! table (fallback, and first for PE32), then the program's directory and
 //! the current directory (names matched case-insensitively).
 //!
 //! Windows code is never called while the loader lock is held: linking and
@@ -26,6 +27,11 @@ use fernt_pe_loader::link::{normalize, BuiltinModule, Host, Kind, LinkError, Lin
 use os_std::ipc::{Mapping, OwnedHandle};
 use os_std::sync::Mutex;
 use os_std::time::Instant;
+
+/// Forwarder target DLL prefix for the hidden in-process backends.
+const BACKEND_PREFIX: &str = "fernt.backend.";
+/// FerNT path of the FerNT system directory (C:\FerNT\System32).
+const SYSTEM_DIR: &str = "/FerNT/System32";
 
 pub const DLL_PROCESS_DETACH: u32 = 0;
 pub const DLL_PROCESS_ATTACH: u32 = 1;
@@ -477,8 +483,12 @@ impl AsMut<[u8]> for WritableImage {
 
 struct WinHost {
     builtins: Vec<Arc<Builtin>>,
+    /// Hidden backends (`fernt.backend.<dll>`) behind the System32 wrappers.
+    backends: Vec<Arc<Builtin>>,
     /// FerNT directories searched for DLL files.
     search: Vec<String>,
+    /// Prefer a System32 PE DLL over the in-process built-in table.
+    prefer_system: bool,
     /// LoadLibrary with a path: (normalised name, FerNT path).
     explicit: Option<(String, String)>,
     images: Vec<Image>,
@@ -533,10 +543,12 @@ fn map_pe(p: &str) -> Result<Option<FileView>, LinkError> {
 impl WinHost {
     /// The host for `winrun`. `bridge` is the 32-bit bridge when the caller
     /// has one; it is only used by PE32 images.
-    fn new(search: Vec<String>, bridge: Option<wow64::Bridge>) -> WinHost {
+    fn new(search: Vec<String>, bridge: Option<wow64::Bridge>, prefer_system: bool) -> WinHost {
         WinHost {
             builtins: builtins(),
+            backends: Vec::new(),
             search,
+            prefer_system,
             explicit: None,
             images: Vec::new(),
             starts: Vec::new(),
@@ -560,7 +572,48 @@ impl WinHost {
 
     /// The Windows path of a module (built-ins: the system directory).
     fn file_name(&self, name: &str) -> String {
-        self.paths.get(name).map_or_else(|| alloc::format!("C:\\Windows\\FerNT\\{name}"), |p| path::to_windows(p))
+        self.paths.get(name).map_or_else(|| alloc::format!("C:\\FerNT\\System32\\{name}"), |p| path::to_windows(p))
+    }
+
+    fn builtin_named(&self, name: &str) -> Option<Arc<Builtin>> {
+        self.builtins.iter().chain(self.backends.iter()).find(|b| b.name == name).cloned()
+    }
+
+    /// The hidden width-agnostic backend behind a System32 wrapper forwarder.
+    fn open_backend(&mut self, name: &str) -> Option<Source> {
+        if let Some(b) = self.backends.iter().find(|b| b.name == name) {
+            return Some(Source::Builtin(Box::new(BuiltinRef(b.clone()))));
+        }
+        let dll = name.strip_prefix(BACKEND_PREFIX)?;
+        let orig = self.builtins.iter().find(|b| b.name == dll)?;
+        let leaked: &'static str = Box::leak(String::from(name).into_boxed_str());
+        let b = builtin(leaked, orig.by_name.clone(), orig.by_ordinal.clone());
+        self.backends.push(b.clone());
+        Some(Source::Builtin(Box::new(BuiltinRef(b))))
+    }
+
+    fn open_file(&mut self, candidate: &str, name: &str) -> Result<Option<Source>, LinkError> {
+        let Ok((p, true)) = path::resolve(candidate) else { return Ok(None) };
+        let source = match map_pe(&p)? {
+            Some(view) => Source::PeMapped(Box::new(view)),
+            None => match os_std::fs::read(&p) {
+                Ok(bytes) => Source::Pe(bytes),
+                Err(e) => return Err(LinkError::Host(alloc::format!("{p}: {e}"))),
+            },
+        };
+        self.paths.insert(String::from(name), p);
+        Ok(Some(source))
+    }
+
+    fn open_search(&mut self, name: &str) -> Result<Option<Source>, LinkError> {
+        let candidates: Vec<String> =
+            self.search.iter().map(|d| alloc::format!("{}/{}", d.trim_end_matches('/'), name)).collect();
+        for c in candidates {
+            if let Some(source) = self.open_file(&c, name)? {
+                return Ok(Some(source));
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -568,32 +621,39 @@ impl Host for WinHost {
     type Image = WritableImage;
 
     fn open(&mut self, name: &str) -> Result<Option<Source>, LinkError> {
-        if let Some(b) = self.builtins.iter().find(|b| b.name == name) {
-            return Ok(Some(Source::Builtin(Box::new(BuiltinRef(b.clone())))));
+        if name.starts_with(BACKEND_PREFIX) {
+            return Ok(self.open_backend(name));
         }
-        let mut candidates: Vec<String> = Vec::new();
-        if let Some((n, p)) = &self.explicit {
-            if n == name {
-                candidates.push(p.clone());
+        if self.prefer_system {
+            if let Some((n, p)) = &self.explicit {
+                if n == name {
+                    let p = p.clone();
+                    if let Some(source) = self.open_file(&p, name)? {
+                        return Ok(Some(source));
+                    }
+                }
             }
-        }
-        for d in &self.search {
-            candidates.push(alloc::format!("{}/{}", d.trim_end_matches('/'), name));
-        }
-        for c in candidates {
-            if let Ok((p, true)) = path::resolve(&c) {
-                let source = match map_pe(&p)? {
-                    Some(view) => Source::PeMapped(Box::new(view)),
-                    None => match os_std::fs::read(&p) {
-                        Ok(bytes) => Source::Pe(bytes),
-                        Err(e) => return Err(LinkError::Host(alloc::format!("{p}: {e}"))),
-                    },
-                };
-                self.paths.insert(String::from(name), p);
+            let system = alloc::format!("{SYSTEM_DIR}/{name}");
+            if let Some(source) = self.open_file(&system, name)? {
                 return Ok(Some(source));
             }
+            if let Some(b) = self.builtin_named(name) {
+                return Ok(Some(Source::Builtin(Box::new(BuiltinRef(b)))));
+            }
+            return self.open_search(name);
         }
-        Ok(None)
+        if let Some(b) = self.builtin_named(name) {
+            return Ok(Some(Source::Builtin(Box::new(BuiltinRef(b)))));
+        }
+        if let Some((n, p)) = &self.explicit {
+            if n == name {
+                let p = p.clone();
+                if let Some(source) = self.open_file(&p, name)? {
+                    return Ok(Some(source));
+                }
+            }
+        }
+        self.open_search(name)
     }
 
     fn reserve(&mut self, size: u64, preferred: u64, fixed: bool) -> Result<(u64, Self::Image), LinkError> {
@@ -867,7 +927,7 @@ fn with_loaded<R>(f: impl FnOnce(&mut Loader) -> R) -> Option<R> {
 fn module_handle(l: &Loader, i: usize) -> u64 {
     let m = &l.linker.modules[i];
     match &m.kind {
-        Kind::Builtin(_) => l.linker.host.builtins.iter().find(|b| b.name == m.name).map_or(0, |b| b.base),
+        Kind::Builtin(_) => l.linker.host.builtin_named(&m.name).map_or(0, |b| b.base),
         Kind::Pe { .. } => m.base,
     }
 }
@@ -1207,6 +1267,7 @@ pub fn start(exe_path: &str, command_line: &str, environment: &[String]) -> Resu
         // Built here so a PE32 module loaded at run time can bind imports;
         // a PE32+ program runs as before when the bridge is unavailable.
         wow64::Bridge::new().ok(),
+        true,
     );
     let mut linker = Linker::new(host, Some(schema));
     // Known before loading so the image can be shared with other processes.
@@ -1274,7 +1335,7 @@ pub fn run_pe32(bytes: Vec<u8>, args: &[String], cmd: &str, env: &[String]) -> R
     let schema_bytes: &'static [u8] = Vec::leak(schema());
     let schema = Schema::parse(schema_bytes).map_err(|e| alloc::format!("API set schema: {e:?}"))?;
     let bridge = wow64::Bridge::new().map_err(|e| alloc::format!("32-bit bridge: {e}"))?;
-    let mut linker = Linker::new(WinHost::new(alloc::vec![dir, cwd.clone()], Some(bridge)), Some(schema));
+    let mut linker = Linker::new(WinHost::new(alloc::vec![dir, cwd.clone()], Some(bridge), false), Some(schema));
     // Known before loading so the image can be shared with other processes.
     linker.host.paths.insert(normalize(&name), fernt.clone());
     let exe = linker.load_executable(&name, bytes).map_err(|e| alloc::format!("cannot load {name}: {e}"))?;
@@ -1392,6 +1453,7 @@ pub fn summary() -> Vec<(String, u64, bool, usize, usize)> {
             .modules
             .iter()
             .enumerate()
+            .filter(|(_, m)| !m.name.starts_with(BACKEND_PREFIX))
             .map(|(i, m)| (m.name.clone(), module_handle(l, i), m.is_builtin(), m.relocations, m.imports_bound))
             .collect()
     })
@@ -1415,6 +1477,7 @@ pub struct ModuleInfo {
 pub fn modules() -> Vec<ModuleInfo> {
     with(|l| {
         (0..l.linker.modules.len())
+            .filter(|&i| !l.linker.modules[i].name.starts_with(BACKEND_PREFIX))
             .map(|i| {
                 let m = &l.linker.modules[i];
                 let base = module_handle(l, i);
@@ -1440,12 +1503,16 @@ pub fn modules() -> Vec<ModuleInfo> {
                         }
                     }
                     Kind::Builtin(_) => {
-                        if let Some(b) = l.linker.host.builtins.iter().find(|b| b.name == m.name) {
+                        if let Some(b) = l.linker.host.builtin_named(&m.name) {
                             symbols = b.by_name.iter().map(|(n, a)| (*a, String::from(*n))).collect();
                         }
                     }
                 }
+                if let Some(b) = l.linker.host.builtins.iter().find(|b| b.name == m.name) {
+                    symbols.extend(b.by_name.iter().map(|(n, a)| (*a, String::from(*n))));
+                }
                 symbols.sort();
+                symbols.dedup();
                 ModuleInfo {
                     name: m.name.clone(),
                     path: l.linker.host.file_name(&m.name),
@@ -1519,6 +1586,7 @@ pub fn get_proc_address(h: u64, sym: Symbol<'_>) -> Result<u64, u32> {
                 .host
                 .builtins
                 .iter()
+                .chain(l.linker.host.backends.iter())
                 .flat_map(|b| b.by_name.iter())
                 .find_map(|(n, a)| (*a == address).then_some(*n)),
         };

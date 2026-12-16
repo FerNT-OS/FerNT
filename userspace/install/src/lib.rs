@@ -771,7 +771,7 @@ fn put_file<D: fernt_ntfs::BlockDevice>(
     Ok(())
 }
 
-/// Host name, account, first-boot settings, Windows layout and the installation record.
+/// Host name, account, first-boot settings, compatibility layout and the installation record.
 fn configure<D: fernt_ntfs::BlockDevice>(fs: &mut Ntfs<D>, c: &Config) -> Result<()> {
     for dir in [
         "/FerNT",
@@ -781,7 +781,6 @@ fn configure<D: fernt_ntfs::BlockDevice>(fs: &mut Ntfs<D>, c: &Config) -> Result
         "/ProgramData/FerNT",
         "/ProgramData/FerNT/System",
         "/ProgramData/FerNT/Logs",
-        "/Windows",
         "/Users",
     ] {
         ensure_dir(fs, dir, 0o755, 0, 0)?;
@@ -957,7 +956,6 @@ pub fn verify<D: Disk>(disk: &mut D, plan: &Plan, config: &Config, boot: &[(Stri
         "/FerNT",
         "/Program Files",
         "/ProgramData",
-        "/Windows",
         "/Users",
     ] {
         lookup_path(&mut fs, path).map_err(|e| Error::Verify(format!("{path}: {e}")))?;

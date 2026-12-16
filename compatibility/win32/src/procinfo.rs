@@ -919,7 +919,7 @@ extern "win64" fn K32GetMappedFileNameW(h: u64, addr: u64, buf: *mut u16, size: 
         crate::mapping::view_path(addr).map(|p| crate::path::to_windows(&p))
     };
     let Some(win) = win else { return fail(ERROR_FILE_INVALID, 0) };
-    let nt = alloc::format!("\\Device\\HarddiskVolume1{}", win.get(2..).unwrap_or(""));
+    let nt = crate::path::nt_path(&win);
     let r = kernel32::out_w(&nt, buf, size);
     if r >= size {
         return fail(ERROR_INSUFFICIENT_BUFFER, 0);
@@ -1036,7 +1036,7 @@ extern "win64" fn K32GetProcessImageFileNameW(h: u64, buf: *mut u16, size: u32) 
         return fail(ERROR_ACCESS_DENIED, 0);
     }
     let Some(name) = kernel32::module_name(0) else { return fail(ERROR_GEN_FAILURE, 0) };
-    let nt = alloc::format!("\\Device\\HarddiskVolume1{}", name.get(2..).unwrap_or(""));
+    let nt = crate::path::nt_path(&name);
     let r = kernel32::out_w(&nt, buf, size);
     if r >= size {
         return fail(ERROR_INSUFFICIENT_BUFFER, 0);

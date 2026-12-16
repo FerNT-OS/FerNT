@@ -369,6 +369,7 @@ fn every_icon_stays_in_its_box() {
         Icon::Power,
         Icon::Restart,
         Icon::Apps,
+        Icon::Fernt,
         Icon::Up,
         Icon::NewFolder,
         Icon::Rename,
