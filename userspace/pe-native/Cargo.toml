@@ -27,6 +27,14 @@ path = "src/bin/fernt-pe-gui.rs"
 name = "taskmgr"
 path = "src/bin/taskmgr.rs"
 
+[[bin]]
+name = "services"
+path = "src/bin/services.rs"
+
+[[bin]]
+name = "sc"
+path = "src/bin/sc.rs"
+
 [dependencies]
 fernt-shell = { path = "../shell" }
 pe-rt = { path = "../../runtime/pe-rt" }
