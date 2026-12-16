@@ -36,7 +36,7 @@ use os_std::{env, io, ipc, os, system};
 
 os_std::entry!(main);
 
-const SEARCH: [&str; 3] = ["/FerNT/System32", "/FerNT/System32", "/FerNT/System32"];
+const SEARCH: [&str; 2] = ["/FerNT/System32", "/Program Files/PowerShell/7"];
 
 struct Shell {
     vars: BTreeMap<String, String>,

@@ -26,7 +26,7 @@ use rustls::unbuffered::{ConnectionState, EncodeError, EncryptError, UnbufferedS
 
 const MAX_REDIRECTS: usize = 8;
 const MAX_HEADER: usize = 64 * 1024;
-const IO_TIMEOUT_SECS: u64 = 30;
+const IO_TIMEOUT_SECS: u64 = 90;
 /// One dead A record must not stall the whole request: give each address
 /// this long before trying the next.
 const CONNECT_TIMEOUT_SECS: u64 = 10;
