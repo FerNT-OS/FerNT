@@ -1691,7 +1691,13 @@ pub fn protect(addr: u64, len: u64, prot: u64) -> Result<(), Errno> {
     }
     let root = p.space.root;
     let (&start, r) = p.regions.range_mut(..=addr).next_back().ok_or(Errno::InvalidArgument)?;
-    if addr + pages * PAGE_SIZE > start + r.pages * PAGE_SIZE {
+    let Some(span) = pages.checked_mul(PAGE_SIZE) else {
+        return Err(Errno::InvalidArgument);
+    };
+    let Some(target) = addr.checked_add(span) else {
+        return Err(Errno::InvalidArgument);
+    };
+    if target > start + r.pages * PAGE_SIZE {
         return Err(Errno::InvalidArgument);
     }
     if let Some(f) = r.file.as_ref() {
@@ -1773,7 +1779,13 @@ pub fn discard(addr: u64, len: u64) -> Result<(), Errno> {
         return Err(Errno::Interrupted);
     }
     let (&start, r) = p.regions.range_mut(..=addr).next_back().ok_or(Errno::InvalidArgument)?;
-    if addr + pages * PAGE_SIZE > start + r.pages * PAGE_SIZE || r.file.is_some() {
+    let Some(span) = pages.checked_mul(PAGE_SIZE) else {
+        return Err(Errno::InvalidArgument);
+    };
+    let Some(target) = addr.checked_add(span) else {
+        return Err(Errno::InvalidArgument);
+    };
+    if target > start + r.pages * PAGE_SIZE || r.file.is_some() {
         return Err(Errno::InvalidArgument);
     }
     release_frames(&mut p.space, start, r, addr, pages);
@@ -1870,6 +1882,7 @@ fn prefault_range(mut page: u64, end: u64) -> u64 {
             if run_end >= next_start + next.pages * PAGE_SIZE
                 || prot_flags(next.prot_at((run_end - next_start) / PAGE_SIZE)) != Ok(flags)
                 || next.swapped.contains_key(&((run_end - next_start) / PAGE_SIZE))
+                || next.file.is_some()
             {
                 break;
             }
@@ -2528,7 +2541,7 @@ fn image_region(regions: &mut BTreeMap<u64, Region>, addr: u64, len: u64) -> Res
     if len == 0 || len.div_ceil(PAGE_SIZE) != r.pages {
         return Err(Errno::InvalidArgument);
     }
-    if r.image.is_some() {
+    if r.image.is_some() || r.file.is_some() {
         return Err(Errno::AlreadyExists);
     }
     Ok(r)
