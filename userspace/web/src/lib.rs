@@ -32,7 +32,7 @@ const IO_TIMEOUT_SECS: u64 = 30;
 const CONNECT_TIMEOUT_SECS: u64 = 10;
 
 fn fernt_random(buf: &mut [u8]) -> Result<(), getrandom::Error> {
-    let mut f = os_std::fs::File::open("/dev/random").map_err(|_| getrandom::Error::UNSUPPORTED)?;
+    let mut f = os_std::fs::File::open("/Device/random").map_err(|_| getrandom::Error::UNSUPPORTED)?;
     f.read_exact(buf).map_err(|_| getrandom::Error::UNSUPPORTED)
 }
 getrandom::register_custom_getrandom!(fernt_random);

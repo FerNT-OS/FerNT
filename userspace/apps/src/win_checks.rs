@@ -10,11 +10,11 @@ use os_std::process::Command;
 use os_std::time::{Duration, Instant};
 use os_std::{fs, thread};
 
-const DIR: &str = "/opt/wintests";
+const DIR: &str = "/Program Files/WinTests";
 
 pub fn run(exe: &str, args: &[&str]) -> Option<i32> {
     let t = Instant::now();
-    let mut c = Command::new("/bin/winrun");
+    let mut c = Command::new("/FerNT/System32/winrun");
     c.arg(&format!("{DIR}/{exe}"));
     c.args(args);
     let r = c.status().ok().and_then(|s| s.code());
@@ -88,10 +88,16 @@ pub fn run_all(t: &mut Tests, tcp: u16, udp: u16) {
     t.check("handle inheritance and DuplicateHandle between processes", || run("childproc.exe", &[]) == Some(0));
     t.check("executable images shared copy-on-write between processes", || run("imageshare.exe", &[]) == Some(0));
     t.check("named pipes work as the unprivileged desktop user", || {
-        Command::new("/system/bin/run-app").arg("/opt/wintests/pipes.exe").status().is_ok_and(|s| s.success())
+        Command::new("/FerNT/System32/run-app")
+            .arg("/Program Files/WinTests/pipes.exe")
+            .status()
+            .is_ok_and(|s| s.success())
     });
     t.check("child handle inheritance works as the unprivileged desktop user", || {
-        Command::new("/system/bin/run-app").arg("/opt/wintests/childproc.exe").status().is_ok_and(|s| s.success())
+        Command::new("/FerNT/System32/run-app")
+            .arg("/Program Files/WinTests/childproc.exe")
+            .status()
+            .is_ok_and(|s| s.success())
     });
     t.check("DirectWrite fonts, faces, metrics and glyph rasterization", || run("dwrite.exe", &[]) == Some(0));
     t.check("COM apartments, BSTRs, window stations, dbghelp and crypt32", || run("interop.exe", &[]) == Some(0));
@@ -106,7 +112,7 @@ pub fn run_all(t: &mut Tests, tcp: u16, udp: u16) {
     });
     t.check("Windows tokens follow native uid after dropping root", || {
         Command::new("worker")
-            .args(["exec-as", "1000", "/bin/winrun", "/opt/wintests/security.exe"])
+            .args(["exec-as", "1000", "/FerNT/System32/winrun", "/Program Files/WinTests/security.exe"])
             .env("WIN_EXPECT_UID", "1000")
             .status()
             .is_ok_and(|s| s.success())
@@ -139,14 +145,20 @@ pub fn run_all(t: &mut Tests, tcp: u16, udp: u16) {
         run("pipes.exe", &[]) == Some(0)
     });
     t.check("a missing program is reported", || {
-        Command::new("/bin/winrun").arg("/opt/wintests/none.exe").status().ok().and_then(|s| s.code()) == Some(2)
+        Command::new("/FerNT/System32/winrun")
+            .arg("/Program Files/WinTests/none.exe")
+            .status()
+            .ok()
+            .and_then(|s| s.code())
+            == Some(2)
     });
     t.check("a non-PE file is rejected without crashing", || {
-        Command::new("/bin/winrun").arg("/bin/init").status().ok().and_then(|s| s.code()) == Some(126)
+        Command::new("/FerNT/System32/winrun").arg("/FerNT/System32/init").status().ok().and_then(|s| s.code())
+            == Some(126)
     });
     // The GUI program needs a compositor: start PRISM (with the desktop
     // shell) in the background, then run it as a client.
-    let prism = Command::new("/system/bin/prism").spawn();
+    let prism = Command::new("/FerNT/System32/prism").spawn();
     t.check("Win32 GDI surfaces, pixel copies, regions, paths and DC state", || {
         if prism.is_err() {
             return false;

@@ -171,11 +171,11 @@ mod tests {
     #[test]
     fn files_rank_by_match_then_name_length_then_depth() {
         let paths: Vec<String> = vec![
-            "/home/user/Documents/report-final.txt",
-            "/home/user/report.txt",
-            "/home/user/a/b/report.txt",
-            "/home/user/Music/song.mp3",
-            "/home/user/Pictures/my report.png",
+            "/Users/user/Documents/report-final.txt",
+            "/Users/user/report.txt",
+            "/Users/user/a/b/report.txt",
+            "/Users/user/Music/song.mp3",
+            "/Users/user/Pictures/my report.png",
         ]
         .into_iter()
         .map(String::from)
@@ -184,14 +184,14 @@ mod tests {
         assert_eq!(
             found("report", 10),
             [
-                "/home/user/report.txt",
-                "/home/user/a/b/report.txt",
-                "/home/user/Documents/report-final.txt",
-                "/home/user/Pictures/my report.png"
+                "/Users/user/report.txt",
+                "/Users/user/a/b/report.txt",
+                "/Users/user/Documents/report-final.txt",
+                "/Users/user/Pictures/my report.png"
             ]
         );
         assert_eq!(found("report", 2).len(), 2);
-        assert_eq!(found("mp3", 10), ["/home/user/Music/song.mp3"]);
+        assert_eq!(found("mp3", 10), ["/Users/user/Music/song.mp3"]);
         assert!(found("user", 10).is_empty(), "only the file name is searched, not its folders");
         assert_eq!(file_name("/a/b/c.txt"), "c.txt");
         assert_eq!(file_name("/a/b/"), "b");

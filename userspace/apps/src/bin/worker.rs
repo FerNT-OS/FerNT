@@ -64,13 +64,14 @@ fn main() -> i32 {
             if os_sys::resume_child(pid) != Err(fernt_abi::Errno::PermissionDenied) {
                 return 53;
             }
-            let marker = "/tmp/suspended-process-test";
+            let marker = "/Temp/suspended-process-test";
             let _ = fs::remove_file(marker);
             let stdio = [os_sys::HANDLE_NONE; 3];
-            let pid = match os_sys::spawn_stdio_suspended("/bin/worker", b"worker\0suspend-child\0", b"", stdio) {
-                Ok(pid) => pid,
-                Err(_) => return 40,
-            };
+            let pid =
+                match os_sys::spawn_stdio_suspended("/FerNT/System32/worker", b"worker\0suspend-child\0", b"", stdio) {
+                    Ok(pid) => pid,
+                    Err(_) => return 40,
+                };
             thread::sleep(Duration::from_millis(40));
             if fs::metadata(marker).is_ok() {
                 return 41;
@@ -82,19 +83,20 @@ fn main() -> i32 {
                 return 43;
             }
             let _ = fs::remove_file(marker);
-            let pid = match os_sys::spawn_stdio_suspended("/bin/worker", b"worker\0suspend-child\0", b"", stdio) {
-                Ok(pid) => pid,
-                Err(_) => return 44,
-            };
+            let pid =
+                match os_sys::spawn_stdio_suspended("/FerNT/System32/worker", b"worker\0suspend-child\0", b"", stdio) {
+                    Ok(pid) => pid,
+                    Err(_) => return 44,
+                };
             if os_sys::kill(pid).is_err() || !matches!(os_sys::wait(pid), Ok((_, fernt_abi::KILLED_STATUS))) {
                 return 45;
             }
             if fs::metadata(marker).is_ok() {
                 return 46;
             }
-            let pid_file = "/tmp/suspended-orphan-test";
+            let pid_file = "/Temp/suspended-orphan-test";
             let _ = fs::remove_file(pid_file);
-            if !matches!(Command::new("/bin/worker").arg("suspend-orphan").status(), Ok(s) if s.raw() == 0) {
+            if !matches!(Command::new("/FerNT/System32/worker").arg("suspend-orphan").status(), Ok(s) if s.raw() == 0) {
                 return 48;
             }
             let orphan = match fs::read_to_string(pid_file).ok().and_then(|s| s.parse::<u64>().ok()) {
@@ -112,7 +114,7 @@ fn main() -> i32 {
         }
         Some("suspend-orphan") => {
             let pid = match os_sys::spawn_stdio_suspended(
-                "/bin/worker",
+                "/FerNT/System32/worker",
                 b"worker\0suspend-child\0",
                 b"",
                 [os_sys::HANDLE_NONE; 3],
@@ -120,7 +122,7 @@ fn main() -> i32 {
                 Ok(pid) => pid,
                 Err(_) => return 51,
             };
-            if fs::write("/tmp/suspended-orphan-test", format!("{pid}")).is_ok() {
+            if fs::write("/Temp/suspended-orphan-test", format!("{pid}")).is_ok() {
                 0
             } else {
                 52
@@ -128,7 +130,7 @@ fn main() -> i32 {
         }
         Some("suspend-child") => {
             thread::sleep(Duration::from_millis(50));
-            if fs::write("/tmp/suspended-process-test", b"ran").is_ok() {
+            if fs::write("/Temp/suspended-process-test", b"ran").is_ok() {
                 0
             } else {
                 47
@@ -145,14 +147,15 @@ fn main() -> i32 {
             if os_std::os::raw::raw_syscall(fernt_abi::nr::CHANNEL_PAIR, 0, 0, 0) != Err(fernt_abi::Errno::Fault) {
                 return 33;
             }
-            let path = "/bin";
+            let path = "/FerNT/System32";
             let rules =
                 [PathRule { path: path.as_ptr() as u64, path_len: path.len() as u64, access: PATH_READ | PATH_EXEC }];
             let calls: Vec<u64> = (0..256).filter(|n| *n != fernt_abi::nr::CPU_INFO).collect();
-            let pid = match os_sys::spawn_restricted("/bin/worker", b"worker\0sandbox\0", b"", &rules, &calls) {
-                Ok(pid) => pid,
-                Err(_) => return 20,
-            };
+            let pid =
+                match os_sys::spawn_restricted("/FerNT/System32/worker", b"worker\0sandbox\0", b"", &rules, &calls) {
+                    Ok(pid) => pid,
+                    Err(_) => return 20,
+                };
             if !matches!(os_sys::wait(pid), Ok((_, 0))) {
                 return 21;
             }
@@ -160,12 +163,12 @@ fn main() -> i32 {
                 Ok(pair) => pair,
                 Err(_) => return 24,
             };
-            let file = match os_sys::open("/bin/worker", fernt_abi::OPEN_READ, 0) {
+            let file = match os_sys::open("/FerNT/System32/worker", fernt_abi::OPEN_READ, 0) {
                 Ok(file) => file,
                 Err(_) => return 34,
             };
             if os_sys::spawn_restricted_with_channels(
-                "/bin/worker",
+                "/FerNT/System32/worker",
                 b"worker\0exit\00\0",
                 b"",
                 &rules,
@@ -188,7 +191,7 @@ fn main() -> i32 {
             }
             let too_many = [endpoint; 33];
             if os_sys::spawn_restricted_with_channels(
-                "/bin/worker",
+                "/FerNT/System32/worker",
                 b"worker\0exit\00\0",
                 b"",
                 &rules,
@@ -201,7 +204,7 @@ fn main() -> i32 {
                 return 36;
             }
             if os_sys::spawn_restricted_with_channels(
-                "/bin/worker",
+                "/FerNT/System32/worker",
                 b"worker\0exit\00\0",
                 b"",
                 &rules,
@@ -217,7 +220,7 @@ fn main() -> i32 {
                 return 27;
             }
             let pid = match os_sys::spawn_restricted_with_broker(
-                "/bin/worker",
+                "/FerNT/System32/worker",
                 b"worker\0sandbox-channel\0",
                 b"",
                 &rules,
@@ -256,7 +259,7 @@ fn main() -> i32 {
             if raw::raw_syscall(raw::nr::CPU_INFO, 0, 0, 0) != Err(raw::Errno::PermissionDenied) {
                 return 10;
             }
-            if raw::open("/tmp/sandbox-secret", raw::OPEN_READ, 0) != Err(raw::Errno::PermissionDenied) {
+            if raw::open("/Temp/sandbox-secret", raw::OPEN_READ, 0) != Err(raw::Errno::PermissionDenied) {
                 return 11;
             }
             if raw::raw_syscall(raw::nr::PROC_INFO, 0, 0, 0) != Err(raw::Errno::PermissionDenied) {
@@ -279,14 +282,14 @@ fn main() -> i32 {
             if raw::raw_syscall(raw::nr::SPAWN_RESTRICTED, 0, 0, 0) != Err(raw::Errno::PermissionDenied) {
                 return 22;
             }
-            let file = match raw::open("/bin/worker", raw::OPEN_READ, 0) {
+            let file = match raw::open("/FerNT/System32/worker", raw::OPEN_READ, 0) {
                 Ok(file) => file,
                 Err(_) => return 14,
             };
             if raw::raw_syscall(raw::nr::IMAGE_PUBLISH, file, 0, 0) != Err(raw::Errno::PermissionDenied) {
                 return 15;
             }
-            let result = Command::new("/bin/worker").arg("exit").arg("0").spawn_stdio([
+            let result = Command::new("/FerNT/System32/worker").arg("exit").arg("0").spawn_stdio([
                 file,
                 raw::HANDLE_NONE,
                 raw::HANDLE_NONE,
@@ -296,13 +299,13 @@ fn main() -> i32 {
             }
             let _ = raw::close(file);
             if args[1] == "sandbox" {
-                return match Command::new("/bin/worker").arg("sandbox-child").status() {
+                return match Command::new("/FerNT/System32/worker").arg("sandbox-child").status() {
                     Ok(status) => status.raw(),
                     Err(_) => 13,
                 };
             }
             if args[1] == "sandbox-child" {
-                let _ = Command::new("/bin/worker").arg("sandbox-exec").exec();
+                let _ = Command::new("/FerNT/System32/worker").arg("sandbox-exec").exec();
                 return 19;
             }
             0
@@ -422,7 +425,7 @@ fn main() -> i32 {
             let Some(path) = args.get(2) else { return 2 };
             let mut files = Vec::new();
             for _ in 0..10 {
-                match File::open("/dev/null") {
+                match File::open("/Device/null") {
                     Ok(f) => files.push(f),
                     Err(_) => return 1,
                 }
@@ -461,7 +464,7 @@ fn main() -> i32 {
             let (Some(handle_file), Some(report)) = (args.get(2), args.get(3)) else { return 2 };
             // The first file this process opens gets handle 3.
             let Ok(f) = File::create(handle_file) else { return 1 };
-            if env::set_current_dir("/tmp").is_err() {
+            if env::set_current_dir("/Temp").is_err() {
                 return 1;
             }
             let e = Command::new("probe").args(["report", report, "after-exec"]).env("FROM", "worker").exec();
@@ -474,9 +477,9 @@ fn main() -> i32 {
             let kind = |c: &mut Command| c.exec().kind();
             let results = [
                 kind(&mut Command::new("no-such-program")) == ErrorKind::NotFound,
-                kind(&mut Command::new("/tmp")) == ErrorKind::PermissionDenied,
+                kind(&mut Command::new("/Temp")) == ErrorKind::PermissionDenied,
                 kind(&mut Command::new("/fernt-seed/hello.txt")) == ErrorKind::PermissionDenied,
-                kind(&mut Command::new("/tmp/exec-script")) == ErrorKind::InvalidExecutable,
+                kind(&mut Command::new("/Temp/exec-script")) == ErrorKind::InvalidExecutable,
                 kind(Command::new("probe").env("BAD=KEY", "x")) == ErrorKind::InvalidInput,
             ];
             println!("exec-fail {pid}: still running after failed execs: {results:?}");
@@ -515,7 +518,7 @@ fn main() -> i32 {
             if !denied(os_std::system::display_acquire().err().map(|e| e.kind())) {
                 failed += 1;
             }
-            if !denied(File::open("/dev/input/seat0").err().map(|e| e.kind())) {
+            if !denied(File::open("/Device/input/seat0").err().map(|e| e.kind())) {
                 failed += 1;
             }
             if !denied(os_std::system::kill(1).err().map(|e| e.kind())) {
@@ -572,39 +575,43 @@ fn as_user(uid: u32) -> i32 {
         ),
         (
             "ntfs: /etc is read-only for users",
-            kind(fs::write("/etc/user.txt", "x")) == Some(ErrorKind::PermissionDenied),
+            kind(fs::write("/ProgramData/FerNT/System/user.txt", "x")) == Some(ErrorKind::PermissionDenied),
         ),
         (
             "ntfs: own home directory is writable",
-            fs::write("/home/user/note.txt", "mine").is_ok()
-                && fs::metadata("/home/user/note.txt").is_ok_and(|m| m.uid() == uid && m.gid() == uid)
-                && fs::remove_file("/home/user/note.txt").is_ok(),
+            fs::write("/Users/user/note.txt", "mine").is_ok()
+                && fs::metadata("/Users/user/note.txt").is_ok_and(|m| m.uid() == uid && m.gid() == uid)
+                && fs::remove_file("/Users/user/note.txt").is_ok(),
         ),
         ("cannot become root again", kind(os::setuid(0, 0)) == Some(ErrorKind::PermissionDenied)),
         (
             "raw disks are root-only",
-            fs::read_dir("/dev/disks").is_ok_and(|d| {
+            fs::read_dir("/Device/disks").is_ok_and(|d| {
                 d.into_iter().all(|e| File::open(e.path()).err().map(|e| e.kind()) == Some(ErrorKind::PermissionDenied))
             }),
         ),
         (
             "0600 root file unreadable",
-            kind(File::open("/tmp/root-only").map(|_| ())) == Some(ErrorKind::PermissionDenied),
+            kind(File::open("/Temp/root-only").map(|_| ())) == Some(ErrorKind::PermissionDenied),
         ),
-        ("/boot is read-only for users", kind(fs::write("/boot/user.txt", "x")) == Some(ErrorKind::PermissionDenied)),
-        ("/run is root's", kind(fs::write("/run/user.txt", "x")) == Some(ErrorKind::PermissionDenied)),
+        ("/boot is read-only for users", kind(fs::write("/Boot/user.txt", "x")) == Some(ErrorKind::PermissionDenied)),
+        (
+            "/run is root's",
+            kind(fs::write("/ProgramData/FerNT/Run/user.txt", "x")) == Some(ErrorKind::PermissionDenied),
+        ),
         (
             "/tmp is writable (sticky)",
-            fs::write("/tmp/user-file", "mine").is_ok() && fs::metadata("/tmp/user-file").is_ok_and(|m| m.uid() == uid),
+            fs::write("/Temp/user-file", "mine").is_ok()
+                && fs::metadata("/Temp/user-file").is_ok_and(|m| m.uid() == uid),
         ),
         (
             "others' files in /tmp are protected",
-            kind(fs::remove_file("/tmp/root-only")) == Some(ErrorKind::PermissionDenied),
+            kind(fs::remove_file("/Temp/root-only")) == Some(ErrorKind::PermissionDenied),
         ),
-        ("mount is root-only", kind(os::mount("", "/tmp", "tmpfs", false, 0)) == Some(ErrorKind::PermissionDenied)),
+        ("mount is root-only", kind(os::mount("", "/Temp", "tmpfs", false, 0)) == Some(ErrorKind::PermissionDenied)),
         (
             "chmod of root's file refused",
-            kind(fs::set_permissions("/tmp/root-only", fs::Permissions::from_mode(0o666)))
+            kind(fs::set_permissions("/Temp/root-only", fs::Permissions::from_mode(0o666)))
                 == Some(ErrorKind::PermissionDenied),
         ),
     ];

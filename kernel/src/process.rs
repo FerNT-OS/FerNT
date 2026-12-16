@@ -349,14 +349,25 @@ fn build_image(cx: &Lookup, req: &ExecRequest) -> Result<(Space, u64, u64, Strin
     // the script's name).
     let mut through: Option<ExecRequest> = None;
     let mut depth = 0;
-    while let Some(script) = exec::Script::parse(&prog.image).map_err(ExecError::Load)? {
-        depth += 1;
-        if depth > exec::MAX_SCRIPT_DEPTH {
-            return Err(ExecError::Load(Errno::Loop));
+    loop {
+        if let Some(script) = exec::Script::parse(&prog.image).map_err(ExecError::Load)? {
+            depth += 1;
+            if depth > exec::MAX_SCRIPT_DEPTH {
+                return Err(ExecError::Load(Errno::Loop));
+            }
+            let next =
+                through.as_ref().unwrap_or(req).through_interpreter(&script, &prog.path).map_err(ExecError::Load)?;
+            prog = exec::load(cx, &next.path).map_err(ExecError::Load)?;
+            through = Some(next);
+            continue;
         }
-        let next = through.as_ref().unwrap_or(req).through_interpreter(&script, &prog.path).map_err(ExecError::Load)?;
-        prog = exec::load(cx, &next.path).map_err(ExecError::Load)?;
-        through = Some(next);
+        if prog.path != "/FerNT/System32/winrun" && exec::is_pe_image(&prog.image) {
+            let next = through.as_ref().unwrap_or(req).through_winrun(&prog.path).map_err(ExecError::Load)?;
+            prog = exec::load(cx, &next.path).map_err(ExecError::Load)?;
+            through = Some(next);
+            continue;
+        }
+        break;
     }
     let req = through.as_ref().unwrap_or(req);
     let elf = ElfImage::parse_with(&prog.image, PROGRAM_RANGE).map_err(|e| {

@@ -76,13 +76,13 @@ fn resolve(obj: u64, flags: u32) -> Result<(), u32> {
 }
 
 fn status_field(k: &str) -> Option<u32> {
-    let text = os_std::fs::read_to_string("/run/audio.status").unwrap_or_default();
+    let text = os_std::fs::read_to_string("/ProgramData/FerNT/Run/audio.status").unwrap_or_default();
     text.lines().find_map(|l| l.strip_prefix(k).map(str::trim)).and_then(|v| v.parse().ok())
 }
 
 fn write_mixer(line: &str) -> u32 {
     use os_std::io::Write;
-    match os_std::fs::OpenOptions::new().write(true).open("/dev/mixer") {
+    match os_std::fs::OpenOptions::new().write(true).open("/Device/mixer") {
         Ok(mut f) => match f.write_all(line.as_bytes()) {
             Ok(()) => MMSYSERR_NOERROR,
             Err(_) => MMSYSERR_NODRIVER,

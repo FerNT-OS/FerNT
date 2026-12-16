@@ -67,8 +67,8 @@ const D_RENAME: u32 = 2;
 const D_DELETE: u32 = 3;
 /// The desktop user's trash (freedesktop.org layout): deleted files in
 /// `files/`, where each came from in `info/<name>.trashinfo`.
-const TRASH: &str = "/home/user/.local/share/Trash";
-const TRASH_FILES: &str = "/home/user/.local/share/Trash/files";
+const TRASH: &str = "/Users/user/.local/share/Trash";
+const TRASH_FILES: &str = "/Users/user/.local/share/Trash/files";
 const D_INFO: u32 = 4;
 /// Home, Desktop, Trash and Root come before the mounted volumes.
 const BUILTIN_PLACES: usize = 4;
@@ -224,7 +224,7 @@ struct Files {
     open_now: bool,
 }
 
-const CHOICES_FILE: &str = "/home/user/.config/fernt/openwith.conf";
+const CHOICES_FILE: &str = "/Users/user/.config/fernt/openwith.conf";
 
 /// What a context menu item does.
 #[derive(Clone, Debug)]
@@ -333,7 +333,7 @@ fn main() -> i32 {
         clipboard: None,
         handlers: load_handlers(),
         choices: Choices::parse(&fs::read_to_string(CHOICES_FILE).unwrap_or_default()),
-        browser: fs::read_to_string("/etc/fernt/default-browser").is_ok_and(|b| b.trim().starts_with('/')),
+        browser: fs::read_to_string("/ProgramData/FerNT/default-browser").is_ok_and(|b| b.trim().starts_with('/')),
         menu: None,
         band: None,
         delete_names: Vec::new(),
@@ -511,14 +511,14 @@ impl Files {
             let shortcut = if e.name.ends_with(".app") { common::load_app(&path) } else { None };
             let command = if let Some(app) = &shortcut {
                 let windows = is_win_program(&app.exec);
-                let mut c = Command::new(if windows { "/bin/winrun" } else { &app.exec });
+                let mut c = Command::new(if windows { "/FerNT/System32/winrun" } else { &app.exec });
                 if windows {
                     c.arg(&app.exec);
                 }
                 c
             } else if e.is_program() || is_win_program(&e.name) {
                 let windows = is_win_program(&path);
-                let mut c = Command::new(if windows { "/bin/winrun" } else { &path });
+                let mut c = Command::new(if windows { "/FerNT/System32/winrun" } else { &path });
                 if windows {
                     c.arg(&path);
                 }
@@ -564,7 +564,7 @@ impl Files {
             Target::Builtin(Builtin::Viewer) => self.preview(String::from(path), false),
             Target::Builtin(Builtin::Hex) => self.preview(String::from(path), true),
             Target::Builtin(Builtin::Browser) => {
-                let mut c = Command::new("/bin/open");
+                let mut c = Command::new("/FerNT/System32/open");
                 c.arg(path);
                 let name = path.rsplit('/').next().unwrap_or(path).to_string();
                 self.spawn(c, &name, path);
@@ -615,7 +615,7 @@ impl Files {
             }
             Target::Exec(exec) => {
                 let windows = is_win_program(exec);
-                let mut c = Command::new(if windows { "/bin/winrun" } else { exec });
+                let mut c = Command::new(if windows { "/FerNT/System32/winrun" } else { exec });
                 if windows {
                     c.arg(exec);
                 }
@@ -1176,7 +1176,7 @@ impl Files {
     }
 
     fn save_choices(&mut self) {
-        let _ = fs::create_dir_all("/home/user/.config/fernt");
+        let _ = fs::create_dir_all("/Users/user/.config/fernt");
         if let Err(e) = fs::write(CHOICES_FILE, self.choices.render().as_bytes()) {
             self.set_status(format!("Cannot save the choice: {e}"), true);
         }
@@ -1282,9 +1282,9 @@ impl Files {
             Act::SendToPhone => {
                 if let Some(name) = self.chosen_names().first() {
                     let path = join(&self.cwd, name);
-                    let mut command = Command::new("/system/bin/files");
+                    let mut command = Command::new("/FerNT/System32/files");
                     command.arg("--share").arg(&path);
-                    self.spawn(command, "file sharing", "/system/bin/files");
+                    self.spawn(command, "file sharing", "/FerNT/System32/files");
                 }
             }
             Act::Open => {

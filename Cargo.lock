@@ -857,6 +857,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fernt-pe-native"
+version = "0.1.0"
+dependencies = [
+ "fernt-shell",
+ "pe-rt",
+]
+
+[[package]]
 name = "fernt-shell"
 version = "0.1.0"
 
@@ -1321,6 +1329,10 @@ dependencies = [
  "digest 0.11.3",
  "hmac 0.13.0",
 ]
+
+[[package]]
+name = "pe-rt"
+version = "0.1.0"
 
 [[package]]
 name = "pem-rfc7468"

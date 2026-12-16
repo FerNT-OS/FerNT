@@ -127,18 +127,20 @@ fn gather(procs: &mut Vec<ListItem>) -> Info {
         let backend = if d.backend == system::BACKEND_VIRTIO_GPU { "VirtIO-GPU scanout" } else { "framebuffer" };
         format!("{}x{} {backend}, 32-bit {fmt}, owned by process {}", d.width, d.height, d.owner)
     });
-    let mut inputs: Vec<String> = fs::read_dir("/dev/input")
-        .map(|d| d.map(|e| format!("/dev/input/{}", e.file_name())).collect())
+    let mut inputs: Vec<String> = fs::read_dir("/Device/input")
+        .map(|d| d.map(|e| format!("/Device/input/{}", e.file_name())).collect())
         .unwrap_or_default();
     inputs.sort();
     Info {
-        release: fs::read_to_string("/etc/fernt-release")
+        release: fs::read_to_string("/ProgramData/FerNT/System/fernt-release")
             .map(|s| String::from(s.trim()))
             .unwrap_or_else(|_| String::from("FerNT")),
         kernel: si.as_ref().map_or(String::from("?"), |i| String::from(os::kernel_version(i))),
         abi: si.as_ref().map_or(0, |i| i.abi_version),
         cpu: cpu_brand(),
-        hostname: fs::read_to_string("/etc/hostname").map(|s| String::from(s.trim())).unwrap_or_default(),
+        hostname: fs::read_to_string("/ProgramData/FerNT/System/hostname")
+            .map(|s| String::from(s.trim()))
+            .unwrap_or_default(),
         total_mem: si.as_ref().map_or(0, |i| i.total_memory),
         free_mem: si.as_ref().map_or(0, |i| i.free_memory),
         uptime_s: Instant::now().as_nanos_since_boot() / 1_000_000_000,

@@ -189,7 +189,7 @@ fn download(hci: &mut Hci, unit: usize, product: u16) -> Result<(), HciError> {
     let dev_revid = u16::from_le_bytes([bp[4], bp[5]]);
     let name =
         firmware_name(&v, dev_revid).ok_or(HciError::Protocol("no firmware name known for this Intel controller"))?;
-    let path = alloc::format!("/etc/firmware/{name}.sfi");
+    let path = alloc::format!("/FerNT/Firmware/{name}.sfi");
     let Some(fw) = crate::bsd::read_file(&path) else {
         kprintln!("bluetooth: hci{}: firmware {} is missing", unit, path);
         return Err(HciError::Protocol("firmware file missing"));
@@ -215,7 +215,7 @@ fn download(hci: &mut Hci, unit: usize, product: u16) -> Result<(), HciError> {
     vendor_event(hci, EVT_BOOTUP, 2000)?.ok_or(HciError::Protocol("firmware did not boot"))?;
     let v = read_version(hci)?;
     kprintln!("bluetooth: hci{}: firmware running (variant {:#04x})", unit, v.fw_variant);
-    let ddc_path = alloc::format!("/etc/firmware/{name}.ddc");
+    let ddc_path = alloc::format!("/FerNT/Firmware/{name}.ddc");
     match crate::bsd::read_file(&ddc_path) {
         Some(ddc) => {
             let records = ddc_records(&ddc).map_err(HciError::Protocol)?;

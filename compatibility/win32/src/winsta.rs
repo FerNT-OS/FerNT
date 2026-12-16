@@ -328,7 +328,7 @@ static GUI_NOTED: AtomicBool = AtomicBool::new(false);
 static IDLE_NOTED: AtomicBool = AtomicBool::new(false);
 
 fn marker(pid: u64, what: &str) -> String {
-    format!("/tmp/.winrun-{pid}.{what}")
+    format!("/Temp/.winrun-{pid}.{what}")
 }
 
 fn touch(p: &str) {

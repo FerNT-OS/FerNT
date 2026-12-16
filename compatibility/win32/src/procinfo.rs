@@ -1076,7 +1076,7 @@ extern "win64" fn VirtualQueryEx(h: u64, addr: u64, out: *mut u8, len: usize) ->
 // ---- computer name ----------------------------------------------------------------------------
 
 fn host_name() -> String {
-    os_std::fs::read_to_string("/etc/hostname")
+    os_std::fs::read_to_string("/ProgramData/FerNT/System/hostname")
         .map(|s| String::from(s.trim()))
         .unwrap_or_else(|_| String::from("fernt"))
 }

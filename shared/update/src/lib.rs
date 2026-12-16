@@ -61,7 +61,7 @@ pub const ESP_PREFIX: &str = "esp/";
 /// The boot files an update may replace on the EFI system partition.
 pub const ESP_FILES: &[&str] = &["esp/EFI/FERNT/KERNEL.ELF", "esp/EFI/BOOT/BOOTX64.EFI"];
 /// Parts of the root file system that belong to the system.
-pub const SYSTEM_DIRS: &[&str] = &["bin/", "usr/", "system/", "Windows/", "opt/apps/", "etc/firmware/"];
+pub const SYSTEM_DIRS: &[&str] = &["FerNT/", "Windows/", "Program Files/Apps/"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -124,9 +124,64 @@ pub fn newer(candidate: &str, current: &str) -> bool {
     false
 }
 
-/// The version in `/etc/fernt-release` ("FerNT 0.1.0").
+/// The version in `/ProgramData/FerNT/System/fernt-release` ("FerNT 0.1.0").
 pub fn release_version(text: &str) -> Option<&str> {
     text.split_whitespace().last()
+}
+
+/// Updates `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` in a
+/// FerNT `machine.reg` hive with `DisplayVersion = "Rolling"` and
+/// `CurrentBuildNumber = version`, preserving all other keys and user values.
+pub fn migrate_registry_current_version(existing: &str, version: &str) -> String {
+    fn encode_utf16le_hex(s: &str) -> String {
+        let mut out = String::with_capacity((s.len() + 1) * 4);
+        for u in s.encode_utf16().chain(core::iter::once(0u16)) {
+            let b = u.to_le_bytes();
+            out.push_str(&format!("{:02x}{:02x}", b[0], b[1]));
+        }
+        out
+    }
+
+    const KEY: &str = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
+    let key_hex = hex(KEY.as_bytes());
+    let disp_hex = hex(b"DisplayVersion");
+    let build_hex = hex(b"CurrentBuildNumber");
+    let mut lines: Vec<String> = Vec::new();
+    let mut have_key = false;
+
+    for raw in existing.lines() {
+        let line = raw.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        if line == format!("K\t{key_hex}") {
+            have_key = true;
+        }
+        if line.starts_with(&format!("V\t{key_hex}\t{disp_hex}\t"))
+            || line.starts_with(&format!("V\t{key_hex}\t{build_hex}\t"))
+        {
+            continue;
+        }
+        lines.push(String::from(line));
+    }
+    if !have_key {
+        let mut prefix = String::new();
+        for part in KEY.split('\\') {
+            if !prefix.is_empty() {
+                prefix.push('\\');
+            }
+            prefix.push_str(part);
+            let kline = format!("K\t{}", hex(prefix.as_bytes()));
+            if !lines.iter().any(|l| l == &kline) {
+                lines.push(kline);
+            }
+        }
+    }
+    lines.push(format!("V\t{key_hex}\t{disp_hex}\t1\t{}", encode_utf16le_hex("Rolling")));
+    lines.push(format!("V\t{key_hex}\t{build_hex}\t1\t{}", encode_utf16le_hex(version)));
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
 }
 
 impl Manifest {
@@ -254,12 +309,12 @@ mod tests {
             version: "0.2.0".to_string(),
             payload_size: 30,
             payload_sha256: [1; 32],
-            files: vec![entry("bin/init", 10), entry("esp/EFI/FERNT/KERNEL.ELF", 20)],
+            files: vec![entry("FerNT/System32/init", 10), entry("esp/EFI/FERNT/KERNEL.ELF", 20)],
         };
         assert_eq!(Manifest::parse(&m.to_text()).unwrap(), m);
         let short = m.to_text().replace(" 30\n", " 31\n");
         assert!(Manifest::parse(&short).is_err(), "sizes must add up");
-        let evil = m.to_text().replace("bin/init", "etc/shadow");
+        let evil = m.to_text().replace("FerNT/System32/init", "ProgramData/FerNT/System/shadow");
         assert!(Manifest::parse(&evil).is_err());
         assert!(Manifest::parse("fernt-update 2\nversion 1\n").is_err());
     }
@@ -270,16 +325,17 @@ mod tests {
             version: "1.0".to_string(),
             payload_size: 0,
             payload_sha256: [0; 32],
-            files: vec![entry("bin/a", u64::MAX), entry("bin/b", 1)],
+            files: vec![entry("FerNT/System32/a", u64::MAX), entry("FerNT/System32/b", 1)],
         };
         assert!(Manifest::parse(&m.to_text()).is_err());
     }
 
     #[test]
     fn manifest_rejects_staging_path_collisions_in_either_order() {
-        for files in
-            [vec![entry("bin/a", 1), entry("bin/a.fernt-new", 1)], vec![entry("bin/a.fernt-new", 1), entry("bin/a", 1)]]
-        {
+        for files in [
+            vec![entry("FerNT/System32/a", 1), entry("FerNT/System32/a.fernt-new", 1)],
+            vec![entry("FerNT/System32/a.fernt-new", 1), entry("FerNT/System32/a", 1)],
+        ] {
             let manifest = Manifest { version: "1.0".to_string(), payload_size: 2, payload_sha256: [0; 32], files };
             assert!(Manifest::parse(&manifest.to_text()).is_err());
         }
@@ -287,7 +343,7 @@ mod tests {
             version: "1.0".to_string(),
             payload_size: 2,
             payload_sha256: [0; 32],
-            files: vec![entry("bin/a", 1), entry("bin/b.fernt-new", 1)],
+            files: vec![entry("FerNT/System32/a", 1), entry("FerNT/System32/b.fernt-new", 1)],
         };
         assert!(Manifest::parse(&manifest.to_text()).is_ok());
     }
@@ -306,25 +362,26 @@ mod tests {
     #[test]
     fn paths() {
         for ok in [
-            "bin/axis",
-            "system/bin/desktop",
+            "FerNT/System32/axis",
+            "FerNT/System32/desktop",
             "Windows/Fonts/Lato.ttf",
             "esp/EFI/BOOT/BOOTX64.EFI",
-            "etc/firmware/iwm-9260-46",
+            "FerNT/Firmware/iwm-9260-46",
+            "Program Files/Apps/textedit.exe",
         ] {
             assert!(allowed_path(ok), "{ok}");
         }
         for bad in [
-            "etc/passwd",
-            "/bin/x",
-            "bin/../etc/shadow",
-            "bin//x",
-            "bin/",
-            "bin",
-            "home/user/a",
+            "ProgramData/FerNT/System/passwd",
+            "/FerNT/x",
+            "FerNT/../ProgramData/shadow",
+            "FerNT//x",
+            "FerNT/",
+            "FerNT",
+            "Users/user/a",
             "esp/EFI/FERNT/CMDLINE.TXT",
-            "opt/zen/zen.exe",
-            "bin\\x",
+            "Program Files/Zen/zen.exe",
+            "FerNT\\x",
         ] {
             assert!(!allowed_path(bad), "{bad}");
         }
@@ -340,6 +397,18 @@ mod tests {
         assert!(!newer("0.1.0", "0.2.0"));
         assert!(!newer("x", "0.1.0"));
         assert_eq!(release_version("FerNT 0.1.0\n"), Some("0.1.0"));
+    }
+
+    #[test]
+    fn registry_migration_sets_rolling_version_and_preserves_existing() {
+        let existing = "K\t534f465457415245\nV\t534f465457415245\t41\t1\t42000000\n";
+        let migrated = migrate_registry_current_version(existing, "0.2.0");
+        assert!(migrated.contains("V\t534f465457415245\t41\t1\t42000000"));
+        assert!(migrated
+            .contains("K\t534f4654574152455c4d6963726f736f66745c57696e646f7773204e545c43757272656e7456657273696f6e"));
+        let again = migrate_registry_current_version(&migrated, "0.3.0");
+        assert_eq!(again.matches("446973706c617956657273696f6e").count(), 1);
+        assert_eq!(again.matches("43757272656e744275696c644e756d626572").count(), 1);
     }
 }
 

@@ -25,7 +25,7 @@ pub struct PowerOptions {
 }
 
 impl PowerOptions {
-    pub const PATH: &'static str = "/etc/fernt/power";
+    pub const PATH: &'static str = r"C:ProgramDataFerNTpower";
     /// The thresholds Settings offers.
     pub const LOW_CHOICES: [u8; 5] = [0, 10, 15, 20, 30];
 
@@ -108,7 +108,7 @@ pub struct ClockOptions {
 }
 
 impl ClockOptions {
-    pub const PATH: &'static str = "/etc/fernt/clock";
+    pub const PATH: &'static str = r"C:ProgramDataFerNTclock";
 
     pub fn parse(text: &str) -> ClockOptions {
         let d = ClockOptions::default();

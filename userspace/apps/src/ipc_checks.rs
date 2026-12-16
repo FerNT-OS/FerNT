@@ -201,7 +201,7 @@ pub fn run(t: &mut Tests) {
         let root = mounts.iter().find(|m| system::field_str(&m.path) == "/");
         init.is_some_and(|p| system::process_name(p) == "init" && p.threads >= 1 && p.frames > 0)
             && root.is_some_and(|m| system::field_str(&m.fstype) == "ntfs")
-            && mounts.iter().any(|m| system::field_str(&m.path) == "/dev" && system::field_str(&m.fstype) == "devfs")
+            && mounts.iter().any(|m| system::field_str(&m.path) == "/Device" && system::field_str(&m.fstype) == "devfs")
     });
     t.check("ipc: shared memory is returned to the kernel", || {
         let before = os::sysinfo().map(|i| i.free_memory).unwrap_or(0);

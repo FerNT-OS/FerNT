@@ -27,7 +27,7 @@ pub const FIRMWARE_MAX_BYTES: usize = 64 * 1024 * 1024;
 
 /// Firmware roots searched in order. FerNT images currently use `/etc/firmware`
 /// for device blobs; `/lib/firmware` matches initramfs/linux-firmware layouts.
-const FIRMWARE_ROOTS: [&str; 3] = ["/lib/firmware/", "/etc/firmware/", "/usr/lib/firmware/"];
+const FIRMWARE_ROOTS: [&str; 1] = ["/FerNT/Firmware/"];
 
 /// Why a firmware blob could not be loaded or represented in DMA memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

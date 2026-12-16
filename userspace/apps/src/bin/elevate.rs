@@ -13,7 +13,7 @@ use os_std::{env, fs};
 os_std::entry!(main);
 
 /// Where a bare program name is looked up.
-const SEARCH: &[&str] = &["/bin", "/usr/bin", "/system/bin"];
+const SEARCH: &[&str] = &["/FerNT/System32", "/FerNT/System32", "/FerNT/System32"];
 
 fn main() -> i32 {
     let args: Vec<String> = env::args().skip(1).collect();

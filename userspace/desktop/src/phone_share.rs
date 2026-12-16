@@ -58,7 +58,7 @@ fn prepare(path: &str, state: Arc<AtomicU32>) -> Result<(String, i32, Vec<bool>)
     let listener = TcpListener::bind(&SocketAddr::new(Ipv4Addr(iface.addr), 0))?;
     listener.set_accept_timeout(Some(IO_TIMEOUT))?;
     let mut secret = [0u8; 16];
-    File::open("/dev/random")?.read_exact(&mut secret)?;
+    File::open("/Device/random")?.read_exact(&mut secret)?;
     let mut token = String::from("/");
     for byte in secret {
         use core::fmt::Write as _;

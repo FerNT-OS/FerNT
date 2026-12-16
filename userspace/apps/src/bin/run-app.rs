@@ -13,11 +13,11 @@ fn main() -> i32 {
     if os::getuid().0 == 0 && os::setuid(1000, 27).is_err() {
         return 1;
     }
-    env::set_var("HOME", "/home/user");
+    env::set_var("HOME", "/Users/user");
     env::set_var("USER", "user");
-    let _ = env::set_current_dir("/home/user");
+    let _ = env::set_current_dir("/Users/user");
     let pe = program.to_ascii_lowercase().ends_with(".exe");
-    let mut command = Command::new(if pe { "/bin/winrun" } else { &program });
+    let mut command = Command::new(if pe { "/FerNT/System32/winrun" } else { &program });
     if pe {
         command.arg(&program);
     }

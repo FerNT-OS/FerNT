@@ -47,6 +47,7 @@ mod error;
 mod etw;
 mod eventlog;
 mod exceptions;
+mod fernt_dx;
 mod fibers;
 mod files;
 mod fls;
@@ -106,12 +107,14 @@ mod user32;
 mod userenv;
 mod version;
 mod volumes;
+mod vulkan;
 mod wevtapi;
 mod winhttp;
 mod winmm;
 mod winsta;
 mod wow64;
 mod ws2_32;
+mod xinput;
 mod zone;
 
 use alloc::string::String;
@@ -157,6 +160,16 @@ fn main() -> i32 {
         let [h, e, a] = ucrt::libm::bench_math(n);
         println!("mathbench {n} calls: hypot={h}us exp2={e}us add={a}us");
         return 0;
+    }
+    if let Ok(info) = os_sys::sysinfo() {
+        if info.abi_version < fernt_abi::ABI_VERSION {
+            eprintln!(
+                "winrun: kernel ABI {} is older than winrun ABI {}; update the kernel",
+                info.abi_version,
+                fernt_abi::ABI_VERSION
+            );
+            return 126;
+        }
     }
     let verbose = args.first().is_some_and(|a| a == "-v");
     VERBOSE.store(verbose, core::sync::atomic::Ordering::Relaxed);
@@ -251,7 +264,7 @@ fn main() -> i32 {
     }
     // The profile variables every Windows process has, matching shell32's
     // known folders (the profile is $HOME).
-    let home = os_std::env::var("HOME").unwrap_or_else(|_| String::from("/home/user"));
+    let home = os_std::env::var("HOME").unwrap_or_else(|_| String::from("/Users/user"));
     let home = home.trim_end_matches('/');
     let profile = path::to_windows(if home.is_empty() { "/" } else { home });
     let base = profile.trim_end_matches('\\');

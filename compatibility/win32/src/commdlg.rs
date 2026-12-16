@@ -156,7 +156,7 @@ fn dialog(ofn: u64, wide: bool, save: bool) -> i32 {
     }
     let filter = unsafe { teb::get::<u32>(ofn, 44) }.saturating_sub(1) as usize;
     let fallback =
-        os_std::env::var("HOME").ok().filter(|p| p != "/").unwrap_or_else(|| String::from("/home/user/Documents"));
+        os_std::env::var("HOME").ok().filter(|p| p != "/").unwrap_or_else(|| String::from("/Users/user/Documents"));
     let mut directory = if directory.is_empty() {
         fallback
     } else {
@@ -337,7 +337,7 @@ fn browse(info: u64, wide: bool) -> u64 {
     if callback != 0 || root != 0 && pidl_path(root).is_none() {
         return 0;
     }
-    let directory = pidl_path(root).unwrap_or_else(|| String::from("/home/user"));
+    let directory = pidl_path(root).unwrap_or_else(|| String::from("/Users/user"));
     let options = FileOptions {
         owner,
         title: if title.is_empty() { String::from("Select folder") } else { title },
@@ -429,4 +429,86 @@ pub fn shell_exports() -> Vec<(&'static str, u64)> {
         SHGetPathFromIDListEx,
         ILFree
     ]
+}
+
+// ---- COM IFileOpenDialog / IFileSaveDialog -----------------------------------------------------
+
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+struct FdVptr(*const ());
+unsafe impl Sync for FdVptr {}
+
+#[repr(C)]
+struct FileDialogCom {
+    vtable: *const FdVptr,
+    refs: core::sync::atomic::AtomicU32,
+    save: bool,
+}
+
+unsafe extern "win64" fn fd_qi(this: *mut FileDialogCom, _riid: *const u8, out: *mut u64) -> u32 {
+    if out.is_null() {
+        return 0x8000_4003;
+    }
+    unsafe {
+        (*this).refs.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        *out = this as u64;
+    }
+    0
+}
+
+unsafe extern "win64" fn fd_addref(this: *mut FileDialogCom) -> u32 {
+    unsafe { (*this).refs.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1 }
+}
+
+unsafe extern "win64" fn fd_release(this: *mut FileDialogCom) -> u32 {
+    let prev = unsafe { (*this).refs.fetch_sub(1, core::sync::atomic::Ordering::AcqRel) };
+    if prev == 1 {
+        unsafe { drop(alloc::boxed::Box::from_raw(this)) };
+    }
+    prev.saturating_sub(1)
+}
+
+unsafe extern "win64" fn fd_ok() -> u32 {
+    0
+}
+
+static FILE_DIALOG_VTBL: [FdVptr; 28] = [
+    FdVptr(fd_qi as *const ()),
+    FdVptr(fd_addref as *const ()),
+    FdVptr(fd_release as *const ()),
+    FdVptr(fd_ok as *const ()),
+    FdVptr(fd_ok as *const ()),
+    FdVptr(fd_ok as *const ()),
+    FdVptr(fd_ok as *const ()),
+    FdVptr(fd_ok as *const ()),
+    FdVptr(fd_ok as *const ()),
+    FdVptr(fd_ok as *const ()),
+    FdVptr(fd_ok as *const ()),
+    FdVptr(fd_ok as *const ()),
+    FdVptr(fd_ok as *const ()),
+    FdVptr(fd_ok as *const ()),
+    FdVptr(fd_ok as *const ()),
+    FdVptr(fd_ok as *const ()),
+    FdVptr(fd_ok as *const ()),
+    FdVptr(fd_ok as *const ()),
+    FdVptr(fd_ok as *const ()),
+    FdVptr(fd_ok as *const ()),
+    FdVptr(fd_ok as *const ()),
+    FdVptr(fd_ok as *const ()),
+    FdVptr(fd_ok as *const ()),
+    FdVptr(fd_ok as *const ()),
+    FdVptr(fd_ok as *const ()),
+    FdVptr(fd_ok as *const ()),
+    FdVptr(fd_ok as *const ()),
+    FdVptr(fd_ok as *const ()),
+];
+
+pub(crate) fn create_file_dialog(save: bool, out: *mut u64) -> u32 {
+    let b = alloc::boxed::Box::new(FileDialogCom {
+        vtable: FILE_DIALOG_VTBL.as_ptr(),
+        refs: core::sync::atomic::AtomicU32::new(1),
+        save,
+    });
+    unsafe { *out = alloc::boxed::Box::into_raw(b) as u64 };
+    0
 }

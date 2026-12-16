@@ -674,7 +674,7 @@ pub fn device_list(buf: u64, len: u64) -> Result<u64, Errno> {
         fill_field(&mut info.description, &name);
         fill_field(&mut info.class, if class == fernt_input::class::KEYBOARD { "Keyboard" } else { "Mouse" });
         fill_field(&mut info.hardware_id, &alloc::format!("FERNT\\INPUT_{id}"));
-        fill_field(&mut info.location, &alloc::format!("/dev/input/event{id}"));
+        fill_field(&mut info.location, &alloc::format!(r"\Device\input\event{id}"));
         list.push(info);
     }
     put_slice(buf, len, &list)

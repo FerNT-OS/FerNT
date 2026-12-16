@@ -370,6 +370,15 @@ extern "win64" fn CoCreateInstance(clsid: *const u8, outer: u64, _context: u32, 
         if c == crate::propsys::CLSID_INMEMORYPROPERTYSTORE {
             return crate::propsys::create_memory_property_store(iid as *const [u8; 16], out);
         }
+        // CLSID_FileOpenDialog {DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}
+        // CLSID_FileSaveDialog {C0B4E2F3-BA21-4773-8DBA-335EC946EB8B}
+        const CLSID_FILE_OPEN_DIALOG: [u8; 16] =
+            [0x9c, 0x5a, 0x1c, 0xdc, 0x8a, 0xe8, 0xde, 0x4d, 0xa5, 0xa1, 0x60, 0xf8, 0x2a, 0x20, 0xae, 0xf7];
+        const CLSID_FILE_SAVE_DIALOG: [u8; 16] =
+            [0xf3, 0xe2, 0xb4, 0xc0, 0x21, 0xba, 0x73, 0x47, 0x8d, 0xba, 0x33, 0x5e, 0xc9, 0x46, 0xeb, 0x8b];
+        if c == CLSID_FILE_OPEN_DIALOG || c == CLSID_FILE_SAVE_DIALOG {
+            return crate::commdlg::create_file_dialog(c == CLSID_FILE_SAVE_DIALOG, out);
+        }
     }
     REGDB_E_CLASSNOTREG // the other classes are not provided on FerNT
 }

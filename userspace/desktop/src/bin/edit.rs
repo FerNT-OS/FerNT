@@ -474,7 +474,7 @@ impl Editor {
         });
         self.dialog = Some(
             Dialog::new(tag, title, text, &[("Cancel", ButtonStyle::Secondary), (button, ButtonStyle::Primary)])
-                .with_input(&current, "/home/user/notes.txt"),
+                .with_input(&current, "/Users/user/notes.txt"),
         );
     }
 

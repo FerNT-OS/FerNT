@@ -8,13 +8,13 @@ use os_std::{fs, thread};
 os_std::entry!(main);
 
 fn status(text: &str) {
-    let prior = fs::read_to_string("/run/wifi.health").unwrap_or_default();
+    let prior = fs::read_to_string("/ProgramData/FerNT/Run/wifi.health").unwrap_or_default();
     let last_error = if matches!(text, "Gateway not responding" | "Could not request reconnect") {
         text
     } else {
         prior.lines().find_map(|line| line.strip_prefix("last_error ")).unwrap_or("")
     };
-    let _ = fs::write("/run/wifi.health", format!("status {text}\nlast_error {last_error}\n"));
+    let _ = fs::write("/ProgramData/FerNT/Run/wifi.health", format!("status {text}\nlast_error {last_error}\n"));
 }
 
 fn main() -> i32 {
@@ -86,7 +86,7 @@ fn main() -> i32 {
             status("Gateway not responding");
             let now = start.elapsed().as_secs();
             if failures >= 3 && last_recovery.is_none_or(|t| now.saturating_sub(t) >= 300) {
-                match fs::write("/run/wifi.reconnect", format!("automatic {now}\n")) {
+                match fs::write("/ProgramData/FerNT/Run/wifi.reconnect", format!("automatic {now}\n")) {
                     Ok(()) => {
                         status("Reconnect requested");
                         last_recovery = Some(now);

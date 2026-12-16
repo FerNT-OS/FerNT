@@ -28,16 +28,16 @@ use sha2::{Digest, Sha256};
 
 os_std::entry!(main);
 
-const CONF: &str = "/etc/fernt/update.conf";
-const RELEASE: &str = "/etc/fernt-release";
-const INSTALLED: &str = "/etc/fernt/installed";
-const CACHE: &str = "/var/cache/fernt/update";
-const STATUS: &str = "/run/update.status";
+const CONF: &str = "/ProgramData/FerNT/update.conf";
+const RELEASE: &str = "/ProgramData/FerNT/System/fernt-release";
+const INSTALLED: &str = "/ProgramData/FerNT/installed";
+const CACHE: &str = "/ProgramData/FerNT/Cache/update";
+const STATUS: &str = "/ProgramData/FerNT/Run/update.status";
 /// A request from Settings: `check` (report only) or `install`.
-const REQUEST: &str = "/etc/fernt/update.request";
-const LOG: &str = "/var/log/fernt-update.log";
+const REQUEST: &str = "/ProgramData/FerNT/update.request";
+const LOG: &str = "/ProgramData/FerNT/Logs/fernt-update.log";
 /// The installed system's EFI system partition (mounted by the kernel).
-const ESP: &str = "/boot";
+const ESP: &str = "/Boot";
 const NETWORK_WAIT_SECS: u64 = 300;
 const CHECK_INTERVAL_SECS: u64 = 24 * 3600;
 const MANIFEST_MAX: usize = 4 << 20;
@@ -200,6 +200,8 @@ fn install(log: &mut Log, m: &Manifest, payload: &str) -> Result<usize, String> 
         if to.ends_with("/KERNEL.ELF") && fs::metadata(to).is_ok() {
             let old = to.replace("/KERNEL.ELF", "/KERNEL.OLD");
             fs::copy(to, &old).map_err(|e| format!("{old}: {e}"))?;
+            let pending = to.replace("/KERNEL.ELF", "/BOOT.PENDING");
+            fs::write(&pending, b"1\n").map_err(|e| format!("{pending}: {e}"))?;
         }
         fs::rename(&tmp, to).map_err(|e| format!("{to}: {e}"))?;
         if *esp {
@@ -274,6 +276,14 @@ fn run_once(log: &mut Log, check_only: bool) -> Result<&'static str, String> {
     log.line("payload downloaded, SHA-256 verified");
     status("installing", &m.version, "");
     let changed = install(log, &m, &payload)?;
+    let _ = fs::create_dir_all("/ProgramData/FerNT/Registry");
+    let reg_path = "/ProgramData/FerNT/Registry/machine.reg";
+    let reg_old = fs::read_to_string(reg_path).unwrap_or_default();
+    let reg_new = fernt_update::migrate_registry_current_version(&reg_old, &m.version);
+    let reg_tmp = format!("{reg_path}{STAGED}");
+    if fs::write(&reg_tmp, reg_new.as_bytes()).is_ok() {
+        let _ = fs::rename(&reg_tmp, reg_path);
+    }
     fs::write(RELEASE, format!("FerNT {}\n", m.version)).map_err(|e| format!("{RELEASE}: {e}"))?;
     let _ = fs::remove_file(&payload);
     log.line(&format!("FerNT {} installed ({changed} files replaced); restart to finish", m.version));
@@ -290,7 +300,7 @@ fn main() -> i32 {
         println!("fernt-update: not an installed system (live): nothing to update");
         return 0;
     }
-    let _ = fs::create_dir_all("/var/log");
+    let _ = fs::create_dir_all("/ProgramData/FerNT/Logs");
     let mut log = Log(fs::OpenOptions::new().append(true).create(true).open(LOG).ok());
     let mut request_check_only = false;
     loop {

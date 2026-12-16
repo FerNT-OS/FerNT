@@ -268,7 +268,7 @@ fn heap_workload() -> TestResult {
 /// `bsd::read_file` (iwm and Bluetooth firmware, wifi.conf) must return the
 /// whole file once: `File::read` does not move the position by itself.
 fn firmware_read() -> TestResult {
-    let p = "/etc/firmware/iwm-9260-46";
+    let p = "/FerNT/Firmware/iwm-9260-46";
     let cx = crate::vfs::Lookup::kernel();
     let Ok(st) = crate::vfs::stat(&cx, p) else {
         return Ok(()); // a root without firmware

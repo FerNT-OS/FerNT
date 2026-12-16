@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 v3nn7
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "pe-rt"
+version = "0.1.0"
+edition = "2021"
+license = "MPL-2.0"
+description = "Minimal no_std PE32+ runtime for native FerNT Win32/NT binaries (raw-dylib kernel32)"
+
+[lib]
+path = "src/lib.rs"

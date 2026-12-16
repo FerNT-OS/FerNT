@@ -739,8 +739,17 @@ pub const MAX_THREADS: usize = 2048;
 pub const MAX_EXEC_ARGS: usize = 128 * 1024;
 /// Most argument or environment strings.
 pub const MAX_EXEC_STRINGS: usize = 4096;
-/// Directories searched for a program name without `/`.
-pub const PROGRAM_PATH: [&str; 2] = ["/bin", "/usr/bin"];
+/// Canonical NT-like system directories.
+pub const NT_ROOT: &str = "C:\\";
+pub const NT_SYSTEM_ROOT: &str = "C:\\FerNT";
+pub const NT_SYSTEM32: &str = "C:\\FerNT\\System32";
+pub const NT_PROGRAM_DATA: &str = "C:\\ProgramData\\FerNT";
+pub const NT_PROGRAM_FILES: &str = "C:\\Program Files";
+pub const NT_USERS: &str = "C:\\Users";
+pub const NT_DEVICE_DIR: &str = "\\Device";
+
+/// Directories searched for a program name without a path separator.
+pub const PROGRAM_PATH: [&str; 1] = [NT_SYSTEM32];
 
 /// Argument block of `spawn` and `execve`. `argv` and `envp` are
 /// NUL-terminated UTF-8 strings back to back (`argv_len` 0: `argv` is just

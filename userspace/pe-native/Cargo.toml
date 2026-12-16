@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: 2026 v3nn7
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "fernt-pe-native"
+version = "0.1.0"
+edition = "2021"
+license = "MPL-2.0"
+description = "Native FerNT userspace programs compiled directly to PE32+ (.exe)"
+
+[[bin]]
+name = "fernt-pe-probe"
+path = "src/bin/fernt-pe-probe.rs"
+
+[[bin]]
+name = "fernt-pe-sh"
+path = "src/bin/fernt-pe-sh.rs"
+
+[[bin]]
+name = "fernt-pe-net"
+path = "src/bin/fernt-pe-net.rs"
+
+[[bin]]
+name = "fernt-pe-gui"
+path = "src/bin/fernt-pe-gui.rs"
+
+[[bin]]
+name = "taskmgr"
+path = "src/bin/taskmgr.rs"
+
+[dependencies]
+fernt-shell = { path = "../shell" }
+pe-rt = { path = "../../runtime/pe-rt" }

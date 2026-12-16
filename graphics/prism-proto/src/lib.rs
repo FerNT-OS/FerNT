@@ -1480,7 +1480,7 @@ mod tests {
 
     #[test]
     fn file_clipboard_round_trips_and_rejects_bad_paths() {
-        let paths = vec![String::from("/home/user/a\nb"), String::from("/tmp/ż")];
+        let paths = vec![String::from("/Users/user/a\nb"), String::from("/Temp/ż")];
         let entry = clipboard_files_entry(&paths, true).unwrap();
         assert_eq!(clipboard_file_effect(&[entry.clone()]), Some(2u32.to_le_bytes().to_vec()));
         assert_eq!(
@@ -1491,7 +1491,7 @@ mod tests {
         assert_eq!(&hdrop[..4], &20u32.to_le_bytes());
         assert_eq!(&hdrop[16..20], &1u32.to_le_bytes());
         let units: Vec<u16> = hdrop[20..].chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
-        assert_eq!(units, "C:\\home\\user\\a\nb\0C:\\tmp\\ż\0\0".encode_utf16().collect::<Vec<_>>());
+        assert_eq!(units, "C:\\Users\\user\\a\nb\0C:\\Temp\\ż\0\0".encode_utf16().collect::<Vec<_>>());
         let windows = ClipEntry { format: 15, name: None, data: hdrop };
         assert_eq!(clipboard_files(&[windows.clone()]), Some((paths.clone(), false)));
         let effect = ClipEntry {
@@ -1515,7 +1515,7 @@ mod tests {
             invalid.extend_from_slice(&u.to_le_bytes());
         }
         assert_eq!(clipboard_files(&[ClipEntry { format: 15, name: None, data: invalid }]), None);
-        let invalid = clipboard_files_entry(&[String::from("/tmp/a\\b")], false).unwrap();
+        let invalid = clipboard_files_entry(&[String::from("/Temp/a\\b")], false).unwrap();
         assert!(clipboard_hdrop(&[invalid]).is_none());
         assert_eq!(clipboard_files(&[entry.clone()]), Some((paths, true)));
         let mut broken = entry;

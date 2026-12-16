@@ -110,7 +110,7 @@ fn write_status(text: &str, last: &mut String) {
         return;
     }
     println!("batteryd: {}", text.trim_end().replace('\n', " | "));
-    let tmp = "/run/battery.tmp";
+    let tmp = "/ProgramData/FerNT/Run/battery.tmp";
     if fs::write(tmp, text).is_ok() {
         let _ = fs::rename(tmp, fernt_abi::BATTERY_STATUS_PATH);
     }

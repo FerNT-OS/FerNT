@@ -11,7 +11,7 @@ use os_std::{env, fs, os};
 
 os_std::entry!(main);
 
-const PROFILE: &str = "/home/user/.config/zen/profile";
+const PROFILE: &str = "/Users/user/.config/zen/profile";
 const PREFS: &str = r#"user_pref("gfx.webrender.software", true);
 user_pref("gfx.webrender.software.d3d11", false);
 user_pref("gfx.webrender.compositor", false);
@@ -99,7 +99,7 @@ user_pref("ui.prefersReducedMotion", 1);
 "#;
 
 fn main() -> i32 {
-    if fs::metadata("/opt/zen/zen.exe").is_err() {
+    if fs::metadata("/Program Files/Zen/zen.exe").is_err() {
         eprintln!("zen: browser payload is missing; build with -ZenDirectory and -RootMiB 1024");
         return 1;
     }
@@ -109,7 +109,7 @@ fn main() -> i32 {
             return 1;
         }
     }
-    env::set_var("HOME", "/home/user");
+    env::set_var("HOME", "/Users/user");
     env::set_var("USER", "user");
     let profile = env::var("FERNT_ZEN_PROFILE").unwrap_or_else(|_| String::from(PROFILE));
     let trace = env::var("FERNT_ZEN_TRACE").is_ok_and(|value| value == "1");
@@ -122,11 +122,13 @@ fn main() -> i32 {
         eprintln!("zen: cannot prepare profile: {e}");
         return 1;
     }
-    let mut command = Command::new("/bin/winrun");
+    let mut command = Command::new("/FerNT/System32/winrun");
     if trace {
         command.arg("-v").env("FERNT_WINRUN_TRACE", "1");
     }
-    command.args(["/opt/zen/zen.exe", "--no-remote", "-profile"]).arg(&format!("C:{}", profile.replace('/', "\\")));
+    command
+        .args(["/Program Files/Zen/zen.exe", "--no-remote", "-profile"])
+        .arg(&format!("C:{}", profile.replace('/', "\\")));
     // Pass URLs as arguments, never through a shell. Native files are encoded
     // as file URLs so spaces, '#' and non-ASCII names reach Gecko intact.
     let mut has_target = false;

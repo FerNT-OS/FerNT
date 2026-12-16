@@ -14,7 +14,7 @@ static SYSTEM: Mutex<Option<Tz>> = Mutex::new(None);
 pub fn system() -> Tz {
     let mut s = SYSTEM.lock().unwrap();
     s.get_or_insert_with(|| {
-        os_std::fs::read("/etc/TZ")
+        os_std::fs::read("/ProgramData/FerNT/System/TZ")
             .ok()
             .and_then(|b| String::from_utf8(b).ok())
             .and_then(|t| Tz::parse(t.trim()))

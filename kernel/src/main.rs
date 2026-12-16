@@ -387,7 +387,7 @@ pub unsafe extern "C" fn _start(info: *const BootInfo) -> ! {
 }
 
 /// Environment of the init program.
-const INIT_ENV: [&str; 3] = ["PATH=/bin:/usr/bin", "HOME=/", "TERM=fernt"];
+const INIT_ENV: [&str; 3] = [r"PATH=C:FerNTSystem32", r"HOME=C:", "TERM=fernt"];
 
 /// Runs the init program (`init=<name or path>`, searched in /bin and
 /// /usr/bin like any program) with `init.args=a,b,c` and checks its exit

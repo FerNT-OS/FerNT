@@ -85,7 +85,7 @@ impl Request {
     /// requester's directory and with the desktop user's profile.
     pub fn start(&self) -> Result<u64, String> {
         let mut command = if self.windows() {
-            let mut c = Command::new("/bin/winrun");
+            let mut c = Command::new("/FerNT/System32/winrun");
             if self.verbose {
                 c.arg("-v");
             }
@@ -95,7 +95,7 @@ impl Request {
             Command::new(&self.exe)
         };
         command.args(&self.args);
-        command.env("FERNT_WINRUN_CWD", &self.cwd).env("HOME", "/home/user").env("USER", "user");
+        command.env("FERNT_WINRUN_CWD", &self.cwd).env("HOME", "/Users/user").env("USER", "user");
         if self.windows() {
             return command.spawn().map(|child| child.id()).map_err(|e| format!("{e}"));
         }

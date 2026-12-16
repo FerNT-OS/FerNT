@@ -14,7 +14,7 @@ use os_std::process::Command;
 
 /// The first argument that makes the program the saving child.
 pub const FLAG: &str = "--save-as-user";
-const PROGRAM: &str = "/system/bin/prism";
+const PROGRAM: &str = "/FerNT/System32/prism";
 /// The desktop user and its group, as in `shell_common.rs`.
 const USER_UID: u32 = 1000;
 const ADMIN_GID: u32 = 27;
