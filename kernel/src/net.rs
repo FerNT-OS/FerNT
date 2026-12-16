@@ -350,6 +350,7 @@ fn net_thread(_: u64, _: u64) {
     // events). Frames that keep finding the ring full while none go out
     // mean the device stopped sending; it is reset.
     let mut tx_seen: Vec<(u64, u64)> = Vec::new();
+    let mut bursts: u32 = 0;
     loop {
         let (deadline_ms, polled) = {
             let g = STACK.lock();
@@ -370,10 +371,10 @@ fn net_thread(_: u64, _: u64) {
             // handled without sleeping.
             let pending = KICK.load(Ordering::Acquire) || devs.iter().fold(false, |w, (_, d)| d.arm() | w);
             if pending {
-                // A flood keeps this thread busy: let the threads it woke
-                // (the readers) run before the next batch, or their socket
-                // queues overflow while it polls on.
-                sched::yield_now();
+                bursts = bursts.wrapping_add(1);
+                if bursts & 3 == 0 {
+                    sched::yield_now();
+                }
             } else {
                 let deadline = Some(interrupts::ticks() + crate::arch::timer::ms_to_ticks(wait_ms));
                 let _ = block_on(&[&WAKE], deadline, || KICK.load(Ordering::Acquire).then_some(()));

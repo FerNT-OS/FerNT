@@ -127,6 +127,7 @@ struct Tls {
     conn: UnbufferedClientConnection,
     sock: TcpStream,
     incoming: Vec<u8>,
+    in_at: usize,
     used: usize,
     outgoing: Vec<u8>,
     out_len: usize,
@@ -143,7 +144,8 @@ impl Tls {
         let mut t = Tls {
             conn,
             sock,
-            incoming: vec![0; 128 * 1024],
+            incoming: vec![0; 256 * 1024],
+            in_at: 0,
             used: 0,
             outgoing: vec![0; 64 * 1024],
             out_len: 0,
@@ -163,8 +165,8 @@ impl Tls {
             if read && (self.plain_at < self.plain.len() || self.eof) && write.is_none() {
                 return Ok(());
             }
-            let Tls { conn, sock, incoming, used, outgoing, out_len, plain, eof, .. } = self;
-            let UnbufferedStatus { mut discard, state } = conn.process_tls_records(&mut incoming[..*used]);
+            let Tls { conn, sock, incoming, in_at, used, outgoing, out_len, plain, eof, .. } = self;
+            let UnbufferedStatus { mut discard, state } = conn.process_tls_records(&mut incoming[*in_at..*used]);
             let mut need_input = false;
             let mut done = false;
             match state.map_err(|e| format!("TLS: {e}"))? {
@@ -214,13 +216,26 @@ impl Tls {
                 other => return Err(format!("TLS: unexpected state {other:?}")),
             }
             if discard > 0 {
-                incoming.copy_within(discard..*used, 0);
-                *used -= discard;
+                *in_at += discard;
+                if *in_at >= *used {
+                    *in_at = 0;
+                    *used = 0;
+                } else if *in_at >= incoming.len() / 2 {
+                    incoming.copy_within(*in_at..*used, 0);
+                    *used -= *in_at;
+                    *in_at = 0;
+                }
             }
             if need_input {
                 if *used == incoming.len() {
-                    let n = incoming.len() * 2;
-                    incoming.resize(n, 0);
+                    if *in_at > 0 {
+                        incoming.copy_within(*in_at..*used, 0);
+                        *used -= *in_at;
+                        *in_at = 0;
+                    } else {
+                        let n = incoming.len() * 2;
+                        incoming.resize(n, 0);
+                    }
                 }
                 let n = sock.read(&mut incoming[*used..]).map_err(|e| format!("receive: {e}"))?;
                 if n == 0 {
