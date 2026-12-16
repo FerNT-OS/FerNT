@@ -164,12 +164,14 @@ fn load_firmware(dev: &pci::Device) {
     let choice = gpu_support::runtime_select(loaded > 0, bringup);
     let reason = choice.reason.map(|r| r.as_str()).unwrap_or("ready");
     let first = first_missing.unwrap_or("-");
+    let backend = if choice.use_gpu { "amdgpu-sdma0 native" } else { "CPU/GOP fallback" };
     crate::kprintln!(
-        "amdgpu: firmware {}/{} blobs loaded ({} missing, first: {}); copy engine unavailable ({}), UEFI GOP fallback active",
+        "amdgpu: firmware {}/{} blobs loaded ({} missing, first: {}); render backend: {} ({})",
         loaded,
         files.len(),
         missing,
         first,
+        backend,
         reason
     );
 }
@@ -408,13 +410,44 @@ impl fernt_gpu::GpuCopyEngine for AmdSdmaEngine {
             let pkt = gpu::sdma::copy_linear(src, dst, row_bytes);
             self.submit_dwords(&pkt);
         }
-        let fence_phys = self.fence.phys();
-        let fence_ptr = self.fence.virt() as *mut u32;
+        let fence_phys = self.fence.phys() + 8;
+        let fence_ptr = (self.fence.virt() + 8) as *mut u32;
         unsafe { core::ptr::write_volatile(fence_ptr, 0) };
         let fpkt = gpu::sdma::fence(fence_phys, 0xFE47_4350);
         self.submit_dwords(&fpkt);
         for _ in 0..100 {
             if unsafe { core::ptr::read_volatile(fence_ptr) } == 0xFE47_4350 {
+                return Ok(());
+            }
+            crate::arch::timer::sleep_ms(1);
+        }
+        Err(fernt_gpu::CopyError::Timeout)
+    }
+
+    fn fill_fb(&mut self, request: &fernt_gpu::FillRequest) -> Result<(), fernt_gpu::CopyError> {
+        request.validate()?;
+        if !self.ready {
+            return Err(fernt_gpu::CopyError::NotReady);
+        }
+        let row_bytes = request.width * u32::from(request.bytes_per_pixel);
+        // SDMA const-fill repeats one dword across the range.
+        let value = match request.bytes_per_pixel {
+            4 => request.color,
+            2 => (request.color & 0xFFFF) * 0x0001_0001,
+            _ => (request.color & 0xFF) * 0x0101_0101,
+        };
+        for row in 0..request.height {
+            let dst = request.dst_phys + u64::from(row) * u64::from(request.dst_stride);
+            let pkt = gpu::sdma::const_fill(dst, value, row_bytes);
+            self.submit_dwords(&pkt);
+        }
+        let fence_phys = self.fence.phys() + 8;
+        let fence_ptr = (self.fence.virt() + 8) as *mut u32;
+        unsafe { core::ptr::write_volatile(fence_ptr, 0) };
+        let fpkt = gpu::sdma::fence(fence_phys, 0xFE47_4649);
+        self.submit_dwords(&fpkt);
+        for _ in 0..100 {
+            if unsafe { core::ptr::read_volatile(fence_ptr) } == 0xFE47_4649 {
                 return Ok(());
             }
             crate::arch::timer::sleep_ms(1);

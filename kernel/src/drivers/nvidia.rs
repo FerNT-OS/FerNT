@@ -244,12 +244,14 @@ fn load_firmware(dev: &pci::Device, identification: &fernt_nvidia::Identificatio
     let choice = gpu_support::runtime_select(loaded > 0, bringup);
     let reason = choice.reason.map(|r| r.as_str()).unwrap_or("ready");
     let first = first_missing.unwrap_or("-");
+    let backend = if choice.use_gpu { "nvidia-ce0 native" } else { "CPU/GOP fallback" };
     kprintln!(
-        "nvidia: firmware {}/{} blobs loaded ({} missing, first: {}); copy engine unavailable ({}), UEFI GOP fallback active",
+        "nvidia: firmware {}/{} blobs loaded ({} missing, first: {}); render backend: {} ({})",
         loaded,
         files.len(),
         missing,
         first,
+        backend,
         reason
     );
 }

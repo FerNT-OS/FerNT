@@ -68,6 +68,46 @@ impl CopyRequest {
     }
 }
 
+/// A rectangle fill on a linear framebuffer surface with one constant
+/// pattern (the engine's fill packet repeated across every pixel).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FillRequest {
+    /// GPU-visible physical or bus address of the destination surface.
+    pub dst_phys: u64,
+    /// Destination bytes per row.
+    pub dst_stride: u32,
+    /// Rectangle width in pixels.
+    pub width: u32,
+    /// Rectangle height in pixels.
+    pub height: u32,
+    /// Bytes per pixel (1, 2 or 4).
+    pub bytes_per_pixel: u8,
+    /// Pixel pattern in the destination's format (the low bits used by the
+    /// engine's 32-bit fill value).
+    pub color: u32,
+}
+
+impl FillRequest {
+    /// Checks the rectangle, stride, alignment and address arithmetic before
+    /// a driver builds a fill packet. Rows are 4-byte aligned so the fill
+    /// packet's byte count is a whole number of dwords.
+    pub fn validate(&self) -> Result<(), CopyError> {
+        if self.width == 0 || self.height == 0 || !matches!(self.bytes_per_pixel, 1 | 2 | 4) {
+            return Err(CopyError::InvalidArgument);
+        }
+        let row_bytes = self.width.checked_mul(u32::from(self.bytes_per_pixel)).ok_or(CopyError::InvalidArgument)?;
+        if self.dst_stride < row_bytes || !row_bytes.is_multiple_of(4) {
+            return Err(CopyError::InvalidArgument);
+        }
+        let span = u64::from(self.dst_stride).checked_mul(u64::from(self.height)).ok_or(CopyError::InvalidArgument)?;
+        self.dst_phys.checked_add(span).ok_or(CopyError::InvalidArgument)?;
+        if !self.dst_phys.is_multiple_of(4) {
+            return Err(CopyError::InvalidArgument);
+        }
+        Ok(())
+    }
+}
+
 /// A vendor copy engine that can move a client buffer into the scanout or
 /// framebuffer surface. It is only selected after [`Self::self_test`] writes
 /// a sentinel/fence and observes completion within a bounded timeout.
@@ -84,6 +124,14 @@ pub trait GpuCopyEngine {
 
     /// Copies a validated linear buffer rectangle into the framebuffer.
     fn copy_buffer_to_fb(&mut self, request: &CopyRequest) -> Result<(), CopyError>;
+
+    /// Fills a rectangle with one constant pattern. Engines that have no
+    /// fill packet report [`CopyError::Unsupported`] and the caller keeps
+    /// using the CPU path.
+    fn fill_fb(&mut self, request: &FillRequest) -> Result<(), CopyError> {
+        request.validate()?;
+        Err(CopyError::Unsupported)
+    }
 }
 
 /// Why the CPU/compositor path (and GOP scanout) remains selected.
@@ -235,6 +283,27 @@ impl GpuRuntime {
         }
     }
 
+    /// Dispatches a constant-colour fill to the active engine with the same
+    /// gating and demotion as [`copy_buffer_to_fb`](Self::copy_buffer_to_fb).
+    pub fn fill_fb<E: GpuCopyEngine>(&mut self, engine: &mut E, request: &FillRequest) -> Result<(), CopyError> {
+        request.validate()?;
+        if !self.selection.use_gpu || !engine.is_ready() {
+            self.stats.fallbacks = self.stats.fallbacks.saturating_add(1);
+            return Err(CopyError::NotReady);
+        }
+        match engine.fill_fb(request) {
+            Ok(()) => {
+                self.stats.submitted = self.stats.submitted.saturating_add(1);
+                Ok(())
+            }
+            Err(error) => {
+                self.stats.failures = self.stats.failures.saturating_add(1);
+                self.demote(error);
+                Err(error)
+            }
+        }
+    }
+
     fn demote(&mut self, error: CopyError) {
         let reason = match error {
             CopyError::Timeout => UnavailableReason::BringupTimeout,
@@ -284,6 +353,82 @@ mod tests {
         let mut bad = ok;
         bad.src_phys = u64::MAX - 3;
         assert_eq!(bad.validate(), Err(CopyError::InvalidArgument));
+    }
+
+    #[test]
+    fn fill_request_validation_checks_bounds_and_alignment() {
+        let ok = FillRequest {
+            dst_phys: 0x2000,
+            dst_stride: 64,
+            width: 16,
+            height: 4,
+            bytes_per_pixel: 4,
+            color: 0xFF00_00FF,
+        };
+        assert_eq!(ok.validate(), Ok(()));
+        let mut bad = ok;
+        bad.width = 0;
+        assert_eq!(bad.validate(), Err(CopyError::InvalidArgument));
+        let mut bad = ok;
+        bad.dst_stride = 32;
+        assert_eq!(bad.validate(), Err(CopyError::InvalidArgument));
+        let mut bad = ok;
+        bad.dst_phys = 2;
+        assert_eq!(bad.validate(), Err(CopyError::InvalidArgument));
+        let mut bad = ok;
+        bad.width = 1;
+        bad.bytes_per_pixel = 1;
+        assert_eq!(bad.validate(), Err(CopyError::InvalidArgument));
+        let mut bad = ok;
+        bad.dst_phys = u64::MAX - 3;
+        assert_eq!(bad.validate(), Err(CopyError::InvalidArgument));
+    }
+
+    #[test]
+    fn runtime_gates_and_demotes_fill_requests() {
+        struct FillMock {
+            ready: bool,
+            fill: Result<(), CopyError>,
+        }
+        impl GpuCopyEngine for FillMock {
+            fn name(&self) -> &'static str {
+                "fill-mock"
+            }
+            fn is_ready(&self) -> bool {
+                self.ready
+            }
+            fn self_test(&mut self) -> Result<(), CopyError> {
+                Ok(())
+            }
+            fn copy_buffer_to_fb(&mut self, request: &CopyRequest) -> Result<(), CopyError> {
+                request.validate()
+            }
+            fn fill_fb(&mut self, request: &FillRequest) -> Result<(), CopyError> {
+                request.validate()?;
+                self.fill
+            }
+        }
+        let req = FillRequest {
+            dst_phys: 0x2000,
+            dst_stride: 64,
+            width: 16,
+            height: 4,
+            bytes_per_pixel: 4,
+            color: 0x1122_3344,
+        };
+        let mut runtime = GpuRuntime::new();
+        let mut engine = FillMock { ready: true, fill: Ok(()) };
+        assert!(!runtime.bringup(&mut engine, Ok(())).use_gpu, "firmware missing keeps the CPU path");
+        runtime.set_firmware_loaded(true);
+        assert!(runtime.bringup(&mut engine, Ok(())).use_gpu);
+        assert_eq!(runtime.fill_fb(&mut engine, &req), Ok(()));
+        assert_eq!(runtime.stats().submitted, 1);
+        engine.fill = Err(CopyError::Timeout);
+        assert_eq!(runtime.fill_fb(&mut engine, &req), Err(CopyError::Timeout));
+        assert!(!runtime.selection().use_gpu);
+        assert_eq!(runtime.fill_fb(&mut engine, &req), Err(CopyError::NotReady));
+        assert_eq!(runtime.stats().failures, 1);
+        assert!(runtime.stats().fallbacks >= 1);
     }
 
     struct MockEngine {
