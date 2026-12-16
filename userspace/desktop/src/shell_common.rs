@@ -407,8 +407,12 @@ fn read_icon(path: &str, len: u64, index: i32) -> Option<Icon> {
 /// programs (Start Menu shortcuts, and programs found in Program Files).
 pub fn load_apps() -> Vec<AppEntry> {
     let mut apps = load_apps_from(APP_DIR);
+    let has_zen_wrapper = apps.iter().any(|a| a.exec == "/FerNT/System32/zen");
     for app in windows_apps() {
-        if !apps.iter().any(|a| a.exec == app.exec) {
+        if has_zen_wrapper && app.exec.eq_ignore_ascii_case("/Program Files/Zen/zen.exe") {
+            continue;
+        }
+        if !apps.iter().any(|a| a.exec.eq_ignore_ascii_case(&app.exec) || a.name.eq_ignore_ascii_case(&app.name)) {
             apps.push(app);
         }
     }

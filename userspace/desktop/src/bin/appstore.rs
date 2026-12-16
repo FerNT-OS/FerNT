@@ -317,12 +317,14 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter)
                 set_err(String::from("Archive missing core/zen.exe"), &mut notify_tx);
                 return;
             }
+            let _ = fs::set_permissions(&partial, fs::Permissions::from_mode(0o755));
             let _ = fs::set_permissions(&exe, fs::Permissions::from_mode(0o755));
             let _ = fs::remove_dir_all(ZEN_DIR);
             if let Err(e) = fs::rename(&partial, ZEN_DIR) {
                 set_err(format!("Install move failed: {e}"), &mut notify_tx);
                 return;
             }
+            let _ = fs::set_permissions(ZEN_DIR, fs::Permissions::from_mode(0o755));
             let _ = fs::remove_file(ZEN_CACHE);
             let entry =
                 "Name=Zen Browser\nExec=/FerNT/System32/zen\nIcon=zen\nComment=Browse the web with Zen (default browser)\n";
