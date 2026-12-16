@@ -130,24 +130,347 @@ unsafe impl GlobalAlloc for HeapAllocator {
         if heap == 0 {
             return core::ptr::null_mut();
         }
-        unsafe { HeapAlloc(heap, 0, layout.size().max(1)) }
+        unsafe { windows_heap::alloc(heap, layout.size(), layout.align()) }
     }
 
-    unsafe fn dealloc(&self, ptr: *mut u8, _layout: Layout) {
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         if !ptr.is_null() {
             let heap = unsafe { GetProcessHeap() };
             if heap != 0 {
-                unsafe { HeapFree(heap, 0, ptr) };
+                unsafe { windows_heap::dealloc(heap, ptr, layout) };
             }
         }
     }
 
-    unsafe fn realloc(&self, ptr: *mut u8, _layout: Layout, new_size: usize) -> *mut u8 {
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         let heap = unsafe { GetProcessHeap() };
         if heap == 0 {
             return core::ptr::null_mut();
         }
-        unsafe { HeapReAlloc(heap, 0, ptr, new_size.max(1)) }
+        unsafe { windows_heap::realloc(heap, ptr, layout, new_size) }
+    }
+}
+
+// Host tests substitute only the heap calls, not the Windows alignment algorithm.
+#[cfg(any(target_os = "windows", test))]
+mod windows_heap {
+    use core::alloc::Layout;
+    use core::{mem, ptr};
+
+    #[cfg(target_os = "windows")]
+    use super::{HeapAlloc, HeapFree, HeapReAlloc};
+    #[cfg(all(test, not(target_os = "windows")))]
+    use tests::{heap_alloc as HeapAlloc, heap_free as HeapFree, heap_realloc as HeapReAlloc};
+
+    const HEAP_ALIGNMENT: usize = 16;
+
+    pub(super) unsafe fn alloc(heap: isize, size: usize, align: usize) -> *mut u8 {
+        if align <= HEAP_ALIGNMENT {
+            return unsafe { HeapAlloc(heap, 0, size.max(1)) };
+        }
+
+        let header_size = mem::size_of::<*mut u8>();
+        let Some(total_size) = size
+            .max(1)
+            .checked_add(align - 1)
+            .and_then(|size| size.checked_add(header_size))
+            // Pointer arithmetic requires the whole allocation to fit in isize.
+            .filter(|&size| size <= isize::MAX as usize)
+        else {
+            return ptr::null_mut();
+        };
+        let base = unsafe { HeapAlloc(heap, 0, total_size) };
+        if base.is_null() {
+            return base;
+        }
+
+        // Derive both pointers from the allocation to preserve provenance.
+        let start = unsafe { base.add(header_size) };
+        let aligned = unsafe { start.add(start.align_offset(align)) };
+        unsafe { aligned.cast::<*mut u8>().sub(1).write(base) };
+        aligned
+    }
+
+    pub(super) unsafe fn dealloc(heap: isize, ptr: *mut u8, layout: Layout) {
+        if ptr.is_null() {
+            return;
+        }
+        let base = if layout.align() <= HEAP_ALIGNMENT { ptr } else { unsafe { ptr.cast::<*mut u8>().sub(1).read() } };
+        unsafe { HeapFree(heap, 0, base) };
+    }
+
+    pub(super) unsafe fn realloc(heap: isize, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        if layout.align() <= HEAP_ALIGNMENT {
+            return unsafe { HeapReAlloc(heap, 0, ptr, new_size.max(1)) };
+        }
+
+        let replacement = unsafe { alloc(heap, new_size, layout.align()) };
+        if !replacement.is_null() {
+            unsafe {
+                ptr::copy_nonoverlapping(ptr, replacement, layout.size().min(new_size));
+                dealloc(heap, ptr, layout);
+            }
+        }
+        replacement
+    }
+
+    #[cfg(all(test, not(target_os = "windows")))]
+    mod tests {
+        use super::*;
+        use alloc::vec::Vec;
+        use core::alloc::GlobalAlloc;
+        use std::alloc::System;
+        use std::cell::RefCell;
+
+        #[derive(Default)]
+        struct Heap {
+            live: Vec<(*mut u8, Layout)>,
+            allocs: usize,
+            reallocs: usize,
+            frees: usize,
+            fail_next_alloc: bool,
+            fail_next_realloc: bool,
+        }
+
+        std::thread_local! {
+            static HEAP: RefCell<Heap> = RefCell::new(Heap::default());
+        }
+
+        pub(super) unsafe fn heap_alloc(_heap: isize, _flags: u32, size: usize) -> *mut u8 {
+            HEAP.with(|heap| {
+                let mut heap = heap.borrow_mut();
+                heap.allocs += 1;
+                if mem::take(&mut heap.fail_next_alloc) {
+                    return ptr::null_mut();
+                }
+                let Ok(layout) = Layout::from_size_align(size, HEAP_ALIGNMENT) else {
+                    return ptr::null_mut();
+                };
+                let base = unsafe { System.alloc(layout) };
+                if !base.is_null() {
+                    heap.live.push((base, layout));
+                }
+                base
+            })
+        }
+
+        pub(super) unsafe fn heap_free(_heap: isize, _flags: u32, base: *mut u8) -> i32 {
+            HEAP.with(|heap| {
+                let mut heap = heap.borrow_mut();
+                let index =
+                    heap.live.iter().position(|&(ptr, _)| ptr == base).expect("free must use original heap pointer");
+                let (_, layout) = heap.live.swap_remove(index);
+                heap.frees += 1;
+                unsafe { System.dealloc(base, layout) };
+                1
+            })
+        }
+
+        pub(super) unsafe fn heap_realloc(_heap: isize, _flags: u32, base: *mut u8, size: usize) -> *mut u8 {
+            HEAP.with(|heap| {
+                let mut heap = heap.borrow_mut();
+                let index =
+                    heap.live.iter().position(|&(ptr, _)| ptr == base).expect("realloc must use original heap pointer");
+                heap.reallocs += 1;
+                if mem::take(&mut heap.fail_next_realloc) {
+                    return ptr::null_mut();
+                }
+                let Ok(new_layout) = Layout::from_size_align(size, HEAP_ALIGNMENT) else {
+                    return ptr::null_mut();
+                };
+                let replacement = unsafe { System.realloc(base, heap.live[index].1, size) };
+                if !replacement.is_null() {
+                    heap.live[index] = (replacement, new_layout);
+                }
+                replacement
+            })
+        }
+
+        fn reset_heap() {
+            HEAP.with(|heap| {
+                assert!(heap.borrow().live.is_empty(), "previous test leaked a heap allocation");
+                *heap.borrow_mut() = Heap::default();
+            });
+        }
+
+        fn counts() -> (usize, usize, usize, usize) {
+            HEAP.with(|heap| {
+                let heap = heap.borrow();
+                (heap.allocs, heap.reallocs, heap.frees, heap.live.len())
+            })
+        }
+
+        unsafe fn assert_aligned_allocation(user: *mut u8, layout: Layout) {
+            assert!(!user.is_null());
+            assert_eq!(user.addr() % layout.align(), 0);
+            let header_size = mem::size_of::<*mut u8>();
+            let base = unsafe { user.cast::<*mut u8>().sub(1).read() };
+            HEAP.with(|heap| {
+                let heap = heap.borrow();
+                assert_eq!(heap.live.len(), 1);
+                assert_eq!(base, heap.live[0].0);
+                let total_size = heap.live[0].1.size();
+                assert_eq!(total_size, layout.size().max(1) + layout.align() - 1 + header_size);
+                assert!(user.addr() >= base.addr() + header_size);
+                assert!(user.addr() + layout.size().max(1) <= base.addr() + total_size);
+            });
+        }
+
+        unsafe fn fill(user: *mut u8, size: usize) {
+            for i in 0..size {
+                unsafe { user.add(i).write((i % 251) as u8) };
+            }
+        }
+
+        unsafe fn assert_contents(user: *mut u8, size: usize) {
+            for i in 0..size {
+                assert_eq!(unsafe { user.add(i).read() }, (i % 251) as u8, "byte {i}");
+            }
+        }
+
+        #[test]
+        fn small_alignments_keep_heap_fast_paths() {
+            for align in [1, 8, 16] {
+                reset_heap();
+                let layout = Layout::from_size_align(73, align).unwrap();
+                unsafe {
+                    let user = alloc(1, layout.size(), align);
+                    assert!(!user.is_null());
+                    assert_eq!(user.addr() % align, 0);
+                    HEAP.with(|heap| {
+                        assert_eq!(heap.borrow().live[0], (user, Layout::from_size_align(73, 16).unwrap()))
+                    });
+                    fill(user, layout.size());
+                    HEAP.with(|heap| heap.borrow_mut().fail_next_realloc = true);
+                    assert!(realloc(1, user, layout, 257).is_null());
+                    assert_contents(user, layout.size());
+                    assert_eq!(counts(), (1, 1, 0, 1));
+                    let grown = realloc(1, user, layout, 257);
+                    assert!(!grown.is_null());
+                    assert_eq!(grown.addr() % align, 0);
+                    assert_contents(grown, layout.size());
+                    fill(grown, 257);
+                    let grown_layout = Layout::from_size_align(257, align).unwrap();
+                    let shrunk = realloc(1, grown, grown_layout, 19);
+                    assert!(!shrunk.is_null());
+                    assert_eq!(shrunk.addr() % align, 0);
+                    assert_contents(shrunk, 19);
+                    dealloc(1, shrunk, Layout::from_size_align(19, align).unwrap());
+                }
+                assert_eq!(counts(), (1, 3, 1, 0));
+            }
+        }
+
+        #[test]
+        fn over_aligned_allocations_store_and_free_original_pointer() {
+            for align in [32, 64, 4096] {
+                for size in [0, 1, 31, 64, 4097] {
+                    reset_heap();
+                    let layout = Layout::from_size_align(size, align).unwrap();
+                    unsafe {
+                        let user = alloc(1, size, align);
+                        assert_aligned_allocation(user, layout);
+                        fill(user, size.max(1));
+                        assert_contents(user, size.max(1));
+                        assert_aligned_allocation(user, layout);
+                        dealloc(1, user, layout);
+                    }
+                    assert_eq!(counts(), (1, 0, 1, 0));
+                }
+            }
+        }
+
+        #[test]
+        fn over_aligned_realloc_grows_and_shrinks_preserving_contents() {
+            for align in [32, 64, 4096] {
+                reset_heap();
+                let layout = Layout::from_size_align(73, align).unwrap();
+                unsafe {
+                    let user = alloc(1, layout.size(), align);
+                    assert_aligned_allocation(user, layout);
+                    fill(user, layout.size());
+                    let grown = realloc(1, user, layout, 257);
+                    assert_ne!(grown, user);
+                    let grown_layout = Layout::from_size_align(257, align).unwrap();
+                    assert_aligned_allocation(grown, grown_layout);
+                    assert_contents(grown, layout.size());
+                    assert_eq!(counts(), (2, 0, 1, 1));
+                    fill(grown, grown_layout.size());
+                    let shrunk = realloc(1, grown, grown_layout, 19);
+                    assert_ne!(shrunk, grown);
+                    let shrunk_layout = Layout::from_size_align(19, align).unwrap();
+                    assert_aligned_allocation(shrunk, shrunk_layout);
+                    assert_contents(shrunk, shrunk_layout.size());
+                    assert_eq!(counts(), (3, 0, 2, 1));
+                    dealloc(1, shrunk, shrunk_layout);
+                }
+                assert_eq!(counts(), (3, 0, 3, 0));
+            }
+        }
+
+        #[test]
+        fn failed_over_aligned_realloc_keeps_old_allocation_and_contents() {
+            for align in [32, 64, 4096] {
+                for new_size in [19, 257] {
+                    reset_heap();
+                    let layout = Layout::from_size_align(73, align).unwrap();
+                    unsafe {
+                        let user = alloc(1, layout.size(), align);
+                        assert_aligned_allocation(user, layout);
+                        fill(user, layout.size());
+                        HEAP.with(|heap| heap.borrow_mut().fail_next_alloc = true);
+                        assert!(realloc(1, user, layout, new_size).is_null());
+                        assert_eq!(counts(), (2, 0, 0, 1));
+                        assert_aligned_allocation(user, layout);
+                        assert_contents(user, layout.size());
+                        let replacement = realloc(1, user, layout, new_size);
+                        let new_layout = Layout::from_size_align(new_size, align).unwrap();
+                        assert_aligned_allocation(replacement, new_layout);
+                        assert_contents(replacement, layout.size().min(new_size));
+                        dealloc(1, replacement, new_layout);
+                    }
+                    assert_eq!(counts(), (3, 0, 2, 0));
+                }
+            }
+        }
+
+        #[test]
+        fn over_aligned_size_overflow_never_calls_heap_or_frees_old_allocation() {
+            for align in [32, 64, 4096] {
+                reset_heap();
+                let largest_layout = Layout::from_size_align((isize::MAX as usize) & !(align - 1), align).unwrap();
+                // Exercise both checked additions and the signed pointer-offset limit.
+                let sizes = [usize::MAX, usize::MAX - (align - 1), largest_layout.size()];
+                unsafe {
+                    for size in sizes {
+                        assert!(alloc(1, size, align).is_null());
+                    }
+                    assert_eq!(counts(), (0, 0, 0, 0));
+                    let layout = Layout::from_size_align(73, align).unwrap();
+                    let user = alloc(1, layout.size(), align);
+                    assert_aligned_allocation(user, layout);
+                    fill(user, layout.size());
+                    for size in sizes {
+                        assert!(realloc(1, user, layout, size).is_null());
+                        assert_eq!(counts(), (1, 0, 0, 1));
+                        assert_aligned_allocation(user, layout);
+                        assert_contents(user, layout.size());
+                    }
+                    dealloc(1, user, layout);
+                }
+                assert_eq!(counts(), (1, 0, 1, 0));
+            }
+        }
+
+        #[test]
+        fn failed_over_aligned_alloc_returns_null_without_header_access() {
+            for align in [32, 64, 4096] {
+                reset_heap();
+                HEAP.with(|heap| heap.borrow_mut().fail_next_alloc = true);
+                assert!(unsafe { alloc(1, 73, align) }.is_null());
+                assert_eq!(counts(), (1, 0, 0, 0));
+            }
+        }
     }
 }
 

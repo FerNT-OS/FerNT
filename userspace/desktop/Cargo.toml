@@ -64,5 +64,6 @@ fernt-media = { path = "../media" }
 fernt-shell = { path = "../shell" }
 fernt-7z = { path = "../../storage/sevenz" }
 fernt-web = { path = "../web" }
+fernt-gpu-firmware = { path = "../../firmware" }
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 qrcodegen-no-heap = "1.8.1"

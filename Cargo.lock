@@ -663,6 +663,7 @@ dependencies = [
  "fernt-crypto",
  "fernt-filekit",
  "fernt-gfx",
+ "fernt-gpu-firmware",
  "fernt-input",
  "fernt-install",
  "fernt-media",
@@ -726,6 +727,10 @@ version = "0.1.0"
 [[package]]
 name = "fernt-gpu-firmware"
 version = "0.1.0"
+dependencies = [
+ "fernt-amdgpu",
+ "fernt-nvidia",
+]
 
 [[package]]
 name = "fernt-i2c"

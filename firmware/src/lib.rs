@@ -17,10 +17,13 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 #[cfg(test)]
 extern crate std;
 
 pub mod amd;
+pub mod install;
 pub mod nvidia;
 
 /// Parse failure shared by both firmware formats.

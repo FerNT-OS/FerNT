@@ -853,6 +853,7 @@ struct ModState {
     /// Loader entry in the PEB lists (0 for built-ins).
     ldr: u64,
     refs: u32,
+    pending_loads: u32,
     attached: bool,
     tls_callbacks: Vec<u64>,
     /// DisableThreadLibraryCalls: no DLL_THREAD_ATTACH/DETACH to DllMain.
@@ -934,7 +935,7 @@ fn module_handle(l: &Loader, i: usize) -> u64 {
 }
 
 fn module_by_handle(l: &Loader, h: u64) -> Option<usize> {
-    (0..l.linker.modules.len()).find(|&i| module_handle(l, i) == h)
+    (0..l.linker.modules.len()).find(|&i| l.state.get(i).is_some_and(|s| s.attached) && module_handle(l, i) == h)
 }
 
 /// Registers modules that were just linked: PEB loader entries, TLS slots.
@@ -942,10 +943,10 @@ fn module_by_handle(l: &Loader, h: u64) -> Option<usize> {
 fn register_new(l: &mut Loader, root: usize) -> Vec<(u64, u64, Vec<u64>, bool)> {
     let order = l.linker.init_order(root);
     while l.state.len() < l.linker.modules.len() {
-        // Held by whatever imports it until LoadLibrary says otherwise.
         l.state.push(ModState {
             ldr: 0,
-            refs: 1,
+            refs: 0,
+            pending_loads: 0,
             attached: false,
             tls_callbacks: Vec::new(),
             no_thread_calls: false,
@@ -966,6 +967,7 @@ fn register_new(l: &mut Loader, root: usize) -> Vec<(u64, u64, Vec<u64>, bool)> 
             if let Kind::Pe { file, .. } = &l.linker.modules[i].kind {
                 reset_section_protection(file.as_ref(), l.linker.modules[i].base);
             }
+            l.state[i].no_thread_calls = false;
             for (at, bytes) in &l.state[i].pristine {
                 // SAFETY: the module's own writable sections, as copied.
                 unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), *at as *mut u8, bytes.len()) };
@@ -999,6 +1001,9 @@ fn register_new(l: &mut Loader, root: usize) -> Vec<(u64, u64, Vec<u64>, bool)> 
             let cbs: Vec<u64> = tls.callbacks().filter_map(|c| c.ok()).map(|rva| base + rva as u64).collect();
             l.state[i].tls_callbacks = cbs;
         }
+        if is_dll {
+            l.state[i].pristine = writable_sections(file.as_ref(), base);
+        }
         todo.push((base, entry, l.state[i].tls_callbacks.clone(), is_dll));
     }
     todo
@@ -1007,7 +1012,11 @@ fn register_new(l: &mut Loader, root: usize) -> Vec<(u64, u64, Vec<u64>, bool)> 
 /// Delivers DLL_PROCESS_ATTACH (TLS callbacks, then DllMain). Returns false
 /// if a DllMain refused.
 fn deliver_attach(todo: &[(u64, u64, Vec<u64>, bool)]) -> bool {
-    for (base, entry, cbs, _) in todo {
+    deliver_attach_checked(todo).is_ok()
+}
+
+fn deliver_attach_checked(todo: &[(u64, u64, Vec<u64>, bool)]) -> Result<(), usize> {
+    for (index, (base, entry, cbs, _)) in todo.iter().enumerate() {
         for &cb in cbs {
             // SAFETY: a TLS callback of a mapped image.
             let f: TlsCallback = unsafe { core::mem::transmute(cb as usize) };
@@ -1022,11 +1031,11 @@ fn deliver_attach(todo: &[(u64, u64, Vec<u64>, bool)]) -> bool {
                 os_std::eprintln!("winrun: DllMain(PROCESS_ATTACH) {name} = {ok}");
             }
             if ok == 0 {
-                return false;
+                return Err(index);
             }
         }
     }
-    true
+    Ok(())
 }
 
 /// Slots reserved in every thread's TLS array. A program loads its DLLs over
@@ -1133,6 +1142,7 @@ pub fn disable_thread_calls(h: u64) -> Result<(), u32> {
             l.state.push(ModState {
                 ldr: 0,
                 refs: 0,
+                pending_loads: 0,
                 attached: false,
                 tls_callbacks: Vec::new(),
                 no_thread_calls: false,
@@ -1198,7 +1208,7 @@ pub fn notify_process_detach() {
     let list: Vec<(u64, u64, Vec<u64>)> = match LOADER.try_lock() {
         Ok(mut g) => match g.as_mut() {
             Some(l) => {
-                let order = l.linker.init_order(l.exe);
+                let order = l.linker.init_order_from((0..l.linker.modules.len()).rev());
                 order
                     .into_iter()
                     .rev()
@@ -1416,7 +1426,8 @@ pub fn run_pe32(bytes: Vec<u8>, args: &[String], cmd: &str, env: &[String]) -> R
     let mut state: Vec<ModState> = (0..linker.modules.len())
         .map(|_| ModState {
             ldr: 0,
-            refs: 1,
+            refs: PINNED,
+            pending_loads: 0,
             attached: true,
             tls_callbacks: Vec::new(),
             no_thread_calls: false,
@@ -1537,7 +1548,7 @@ pub fn get_module_handle(name: Option<&str>) -> Option<u64> {
         None => Some(l.linker.modules[l.exe].base),
         Some(n) => {
             let i = l.linker.find(n)?;
-            Some(module_handle(l, i))
+            l.state.get(i).filter(|s| s.attached).map(|_| module_handle(l, i))
         }
     });
     // ntdll, kernel32 and kernelbase are in every Windows process, whether
@@ -1678,7 +1689,7 @@ pub(crate) fn numeric_resource(module: u64, kind: u16, name: u64) -> Result<Vec<
 
 /// `LoadLibrary`: a DLL name or a Windows path. Returns its handle.
 pub fn load_library(name: &str) -> Result<u64, u32> {
-    let (todo, h, loaded) = {
+    let (todo, h, loaded, root) = {
         let mut g = LOADER.lock().unwrap();
         let l = g.as_mut().expect("loader initialised");
         let file = name.rsplit(['\\', '/']).next().unwrap_or(name);
@@ -1712,38 +1723,8 @@ pub fn load_library(name: &str) -> Result<u64, u32> {
             }
         })?;
         let todo = register_new(l, i);
-        while l.state.len() < l.linker.modules.len() {
-            l.state.push(ModState {
-                ldr: 0,
-                refs: 0,
-                attached: true,
-                tls_callbacks: Vec::new(),
-                no_thread_calls: false,
-                pristine: Vec::new(),
-            });
-        }
-        // The DLLs linked with this one are held by it: only the DLL
-        // LoadLibrary named is released by the matching FreeLibrary.
-        let base = l.linker.modules[i].base;
-        for (b, ..) in &todo {
-            if *b != base {
-                if let Some(k) = (0..l.linker.modules.len()).find(|&k| l.linker.modules[k].base == *b) {
-                    l.state[k].refs = l.state[k].refs.max(1);
-                }
-            }
-        }
-        if todo.iter().any(|t| t.0 == base) {
-            if l.state[i].pristine.is_empty() {
-                if let Kind::Pe { file, .. } = &l.linker.modules[i].kind {
-                    l.state[i].pristine = writable_sections(file.as_ref(), base);
-                }
-            }
-            if l.state[i].refs != PINNED {
-                l.state[i].refs = 1;
-            }
-        } else {
-            l.state[i].refs = add_ref(l.state[i].refs);
-        }
+        l.state[i].refs = add_ref(l.state[i].refs);
+        l.state[i].pending_loads += 1;
         // The loader entries of the DLLs this load maps, for the
         // notification callbacks.
         let loaded: Vec<(u64, u64)> = todo
@@ -1752,7 +1733,7 @@ pub fn load_library(name: &str) -> Result<u64, u32> {
                 (0..l.linker.modules.len()).find(|&k| l.linker.modules[k].base == t.0).map(|k| (l.state[k].ldr, t.0))
             })
             .collect();
-        (todo, module_handle(l, i), loaded)
+        (todo, module_handle(l, i), loaded, i)
     };
     if crate::VERBOSE.load(core::sync::atomic::Ordering::Relaxed)
         || crate::kernel32::TRACE.load(core::sync::atomic::Ordering::Relaxed)
@@ -1777,30 +1758,33 @@ pub fn load_library(name: &str) -> Result<u64, u32> {
     // initialization, as on Windows.
     notify_dlls(1, &loaded);
     let attached = if wow64::is_active() {
-        todo.iter().all(|(base, entry, callbacks, _)| {
+        todo.iter().enumerate().try_for_each(|(index, (base, entry, callbacks, _))| {
             for &callback in callbacks {
                 wow64::call32(callback as u32, &[*base as u32, DLL_PROCESS_ATTACH, 0]);
             }
-            *entry == 0 || wow64::call32(*entry as u32, &[*base as u32, DLL_PROCESS_ATTACH, 0]) != 0
+            if *entry == 0 || wow64::call32(*entry as u32, &[*base as u32, DLL_PROCESS_ATTACH, 0]) != 0 {
+                Ok(())
+            } else {
+                Err(index)
+            }
         })
     } else {
-        deliver_attach(&todo)
+        deliver_attach_checked(&todo)
     };
-    if !attached {
-        // The image may stay mapped, but a later LoadLibrary must retry
-        // initialization instead of returning an uninitialized module.
-        with(|l| {
-            for (base, _, _, _) in &todo {
-                if let Some(i) = (0..l.linker.modules.len()).find(|&i| l.linker.modules[i].base == *base) {
+    let detach = with(|l| {
+        l.state[root].pending_loads -= 1;
+        if let Err(failed) = attached {
+            l.state[root].refs = drop_ref(l.state[root].refs);
+            for (base, _, _, _) in &todo[failed + 1..] {
+                if let Some(i) = l.linker.modules.iter().position(|m| m.base == *base) {
                     l.state[i].attached = false;
                 }
             }
-            if let Some(i) = module_by_handle(l, h) {
-                l.state[i].refs = drop_ref(l.state[i].refs);
-            }
-        });
-        return Err(ERROR_DLL_INIT_FAILED);
-    }
+        }
+        collect_unreferenced(l)
+    });
+    deliver_detach(&detach);
+    attached.map_err(|_| ERROR_DLL_INIT_FAILED)?;
     Ok(h)
 }
 
@@ -1890,30 +1874,52 @@ pub fn free_library(h: u64) -> Result<(), u32> {
         if i == l.exe || l.linker.modules[i].is_builtin() {
             return Ok(());
         }
-        let s = &mut l.state[i];
-        s.refs = drop_ref(s.refs);
-        if s.refs == 0 && s.attached {
-            s.attached = false;
-            let m = &l.linker.modules[i];
-            Some((m.base, m.entry(), s.ldr))
-        } else {
-            None
-        }
+        l.state[i].refs = drop_ref(l.state[i].refs);
+        collect_unreferenced(l)
     };
-    if let Some((base, entry, ldr)) = detach {
-        if entry != 0 {
-            // SAFETY: the entry point of a mapped DLL image.
-            if wow64::is_active() {
-                wow64::call32(entry as u32, &[base as u32, DLL_PROCESS_DETACH, 0]);
-            } else {
-                let f: DllMain = unsafe { core::mem::transmute(entry as usize) };
-                f(base, DLL_PROCESS_DETACH, 0);
+    deliver_detach(&detach);
+    Ok(())
+}
+
+fn collect_unreferenced(l: &mut Loader) -> Vec<(u64, u64, Vec<u64>, u64)> {
+    let mut retained = alloc::vec![false; l.linker.modules.len()];
+    let roots = l.state.iter().enumerate().filter_map(|(i, s)| (s.refs != 0 || s.pending_loads != 0).then_some(i));
+    for i in l.linker.init_order_from(roots) {
+        retained[i] = true;
+    }
+    let mut detach = Vec::new();
+    for i in l.linker.init_order_from((0..l.linker.modules.len()).rev()).into_iter().rev() {
+        let m = &l.linker.modules[i];
+        let s = &mut l.state[i];
+        if !retained[i] && s.attached && !m.is_builtin() && i != l.exe {
+            s.attached = false;
+            detach.push((m.base, m.entry(), s.tls_callbacks.clone(), s.ldr));
+        }
+    }
+    detach
+}
+
+fn deliver_detach(detach: &[(u64, u64, Vec<u64>, u64)]) {
+    for (base, entry, callbacks, ldr) in detach {
+        if wow64::is_active() {
+            for &callback in callbacks {
+                wow64::call32(callback as u32, &[*base as u32, DLL_PROCESS_DETACH, 0]);
+            }
+            if *entry != 0 {
+                wow64::call32(*entry as u32, &[*base as u32, DLL_PROCESS_DETACH, 0]);
+            }
+        } else {
+            for &callback in callbacks {
+                let f: TlsCallback = unsafe { core::mem::transmute(callback as usize) };
+                f(*base, DLL_PROCESS_DETACH, 0);
+            }
+            if *entry != 0 {
+                let f: DllMain = unsafe { core::mem::transmute(*entry as usize) };
+                f(*base, DLL_PROCESS_DETACH, 0);
             }
         }
-        // The image stays mapped, but to the program it is unloaded.
-        notify_dlls(2, &[(ldr, base)]);
+        notify_dlls(2, &[(*ldr, *base)]);
     }
-    Ok(())
 }
 
 /// DLL file search after the application directory: an optional

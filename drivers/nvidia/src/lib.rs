@@ -111,6 +111,9 @@ pub enum FirmwareKind {
     Bootloader,
     BooterLoad,
     BooterUnload,
+    GenBootloader,
+    Scrubber,
+    Fmc,
     AcrUcode,
     Sec2Desc,
     Sec2Image,
@@ -126,59 +129,58 @@ pub struct FirmwareSpec {
     pub kind: FirmwareKind,
 }
 
+// WHENCE links share GSP images and TU116 bootloaders; use canonical files instead of nonexistent raw link paths.
 macro_rules! firmware_set {
-    ($name:ident, $dir:literal, $gsp:literal) => {
+    ($name:ident, $dir:literal, $gsp:literal, $boot:literal $(, $extra:expr)*) => {
         static $name: &[FirmwareSpec] = &[
-            FirmwareSpec { path: concat!("nvidia/580.178.04/", $gsp), kind: FirmwareKind::Gsp },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/gsp/bootloader-580.bin"), kind: FirmwareKind::Bootloader },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/gsp/booter_load-580.bin"), kind: FirmwareKind::BooterLoad },
-            FirmwareSpec {
-                path: concat!("nvidia/", $dir, "/gsp/booter_unload-580.bin"),
-                kind: FirmwareKind::BooterUnload,
-            },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/acr/ucode_ahesasc.bin"), kind: FirmwareKind::AcrUcode },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/acr/ucode_asb.bin"), kind: FirmwareKind::AcrUcode },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/acr/ucode_unvesc.bin"), kind: FirmwareKind::AcrUcode },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/sec2/desc.bin"), kind: FirmwareKind::Sec2Desc },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/sec2/image.bin"), kind: FirmwareKind::Sec2Image },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/sec2/sig.bin"), kind: FirmwareKind::Sec2Sig },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/gr/fecs_bl.bin"), kind: FirmwareKind::Fecs },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/gr/fecs_inst.bin"), kind: FirmwareKind::Fecs },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/gr/fecs_data.bin"), kind: FirmwareKind::Fecs },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/gr/fecs_sig.bin"), kind: FirmwareKind::Fecs },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/gr/gpccs_bl.bin"), kind: FirmwareKind::Gpccs },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/gr/gpccs_inst.bin"), kind: FirmwareKind::Gpccs },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/gr/gpccs_data.bin"), kind: FirmwareKind::Gpccs },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/gr/gpccs_sig.bin"), kind: FirmwareKind::Gpccs },
+            FirmwareSpec { path: concat!("nvidia/", $gsp, "/gsp/gsp-570.144.bin"), kind: FirmwareKind::Gsp },
+            FirmwareSpec { path: concat!("nvidia/", $boot, "/gsp/bootloader-570.144.bin"), kind: FirmwareKind::Bootloader },
+            FirmwareSpec { path: concat!("nvidia/", $dir, "/gsp/booter_load-570.144.bin"), kind: FirmwareKind::BooterLoad },
+            FirmwareSpec { path: concat!("nvidia/", $dir, "/gsp/booter_unload-570.144.bin"), kind: FirmwareKind::BooterUnload },
+            $($extra,)*
         ];
     };
 }
 
-firmware_set!(TU102_FIRMWARE, "tu102", "gsp_tu10x.bin");
-firmware_set!(TU116_FIRMWARE, "tu116", "gsp_tu10x.bin");
-firmware_set!(GA100_FIRMWARE, "ga100", "gsp_tu10x.bin");
-firmware_set!(GA102_FIRMWARE, "ga102", "gsp_ga10x.bin");
-firmware_set!(AD102_FIRMWARE, "ad102", "gsp_ga10x.bin");
+firmware_set!(
+    TU102_FIRMWARE,
+    "tu102",
+    "tu102",
+    "tu102",
+    FirmwareSpec { path: "nvidia/tu102/gsp/gen_bootloader-570.144.bin", kind: FirmwareKind::GenBootloader }
+);
+firmware_set!(
+    TU116_FIRMWARE,
+    "tu116",
+    "tu102",
+    "tu102",
+    FirmwareSpec { path: "nvidia/tu102/gsp/gen_bootloader-570.144.bin", kind: FirmwareKind::GenBootloader }
+);
+firmware_set!(
+    GA100_FIRMWARE,
+    "ga100",
+    "tu102",
+    "ga100",
+    FirmwareSpec { path: "nvidia/tu102/gsp/gen_bootloader-570.144.bin", kind: FirmwareKind::GenBootloader }
+);
+firmware_set!(GA102_FIRMWARE, "ga102", "ga102", "ga102");
+firmware_set!(
+    AD102_FIRMWARE,
+    "ad102",
+    "ga102",
+    "ad102",
+    FirmwareSpec { path: "nvidia/ad102/gsp/scrubber-570.144.bin", kind: FirmwareKind::Scrubber }
+);
 
 macro_rules! firmware_set_fmc {
     ($name:ident, $dir:literal) => {
         static $name: &[FirmwareSpec] = &[
-            FirmwareSpec { path: "nvidia/580.178.04/gsp_ga10x.bin", kind: FirmwareKind::Gsp },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/gsp/bootloader-580.bin"), kind: FirmwareKind::Bootloader },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/acr/ucode_ahesasc.bin"), kind: FirmwareKind::AcrUcode },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/acr/ucode_asb.bin"), kind: FirmwareKind::AcrUcode },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/acr/ucode_unvesc.bin"), kind: FirmwareKind::AcrUcode },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/sec2/desc.bin"), kind: FirmwareKind::Sec2Desc },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/sec2/image.bin"), kind: FirmwareKind::Sec2Image },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/sec2/sig.bin"), kind: FirmwareKind::Sec2Sig },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/gr/fecs_bl.bin"), kind: FirmwareKind::Fecs },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/gr/fecs_inst.bin"), kind: FirmwareKind::Fecs },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/gr/fecs_data.bin"), kind: FirmwareKind::Fecs },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/gr/fecs_sig.bin"), kind: FirmwareKind::Fecs },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/gr/gpccs_bl.bin"), kind: FirmwareKind::Gpccs },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/gr/gpccs_inst.bin"), kind: FirmwareKind::Gpccs },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/gr/gpccs_data.bin"), kind: FirmwareKind::Gpccs },
-            FirmwareSpec { path: concat!("nvidia/", $dir, "/gr/gpccs_sig.bin"), kind: FirmwareKind::Gpccs },
+            FirmwareSpec { path: "nvidia/ga102/gsp/gsp-570.144.bin", kind: FirmwareKind::Gsp },
+            FirmwareSpec {
+                path: concat!("nvidia/", $dir, "/gsp/bootloader-570.144.bin"),
+                kind: FirmwareKind::Bootloader,
+            },
+            FirmwareSpec { path: concat!("nvidia/", $dir, "/gsp/fmc-570.144.bin"), kind: FirmwareKind::Fmc },
         ];
     };
 }
@@ -186,6 +188,22 @@ macro_rules! firmware_set_fmc {
 firmware_set_fmc!(GH100_FIRMWARE, "gh100");
 firmware_set_fmc!(GB100_FIRMWARE, "gb100");
 firmware_set_fmc!(GB202_FIRMWARE, "gb202");
+
+/// All supported firmware manifests, sharing the probe's authoritative slices.
+/// Shared versioned GSP paths occur in several slices; installers deduplicate them.
+pub fn firmware_catalog() -> &'static [&'static [FirmwareSpec]] {
+    static CATALOG: &[&[FirmwareSpec]] = &[
+        TU102_FIRMWARE,
+        TU116_FIRMWARE,
+        GA100_FIRMWARE,
+        GA102_FIRMWARE,
+        AD102_FIRMWARE,
+        GH100_FIRMWARE,
+        GB100_FIRMWARE,
+        GB202_FIRMWARE,
+    ];
+    CATALOG
+}
 
 /// Firmware manifest for GSP-capable Turing/Ampere/Ada chips. Pre-GSP
 /// architectures and SoCs return an empty slice until their bring-up path is
@@ -276,11 +294,11 @@ mod tests {
     fn firmware_manifest_covers_turing_ampere_ada() {
         let id = |arch: u32, implementation: u32| BootId::decode(0, ((arch << 4) | implementation) << 20);
         for (arch, implementation, expected) in [
-            (0x16, 0, "gsp_tu10x.bin"),
-            (0x16, 7, "gsp_tu10x.bin"),
-            (0x17, 0, "gsp_tu10x.bin"),
-            (0x17, 2, "gsp_ga10x.bin"),
-            (0x19, 0, "gsp_ga10x.bin"),
+            (0x16, 0, "nvidia/tu102/gsp/gsp-570.144.bin"),
+            (0x16, 7, "nvidia/tu102/gsp/gsp-570.144.bin"),
+            (0x17, 0, "nvidia/tu102/gsp/gsp-570.144.bin"),
+            (0x17, 2, "nvidia/ga102/gsp/gsp-570.144.bin"),
+            (0x19, 0, "nvidia/ga102/gsp/gsp-570.144.bin"),
         ] {
             let id = id(arch, implementation);
             let family = id.arch_family();
@@ -297,10 +315,12 @@ mod tests {
             };
             let files = firmware_files(&identification);
             assert!(!files.is_empty());
-            assert!(files[0].path.ends_with(expected));
+            assert_eq!(files[0].path, expected);
             assert_eq!(files[0].kind, FirmwareKind::Gsp);
-            assert!(files.iter().any(|f| f.kind == FirmwareKind::Fecs));
-            assert!(files.iter().any(|f| f.kind == FirmwareKind::Gpccs));
+            assert!(files.iter().any(|f| f.kind == FirmwareKind::Bootloader));
+            assert!(files.iter().any(|f| f.kind == FirmwareKind::BooterLoad));
+            assert!(files.iter().any(|f| f.kind == FirmwareKind::BooterUnload));
+            assert!(files.iter().all(|f| f.path.ends_with("-570.144.bin")));
         }
         for (arch, implementation, dir) in [(0x18, 0, "gh100"), (0x1a, 0, "gb100"), (0x1b, 2, "gb202")] {
             let id = id(arch, implementation);
@@ -316,8 +336,10 @@ mod tests {
             };
             let files = firmware_files(&identification);
             assert!(!files.is_empty());
-            assert!(files.iter().any(|f| f.path.contains(dir)));
+            assert_eq!(files[0].path, "nvidia/ga102/gsp/gsp-570.144.bin");
+            assert!(files.iter().any(|f| f.path.contains(dir) && f.kind == FirmwareKind::Fmc));
             assert!(files.iter().all(|f| f.kind != FirmwareKind::BooterLoad));
+            assert!(files.iter().all(|f| f.path.ends_with("-570.144.bin")));
         }
         let pre = Identification {
             boot: BootRegisters { boot0: 0, boot1: 0, boot42: 0 },
