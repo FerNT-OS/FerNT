@@ -65,6 +65,8 @@ pub struct Acpi {
     ec_cell: Arc<EcCell>,
     ec_source: &'static str,
     zones: Vec<AmlName>,
+    fans: Vec<AmlName>,
+    fans_on: bool,
     lids: Vec<AmlName>,
     /// Methods that failed, each reported once: see [`Acpi::take_problems`].
     reported: BTreeSet<String>,
@@ -258,6 +260,8 @@ impl Acpi {
             ec_cell,
             ec_source,
             zones: Vec::new(),
+            fans: Vec::new(),
+            fans_on: false,
             lids: Vec::new(),
             reported: BTreeSet::new(),
             problems: Vec::new(),
@@ -283,6 +287,18 @@ impl Acpi {
             Ok(true)
         });
         acpi.zones = zones.into_iter().filter(|z| has(&acpi.ctx, z, "_TMP")).collect();
+        // Request Active Cooling policy (_SCP(0)) on thermal zones so firmware/EC
+        // spins up fans early instead of running hot passively.
+        for zone in acpi.zones.clone() {
+            if let Some(scp) = path(&zone, "_SCP") {
+                if acpi.ctx.namespace.get_by_path(&scp).is_ok() {
+                    if let Ok(args) = Args::from_list(alloc::vec![AmlValue::Integer(0)]) {
+                        let _ = acpi.ctx.invoke_method(&scp, args);
+                    }
+                }
+            }
+        }
+        acpi.fans = devices(&mut acpi.ctx, &["PNP0C0B"]);
         acpi.lids = devices(&mut acpi.ctx, &["PNP0C0D"]).into_iter().filter(|d| has(&acpi.ctx, d, "_LID")).collect();
         acpi
     }
@@ -317,6 +333,57 @@ impl Acpi {
 
     pub fn thermal_zones(&self) -> usize {
         self.zones.len()
+    }
+
+    pub fn fan_devices(&self) -> usize {
+        self.fans.len()
+    }
+
+    /// Evaluates thermal zones against their `_ACx` thresholds (default 55.0 C)
+    /// and drives ACPI Fan devices (`PNP0C0B` `_ON`/`_OFF`) with 4.0 C hysteresis.
+    pub fn update_fans(&mut self) -> Option<bool> {
+        if self.fans.is_empty() || self.zones.is_empty() {
+            return None;
+        }
+        let mut max_temp: Option<i32> = None;
+        let mut threshold: i32 = 550; // 55.0 C default active cooling threshold
+        for zone in self.zones.clone() {
+            if let Some(v) = self.run(&zone, "_TMP") {
+                if let Some(dk) = integer(&self.ctx, &v) {
+                    let dc = (dk as i64 - 2732) as i32;
+                    if (-500..=1500).contains(&dc) {
+                        max_temp = Some(max_temp.map_or(dc, |m| m.max(dc)));
+                    }
+                }
+            }
+            for ac in ["_AC2", "_AC1", "_AC0"] {
+                if let Some(p) = path(&zone, ac) {
+                    if self.ctx.namespace.get_by_path(&p).is_ok() {
+                        if let Ok(v) = self.ctx.invoke_method(&p, Args::EMPTY) {
+                            if let Some(dk) = integer(&self.ctx, &v) {
+                                let dc = (dk as i64 - 2732) as i32;
+                                if (200..=1100).contains(&dc) {
+                                    threshold = threshold.min(dc);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let temp = max_temp?;
+        let want_on = if self.fans_on { temp > threshold - 40 } else { temp >= threshold };
+        if want_on != self.fans_on {
+            let method = if want_on { "_ON" } else { "_OFF" };
+            for fan in self.fans.clone() {
+                if has(&self.ctx, &fan, method) {
+                    let _ = self.run(&fan, method);
+                }
+            }
+            self.fans_on = want_on;
+            return Some(want_on);
+        }
+        None
     }
 
     /// The thermal zones' temperatures (`_TMP`, tenths of a kelvin).
