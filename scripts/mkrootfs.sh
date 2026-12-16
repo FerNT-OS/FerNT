@@ -69,7 +69,7 @@ if [ -d "$BIN/FerNT/Fonts" ]; then
 fi
 if [ -d "$BIN/FerNT/System32" ]; then
     mkdir -p "$R/FerNT/System32"
-    find "$BIN/FerNT/System32" -maxdepth 1 -type f -exec install -m 0644 -t "$R/FerNT/System32/" {} +
+    find "$BIN/FerNT/System32" -maxdepth 1 -type f \( -name '*.dll' -o -name '*.drv' \) -exec install -m 0644 -t "$R/FerNT/System32/" {} +
     chmod 0755 "$R/FerNT" "$R/FerNT/System32"
 fi
 if [ -f "$BIN/ProgramData/FerNT/Registry/machine.reg" ]; then
