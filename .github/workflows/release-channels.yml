@@ -175,11 +175,9 @@ jobs:
         run: |
           set -euo pipefail
           rm -f build/release/rootfs.tar
-          if [ "$CHANNEL" = release ]; then
-            for f in manifest.txt manifest.sig payload.bin; do
-              test -s "build/release/$f" || { echo "::error::missing build/release/$f"; exit 1; }
-            done
-          fi
+          for f in manifest.txt manifest.sig payload.bin; do
+            test -s "build/release/$f" || { echo "::error::missing build/release/$f"; exit 1; }
+          done
           ls -l build/release
 
       - name: Publish release
@@ -199,9 +197,7 @@ jobs:
             echo "::error::no channel images built"
             exit 1
           fi
-          if [ "$CHANNEL" = release ]; then
-            files+=(build/release/manifest.txt build/release/manifest.sig build/release/payload.bin)
-          fi
+          files+=(build/release/manifest.txt build/release/manifest.sig build/release/payload.bin)
           if [ "$ROLLING" = true ]; then
             gh release delete "$TAG" --yes --cleanup-tag || true
             gh release create "$TAG" "${files[@]}" \
