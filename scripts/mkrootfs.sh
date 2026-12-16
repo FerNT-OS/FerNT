@@ -12,7 +12,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 STAGE="$(mktemp -d /tmp/fernt-rootfs.XXXXXX)"
 trap 'rm -rf "$STAGE"' EXIT
 R="$STAGE/root"
-mkdir -p "$R"/{Boot,Device,Temp,Volumes,Windows,Program Files,ProgramData/FerNT/System,ProgramData/FerNT/Logs,ProgramData/FerNT/Run,ProgramData/FerNT/Registry,Users/user,fernt-seed,FerNT/System32,FerNT/Share/Applications,FerNT/Share/Wallpapers}
+mkdir -p "$R/Program Files" "$R"/{Boot,Device,Temp,Volumes,Windows,ProgramData/FerNT/System,ProgramData/FerNT/Logs,ProgramData/FerNT/Run,ProgramData/FerNT/Registry,Users/user,fernt-seed,FerNT/System32,FerNT/Share/Applications,FerNT/Share/Wallpapers}
 chmod 1777 "$R/Temp"
 chmod 0755 "$R"/{Boot,Device,Volumes,Windows,"Program Files",ProgramData,ProgramData/FerNT,ProgramData/FerNT/System,ProgramData/FerNT/Logs,ProgramData/FerNT/Run,ProgramData/FerNT/Registry,Users,fernt-seed,FerNT,FerNT/System32,FerNT/Share,FerNT/Share/Applications,FerNT/Share/Wallpapers}
 # The system version (VERSION, raised by scripts/release.ps1) and where

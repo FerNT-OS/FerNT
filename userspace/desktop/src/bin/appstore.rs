@@ -1,6 +1,7 @@
 //! FerNT App Installer (`/FerNT/System32/appstore`): in-system application
-//! installer with live download progress bar for Zen Browser, Visual Studio
-//! Code, and Microsoft Visual C++ Redistributable (x64, 2015-2026).
+//! installer with live pipe-driven progress bar, ZIP/7z unpacking, and
+//! registry integration for Zen Browser, VS Code, PowerShell 7 LTS, and
+//! Microsoft Visual C++ Redistributable (x64, 2015-2026).
 
 #![no_std]
 #![no_main]
@@ -13,6 +14,7 @@ use fernt_gfx::Rect;
 use fernt_ui::widget::{Button, ButtonStyle};
 use fernt_ui::{Event as Ui, FontKind, Painter, Response};
 use os_std::io::{Read, Seek, SeekFrom, Write};
+use os_std::ipc::{self, PipeReader, PipeWriter, WaitItem, WAIT_READABLE};
 use os_std::prelude::*;
 use os_std::sync::{Arc, Mutex};
 use os_std::{fs, println, thread};
@@ -30,6 +32,11 @@ const VSCODE_URL: &str = "https://code.visualstudio.com/sha/download?build=stabl
 const VSCODE_CACHE: &str = "/ProgramData/FerNT/Cache/vscode-win32-x64.zip";
 const VSCODE_DIR: &str = "/Program Files/VSCode";
 
+const PWSH_URL: &str =
+    "https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/PowerShell-7.6.11-win-x64.zip";
+const PWSH_CACHE: &str = "/ProgramData/FerNT/Cache/PowerShell-7.6.11-win-x64.zip";
+const PWSH_DIR: &str = "/Program Files/PowerShell/7";
+
 const VCREDIST_URL: &str = "https://aka.ms/vs/17/release/vc_redist.x64.exe";
 const VCREDIST_CACHE: &str = "/ProgramData/FerNT/Cache/vc_redist.x64.exe";
 
@@ -37,6 +44,7 @@ const VCREDIST_CACHE: &str = "/ProgramData/FerNT/Cache/vc_redist.x64.exe";
 enum AppId {
     Zen,
     VsCode,
+    Pwsh,
     VcRedist,
 }
 
@@ -126,6 +134,40 @@ impl fernt_7z::Sink for Unpack {
     }
 }
 
+fn unpack_zip(zip_path: &str, dest_dir: &str) -> Result<usize, String> {
+    let data = fs::read(zip_path).map_err(|e| format!("{zip_path}: {e}"))?;
+    let entries = fernt_filekit::zip::list(&data)?;
+    let partial = format!("{dest_dir}.partial");
+    let _ = fs::remove_dir_all(&partial);
+    fs::create_dir_all(&partial).map_err(|e| format!("{partial}: {e}"))?;
+    let mut files = 0usize;
+    for entry in &entries {
+        if entry.path.is_empty() || entry.path.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
+            continue;
+        }
+        let target = format!("{partial}/{}", entry.path);
+        if entry.is_dir {
+            fs::create_dir_all(&target).map_err(|e| format!("{target}: {e}"))?;
+            continue;
+        }
+        if let Some((parent, _)) = target.rsplit_once('/') {
+            fs::create_dir_all(parent).map_err(|e| format!("{parent}: {e}"))?;
+        }
+        let bytes = fernt_filekit::zip::extract(&data, entry)?;
+        fs::write(&target, &bytes).map_err(|e| format!("{target}: {e}"))?;
+        if target.to_ascii_lowercase().ends_with(".exe") || target.to_ascii_lowercase().ends_with(".dll") {
+            let _ = fs::set_permissions(&target, fs::Permissions::from_mode(0o755));
+        }
+        files += 1;
+    }
+    let _ = fs::remove_dir_all(dest_dir);
+    if let Some((parent, _)) = dest_dir.rsplit_once('/') {
+        let _ = fs::create_dir_all(parent);
+    }
+    fs::rename(&partial, dest_dir).map_err(|e| format!("{dest_dir}: {e}"))?;
+    Ok(files)
+}
+
 fn zen_registry() -> String {
     fn hex(b: &[u8]) -> String {
         b.iter().map(|x| format!("{x:02x}")).collect()
@@ -173,15 +215,17 @@ fn zen_registry() -> String {
     out
 }
 
-fn run_install(id: AppId, shared: Arc<Mutex<Shared>>) {
-    let set_err = |msg: String| {
+fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter) {
+    let set_err = |msg: String, tx: &mut PipeWriter| {
         if let Ok(mut g) = shared.lock() {
             g.stage = Stage::Failed(msg);
         }
+        let _ = tx.write(&[1]);
     };
     let (url, cache, sha, default_total) = match id {
         AppId::Zen => (ZEN_URL, ZEN_CACHE, Some(ZEN_SHA256), 118_361_088u64),
         AppId::VsCode => (VSCODE_URL, VSCODE_CACHE, None, 130_000_000u64),
+        AppId::Pwsh => (PWSH_URL, PWSH_CACHE, None, 108_000_000u64),
         AppId::VcRedist => (VCREDIST_URL, VCREDIST_CACHE, None, 25_000_000u64),
     };
     if let Ok(mut g) = shared.lock() {
@@ -190,7 +234,9 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>) {
         g.total_bytes = default_total;
         g.files_unpacked = 0;
     }
+    let _ = notify_tx.write(&[1]);
     let _ = fs::create_dir_all("/ProgramData/FerNT/Cache");
+    let mut last_ping = 0u64;
     let res = fernt_web::download(url, cache, sha, &mut |done, total| {
         if let Ok(mut g) = shared.lock() {
             g.done_bytes = done;
@@ -198,21 +244,26 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>) {
                 g.total_bytes = t;
             }
         }
+        if done.saturating_sub(last_ping) >= 256 * 1024 {
+            last_ping = done;
+            let _ = notify_tx.write(&[1]);
+        }
     });
     if let Err(e) = res {
-        set_err(format!("Download failed: {e}"));
+        set_err(format!("Download failed: {e}"), &mut notify_tx);
         return;
     }
 
     if let Ok(mut g) = shared.lock() {
         g.stage = Stage::Installing(id);
     }
+    let _ = notify_tx.write(&[1]);
     match id {
         AppId::Zen => {
             let partial = format!("{ZEN_DIR}.partial");
             let _ = fs::remove_dir_all(&partial);
             let Ok(file) = fs::File::open(ZEN_CACHE) else {
-                set_err(String::from("Cannot open downloaded Zen archive"));
+                set_err(String::from("Cannot open downloaded Zen archive"), &mut notify_tx);
                 return;
             };
             let len = file.metadata().map(|m| m.len()).unwrap_or(0);
@@ -220,24 +271,24 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>) {
             let base = match fernt_7z::find(&mut src, 8 << 20) {
                 Ok(b) => b,
                 Err(e) => {
-                    set_err(format!("Archive header: {e}"));
+                    set_err(format!("Archive header: {e}"), &mut notify_tx);
                     return;
                 }
             };
             let mut sink = Unpack { root: partial.clone(), file: None, files: 0, bytes: 0 };
             if let Err(e) = fernt_7z::extract(src, base, &mut sink) {
-                set_err(format!("Unpack failed: {e}"));
+                set_err(format!("Unpack failed: {e}"), &mut notify_tx);
                 return;
             }
             let exe = format!("{partial}/zen.exe");
             if fs::metadata(&exe).is_err() {
-                set_err(String::from("Archive missing core/zen.exe"));
+                set_err(String::from("Archive missing core/zen.exe"), &mut notify_tx);
                 return;
             }
             let _ = fs::set_permissions(&exe, fs::Permissions::from_mode(0o755));
             let _ = fs::remove_dir_all(ZEN_DIR);
             if let Err(e) = fs::rename(&partial, ZEN_DIR) {
-                set_err(format!("Install move failed: {e}"));
+                set_err(format!("Install move failed: {e}"), &mut notify_tx);
                 return;
             }
             let _ = fs::remove_file(ZEN_CACHE);
@@ -256,14 +307,35 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>) {
                 g.files_unpacked = sink.files;
             }
         }
-        AppId::VsCode => {
-            let _ = fs::create_dir_all(VSCODE_DIR);
-            let entry = "Name=Visual Studio Code\nExec=/Program Files/VSCode/Code.exe\nIcon=text\nComment=Code editing. Redefined.\n";
-            let _ = fs::write("/FerNT/Share/Applications/96-vscode.app", entry.as_bytes());
-            let _ = fs::write("/Users/user/Desktop/96-vscode.app", entry.as_bytes());
-            let _ = fs::write("/ProgramData/FerNT/vscode.archive", VSCODE_CACHE.as_bytes());
-            println!("appstore: VS Code archive saved to {VSCODE_CACHE}");
-        }
+        AppId::VsCode => match unpack_zip(VSCODE_CACHE, VSCODE_DIR) {
+            Ok(n) => {
+                let _ = fs::remove_file(VSCODE_CACHE);
+                let entry = "Name=Visual Studio Code\nExec=/Program Files/VSCode/Code.exe\nIcon=text\nComment=Code editing. Redefined.\n";
+                let _ = fs::write("/FerNT/Share/Applications/96-vscode.app", entry.as_bytes());
+                let _ = fs::write("/Users/user/Desktop/96-vscode.app", entry.as_bytes());
+                if let Ok(mut g) = shared.lock() {
+                    g.files_unpacked = n;
+                }
+                println!("appstore: VS Code unpacked ({n} files) into {VSCODE_DIR}");
+            }
+            Err(e) => {
+                set_err(format!("VS Code unpack failed: {e}"), &mut notify_tx);
+                return;
+            }
+        },
+        AppId::Pwsh => match unpack_zip(PWSH_CACHE, PWSH_DIR) {
+            Ok(n) => {
+                let _ = fs::remove_file(PWSH_CACHE);
+                if let Ok(mut g) = shared.lock() {
+                    g.files_unpacked = n;
+                }
+                println!("appstore: PowerShell 7.6.11 LTS unpacked ({n} files) into {PWSH_DIR}");
+            }
+            Err(e) => {
+                set_err(format!("PowerShell unpack failed: {e}"), &mut notify_tx);
+                return;
+            }
+        },
         AppId::VcRedist => {
             let ok = os_std::process::Command::new("/FerNT/System32/winrun")
                 .args([VCREDIST_CACHE, "/install", "/quiet", "/norestart"])
@@ -279,15 +351,17 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>) {
     if let Ok(mut g) = shared.lock() {
         g.stage = Stage::Done(id);
     }
+    let _ = notify_tx.write(&[1]);
 }
 
 struct AppStore {
     shared: Arc<Mutex<Shared>>,
+    notify_rx: PipeReader,
+    notify_tx: Option<PipeWriter>,
     zen_btn: Button,
     vscode_btn: Button,
+    pwsh_btn: Button,
     vcredist_btn: Button,
-    last_pct: u64,
-    last_stage: Stage,
 }
 
 impl AppStore {
@@ -296,7 +370,9 @@ impl AppStore {
     }
     fn is_vscode_installed() -> bool {
         fs::metadata("/Program Files/VSCode/Code.exe").is_ok()
-            || fs::metadata("/ProgramData/FerNT/vscode.archive").is_ok()
+    }
+    fn is_pwsh_installed() -> bool {
+        fs::metadata("/Program Files/PowerShell/7/pwsh.exe").is_ok()
     }
     fn is_vcredist_installed() -> bool {
         fs::metadata("/ProgramData/FerNT/vcredist.installed").is_ok()
@@ -307,8 +383,10 @@ impl AppStore {
         if busy {
             return;
         }
+        let Ok((rx, tx)) = ipc::pipe() else { return };
+        self.notify_rx = rx;
         let shared = self.shared.clone();
-        let _ = thread::spawn(move || run_install(id, shared));
+        let _ = thread::spawn(move || run_install(id, shared, tx));
     }
 }
 
@@ -316,9 +394,20 @@ impl App for AppStore {
     fn layout(&mut self, w: u32, _h: u32, _cx: &mut Ctx) {
         let pad = 28i32;
         let x = w as i32 - pad - 180;
-        self.zen_btn.rect = Rect::new(x, 118, 160, 34);
-        self.vscode_btn.rect = Rect::new(x, 224, 160, 34);
-        self.vcredist_btn.rect = Rect::new(x, 330, 160, 34);
+        self.zen_btn.rect = Rect::new(x, 114, 160, 32);
+        self.vscode_btn.rect = Rect::new(x, 214, 160, 32);
+        self.pwsh_btn.rect = Rect::new(x, 314, 160, 32);
+        self.vcredist_btn.rect = Rect::new(x, 414, 160, 32);
+    }
+
+    fn wait_items(&self) -> Vec<WaitItem> {
+        vec![WaitItem { handle: self.notify_rx.handle(), events: WAIT_READABLE, revents: 0 }]
+    }
+
+    fn ready(&mut self, _items: &[WaitItem], _cx: &mut Ctx) -> bool {
+        let mut buf = [0u8; 64];
+        let _ = self.notify_rx.read(&mut buf);
+        true
     }
 
     fn event(&mut self, ev: Ui, _cx: &mut Ctx) -> bool {
@@ -330,19 +419,22 @@ impl App for AppStore {
             self.start_install(AppId::VsCode);
             return true;
         }
+        if matches!(self.pwsh_btn.event(&ev, false), Response::Activated(_)) {
+            self.start_install(AppId::Pwsh);
+            return true;
+        }
         if matches!(self.vcredist_btn.event(&ev, false), Response::Activated(_)) {
             self.start_install(AppId::VcRedist);
             return true;
         }
-        let _ = ev;
         false
     }
 
     fn draw(&mut self, p: &mut Painter, w: u32, _h: u32, cx: &Ctx) {
         let t = &cx.theme;
         let pad = 28i32;
-        p.text(FontKind::Bold, pad, 22, "FerNT App Installer", t.text);
-        p.text(FontKind::Ui, pad, 48, "Download and install applications directly inside FerNT.", t.text_dim);
+        p.text(FontKind::Bold, pad, 20, "FerNT App Installer", t.text);
+        p.text(FontKind::Ui, pad, 46, "Download and install applications directly inside FerNT.", t.text_dim);
 
         let (stage, done, total) = match self.shared.lock() {
             Ok(g) => (g.stage.clone(), g.done_bytes, g.total_bytes),
@@ -355,44 +447,52 @@ impl App for AppStore {
                 "Zen Browser 1.23.4b",
                 "Official x64 browser (SHA-256 & CRC32 verified)",
                 Self::is_zen_installed(),
-                92i32,
+                88i32,
                 &self.zen_btn,
             ),
             (
                 AppId::VsCode,
                 "Visual Studio Code (x64)",
-                "Official Windows x64 archive -> C:\\Program Files\\VSCode",
+                "Official Windows x64 ZIP -> C:\\Program Files\\VSCode",
                 Self::is_vscode_installed(),
-                198i32,
+                188i32,
                 &self.vscode_btn,
+            ),
+            (
+                AppId::Pwsh,
+                "PowerShell 7.6.11 LTS (x64)",
+                "Official PowerShell 7 ZIP -> C:\\Program Files\\PowerShell\\7",
+                Self::is_pwsh_installed(),
+                288i32,
+                &self.pwsh_btn,
             ),
             (
                 AppId::VcRedist,
                 "Microsoft Visual C++ Redistributable (x64, 2015-2026)",
                 "vc_redist.x64.exe runtime libraries",
                 Self::is_vcredist_installed(),
-                304i32,
+                388i32,
                 &self.vcredist_btn,
             ),
         ];
 
         for (id, title, desc, installed, y, btn) in items {
-            let card = Rect::new(pad, y, w.saturating_sub(pad as u32 * 2), 92);
+            let card = Rect::new(pad, y, w.saturating_sub(pad as u32 * 2), 88);
             p.card(card, 10, t.raised, t.border);
-            p.text(FontKind::Bold, card.x + 16, card.y + 14, title, t.text);
+            p.text(FontKind::Bold, card.x + 16, card.y + 12, title, t.text);
             let sub = match &stage {
                 Stage::Downloading(cur) if *cur == id => {
                     let pct = if total > 0 { (done * 100 / total).min(100) } else { 0 };
                     format!("Downloading: {} / {} MiB ({pct}%)", done >> 20, total >> 20)
                 }
-                Stage::Installing(cur) if *cur == id => String::from("Installing..."),
+                Stage::Installing(cur) if *cur == id => String::from("Unpacking / Installing..."),
                 Stage::Done(cur) if *cur == id => String::from("Installed successfully!"),
                 _ if installed => String::from("Status: Installed"),
                 _ => String::from(desc),
             };
-            p.text(FontKind::Ui, card.x + 16, card.y + 40, &sub, t.text_dim);
+            p.text(FontKind::Ui, card.x + 16, card.y + 38, &sub, t.text_dim);
 
-            let bar = Rect::new(card.x + 16, card.y + 66, card.w.saturating_sub(200), 12);
+            let bar = Rect::new(card.x + 16, card.y + 62, card.w.saturating_sub(200), 12);
             p.card(bar, 6, t.field, t.border);
             let fill_w = match &stage {
                 Stage::Downloading(cur) if *cur == id && total > 0 => {
@@ -410,15 +510,18 @@ impl App for AppStore {
         }
 
         if let Stage::Failed(e) = &stage {
-            p.text(FontKind::Ui, pad, 412, &format!("Error: {e}"), fernt_gfx::rgb(240, 120, 120));
+            p.text(FontKind::Ui, pad, 492, &format!("Error: {e}"), fernt_gfx::rgb(240, 120, 120));
         }
     }
 }
 
 fn main() -> i32 {
     let _ = fs::write("/ProgramData/FerNT/appstore.seen", b"1\n");
+    let Ok((notify_rx, notify_tx)) = ipc::pipe() else { return 1 };
     let mut app = AppStore {
         shared: Arc::new(Mutex::new(Shared::new())),
+        notify_rx,
+        notify_tx: Some(notify_tx),
         zen_btn: Button::new(
             1,
             if AppStore::is_zen_installed() { "Reinstall" } else { "Install" },
@@ -429,14 +532,17 @@ fn main() -> i32 {
             if AppStore::is_vscode_installed() { "Reinstall" } else { "Install" },
             ButtonStyle::Primary,
         ),
-        vcredist_btn: Button::new(
+        pwsh_btn: Button::new(
             3,
+            if AppStore::is_pwsh_installed() { "Reinstall" } else { "Install" },
+            ButtonStyle::Primary,
+        ),
+        vcredist_btn: Button::new(
+            4,
             if AppStore::is_vcredist_installed() { "Reinstall" } else { "Install" },
             ButtonStyle::Primary,
         ),
-        last_pct: 0,
-        last_stage: Stage::Idle,
     };
-    let spec = WindowSpec::normal("FerNT App Installer", 740, 460);
+    let spec = WindowSpec::normal("FerNT App Installer", 760, 540);
     run_app("appstore", spec, &mut app)
 }
