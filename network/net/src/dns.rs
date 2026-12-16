@@ -102,8 +102,8 @@ pub fn read_name(msg: &[u8], mut off: usize) -> Result<(String, usize), DnsError
             3 => {
                 let lo = *msg.get(off + 1).ok_or(DnsError::Truncated)? as usize;
                 let target = ((len & 0x3F) << 8) | lo;
-                // Pointers must go backwards: no loops, no forward references.
-                if target >= off || jumps >= MAX_POINTERS {
+                // Bound pointer target and hop count so loops terminate cleanly.
+                if target >= msg.len() || target == off || jumps >= MAX_POINTERS {
                     return Err(DnsError::BadPointer);
                 }
                 jumps += 1;

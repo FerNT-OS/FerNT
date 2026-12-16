@@ -243,7 +243,7 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter)
         AppId::Pwsh => (PWSH_URL, PWSH_CACHE, None, 108_000_000u64),
         AppId::VcRedist => (VCREDIST_URL, VCREDIST_CACHE, None, 25_000_000u64),
         AppId::GpuFirmware => (
-            "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/amdgpu/navi10_sdma.bin",
+            "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/amdgpu/navi10_sdma.bin",
             "/FerNT/Firmware/amdgpu/navi10_sdma.bin",
             None,
             64_000u64,
@@ -281,6 +281,23 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter)
             let _ = notify_tx.write(&[1]);
         }
     });
+    let res = if res.is_err() && id == AppId::GpuFirmware {
+        fernt_web::download(
+            "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/amdgpu/navi10_sdma.bin",
+            cache,
+            sha,
+            &mut |done, total| {
+                if let Ok(mut g) = shared.lock() {
+                    g.done_bytes = done;
+                    if let Some(t) = total {
+                        g.total_bytes = t;
+                    }
+                }
+            },
+        )
+    } else {
+        res
+    };
     if let Err(e) = res {
         set_err(format!("Download failed: {e}"), &mut notify_tx);
         return;
@@ -398,7 +415,8 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter)
             println!("appstore: VC++ Redistributable x64 setup finished (ok={ok})");
         }
         AppId::GpuFirmware => {
-            let base = "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain";
+            let base = "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main";
+            let fallback = "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain";
             let blobs = [
                 "amdgpu/navi10_sos.bin",
                 "amdgpu/navi10_asd.bin",
@@ -414,7 +432,9 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter)
             let mut count = 1usize;
             for rel in blobs {
                 let dst = format!("/FerNT/Firmware/{rel}");
-                if fernt_web::download(&format!("{base}/{rel}"), &dst, None, &mut |_, _| {}).is_ok() {
+                if fernt_web::download(&format!("{base}/{rel}"), &dst, None, &mut |_, _| {}).is_ok()
+                    || fernt_web::download(&format!("{fallback}/{rel}"), &dst, None, &mut |_, _| {}).is_ok()
+                {
                     count += 1;
                 }
             }
