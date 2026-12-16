@@ -256,10 +256,17 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter)
         g.files_unpacked = 0;
     }
     let _ = notify_tx.write(&[1]);
-    let _ = fs::create_dir_all("/ProgramData/FerNT/Cache");
+    if let Err(e) = fs::create_dir_all("/ProgramData/FerNT/Cache") {
+        set_err(format!("Cache dir: {e}"), &mut notify_tx);
+        return;
+    }
     if id == AppId::GpuFirmware {
-        let _ = fs::create_dir_all("/FerNT/Firmware/amdgpu");
-        let _ = fs::create_dir_all("/FerNT/Firmware/nvidia/tu102/gr");
+        if let Err(e) = fs::create_dir_all("/FerNT/Firmware/amdgpu")
+            .and_then(|_| fs::create_dir_all("/FerNT/Firmware/nvidia/tu102/gr"))
+        {
+            set_err(format!("Firmware dir: {e}"), &mut notify_tx);
+            return;
+        }
     }
     let mut last_ping = 0u64;
     let res = fernt_web::download(url, cache, sha, &mut |done, total| {

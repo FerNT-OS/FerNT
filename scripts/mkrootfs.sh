@@ -30,11 +30,11 @@ if [ -d "$BIN/FerNT/System32" ]; then
     find "$BIN/FerNT/System32" -maxdepth 1 -type f -exec install -m 0755 -t "$R/FerNT/System32/" {} +
 fi
 # Device firmware (iwm Wi-Fi, Intel Bluetooth), with the licences.
+mkdir -p "$R/FerNT/Firmware/amdgpu" "$R/FerNT/Firmware/nvidia/tu102/gr"
 if [ -d "$HERE/../drivers/bsd/firmware" ]; then
-    mkdir -p "$R/FerNT/Firmware"
     find "$HERE/../drivers/bsd/firmware" -maxdepth 1 -type f -exec install -m 0644 -t "$R/FerNT/Firmware/" {} +
-    chmod 0755 "$R/FerNT/Firmware"
 fi
+chmod 0755 "$R/FerNT/Firmware" "$R/FerNT/Firmware/amdgpu" "$R/FerNT/Firmware/nvidia" "$R/FerNT/Firmware/nvidia/tu102" "$R/FerNT/Firmware/nvidia/tu102/gr"
 if [ -d "$HERE/../drivers/gpu/firmware" ]; then
     mkdir -p "$R/FerNT/Firmware"
     cp -a "$HERE/../drivers/gpu/firmware/." "$R/FerNT/Firmware/"
