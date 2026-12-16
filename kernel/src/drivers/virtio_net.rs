@@ -195,7 +195,7 @@ impl VirtioNet {
 
     /// Received frames since the last call (the virtio header removed);
     /// the buffers are posted again.
-    pub fn receive(&self, out: &mut Vec<Vec<u8>>) {
+    pub fn receive(&self, out: &mut Vec<Vec<u8>>, pool: &mut Vec<Vec<u8>>) {
         let mut q = self.queues.lock();
         // The network thread is awake and polls until it sleeps again.
         q.rx.set_interrupts(false);
@@ -206,8 +206,11 @@ impl VirtioNet {
             let len = len as usize;
             if (HDR_LEN..=PAGE_SIZE as usize).contains(&len) {
                 let n = len - HDR_LEN;
-                // Filled by the copy below, so not zeroed first.
-                let mut v = Vec::with_capacity(n);
+                let mut v = pool.pop().unwrap_or_default();
+                v.clear();
+                if v.capacity() < n {
+                    v.reserve(n);
+                }
                 // SAFETY: the device returned the buffer; the frame is ours
                 // and `HDR_LEN + n <= PAGE_SIZE`; the copy initialises all
                 // `n` bytes of the vector's capacity.

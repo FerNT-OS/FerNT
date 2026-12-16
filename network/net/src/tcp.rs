@@ -333,6 +333,23 @@ impl OutSegment {
             Options { mss: self.mss, ws: self.ws, sack_permitted: self.sack_permitted, sack: self.sack, ts: self.ts };
         build_parts(local, remote, self.seq, self.ack, self.flags, self.window, &options, (a, b), headroom)
     }
+
+    /// Like encode_parts_with_headroom, but writes into frame, reusing its
+    /// allocation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_parts_into(
+        &self,
+        frame: &mut Vec<u8>,
+        local: Endpoint,
+        remote: Endpoint,
+        a: &[u8],
+        b: &[u8],
+        headroom: usize,
+    ) {
+        let options =
+            Options { mss: self.mss, ws: self.ws, sack_permitted: self.sack_permitted, sack: self.sack, ts: self.ts };
+        build_parts_into(frame, local, remote, self.seq, self.ack, self.flags, self.window, &options, (a, b), headroom);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -446,8 +463,29 @@ fn build_parts(
     (a, b): (&[u8], &[u8]),
     headroom: usize,
 ) -> Vec<u8> {
+    let mut frame = Vec::new();
+    build_parts_into(&mut frame, local, remote, seq, ack, flags, window, options, (a, b), headroom);
+    frame
+}
+
+/// Builds a segment into frame, reusing its allocation (cleared and resized
+/// to fit). headroom bytes are left in front for the IP and Ethernet headers.
+#[allow(clippy::too_many_arguments)]
+fn build_parts_into(
+    frame: &mut Vec<u8>,
+    local: Endpoint,
+    remote: Endpoint,
+    seq: u32,
+    ack: u32,
+    flags: u8,
+    window: u16,
+    options: &Options,
+    (a, b): (&[u8], &[u8]),
+    headroom: usize,
+) {
     let hl = HEADER_LEN + options.len();
-    let mut frame = alloc::vec![0u8; headroom + hl + a.len() + b.len()];
+    frame.clear();
+    frame.resize(headroom + hl + a.len() + b.len(), 0);
     let s = &mut frame[headroom..];
     put16(s, 0, local.port);
     put16(s, 2, remote.port);
@@ -461,7 +499,6 @@ fn build_parts(
     s[hl + a.len()..].copy_from_slice(b);
     let c = transport_checksum(local.addr, remote.addr, PROTO_TCP, s);
     put16(s, 16, c);
-    frame
 }
 
 /// `n` bytes of `buf` from `off`, as slices of the ring's two halves.
