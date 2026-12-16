@@ -753,7 +753,7 @@ fn main() -> i32 {
         dock_w: initial_dock_w,
         dock_reveal: DockReveal::shown(),
         dock_sent: Some((initial_dock_x, initial_dock_y, initial_dock_w, DOCK_WINDOW_H)),
-        launcher_btn: Button::new(0, "", ButtonStyle::Flat).with_icon(Icon::Start),
+        launcher_btn: Button::new(0, "", ButtonStyle::Flat).with_icon(Icon::Fernt),
         search_btn: Button::new(0, "", ButtonStyle::Flat).with_icon(Icon::Search),
         taskview_btn: Button::new(0, "", ButtonStyle::Flat).with_icon(Icon::TaskView),
         tasks: Vec::new(),
@@ -3326,7 +3326,7 @@ fn draw_dock(
     let bar = Rect::new(0, 0, full.w, DOCK_H.min(full.h));
     p.fill(bar, dock_bg(&t));
     p.hline(0, 0, full.w, panel_line(&t));
-    draw_dock_icon(p, launcher, Icon::Start, true);
+    draw_dock_icon(p, launcher, Icon::Fernt, true);
     draw_dock_icon(p, search, Icon::Search, false);
     draw_dock_icon(p, taskview, Icon::TaskView, false);
     for b in pins {
