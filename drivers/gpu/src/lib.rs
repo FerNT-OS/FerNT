@@ -23,6 +23,8 @@ pub enum CopyError {
     Timeout,
     /// The engine reported an error after a command was submitted.
     Hardware,
+    /// No contiguous DMA memory was available for a transfer.
+    NoMemory,
 }
 
 /// A rectangle copy from a linear source buffer into a framebuffer surface.
@@ -105,6 +107,114 @@ impl FillRequest {
             return Err(CopyError::InvalidArgument);
         }
         Ok(())
+    }
+}
+
+/// Converts a canonical 0x00RRGGBB pixel to the framebuffer's byte order
+/// (and back: the mapping is its own inverse). The top byte is dropped for
+/// RGBX devices, matching the boot graphics presenter.
+#[inline]
+pub const fn canonical_to_device(pixel: u32, rgb: bool) -> u32 {
+    if rgb {
+        (pixel & 0x00FF00) | ((pixel >> 16) & 0xFF) | ((pixel & 0xFF) << 16)
+    } else {
+        pixel
+    }
+}
+
+/// A linear framebuffer surface the native render backend can address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinearSurface {
+    /// GPU-visible physical or bus address of pixel (0, 0).
+    pub phys: u64,
+    /// Bytes between consecutive rows (including padding).
+    pub stride_bytes: u32,
+    /// Surface width in pixels.
+    pub width: u32,
+    /// Surface height in pixels.
+    pub height: u32,
+    /// Bytes per pixel (1, 2 or 4).
+    pub bytes_per_pixel: u8,
+    /// RGBX byte order (true) or BGRX (false).
+    pub rgb: bool,
+}
+
+impl LinearSurface {
+    /// Validates the surface layout and that (x, y, w, h) lies inside it.
+    pub fn validate_rect(&self, x: u32, y: u32, w: u32, h: u32) -> Result<(), CopyError> {
+        if w == 0 || h == 0 || !matches!(self.bytes_per_pixel, 1 | 2 | 4) {
+            return Err(CopyError::InvalidArgument);
+        }
+        let row_bytes = self.width.checked_mul(u32::from(self.bytes_per_pixel)).ok_or(CopyError::InvalidArgument)?;
+        if self.stride_bytes < row_bytes {
+            return Err(CopyError::InvalidArgument);
+        }
+        let right = x.checked_add(w).ok_or(CopyError::InvalidArgument)?;
+        let bottom = y.checked_add(h).ok_or(CopyError::InvalidArgument)?;
+        if right > self.width || bottom > self.height {
+            return Err(CopyError::InvalidArgument);
+        }
+        Ok(())
+    }
+
+    /// GPU-visible address of the first byte of pixel (x, y).
+    pub fn pixel_address(&self, x: u32, y: u32) -> Result<u64, CopyError> {
+        if x >= self.width || y >= self.height {
+            return Err(CopyError::InvalidArgument);
+        }
+        let offset = u64::from(y)
+            .checked_mul(u64::from(self.stride_bytes))
+            .and_then(|row| {
+                u64::from(x).checked_mul(u64::from(self.bytes_per_pixel)).and_then(|column| row.checked_add(column))
+            })
+            .ok_or(CopyError::InvalidArgument)?;
+        self.phys.checked_add(offset).ok_or(CopyError::InvalidArgument)
+    }
+
+    /// Builds a validated constant-colour fill request for rectangle
+    /// (x, y, w, h) with a canonical 0x00RRGGBB colour.
+    pub fn fill_request(&self, x: u32, y: u32, w: u32, h: u32, canonical_color: u32) -> Result<FillRequest, CopyError> {
+        self.validate_rect(x, y, w, h)?;
+        let request = FillRequest {
+            dst_phys: self.pixel_address(x, y)?,
+            dst_stride: self.stride_bytes,
+            width: w,
+            height: h,
+            bytes_per_pixel: self.bytes_per_pixel,
+            color: if self.bytes_per_pixel == 4 {
+                canonical_to_device(canonical_color, self.rgb)
+            } else {
+                canonical_color
+            },
+        };
+        request.validate()?;
+        Ok(request)
+    }
+
+    /// Builds a validated rectangle copy request from a linear source at
+    /// src_phys (stride src_stride bytes) into rectangle (x, y, w, h) of
+    /// this surface.
+    pub fn copy_request(
+        &self,
+        src_phys: u64,
+        src_stride: u32,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+    ) -> Result<CopyRequest, CopyError> {
+        self.validate_rect(x, y, w, h)?;
+        let request = CopyRequest {
+            src_phys,
+            src_stride,
+            dst_phys: self.pixel_address(x, y)?,
+            dst_stride: self.stride_bytes,
+            width: w,
+            height: h,
+            bytes_per_pixel: self.bytes_per_pixel,
+        };
+        request.validate()?;
+        Ok(request)
     }
 }
 
@@ -223,7 +333,7 @@ pub fn select_engine(firmware_loaded: bool, bringup: Result<(), CopyError>) -> E
             EngineSelection { use_gpu: false, reason: Some(UnavailableReason::BringupUnsupported) }
         }
         Err(CopyError::Timeout) => EngineSelection { use_gpu: false, reason: Some(UnavailableReason::BringupTimeout) },
-        Err(CopyError::InvalidArgument | CopyError::Hardware) => {
+        Err(CopyError::InvalidArgument | CopyError::Hardware | CopyError::NoMemory) => {
             EngineSelection { use_gpu: false, reason: Some(UnavailableReason::SelfTestFailed) }
         }
     }
@@ -355,7 +465,7 @@ impl GpuRuntime {
     fn demote(&mut self, error: CopyError) {
         let reason = match error {
             CopyError::Timeout => UnavailableReason::BringupTimeout,
-            CopyError::InvalidArgument | CopyError::Hardware => UnavailableReason::SelfTestFailed,
+            CopyError::InvalidArgument | CopyError::Hardware | CopyError::NoMemory => UnavailableReason::SelfTestFailed,
             CopyError::Unsupported | CopyError::NotReady => UnavailableReason::BringupUnsupported,
         };
         self.selection = EngineSelection { use_gpu: false, reason: Some(reason) };
@@ -373,6 +483,46 @@ impl Default for GpuRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surface_geometry_builds_validated_requests() {
+        let surface = LinearSurface {
+            phys: 0x1000_0000,
+            stride_bytes: 256,
+            width: 60,
+            height: 40,
+            bytes_per_pixel: 4,
+            rgb: true,
+        };
+        assert_eq!(canonical_to_device(0x0011_2233, false), 0x0011_2233);
+        assert_eq!(canonical_to_device(0x0011_2233, true), 0x0033_2211);
+        assert_eq!(canonical_to_device(0x0011_2233, true), canonical_to_device(0x0011_2233, true));
+        assert_eq!(canonical_to_device(0xAA11_2233, true) & 0xFF00_0000, 0);
+        assert_eq!(surface.pixel_address(0, 0), Ok(0x1000_0000));
+        assert_eq!(surface.pixel_address(4, 2), Ok(0x1000_0000 + 512 + 16));
+        assert_eq!(surface.pixel_address(60, 0), Err(CopyError::InvalidArgument));
+        let fill = surface.fill_request(4, 2, 15, 3, 0x0011_2233).unwrap();
+        assert_eq!(fill.dst_phys, 0x1000_0000 + 512 + 16);
+        assert_eq!(fill.dst_stride, 256);
+        assert_eq!(fill.width, 15);
+        assert_eq!(fill.height, 3);
+        assert_eq!(fill.color, 0x0033_2211);
+        let copy = surface.copy_request(0x2000, 64, 4, 2, 16, 4).unwrap();
+        assert_eq!(copy.dst_phys, 0x1000_0000 + 512 + 16);
+        assert_eq!(copy.src_phys, 0x2000);
+        assert_eq!(copy.src_stride, 64);
+        assert_eq!(surface.fill_request(50, 0, 11, 1, 0), Err(CopyError::InvalidArgument));
+        assert_eq!(surface.fill_request(0, 39, 4, 2, 0), Err(CopyError::InvalidArgument));
+        assert_eq!(surface.fill_request(0, 0, 0, 1, 0), Err(CopyError::InvalidArgument));
+        assert_eq!(surface.copy_request(0x2000, 32, 0, 0, 16, 1), Err(CopyError::InvalidArgument));
+        let narrow = LinearSurface { width: 64, stride_bytes: 128, ..surface };
+        assert_eq!(narrow.validate_rect(0, 0, 64, 40), Err(CopyError::InvalidArgument));
+        let overflow = LinearSurface { phys: u64::MAX - 8, ..surface };
+        assert_eq!(overflow.pixel_address(4, 1), Err(CopyError::InvalidArgument));
+        let subword = LinearSurface { width: 10, stride_bytes: 40, bytes_per_pixel: 2, ..surface };
+        assert_eq!(subword.fill_request(1, 1, 2, 1, 7), Err(CopyError::InvalidArgument));
+        assert!(subword.fill_request(2, 1, 4, 1, 7).is_ok());
+    }
 
     #[test]
     fn request_validation_checks_bounds_and_overflows() {
