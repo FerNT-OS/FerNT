@@ -616,6 +616,9 @@ impl<'s, H: Host> Linker<'s, H> {
         let target = self.load_dll(&dll, &from)?;
         // A forwarder must not cross widths either.
         self.check_width(idx, target)?;
+        if !self.modules[idx].deps.contains(&target) {
+            self.modules[idx].deps.push(target);
+        }
         let s = match (&name, ordinal) {
             (Some(n), _) => Symbol::Name(n),
             (None, Some(o)) => Symbol::Ordinal(o),
@@ -628,20 +631,30 @@ impl<'s, H: Host> Linker<'s, H> {
     /// (depth-first post-order from `root`; an edge back into a module still
     /// on the path is skipped).
     pub fn init_order(&self, root: usize) -> Vec<usize> {
+        self.init_order_from(core::iter::once(root))
+    }
+
+    pub fn init_order_from(&self, roots: impl IntoIterator<Item = usize>) -> Vec<usize> {
         let mut order = Vec::new();
         let mut mark = alloc::vec![0u8; self.modules.len()]; // 0 new, 1 on path, 2 done
-        let mut stack: Vec<(usize, usize)> = alloc::vec![(root, 0)];
-        mark[root] = 1;
-        while let Some((m, i)) = stack.pop() {
-            if let Some(&d) = self.modules[m].deps.get(i) {
-                stack.push((m, i + 1));
-                if mark[d] == 0 {
-                    mark[d] = 1;
-                    stack.push((d, 0));
+        let mut stack: Vec<(usize, usize)> = Vec::new();
+        for root in roots {
+            if mark[root] != 0 {
+                continue;
+            }
+            mark[root] = 1;
+            stack.push((root, 0));
+            while let Some((m, i)) = stack.pop() {
+                if let Some(&d) = self.modules[m].deps.get(i) {
+                    stack.push((m, i + 1));
+                    if mark[d] == 0 {
+                        mark[d] = 1;
+                        stack.push((d, 0));
+                    }
+                } else {
+                    mark[m] = 2;
+                    order.push(m);
                 }
-            } else {
-                mark[m] = 2;
-                order.push(m);
             }
         }
         order

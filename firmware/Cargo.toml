@@ -8,3 +8,5 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+fernt-amdgpu = { path = "../drivers/amdgpu" }
+fernt-nvidia = { path = "../drivers/nvidia" }
