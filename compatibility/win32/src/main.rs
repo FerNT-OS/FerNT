@@ -42,6 +42,7 @@ mod cryptbase;
 mod dbghelp;
 mod dwmapi;
 mod dwrite;
+mod dxgi;
 mod elevation;
 mod error;
 mod etw;

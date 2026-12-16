@@ -438,20 +438,38 @@ fn new_com_obj_with_fb(hwnd: u64, w: u32, h: u32, vtbl: *const Vptr) -> u64 {
 
 // ---- DXGI ---------------------------------------------------------------------------------------
 
-extern "win64" fn CreateDXGIFactory1(_riid: *const u8, out: *mut u64) -> u32 {
-    if out.is_null() {
-        return E_POINTER;
+extern "win64" fn CreateDXGIFactory(riid: *const crate::dxgi::Guid, out: *mut u64) -> u32 {
+    crate::dxgi::create_factory(riid, out)
+}
+
+extern "win64" fn CreateDXGIFactory1(riid: *const crate::dxgi::Guid, out: *mut u64) -> u32 {
+    crate::dxgi::create_factory1(riid, out)
+}
+
+extern "win64" fn CreateDXGIFactory2(flags: u32, riid: *const crate::dxgi::Guid, out: *mut u64) -> u32 {
+    crate::dxgi::create_factory2(flags, riid, out)
+}
+
+/// Framebuffer storage shared with the DXGI swap-chain objects in dxgi.rs.
+pub(crate) fn dxgi_attach_framebuffer(id: u64, hwnd: u64, w: u32, h: u32) {
+    FRAMEBUFFERS.lock().unwrap().insert(id, Framebuffer::new(hwnd, w, h));
+}
+
+pub(crate) fn dxgi_present_framebuffer(id: u64) {
+    if let Some(fb) = FRAMEBUFFERS.lock().unwrap().get(&id) {
+        fb.present();
     }
-    unsafe { *out = new_com_obj_with_fb(0, 0, 0, GENERIC_VTBL.as_ptr()) };
-    S_OK
 }
 
-extern "win64" fn CreateDXGIFactory(riid: *const u8, out: *mut u64) -> u32 {
-    CreateDXGIFactory1(riid, out)
+pub(crate) fn dxgi_resize_framebuffer(id: u64, w: u32, h: u32) {
+    let mut map = FRAMEBUFFERS.lock().unwrap();
+    if let Some(fb) = map.get_mut(&id) {
+        *fb = Framebuffer::new(fb.hwnd, w.max(1), h.max(1));
+    }
 }
 
-extern "win64" fn CreateDXGIFactory2(_flags: u32, riid: *const u8, out: *mut u64) -> u32 {
-    CreateDXGIFactory1(riid, out)
+pub(crate) fn dxgi_detach_framebuffer(id: u64) {
+    FRAMEBUFFERS.lock().unwrap().remove(&id);
 }
 
 // ---- D3D11 --------------------------------------------------------------------------------------
@@ -496,13 +514,11 @@ extern "win64" fn D3D11CreateDeviceAndSwapChain(
     level: *mut u32,
     context: *mut u64,
 ) -> u32 {
-    let (w, h, hwnd) = if desc.is_null() {
-        (640, 480, 0)
-    } else {
-        unsafe { (*(desc as *const u32), *(desc.add(4) as *const u32), *(desc.add(40) as *const u64)) }
-    };
     if !swapchain.is_null() {
-        unsafe { *swapchain = new_com_obj_with_fb(hwnd, w, h, GENERIC_VTBL.as_ptr()) };
+        let hr = crate::dxgi::create_swap_chain_from_desc(desc, swapchain);
+        if hr != S_OK {
+            return hr;
+        }
     }
     D3D11CreateDevice(adapter, driver, software, flags, levels, n, sdk, device, level, context)
 }
