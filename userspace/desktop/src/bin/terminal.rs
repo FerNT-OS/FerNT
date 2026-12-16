@@ -30,6 +30,8 @@ use prism_client::WindowSpec;
 
 os_std::entry!(main);
 
+const PWSH: &str = "/Program Files/PowerShell/7/pwsh.exe";
+const WINRUN: &str = "/FerNT/System32/winrun";
 const SHELL: &str = "/FerNT/System32/axis";
 const SCROLLBACK: usize = 3000;
 const PAD: u32 = 10;
@@ -133,9 +135,30 @@ fn main() -> i32 {
 
 impl Terminal {
     fn start_shell(&mut self) {
-        match Command::new(SHELL).spawn_piped() {
+        let use_pwsh = fs::metadata(PWSH).is_ok() && fs::metadata(WINRUN).is_ok();
+        let mut cmd = if use_pwsh {
+            let mut c = Command::new(WINRUN);
+            c.arg(PWSH).arg("-NoLogo");
+            c
+        } else {
+            Command::new(SHELL)
+        };
+        let start_dir = if fs::metadata("/Users/Default").is_ok() {
+            "/Users/Default"
+        } else if fs::metadata("/Users/user").is_ok() {
+            "/Users/user"
+        } else {
+            "/"
+        };
+        let _ = os_std::env::set_current_dir(start_dir);
+        cmd.env("FERNT_WINRUN_CWD", start_dir);
+        match cmd.spawn_piped() {
             Ok((child, stdin, stdout)) => {
-                println!("terminal: AXIS shell started as process {}", child.id());
+                println!(
+                    "terminal: {} started as process {}",
+                    if use_pwsh { "PowerShell 7" } else { "AXIS shell" },
+                    child.id()
+                );
                 self.child = Some(child);
                 self.stdin = Some(stdin);
                 self.stdout = Some(stdout);
@@ -294,6 +317,13 @@ impl Terminal {
         if k.ctrl() {
             match k.key {
                 key::C => {
+                    if fs::metadata(PWSH).is_ok() {
+                        if let Some(stdin) = &mut self.stdin {
+                            let _ = stdin.write_all(&[0x03]);
+                            let _ = stdin.flush();
+                        }
+                        return true;
+                    }
                     self.output(b"^C\n");
                     self.stop_shell();
                     self.output(b"\x1b[93m[shell stopped; starting a new one]\x1b[0m\n");
