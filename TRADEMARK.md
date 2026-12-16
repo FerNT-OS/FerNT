@@ -34,6 +34,7 @@ imagery and animations, including without limitation:
 - `FerNT.bmp`, `FerNT.ico`, `FerNT.png` and `FerNTWallPaper.png`;
 - `boot/assets/logo.osxi` (generated from `FerNT.png`);
 - `site/assets/`;
+- `graphics/assets/fernt-mark.png` (generated from `FerNT.png`);
 - `graphics/assets/wallpaper/fernt-default.png`;
 - `docs/screenshots/`.
 
