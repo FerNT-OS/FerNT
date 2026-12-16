@@ -712,6 +712,12 @@ fn main() -> i32 {
         return 1;
     }
     let _ = os_std::fs::remove_file("/Boot/EFI/FERNT/BOOT.PENDING");
+    if os_std::fs::metadata("/ProgramData/FerNT/installed").is_ok()
+        && os_std::fs::metadata("/ProgramData/FerNT/appstore.seen").is_err()
+        && os_std::fs::metadata("/FerNT/System32/appstore").is_ok()
+    {
+        let _ = os_std::process::Command::new("/FerNT/System32/appstore").spawn();
+    }
     let (w, h) = (conn.screen_width, conn.screen_height);
     let initial_dock_w = w;
     let initial_dock_x = 0;

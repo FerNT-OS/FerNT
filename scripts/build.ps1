@@ -83,7 +83,7 @@ if (-not $NoZen -and -not $NoInit -and -not $KeepRoot) {
         prism = 'FerNT\System32'; desktop = 'FerNT\System32'; terminal = 'FerNT\System32'; files = 'FerNT\System32'; sysinfo = 'FerNT\System32'
         ping = 'FerNT\System32'; net = 'FerNT\System32'; netstat = 'FerNT\System32'; dns = 'FerNT\System32'; nc = 'FerNT\System32'; timesync = 'FerNT\System32'; 'wifi-watch' = 'FerNT\System32'
         winrun = 'FerNT\System32'
-        taskmgr = 'FerNT\System32'; settings = 'FerNT\System32'; setup = 'FerNT\System32'
+        taskmgr = 'FerNT\System32'; settings = 'FerNT\System32'; setup = 'FerNT\System32'; appstore = 'FerNT\System32'
         zen = 'FerNT\System32'; open = 'FerNT\System32'; 'run-app' = 'FerNT\System32'; elevate = 'FerNT\System32'; edit = 'FerNT\System32'
     }
     $userBins = @($installDirs.Keys)

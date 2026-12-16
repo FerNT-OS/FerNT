@@ -45,17 +45,15 @@ enum Step {
     Welcome,
     Disk,
     Account,
-    Options,
     Summary,
     Install,
     Finish,
 }
 
-const STEPS: [(Step, &str); 7] = [
+const STEPS: [(Step, &str); 6] = [
     (Step::Welcome, "Welcome"),
     (Step::Disk, "Disk"),
     (Step::Account, "Account"),
-    (Step::Options, "Options"),
     (Step::Summary, "Summary"),
     (Step::Install, "Install"),
     (Step::Finish, "Finish"),
@@ -345,7 +343,6 @@ struct Setup {
     password: TextField,
     password2: TextField,
     hostname: TextField,
-    zen: Checkbox,
     back: Button,
     next: Button,
     rescan: Button,
@@ -410,7 +407,7 @@ impl Setup {
             user_name: String::from(self.user_name.text().trim()),
             full_name: String::from(self.full_name.text().trim()),
             password: if pw.is_empty() { None } else { Some(String::from(pw)) },
-            install_zen: self.zen.checked,
+            install_zen: false,
             seed: random_seed(),
             time: common::unix_now(),
             skip: [PAYLOAD].iter().chain(LIVE_ENTRIES.iter()).map(|s| String::from(*s)).collect(),
@@ -422,16 +419,7 @@ impl Setup {
     fn check_page(&self) -> Result<(), String> {
         /// A network interface with an IPv4 address (a DHCP lease implies a
         /// working link; Wi-Fi does not always report its link flag).
-        fn online() -> bool {
-            os_std::net::interfaces()
-                .is_ok_and(|v| v.iter().any(|i| i.flags & os_std::net::IFF_LOOPBACK == 0 && i.addr != [0; 4]))
-        }
         match self.step {
-            // The installed system downloads its applications (Zen Browser)
-            // on its first start. Unattended runs (QEMU tests) are offline.
-            Step::Welcome if self.auto.is_none() && !online() => Err(String::from(
-                "Connect to the Internet first (Wi-Fi or a cable): the installed system downloads its applications.",
-            )),
             Step::Disk => self.plan().map(|_| ()),
             Step::Account => {
                 if self.password.text() != self.password2.text() {
@@ -452,8 +440,7 @@ impl Setup {
         self.step = match self.step {
             Step::Welcome => Step::Disk,
             Step::Disk => Step::Account,
-            Step::Account => Step::Options,
-            Step::Options => Step::Summary,
+            Step::Account => Step::Summary,
             Step::Summary => {
                 self.confirm();
                 Step::Summary
@@ -492,7 +479,7 @@ impl Setup {
             Step::Welcome => "Welcome to FerNT",
             Step::Disk => "Where should FerNT be installed?",
             Step::Account => "Who will use this computer?",
-            Step::Options => "Additional software",
+
             Step::Summary => "Ready to install",
             Step::Install => "Installing FerNT",
             Step::Finish => "Finished",
@@ -545,7 +532,7 @@ impl App for Setup {
         {
             f.rect = Rect::new(c.x + 200, c.y + 70 + i as i32 * 52, fw, 34);
         }
-        self.zen.rect = Rect::new(c.x, c.y + 70, c.w, 30);
+
         if let Some(d) = &mut self.dialog {
             d.layout(Rect::new(0, 0, w, h), &_cx.fonts);
         }
@@ -588,7 +575,7 @@ impl App for Setup {
                         redraw = true;
                     }
                 }
-                Step::Welcome | Step::Options | Step::Summary | Step::Install | Step::Finish => {}
+                Step::Welcome | Step::Summary | Step::Install | Step::Finish => {}
                 Step::Account => {}
             }
             let mut hit = None;
@@ -617,9 +604,7 @@ impl App for Setup {
                 r => redraw |= r.needs_redraw(),
             }
         }
-        if self.step == Step::Options {
-            redraw |= self.zen.event(&ev, focused).needs_redraw();
-        }
+
         if self.step == Step::Disk && self.rescan.event(&ev, focused) == Response::Activated(self.rescan.id) {
             self.disks = scan_disks();
             self.disk = None;
@@ -632,8 +617,7 @@ impl App for Setup {
             self.step = match self.step {
                 Step::Disk => Step::Welcome,
                 Step::Account => Step::Disk,
-                Step::Options => Step::Account,
-                Step::Summary => Step::Options,
+                Step::Summary => Step::Account,
                 s => s,
             };
             self.focus = 0;
@@ -889,19 +873,7 @@ impl App for Setup {
                     t.text_faint,
                 );
             }
-            Step::Options => {
-                self.zen.draw(p, focused);
-                let lines = [
-                    "Zen Browser is not part of FerNT. When this is checked, the installed",
-                    "system downloads the official Windows installer of Zen Browser from",
-                    "github.com/zen-browser on its first start, runs it, and adds Zen to",
-                    "the applications and the desktop. This needs an Internet connection;",
-                    "without one the download is retried on later starts.",
-                ];
-                for (i, l) in lines.iter().enumerate() {
-                    p.text(FontKind::Ui, c.x + 28, c.y + 112 + i as i32 * 22, l, t.text_dim);
-                }
-            }
+
             Step::Summary => {
                 let d = self.disk.and_then(|i| self.disks.get(i));
                 let plan = self.plan().ok();
@@ -923,10 +895,6 @@ impl App for Setup {
                     ("User", format!("{} ({})", self.user_name.text(), self.full_name.text())),
                     ("Password", String::from(if self.password.text().is_empty() { "none" } else { "set" })),
                     ("Computer name", String::from(self.hostname.text())),
-                    (
-                        "Zen Browser",
-                        String::from(if self.zen.checked { "download and install on first start" } else { "no" }),
-                    ),
                 ];
                 let card = Rect::new(c.x, c.y + 56, c.w, rows.len() as u32 * 40 + 8);
                 p.card(card, 10, t.raised, t.border);
@@ -1029,7 +997,7 @@ fn main() -> i32 {
         password,
         password2,
         hostname: field(if hostname.is_empty() || hostname == "fernt-live" { "fernt" } else { &hostname }),
-        zen: Checkbox::new("Download and install Zen Browser (official Windows installer)", true),
+
         back: Button::new(1, "Back", ButtonStyle::Secondary),
         next: Button::new(2, "Next", ButtonStyle::Primary),
         rescan: Button::new(3, "Refresh", ButtonStyle::Secondary),
@@ -1070,7 +1038,7 @@ fn main() -> i32 {
             app.password.set_text(&v);
             app.password2.set_text(&v);
         }
-        app.zen.checked = args.iter().any(|a| a == "--zen");
+
         for step in [Step::Disk, Step::Account] {
             app.step = step;
             if let Err(m) = app.check_page() {
