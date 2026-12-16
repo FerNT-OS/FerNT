@@ -7,7 +7,7 @@ use common::*;
 use fernt_net::stack::{IcmpEvent, NetError, Resolve};
 use fernt_net::tcp::State;
 use fernt_net::wire::{Endpoint, Ipv4Addr};
-use fernt_net::{dhcp, dns};
+use fernt_net::{dhcp, dns, ethernet, ipv4, udp};
 
 #[test]
 fn arp_resolves_and_ping_gets_a_reply() {
@@ -861,6 +861,71 @@ fn dns_fails_over_to_the_next_server_after_one_timeout() {
     let elapsed = n.now - before;
     assert!(elapsed < 3000, "failover took {elapsed} ms");
     assert_eq!(n.a.stats.dns_queries, 2, "one query per server before the answer");
+}
+
+#[test]
+fn unconfigured_interface_drops_non_dhcp_unicast() {
+    let mut n = Net::unconfigured();
+    let rx = n.a.udp_bind(Endpoint::new(Ipv4Addr::UNSPECIFIED, 5000)).unwrap();
+    let src = Ipv4Addr::new(10, 0, 2, 2);
+    let dst = Ipv4Addr::new(10, 0, 2, 15);
+    let inject = |n: &mut Net, sport: u16, dport: u16| {
+        let dgram = udp::build(src, dst, sport, dport, b"payload");
+        let packet = ipv4::build(src, dst, ipv4::PROTO_UDP, ipv4::DEFAULT_TTL, 1, &dgram, 1500, false).unwrap();
+        let frame = ethernet::build(A_MAC, B_MAC, ethernet::ETHERTYPE_IPV4, &packet[0]);
+        n.a.receive(1, &frame);
+        n.a.poll();
+    };
+    inject(&mut n, 4000, 5000);
+    let mut buf = [0u8; 64];
+    assert_eq!(n.a.stats.ip_not_for_us, 1, "unicast to an address the interface lacks is dropped");
+    assert_eq!(n.a.stats.udp_in, 0);
+    assert!(n.a.udp_recv_from(rx, &mut buf).is_err(), "no socket sees the dropped datagram");
+    // A DHCP reply to the client port is still let through while unconfigured.
+    inject(&mut n, dhcp::SERVER_PORT, dhcp::CLIENT_PORT);
+    assert_eq!(n.a.stats.ip_not_for_us, 1);
+    assert_eq!(n.a.stats.udp_in, 1);
+}
+
+#[test]
+fn dns_tcp_servfail_retries_instead_of_failing() {
+    let mut n = Net::new();
+    n.a.set_dns_servers(&[B_IP]);
+    let sock = n.b.udp_bind(Endpoint::new(Ipv4Addr::UNSPECIFIED, 53)).unwrap();
+    let l = n.b.tcp_listen(Endpoint::new(Ipv4Addr::UNSPECIFIED, 53), 4).unwrap();
+    let table = [("servfail.test", [10, 9, 8, 7])];
+    let Resolve::Pending(q) = n.a.resolve("servfail.test") else { panic!() };
+    let mut result = None;
+    let mut conns: Vec<u32> = Vec::new();
+    let mut udp_queries = 0u32;
+    assert!(n.run_until(10_000, |n| {
+        let mut buf = [0u8; 600];
+        while let Ok((from, len, _)) = n.b.udp_recv_from(sock, &mut buf) {
+            udp_queries += 1;
+            // The first UDP answer is truncated, forcing the TCP fallback.
+            let reply = dns_answer(&buf[..len], &table, udp_queries == 1);
+            n.b.udp_send_to(sock, Some(from), &reply).unwrap();
+        }
+        while let Ok((c, _)) = n.b.tcp_accept(l) {
+            conns.push(c);
+        }
+        for &c in &conns {
+            let mut b = [0u8; 600];
+            while let Ok(k) = n.b.tcp_recv(c, &mut b) {
+                if k > 2 {
+                    let mut reply = dns_answer(&b[2..k], &table, false);
+                    reply[3] = 0x82; // SERVFAIL
+                    let mut framed = (reply.len() as u16).to_be_bytes().to_vec();
+                    framed.extend_from_slice(&reply);
+                    let _ = n.b.tcp_send(c, &framed);
+                }
+            }
+        }
+        result = n.a.resolve_result(q);
+        result.is_some()
+    }));
+    assert_eq!(result, Some(Ok(vec![Ipv4Addr::new(10, 9, 8, 7)])));
+    assert_eq!(udp_queries, 2, "a SERVFAIL over TCP must retry, not fail the lookup");
 }
 
 #[test]
