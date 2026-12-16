@@ -19,7 +19,10 @@ chmod 0755 "$R"/{Boot,Device,Volumes,Windows,"Program Files",ProgramData,Program
 # installed systems look for updates.
 VERSION="$(tr -d ' \r\n' < "$HERE/../VERSION" 2>/dev/null || true)"
 printf 'FerNT %s\n' "${VERSION:-0.1.0}" > "$R/ProgramData/FerNT/System/fernt-release"
-if [ -f "$HERE/update.conf" ]; then
+if [ -n "${FERNT_CHANNEL:-}" ] && [ "${FERNT_CHANNEL}" != "release" ]; then
+    printf 'url=https://github.com/FerNT-OS/FerNT/releases/download/%s-latest\n' "${FERNT_CHANNEL}" > "$R/ProgramData/FerNT/update.conf"
+    chmod 0644 "$R/ProgramData/FerNT/update.conf"
+elif [ -f "$HERE/update.conf" ]; then
     install -m 0644 "$HERE/update.conf" "$R/ProgramData/FerNT/update.conf"
 fi
 printf 'fernt\n' > "$R/ProgramData/FerNT/System/hostname"

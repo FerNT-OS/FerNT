@@ -50,6 +50,8 @@ jobs:
           title=""
           if [ "$event" = push ] && [[ "$ref" == refs/heads/* ]]; then
             branch="${ref#refs/heads/}"
+            base_ver="$(tr -d ' \r\n' < VERSION 2>/dev/null || echo '0.1.0')"
+            version="${base_ver}.${GITHUB_RUN_NUMBER:-0}"
             case "$branch" in
               canary)
                 channel=canary

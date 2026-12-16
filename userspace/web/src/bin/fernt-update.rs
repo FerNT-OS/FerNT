@@ -202,6 +202,9 @@ fn install(log: &mut Log, m: &Manifest, payload: &str) -> Result<usize, String> 
             fs::copy(to, &old).map_err(|e| format!("{old}: {e}"))?;
             let pending = to.replace("/KERNEL.ELF", "/BOOT.PENDING");
             fs::write(&pending, b"1\n").map_err(|e| format!("{pending}: {e}"))?;
+        } else if to.ends_with("/BOOTX64.EFI") && fs::metadata(to).is_ok() {
+            let old = to.replace("/BOOTX64.EFI", "/BOOTX64.OLD");
+            let _ = fs::copy(to, &old);
         }
         fs::rename(&tmp, to).map_err(|e| format!("{to}: {e}"))?;
         if *esp {
