@@ -83,12 +83,12 @@ const QUICK_PANEL_W: u32 = 360;
 const QUICK_PANEL_H: u32 = 316;
 const WIFI_PANEL_H: u32 = 400;
 /// Opened by the network tile; the Win32 Network Center.
-const NETWORK_APP: &str = "/opt/apps/netcenter.exe";
-const SETTINGS_APP: &str = "/system/bin/settings";
+const NETWORK_APP: &str = "/Program Files/Apps/netcenter.exe";
+const SETTINGS_APP: &str = "/FerNT/System32/settings";
 /// Procedural backgrounds after the default image.
 const WALLPAPERS: usize = 4;
 /// The default wallpaper on the root file system (OSXI, converted from PNG at build time).
-const DEFAULT_WALLPAPER: &str = "/system/share/wallpapers/default.osxi";
+const DEFAULT_WALLPAPER: &str = "/FerNT/Share/Wallpapers/default.osxi";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum MenuPurpose {
@@ -248,7 +248,7 @@ struct Sound {
 
 impl Sound {
     fn read() -> Option<Sound> {
-        let text = os_std::fs::read_to_string("/run/audio.status").ok()?;
+        let text = os_std::fs::read_to_string("/ProgramData/FerNT/Run/audio.status").ok()?;
         let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(k).map(str::trim));
         Some(Sound {
             device: String::from(field("device=")?),
@@ -261,7 +261,7 @@ impl Sound {
     fn apply(&self) {
         use os_std::io::Write;
         let line = format!("volume={}\nmute={}\n", self.volume, self.muted as u8);
-        match os_std::fs::OpenOptions::new().write(true).open("/dev/mixer") {
+        match os_std::fs::OpenOptions::new().write(true).open("/Device/mixer") {
             Ok(mut f) => {
                 let _ = f.write_all(line.as_bytes());
             }
@@ -274,11 +274,11 @@ impl Sound {
     /// that is gone is left out; the kernel's own choice stays.
     fn restore_cards() {
         use os_std::io::Write;
-        let Ok(saved) = os_std::fs::read_to_string("/etc/fernt/audio") else { return };
+        let Ok(saved) = os_std::fs::read_to_string("/ProgramData/FerNT/audio") else { return };
         for line in saved.lines().map(str::trim).filter(|l| l.starts_with("output=") || l.starts_with("input=")) {
             let applied = os_std::fs::OpenOptions::new()
                 .write(true)
-                .open("/dev/mixer")
+                .open("/Device/mixer")
                 .and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()));
             if let Err(e) = applied {
                 eprintln!("desktop: cannot restore {line}: {e}");
@@ -326,7 +326,7 @@ struct WifiState {
 
 impl WifiState {
     fn read() -> Option<WifiState> {
-        let text = os_std::fs::read_to_string("/run/wifi.status").ok()?;
+        let text = os_std::fs::read_to_string("/ProgramData/FerNT/Run/wifi.status").ok()?;
         let mut w = WifiState::default();
         for line in text.lines() {
             let f: Vec<&str> = line.split('\t').collect();
@@ -372,7 +372,7 @@ impl WifiState {
             .collect::<Vec<_>>()
             .join(", ");
         w.diagnostics.push(format!("DNS: {}", if dns.is_empty() { "none" } else { &dns }));
-        let health = os_std::fs::read_to_string("/run/wifi.health").unwrap_or_default();
+        let health = os_std::fs::read_to_string("/ProgramData/FerNT/Run/wifi.health").unwrap_or_default();
         if let Some(line) = health.lines().find_map(|l| l.strip_prefix("status ")) {
             w.diagnostics.push(format!("Recovery: {line}"));
         }
@@ -636,6 +636,7 @@ struct Shell {
     clock_options: ClockOptions,
     /// Which low-battery warnings were shown for this discharge.
     battery_watch: BatteryWatch,
+    tray_announced: Vec<String>,
     /// Removable drives from `/run/media.status`, the text they were parsed
     /// from, and when it was read (ms).
     media: Vec<Disk>,
@@ -674,7 +675,7 @@ struct LockScreen {
 /// Whether `entered` is the desktop user's password. Without a password
 /// (live system, or none set at installation) any input unlocks.
 fn password_ok(entered: &str) -> bool {
-    let Ok(shadow) = os_std::fs::read_to_string("/etc/shadow") else { return true };
+    let Ok(shadow) = os_std::fs::read_to_string("/ProgramData/FerNT/System/shadow") else { return true };
     let secret = shadow.lines().find_map(|l| {
         let mut f = l.split(':');
         let (name, secret) = (f.next()?, f.next()?);
@@ -710,6 +711,13 @@ fn main() -> i32 {
         eprintln!("desktop: PRISM did not grant the shell role");
         return 1;
     }
+    let _ = os_std::fs::remove_file("/Boot/EFI/FERNT/BOOT.PENDING");
+    if os_std::fs::metadata("/ProgramData/FerNT/installed").is_ok()
+        && os_std::fs::metadata("/ProgramData/FerNT/appstore.seen").is_err()
+        && os_std::fs::metadata("/FerNT/System32/appstore").is_ok()
+    {
+        let _ = os_std::process::Command::new("/FerNT/System32/appstore").spawn();
+    }
     let (w, h) = (conn.screen_width, conn.screen_height);
     let initial_dock_w = w;
     let initial_dock_x = 0;
@@ -742,7 +750,7 @@ fn main() -> i32 {
         desktop,
         wallpaper: vec![0; (w * h) as usize],
         image: os_std::fs::read(DEFAULT_WALLPAPER).ok().filter(|d| fernt_gfx::Image::parse(d).is_ok()),
-        style: os_std::fs::read_to_string("/etc/fernt/wallpaper")
+        style: os_std::fs::read_to_string("/ProgramData/FerNT/wallpaper")
             .ok()
             .and_then(|s| s.trim().parse::<usize>().ok())
             .unwrap_or(0)
@@ -753,7 +761,7 @@ fn main() -> i32 {
         dock_w: initial_dock_w,
         dock_reveal: DockReveal::shown(),
         dock_sent: Some((initial_dock_x, initial_dock_y, initial_dock_w, DOCK_WINDOW_H)),
-        launcher_btn: Button::new(0, "", ButtonStyle::Flat).with_icon(Icon::Start),
+        launcher_btn: Button::new(0, "", ButtonStyle::Flat).with_icon(Icon::Fernt),
         search_btn: Button::new(0, "", ButtonStyle::Flat).with_icon(Icon::Search),
         taskview_btn: Button::new(0, "", ButtonStyle::Flat).with_icon(Icon::TaskView),
         tasks: Vec::new(),
@@ -783,6 +791,7 @@ fn main() -> i32 {
         power: PowerOptions::parse(&os_std::fs::read_to_string(PowerOptions::PATH).unwrap_or_default()),
         clock_options: ClockOptions::parse(&os_std::fs::read_to_string(ClockOptions::PATH).unwrap_or_default()),
         battery_watch: BatteryWatch::default(),
+        tray_announced: Vec::new(),
         media: Vec::new(),
         media_text: String::new(),
         media_checked: 0,
@@ -977,6 +986,7 @@ impl Shell {
             if self.now().saturating_sub(self.battery_checked) >= 2000 {
                 self.battery_checked = self.now();
                 self.update_battery();
+                self.check_tray();
             }
             if self.now().saturating_sub(self.media_checked) >= 1000 {
                 self.media_checked = self.now();
@@ -1104,7 +1114,7 @@ impl Shell {
                     && modifiers & modifier::CTRL != 0
                     && modifiers & modifier::SHIFT != 0
                 {
-                    self.launch("Task Manager", "/system/bin/taskmgr");
+                    self.launch("Task Manager", "/FerNT/System32/taskmgr");
                     return;
                 }
                 if matches!(usage, key::MUTE | key::VOLUME_UP | key::VOLUME_DOWN) {
@@ -1157,7 +1167,7 @@ impl Shell {
     fn super_shortcut(&mut self, usage: u16) {
         match usage {
             key::L => self.lock_screen(),
-            key::E => self.launch("Files", "/system/bin/files"),
+            key::E => self.launch("Files", "/FerNT/System32/files"),
             key::D => self.toggle_show_desktop(),
             key::LEFT => self.snap_active(Action::SnapLeft),
             key::RIGHT => self.snap_active(Action::SnapRight),
@@ -1792,7 +1802,7 @@ impl Shell {
         if let Some((ssid, pass)) = wifi_join {
             let joins_before = WifiState::read().map_or(0, |w| w.join);
             // The kernel rereads this file and joins (bsd::wifi_housekeeping).
-            match os_std::fs::write("/etc/fernt/wifi.conf", format!("ssid={ssid}\npsk={pass}\n")) {
+            match os_std::fs::write("/ProgramData/FerNT/wifi.conf", format!("ssid={ssid}\npsk={pass}\n")) {
                 Ok(()) => {
                     println!("desktop: joining Wi-Fi network {ssid}");
                     self.show_note("Wi-Fi", &format!("Joining {ssid}..."));
@@ -1803,14 +1813,14 @@ impl Shell {
         }
         if wifi_reconnect {
             let request = format!("manual {}\n", self.now());
-            match os_std::fs::write("/run/wifi.reconnect", request) {
+            match os_std::fs::write("/ProgramData/FerNT/Run/wifi.reconnect", request) {
                 Ok(()) => self.show_note("Wi-Fi", "Reconnect requested."),
                 Err(e) => self.show_note("Wi-Fi", &format!("Cannot reconnect: {e}")),
             }
         }
         if let Some(ssid) = wifi_forget {
             // The kernel drops the saved network and its passphrase.
-            match os_std::fs::write("/etc/fernt/wifi.conf", format!("forget={ssid}\n")) {
+            match os_std::fs::write("/ProgramData/FerNT/wifi.conf", format!("forget={ssid}\n")) {
                 Ok(()) => self.show_note("Wi-Fi", &format!("{ssid} forgotten")),
                 Err(e) => self.show_note("Wi-Fi", &format!("Cannot forget the network: {e}")),
             }
@@ -1881,9 +1891,9 @@ impl Shell {
                 );
             }
             (MenuPurpose::Desktop, 6) => self.refresh_shortcuts(),
-            (MenuPurpose::Desktop, 0) => self.launch("Terminal", "/system/bin/terminal"),
-            (MenuPurpose::Desktop, 1) => self.launch("Files", "/system/bin/files"),
-            (MenuPurpose::Desktop, 2) => self.launch("System Information", "/system/bin/sysinfo"),
+            (MenuPurpose::Desktop, 0) => self.launch("Terminal", "/FerNT/System32/terminal"),
+            (MenuPurpose::Desktop, 1) => self.launch("Files", "/FerNT/System32/files"),
+            (MenuPurpose::Desktop, 2) => self.launch("System Information", "/FerNT/System32/sysinfo"),
             (MenuPurpose::Desktop, 3) => {
                 self.style = (self.style + 1) % WALLPAPERS;
                 if self.style == 0 && self.image.is_none() {
@@ -1892,7 +1902,7 @@ impl Shell {
                 paint_wallpaper(&mut self.wallpaper, self.w, self.h, self.style, self.image.as_deref(), &self.fonts);
                 self.desktop.dirty = true;
                 println!("desktop: wallpaper {}", self.style);
-                let _ = os_std::fs::write("/etc/fernt/wallpaper", format!("{}\n", self.style));
+                let _ = os_std::fs::write("/ProgramData/FerNT/wallpaper", format!("{}\n", self.style));
             }
             (MenuPurpose::Desktop, 4) => {
                 let info = os_std::os::sysinfo().ok();
@@ -1930,7 +1940,7 @@ impl Shell {
     /// so a user-edited shortcut can start them but cannot add arguments:
     /// the only argument passed on is a section of Settings the launcher's
     /// search knows ([`Self::privileged_args`]).
-    const PRIVILEGED: &'static [&'static str] = &["/system/bin/setup", "/system/bin/settings"];
+    const PRIVILEGED: &'static [&'static str] = &["/FerNT/System32/setup", "/FerNT/System32/settings"];
 
     /// The arguments a root program gets: none, except one known section
     /// name for Settings. Whatever else a shortcut asks for is dropped.
@@ -1958,7 +1968,7 @@ impl Shell {
     /// `elevate` asks for administrator rights whatever the program's manifest
     /// says (winrun then shows the consent prompt).
     fn launch_with(&mut self, name: &str, exec: &str, args: &[String], workdir: &str, elevate: bool) {
-        if exec == "/system/bin/zen" && self.children.iter().any(|(_, n)| n == name) {
+        if exec == "/FerNT/System32/zen" && self.children.iter().any(|(_, n)| n == name) {
             if let Some(window) = self.windows.iter().find(|w| w.title.contains("Zen")) {
                 let _ = self.conn.window_action(window.id, Action::Activate, true);
             } else {
@@ -1971,7 +1981,7 @@ impl Shell {
             c.args(Self::privileged_args(exec, args));
             c
         } else {
-            let mut c = Command::new("/system/bin/run-app");
+            let mut c = Command::new("/FerNT/System32/run-app");
             c.arg(exec).args(args);
             if !workdir.is_empty() {
                 c.env("FERNT_WINRUN_CWD", workdir);
@@ -2042,7 +2052,7 @@ impl Shell {
             EntryAction::RunAsAdmin => self.launch_with(&entry.name, &entry.exec, &entry.args, &entry.workdir, true),
             EntryAction::ShowLocation => {
                 let dir = entry.exec.rsplit_once('/').map_or("/", |(d, _)| if d.is_empty() { "/" } else { d });
-                self.launch_with("Files", "/system/bin/files", &[String::from(dir)], "", false);
+                self.launch_with("Files", "/FerNT/System32/files", &[String::from(dir)], "", false);
             }
             EntryAction::PinToTaskbar => self.pin(entry),
             EntryAction::UnpinFromTaskbar => self.unpin(index),
@@ -2487,8 +2497,8 @@ impl Shell {
 
     /// Opens a folder in the file manager with the desktop user's rights.
     fn open_in_files(&mut self, path: &str) {
-        let mut c = Command::new("/system/bin/run-app");
-        c.arg("/system/bin/files").arg(path);
+        let mut c = Command::new("/FerNT/System32/run-app");
+        c.arg("/FerNT/System32/files").arg(path);
         match c.spawn() {
             Ok(child) => {
                 println!("desktop: file manager opened on {path} as process {}", child.id());
@@ -2590,9 +2600,47 @@ impl Shell {
         self.show_note("Volume", &level);
     }
 
-    /// Announces a system update that /bin/fernt-update installed.
+    /// Polls tray icon notifications published by Win32 apps via Shell_NotifyIcon.
+    fn check_tray(&mut self) {
+        let Ok(entries) = os_std::fs::read_dir("/ProgramData/FerNT/Run/tray") else { return };
+        for entry in entries {
+            let name = entry.file_name();
+            if !name.ends_with(".tray") {
+                continue;
+            }
+            let Ok(text) = os_std::fs::read_to_string(format!("/ProgramData/FerNT/Run/tray/{name}")) else { continue };
+            let field = |k: &str| {
+                text.lines()
+                    .find_map(|l| l.split_once('=').filter(|(key, _)| *key == k).map(|(_, v)| v.trim()))
+                    .unwrap_or("")
+            };
+            let info = field("info");
+            let title = field("title");
+            let tip = field("tip");
+            if !info.is_empty() {
+                let key = format!("{name}:{title}:{info}");
+                if !self.tray_announced.contains(&key) {
+                    self.tray_announced.push(key);
+                    self.show_note(
+                        if title.is_empty() {
+                            if tip.is_empty() {
+                                "Notification"
+                            } else {
+                                tip
+                            }
+                        } else {
+                            title
+                        },
+                        info,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Announces a system update that /FerNT/System32/fernt-update installed.
     fn check_update(&mut self) {
-        let Ok(text) = os_std::fs::read_to_string("/run/update.status") else { return };
+        let Ok(text) = os_std::fs::read_to_string("/ProgramData/FerNT/Run/update.status") else { return };
         if text.lines().any(|l| l == "state installed") {
             let version = text.lines().find_map(|l| l.strip_prefix("version ")).unwrap_or("");
             println!("desktop: system update {version} installed");
@@ -2752,7 +2800,7 @@ impl Shell {
 
     fn update_clock(&mut self) {
         self.tz = system_tz();
-        if let Some(style) = os_std::fs::read_to_string("/etc/fernt/wallpaper")
+        if let Some(style) = os_std::fs::read_to_string("/ProgramData/FerNT/wallpaper")
             .ok()
             .and_then(|s| s.trim().parse::<usize>().ok())
             .filter(|&s| s < WALLPAPERS)
@@ -3253,7 +3301,7 @@ fn find_more(file_index: &[String], q: &str) -> Vec<AppEntry> {
         };
         out.push(entry(
             format!("{name}  ·  {shown_folder}"),
-            "/system/bin/files",
+            "/FerNT/System32/files",
             icon,
             path.trim_end_matches('/').to_string(),
             args,
@@ -3326,7 +3374,7 @@ fn draw_dock(
     let bar = Rect::new(0, 0, full.w, DOCK_H.min(full.h));
     p.fill(bar, dock_bg(&t));
     p.hline(0, 0, full.w, panel_line(&t));
-    draw_dock_icon(p, launcher, Icon::Start, true);
+    draw_dock_icon(p, launcher, Icon::Fernt, true);
     draw_dock_icon(p, search, Icon::Search, false);
     draw_dock_icon(p, taskview, Icon::TaskView, false);
     for b in pins {

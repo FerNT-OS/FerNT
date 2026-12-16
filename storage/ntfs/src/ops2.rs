@@ -638,11 +638,9 @@ impl<D: BlockDevice> Ntfs<D> {
     pub fn check(&mut self) -> Result<CheckReport> {
         let bits = self.bitmap_load()?;
         let mft_rec0 = self.read_record(0)?;
-        let mft_bits = mft_rec0
-            .attr(AT_BITMAP, "")
-            .and_then(|a| a.resident_value())
-            .ok_or(FsError::Corrupt("$MFT bitmap missing"))?
-            .to_vec();
+        let mft_attr = mft_rec0.attr(AT_BITMAP, "").ok_or(FsError::Corrupt("$MFT bitmap missing"))?.clone();
+        let mut mft_bits = vec![0u8; mft_attr.value_len() as usize];
+        self.attr_read_data(&mft_attr, 0, &mut mft_bits)?;
         let mut records_used = 0u32;
         let mut files = 0u64;
         let mut dirs = 0u64;

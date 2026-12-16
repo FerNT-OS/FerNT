@@ -25,16 +25,16 @@ use os_std::{fs, println, thread};
 
 os_std::entry!(main);
 
-const CONF: &str = "/etc/fernt/firstboot.conf";
-const STATE: &str = "/etc/fernt/firstboot.state";
-const LOG: &str = "/var/log/fernt-firstboot.log";
+const CONF: &str = "/ProgramData/FerNT/firstboot.conf";
+const STATE: &str = "/ProgramData/FerNT/firstboot.state";
+const LOG: &str = "/ProgramData/FerNT/Logs/fernt-firstboot.log";
 
 const ZEN_VERSION: &str = "1.23.4b";
 const ZEN_URL: &str = "https://github.com/zen-browser/desktop/releases/download/1.23.4b/zen.installer.exe";
 /// The digest GitHub publishes for that release asset.
 const ZEN_SHA256: &str = "f8d6f7b52f5a08eb44ebc487fad2cf14c78887f38cd21552f0801e3e8f8269df";
-const ZEN_CACHE: &str = "/var/cache/fernt/zen.installer.exe";
-const ZEN_DIR: &str = "/opt/zen";
+const ZEN_CACHE: &str = "/ProgramData/FerNT/Cache/zen.installer.exe";
+const ZEN_DIR: &str = "/Program Files/Zen";
 /// Attempts within one start before giving up until the next start.
 const DOWNLOAD_TRIES: u32 = 3;
 /// Firstboot starts with the session, before the user has joined a Wi-Fi
@@ -64,7 +64,7 @@ fn main() -> i32 {
     let Ok(conf) = fs::read_to_string(CONF) else {
         return 0;
     };
-    let _ = fs::create_dir_all("/var/log");
+    let _ = fs::create_dir_all("/ProgramData/FerNT/Logs");
     let mut log = Log(fs::OpenOptions::new().append(true).create(true).open(LOG).ok());
     let state = fs::read_to_string(STATE).unwrap_or_default();
     let attempts: u32 = setting(&state, "zen.attempts").and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -106,7 +106,7 @@ fn zen_installer(log: &mut Log) -> Result<(), String> {
         log.line(&format!("using the verified installer in {ZEN_CACHE}"));
         return Ok(());
     }
-    let _ = fs::create_dir_all("/var/cache/fernt");
+    let _ = fs::create_dir_all("/ProgramData/FerNT/Cache");
     let mut last = String::new();
     for attempt in 1..=DOWNLOAD_TRIES {
         log.line(&format!("downloading {ZEN_URL} (try {attempt} of {DOWNLOAD_TRIES})"));
@@ -277,7 +277,7 @@ fn zen_registry() -> String {
         let data: Vec<u8> = text.encode_utf16().chain(core::iter::once(0)).flat_map(|u| u.to_le_bytes()).collect();
         lines.push(format!("V\t{}\t{}\t1\t{}", hex(path.as_bytes()), hex(name.as_bytes()), hex(&data)));
     };
-    let command = r#""C:\system\bin\zen" "%1""#;
+    let command = r#""C:\FerNT\System32\zen" "%1""#;
     let classes = r"SOFTWARE\Classes";
     for scheme in ["http", "https"] {
         value(&format!(r"{classes}\{scheme}"), "", "URL:Zen Browser");
@@ -292,7 +292,7 @@ fn zen_registry() -> String {
     let client = r"SOFTWARE\Clients\StartMenuInternet";
     value(client, "", "Zen");
     value(&format!(r"{client}\Zen"), "", "Zen Browser");
-    value(&format!(r"{client}\Zen\shell\open\command"), "", r#""C:\system\bin\zen""#);
+    value(&format!(r"{client}\Zen\shell\open\command"), "", r#""C:\FerNT\System32\zen""#);
     let caps = format!(r"{client}\Zen\Capabilities");
     value(&caps, "ApplicationName", "Zen Browser");
     value(&caps, "ApplicationDescription", "Browse the web with Zen");
@@ -310,17 +310,18 @@ fn zen_registry() -> String {
 
 /// Adds Zen to the applications, the user's desktop and as default browser.
 fn register(log: &mut Log) -> Result<(), String> {
-    if fs::metadata("/system/bin/zen").is_err() {
+    if fs::metadata("/FerNT/System32/zen").is_err() {
         return Err(String::from("the Zen launcher /system/bin/zen is missing"));
     }
-    let entry = "Name=Zen Browser\nExec=/system/bin/zen\nIcon=zen\nComment=Browse the web with Zen (default browser)\n";
+    let entry =
+        "Name=Zen Browser\nExec=/FerNT/System32/zen\nIcon=zen\nComment=Browse the web with Zen (default browser)\n";
     let w = |path: &str, data: &str| fs::write(path, data.as_bytes()).map_err(|e| format!("{path}: {e}"));
-    w("/system/share/applications/95-zen.app", entry)?;
-    w("/etc/fernt/default-browser", "/system/bin/zen\n")?;
-    let desktop = "/home/user/Desktop/95-zen.app";
+    w("/FerNT/Share/Applications/95-zen.app", entry)?;
+    w("/ProgramData/FerNT/default-browser", "/FerNT/System32/zen\n")?;
+    let desktop = "/Users/user/Desktop/95-zen.app";
     w(desktop, entry)?;
     // Later lines of a hive replace earlier values of the same name.
-    let hive = "/etc/fernt/registry/machine.reg";
+    let hive = "/ProgramData/FerNT/Registry/machine.reg";
     let mut f = fs::OpenOptions::new().append(true).create(true).open(hive).map_err(|e| format!("{hive}: {e}"))?;
     f.write_all(zen_registry().as_bytes()).map_err(|e| format!("{hive}: {e}"))?;
     log.line("Zen Browser added to the applications, the desktop and as the default browser");

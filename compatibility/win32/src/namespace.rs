@@ -14,7 +14,7 @@ use crate::objects;
 use alloc::{format, string::String, vec::Vec};
 use core::sync::atomic::Ordering;
 
-const ROOT: &str = "/run/winrun-objects";
+const ROOT: &str = "/ProgramData/FerNT/Run/winrun-objects";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {

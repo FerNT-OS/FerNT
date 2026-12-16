@@ -1,7 +1,8 @@
 use fernt_ntfs::{
-    format, windows_attributes, FormatOptions, MountOptions, NewKind, Ntfs, FILE_ATTR_ARCHIVE, FILE_ATTR_DIRECTORY,
-    FILE_ATTR_HIDDEN, FILE_ATTR_READONLY, FILE_ATTR_REPARSE_POINT, FILE_ATTR_SYSTEM, ROOT_INO,
+    format, windows_attributes, BlockDevice, FormatOptions, FsError, MountOptions, NewKind, Ntfs, FILE_ATTR_ARCHIVE,
+    FILE_ATTR_DIRECTORY, FILE_ATTR_HIDDEN, FILE_ATTR_READONLY, FILE_ATTR_REPARSE_POINT, FILE_ATTR_SYSTEM, ROOT_INO,
 };
+use std::collections::HashMap;
 
 fn test_clock() -> i64 {
     1_700_000_000_000_000_000
@@ -245,4 +246,91 @@ fn windows_attribute_constants() {
     assert_eq!(FILE_ATTR_DIRECTORY, 0x10);
     assert_eq!(windows_attributes(0, true), FILE_ATTR_DIRECTORY);
     assert_eq!(windows_attributes(FILE_ATTR_ARCHIVE, true), FILE_ATTR_ARCHIVE | FILE_ATTR_DIRECTORY);
+}
+
+struct SparseDisk {
+    sectors: u64,
+    data: HashMap<u64, Box<[u8; 512]>>,
+}
+
+impl SparseDisk {
+    fn new(bytes: u64) -> Self {
+        SparseDisk { sectors: bytes / 512, data: HashMap::new() }
+    }
+
+    fn in_bounds(&self, lba: u64, len: usize) -> bool {
+        len % 512 == 0 && lba.checked_add(len as u64 / 512).is_some_and(|end| end <= self.sectors)
+    }
+}
+
+impl BlockDevice for SparseDisk {
+    fn sector_count(&self) -> u64 {
+        self.sectors
+    }
+
+    fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> fernt_ntfs::Result<()> {
+        if !self.in_bounds(lba, buf.len()) {
+            return Err(FsError::Io);
+        }
+        for (i, chunk) in buf.chunks_exact_mut(512).enumerate() {
+            match self.data.get(&(lba + i as u64)) {
+                Some(sector) => chunk.copy_from_slice(&sector[..]),
+                None => chunk.fill(0),
+            }
+        }
+        Ok(())
+    }
+
+    fn write_sectors(&mut self, lba: u64, buf: &[u8]) -> fernt_ntfs::Result<()> {
+        if !self.in_bounds(lba, buf.len()) {
+            return Err(FsError::Io);
+        }
+        for (i, chunk) in buf.chunks_exact(512).enumerate() {
+            let key = lba + i as u64;
+            if chunk.iter().all(|&b| b == 0) {
+                self.data.remove(&key);
+            } else {
+                let mut sector = Box::new([0u8; 512]);
+                sector.copy_from_slice(chunk);
+                self.data.insert(key, sector);
+            }
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> fernt_ntfs::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn format_large_volume_with_non_resident_mft_bitmap() {
+    let mut disk = SparseDisk::new(4096 << 20);
+    let opts = FormatOptions { label: "FerNT", serial: 0x1122334455667788, time_ns: test_clock() };
+    let formatted = format(&mut disk, &opts).expect("format 4 GiB volume");
+    assert_eq!(formatted.clusters, 4096 << 20 >> 12);
+    assert_eq!(formatted.mft_records, 16_384);
+    let mut fs = Ntfs::mount(disk, MountOptions { read_only: false, clock: Some(test_clock) }).expect("mount");
+    assert_eq!(fs.label(), "FerNT");
+    let dir = fs.create(ROOT_INO, "many", NewKind::Dir, 0o755, 0, 0).unwrap();
+    let mut inos = Vec::new();
+    for i in 0..40 {
+        let name = format!("file-{i}.bin");
+        let ino = fs.create(dir, &name, NewKind::File, 0o644, 0, 0).unwrap();
+        fs.write(ino, 0, format!("data {i}").as_bytes()).unwrap();
+        inos.push(ino);
+    }
+    let mut unique = inos.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), inos.len());
+    let report = fs.check().unwrap();
+    assert_eq!(report.mft_records_used, 16 + 1 + 40);
+    fs.unmount().unwrap();
+    let disk = fs.into_disk();
+    let mut fs = Ntfs::mount(disk, MountOptions { read_only: false, clock: Some(test_clock) }).unwrap();
+    for (i, ino) in inos.iter().enumerate() {
+        assert_eq!(fs.lookup(dir, &format!("file-{i}.bin")).unwrap(), *ino);
+    }
+    fs.check().unwrap();
 }

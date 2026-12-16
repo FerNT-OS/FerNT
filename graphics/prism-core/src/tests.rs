@@ -1186,7 +1186,7 @@ fn file_clipboard_is_shared_between_clients() {
     let source = h.client(31);
     let target = h.client(32);
     h.events();
-    let paths = vec![String::from("/home/user/ż.txt")];
+    let paths = vec![String::from("/Users/user/ż.txt")];
     let entry = proto::clipboard_files_entry(&paths, true).unwrap();
     h.send(source, Request::ClipboardSet { entries: vec![entry] });
     let events = h.events_for(target);
@@ -1211,13 +1211,13 @@ fn file_drag_delivers_only_to_the_window_at_release() {
     h.paint(target, 1, 200, 160, 0);
     h.move_to(50, 80);
     h.input(kind::BUTTON, 1, 1, 0, 0);
-    h.send(source, Request::FileDrag { window: 1, path: "/home/user/picture.png".to_string() });
+    h.send(source, Request::FileDrag { window: 1, path: "/Users/user/picture.png".to_string() });
     h.move_to(380, 100);
     h.input(kind::BUTTON, 1, 0, 0, 0);
     let events = h.events_for(target);
     assert!(
         events.iter().any(
-            |e| matches!(e, Event::FileDrop { window: 1, x: 30, y: 40, path } if path == "/home/user/picture.png")
+            |e| matches!(e, Event::FileDrop { window: 1, x: 30, y: 40, path } if path == "/Users/user/picture.png")
         ),
         "{events:?}"
     );

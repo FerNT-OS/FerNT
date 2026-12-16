@@ -78,7 +78,7 @@ pub fn mount_hotplugged(disk: &str) {
             continue;
         }
         let Some(fstype) = probe_fs(&d) else { continue };
-        let at = alloc::format!("/mnt/{name}");
+        let at = alloc::format!("/Volumes/{name}");
         if vfs::mkdir(&Lookup::kernel(), &at, 0o755).is_err() && vfs::stat(&Lookup::kernel(), &at).is_err() {
             continue;
         }
@@ -96,7 +96,7 @@ fn try_mount(fstype: &str, disk: Arc<dyn BlockDev>, at: &str, read_only: bool) -
     match vfs::mount_disk(fstype, disk, read_only) {
         Ok(fs) => match vfs::mount_fs(
             at,
-            &alloc::format!("/dev/disks/{name}"),
+            &alloc::format!(r"\Device\Disks\{name}"),
             if read_only { MOUNT_READ_ONLY } else { 0 },
             fs,
         ) {
@@ -141,12 +141,12 @@ fn mount_boot(esps: &[Arc<dyn BlockDev>], root: Option<&str>, live: bool, used: 
             kprintln!("storage: EFI system partition {name} is not a FAT32 volume");
             continue;
         }
-        if !try_mount("fat32", dev.clone(), "/boot", false) {
+        if !try_mount("fat32", dev.clone(), "/Boot", false) {
             continue;
         }
-        if live && vfs::stat(&cx, "/boot/EFI/FERNT/BIN/rootfs.z").is_err() {
+        if live && vfs::stat(&cx, "/Boot/EFI/FERNT/BIN/rootfs.z").is_err() {
             kprintln!("storage: {name} is not the live medium's EFI partition; not mounted");
-            if let Err(e) = vfs::unmount(&cx, "/boot") {
+            if let Err(e) = vfs::unmount(&cx, "/Boot") {
                 kprintln!("storage: cannot unmount {name} from /boot: {e:?}");
                 used.push(name);
                 return;
@@ -166,13 +166,23 @@ fn mount_boot(esps: &[Arc<dyn BlockDev>], root: Option<&str>, live: bool, used: 
 /// the boot modules as programs in `/bin`.
 fn populate_fallback_root() {
     let cx = Lookup::kernel();
-    for d in ["boot", "dev", "tmp", "run", "mnt", "bin"] {
+    for d in [
+        "Boot",
+        "Device",
+        "Temp",
+        "Volumes",
+        "FerNT",
+        "FerNT/System32",
+        "ProgramData",
+        "ProgramData/FerNT",
+        "ProgramData/FerNT/Run",
+    ] {
         if let Err(e) = vfs::mkdir(&cx, &alloc::format!("/{d}"), 0o755) {
             kprintln!("storage: cannot create /{d} on the fallback root: {e:?}");
         }
     }
     for (name, data) in modules::all() {
-        let path = alloc::format!("/bin/{name}");
+        let path = alloc::format!("/FerNT/System32/{name}");
         let flags = OPEN_WRITE | OPEN_CREATE | OPEN_TRUNCATE;
         let r = vfs::open(&cx, &path, flags, 0o755).and_then(|mut f| {
             let mut done = 0;
@@ -265,9 +275,9 @@ pub fn mount_all(boot: &BootData) -> Summary {
             kprintln!("storage: cannot mount {src} at {at}: {e:?}");
         }
     };
-    mount_virtual("/dev", Arc::new(DevFs::new()), "devfs");
-    mount_virtual("/tmp", Arc::new(TmpfsVolume::new(TMP_LIMIT, 0o1777)), "tmpfs");
-    mount_virtual("/run", Arc::new(TmpfsVolume::new(RUN_LIMIT, 0o755)), "tmpfs");
+    mount_virtual("/Device", Arc::new(DevFs::new()), "devfs");
+    mount_virtual("/Temp", Arc::new(TmpfsVolume::new(TMP_LIMIT, 0o1777)), "tmpfs");
+    mount_virtual("/ProgramData/FerNT/Run", Arc::new(TmpfsVolume::new(RUN_LIMIT, 0o755)), "tmpfs");
     let root_name = if have_root { used.first().cloned() } else { None };
     mount_boot(&esps, root_name.as_deref(), boot.has_option("live"), &mut used);
     // Remaining recognisable volumes go to /mnt/<device>.
@@ -285,7 +295,7 @@ pub fn mount_all(boot: &BootData) -> Summary {
             continue;
         }
         if let Some(fstype) = probe_fs(&d) {
-            let at = alloc::format!("/mnt/{name}");
+            let at = alloc::format!("/Volumes/{name}");
             if vfs::mkdir(&Lookup::kernel(), &at, 0o755).is_ok() || vfs::stat(&Lookup::kernel(), &at).is_ok() {
                 let ro = d.read_only();
                 if try_mount(fstype, d, &at, ro) {

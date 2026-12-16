@@ -27,7 +27,7 @@ pub const FIRMWARE_MAX_BYTES: usize = 64 * 1024 * 1024;
 
 /// Firmware roots searched in order. FerNT images currently use `/etc/firmware`
 /// for device blobs; `/lib/firmware` matches initramfs/linux-firmware layouts.
-const FIRMWARE_ROOTS: [&str; 3] = ["/lib/firmware/", "/etc/firmware/", "/usr/lib/firmware/"];
+const FIRMWARE_ROOTS: [&str; 1] = ["/FerNT/Firmware/"];
 
 /// Why a firmware blob could not be loaded or represented in DMA memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +91,25 @@ impl DmaBuffer {
 
     pub fn is_empty(&self) -> bool {
         self.len == 0
+    }
+
+    pub fn zeroed(len: usize) -> Result<Self, FirmwareError> {
+        if len == 0 {
+            return Err(FirmwareError::Empty);
+        }
+        if len > FIRMWARE_MAX_BYTES {
+            return Err(FirmwareError::TooLarge);
+        }
+        let pages = (len as u64).div_ceil(PAGE_SIZE);
+        let phys = alloc_frames_contiguous(pages, PAGE_SIZE, 1 << 32).ok_or(FirmwareError::NoMemory)?;
+        unsafe {
+            core::ptr::write_bytes(phys_to_virt(phys) as *mut u8, 0, (pages * PAGE_SIZE) as usize);
+        }
+        Ok(Self { phys, len, pages })
+    }
+
+    pub fn virt(&self) -> u64 {
+        phys_to_virt(self.phys)
     }
 
     pub fn as_slice(&self) -> &[u8] {

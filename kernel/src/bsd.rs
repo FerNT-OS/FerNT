@@ -55,13 +55,13 @@ extern "C" {
     fn fernt_bsd_audio_count() -> i32;
 }
 
-const WIFI_CONF: &str = "/etc/fernt/wifi.conf";
-const WIFI_STATUS: &str = "/run/wifi.status";
+const WIFI_CONF: &str = "/ProgramData/FerNT/wifi.conf";
+const WIFI_STATUS: &str = "/ProgramData/FerNT/Run/wifi.status";
 #[cfg(fernt_bsd)]
-const WIFI_RECONNECT: &str = "/run/wifi.reconnect";
+const WIFI_RECONNECT: &str = "/ProgramData/FerNT/Run/wifi.reconnect";
 /// Networks that connected once: `ssid<TAB>passphrase` lines, most recent
 /// first. Written by the kernel only, readable by root only.
-const WIFI_KNOWN: &str = "/etc/fernt/wifi-known.conf";
+const WIFI_KNOWN: &str = "/ProgramData/FerNT/wifi-known.conf";
 /// The Wi-Fi firmware is loaded and the interface started.
 #[cfg(fernt_bsd)]
 static WIFI_READY: AtomicBool = AtomicBool::new(false);

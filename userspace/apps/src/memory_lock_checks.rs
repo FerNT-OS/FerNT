@@ -10,7 +10,7 @@ use os_std::{
 pub fn run() -> i32 {
     let mut children = Vec::new();
     for _ in 0..2 {
-        match Command::new("/bin/worker").arg("memory-locks").spawn() {
+        match Command::new("/FerNT/System32/worker").arg("memory-locks").spawn() {
             Ok(child) => children.push(child),
             Err(e) => {
                 println!("memory-locks: spawn failed: {e}");

@@ -4,7 +4,7 @@
 
 use fernt_install::*;
 use fernt_ntfs::{MountOptions, Ntfs};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[test]
 fn partition_window_rejects_out_of_bounds_and_unaligned_io() {
@@ -66,28 +66,30 @@ impl MemSource {
             long_cmdline: false,
         };
         for (d, mode, uid) in [
-            ("/bin", 0o755, 0),
-            ("/etc", 0o755, 0),
-            ("/etc/fernt", 0o755, 0),
-            ("/dev", 0o755, 0),
-            ("/tmp", 0o1777, 0),
-            ("/home", 0o755, 0),
-            ("/home/user", 0o755, 1000),
-            ("/system", 0o755, 0),
-            ("/system/share", 0o755, 0),
-            ("/system/share/fernt-setup", 0o755, 0),
+            ("/FerNT", 0o755, 0),
+            ("/FerNT/System32", 0o755, 0),
+            ("/ProgramData", 0o755, 0),
+            ("/ProgramData/FerNT", 0o755, 0),
+            ("/ProgramData/FerNT/System", 0o755, 0),
+            ("/Device", 0o755, 0),
+            ("/Temp", 0o1777, 0),
+            ("/Users", 0o755, 0),
+            ("/Users/user", 0o755, 1000),
+            ("/FerNT", 0o755, 0),
+            ("/FerNT/Share", 0o755, 0),
+            ("/FerNT/Share/fernt-setup", 0o755, 0),
         ] {
             s.dir(d, mode, uid);
         }
-        s.file("/bin/init", &pattern(700_000, 1), 0o755);
-        s.file("/bin/axis", &pattern(90_000, 2), 0o755);
-        s.file("/etc/hostname", b"fernt-live\n", 0o644);
-        s.file("/etc/fernt-release", b"FerNT 0.1.0\n", 0o644);
-        s.file("/home/user/notes.txt", b"hello", 0o644);
-        s.file("/dev/should-not-copy", b"x", 0o644);
-        s.file("/system/share/fernt-setup/KERNEL.ELF", &pattern(2_000_000, 3), 0o644);
+        s.file("/FerNT/System32/init", &pattern(700_000, 1), 0o755);
+        s.file("/FerNT/System32/axis", &pattern(90_000, 2), 0o755);
+        s.file("/ProgramData/FerNT/System/hostname", b"fernt-live\n", 0o644);
+        s.file("/ProgramData/FerNT/System/fernt-release", b"FerNT 0.1.0\n", 0o644);
+        s.file("/Users/user/notes.txt", b"hello", 0o644);
+        s.file("/Device/should-not-copy", b"x", 0o644);
+        s.file("/FerNT/Share/fernt-setup/KERNEL.ELF", &pattern(2_000_000, 3), 0o644);
         s.entries.insert(
-            "/bin/sh".into(),
+            "/FerNT/System32/sh".into(),
             SourceEntry { name: "sh".into(), kind: Kind::Symlink("axis".into()), mode: 0o777, uid: 0, gid: 0, size: 4 },
         );
         s
@@ -137,7 +139,7 @@ impl Source for MemSource {
         }
         let mut files = vec![
             ("EFI/BOOT/BOOTX64.EFI".into(), pattern(150_000, 7)),
-            ("EFI/FERNT/KERNEL.ELF".into(), self.data["/system/share/fernt-setup/KERNEL.ELF"].clone()),
+            ("EFI/FERNT/KERNEL.ELF".into(), self.data["/FerNT/Share/fernt-setup/KERNEL.ELF"].clone()),
             ("EFI/FERNT/CMDLINE.TXT".into(), b"live".to_vec()),
         ];
         if let Some(path) = &self.empty_boot {
@@ -193,7 +195,7 @@ fn config() -> Config {
         install_zen: true,
         seed: [7; 32],
         time: 1_761_200_000,
-        skip: vec!["/system/share/fernt-setup".into()],
+        skip: vec!["/FerNT/Share/fernt-setup".into()],
         cmdline: String::new(),
     }
 }
@@ -257,7 +259,7 @@ fn invalid_plan_never_writes_disk() {
         let mut disk = GuardDisk { writes: 0 };
         let mut source = MemSource::new();
         if overflow {
-            source.entries.get_mut("/bin/init").unwrap().size = u64::MAX;
+            source.entries.get_mut("/FerNT/System32/init").unwrap().size = u64::MAX;
         } else {
             source.fail_list = true;
         }
@@ -329,48 +331,109 @@ fn installs_a_bootable_system_on_a_whole_disk() {
         MountOptions { read_only: true, clock: None },
     )
     .unwrap();
-    assert_eq!(read_file(&mut fs, "/bin/init"), pattern(700_000, 1));
-    assert_eq!(read_file(&mut fs, "/etc/hostname"), b"workstation\n");
-    let sh = lookup(&mut fs, "/bin/sh");
+    assert_eq!(read_file(&mut fs, "/FerNT/System32/init"), pattern(700_000, 1));
+    assert_eq!(read_file(&mut fs, "/ProgramData/FerNT/System/hostname"), b"workstation\n");
+    let sh = lookup(&mut fs, "/FerNT/System32/sh");
     assert_eq!(fs.readlink(sh).unwrap(), "axis");
-    let passwd = String::from_utf8(read_file(&mut fs, "/etc/passwd")).unwrap();
-    assert!(passwd.contains("ada:x:1000:27:Ada Lovelace:/home/user:/bin/axis"), "{passwd}");
-    assert!(String::from_utf8(read_file(&mut fs, "/etc/group")).unwrap().contains("sudo:x:27:ada\n"));
-    let host = lookup(&mut fs, "/etc/hostname");
+    let passwd = String::from_utf8(read_file(&mut fs, "/ProgramData/FerNT/System/passwd")).unwrap();
+    assert!(passwd.contains("ada:x:1000:27:Ada Lovelace:/Users/user:/FerNT/System32/axis"), "{passwd}");
+    assert!(String::from_utf8(read_file(&mut fs, "/ProgramData/FerNT/System/group"))
+        .unwrap()
+        .contains("sudo:x:27:ada\n"));
+    let host = lookup(&mut fs, "/ProgramData/FerNT/System/hostname");
     let host = fs.metadata(host).unwrap();
     assert_eq!((host.gid, host.mode & 0o777), (27, 0o664), "administrators may rename the computer");
-    let shadow = String::from_utf8(read_file(&mut fs, "/etc/shadow")).unwrap();
+    let shadow = String::from_utf8(read_file(&mut fs, "/ProgramData/FerNT/System/shadow")).unwrap();
     let mut salt = [0u8; 16];
     salt.copy_from_slice(&config().seed[..16]);
     assert!(shadow.contains(&format!("ada:{}:", hash_password("analytical", &salt))));
-    let sh = lookup(&mut fs, "/etc/shadow");
+    let sh = lookup(&mut fs, "/ProgramData/FerNT/System/shadow");
     assert_eq!(fs.metadata(sh).unwrap().mode & 0o777, 0o600);
-    assert!(read_file(&mut fs, "/etc/fernt/firstboot.conf").ends_with(b"zen=1\n"));
-    let h = lookup(&mut fs, "/home/user");
+    assert!(read_file(&mut fs, "/ProgramData/FerNT/firstboot.conf").ends_with(b"zen=1\n"));
+    let h = lookup(&mut fs, "/Users/user");
     let home = fs.metadata(h).unwrap();
     assert_eq!((home.uid, home.mode & 0o777), (1000, 0o755));
-    let t = lookup(&mut fs, "/tmp");
+    let t = lookup(&mut fs, "/Temp");
     let tmp = fs.metadata(t).unwrap();
     assert_eq!(tmp.mode & 0o7777, 0o1777, "mount points keep their modes");
     let users = lookup(&mut fs, "/Users");
     assert!(fs.metadata(users).unwrap().is_dir);
-    for (path, target) in
-        [("/Users/All Users", "/ProgramData"), ("/Users/user", "/home/user"), ("/Documents and Settings", "/Users")]
-    {
+    for (path, target) in [("/Users/All Users", "/ProgramData"), ("/Documents and Settings", "/Users")] {
         let link = lookup(&mut fs, path);
         assert_eq!(fs.metadata(link).unwrap().is_symlink, true, "{path}");
         assert_eq!(fs.readlink(link).unwrap(), target);
     }
-    for path in ["/FerNT", "/Program Files", "/ProgramData", "/Windows"] {
+    for path in ["/FerNT", "/Program Files", "/ProgramData"] {
         let dir = lookup(&mut fs, path);
         assert!(fs.metadata(dir).unwrap().is_dir, "{path}");
     }
-    assert!(lookup_result(&mut fs, "/dev/should-not-copy").is_err());
-    assert!(lookup_result(&mut fs, "/system/share/fernt-setup").is_err());
+    assert!(lookup_result(&mut fs, "/Windows").is_err());
+    assert!(lookup_result(&mut fs, "/Device/should-not-copy").is_err());
+    assert!(lookup_result(&mut fs, "/FerNT/Share/fernt-setup").is_err());
     drop(fs);
     let mut esp = fernt_fat::FileSystem::mount(Window::new(&mut disk, p.esp_first, p.esp_sectors)).unwrap();
     assert_eq!(esp.metadata("/EFI/BOOT/BOOTX64.EFI").unwrap().size, 150_000);
     assert_eq!(esp.metadata("/EFI/FERNT/KERNEL.ELF").unwrap().size, 2_000_000);
+}
+
+struct SparseDisk {
+    sectors: u64,
+    data: HashMap<u64, Box<[u8; 512]>>,
+}
+
+impl SparseDisk {
+    fn new(bytes: u64) -> Self {
+        SparseDisk { sectors: bytes / SECTOR, data: HashMap::new() }
+    }
+}
+
+impl Disk for SparseDisk {
+    fn sectors(&self) -> u64 {
+        self.sectors
+    }
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> std::result::Result<(), String> {
+        if buf.len() % SECTOR as usize != 0
+            || lba.checked_add(buf.len() as u64 / SECTOR).is_none_or(|end| end > self.sectors)
+        {
+            return Err("read past the end".into());
+        }
+        for (i, chunk) in buf.chunks_exact_mut(512).enumerate() {
+            match self.data.get(&(lba + i as u64)) {
+                Some(sector) => chunk.copy_from_slice(&sector[..]),
+                None => chunk.fill(0),
+            }
+        }
+        Ok(())
+    }
+    fn write(&mut self, lba: u64, buf: &[u8]) -> std::result::Result<(), String> {
+        if buf.len() % SECTOR as usize != 0
+            || lba.checked_add(buf.len() as u64 / SECTOR).is_none_or(|end| end > self.sectors)
+        {
+            return Err("write past the end".into());
+        }
+        for (i, chunk) in buf.chunks_exact(512).enumerate() {
+            let key = lba + i as u64;
+            if chunk.iter().all(|&b| b == 0) {
+                self.data.remove(&key);
+            } else {
+                let mut sector = Box::new([0u8; 512]);
+                sector.copy_from_slice(chunk);
+                self.data.insert(key, sector);
+            }
+        }
+        Ok(())
+    }
+    fn flush(&mut self) -> std::result::Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+fn installs_on_a_4096_mib_disk() {
+    let mut disk = SparseDisk::new(4096 << 20);
+    let plan = plan(disk.sectors(), Layout::Automatic).unwrap();
+    let report = install(&mut disk, &plan, &mut MemSource::new(), &config(), &mut Log::default()).unwrap();
+    assert_eq!(report.files, 5);
 }
 
 #[test]
@@ -426,7 +489,7 @@ fn an_interrupted_installation_is_not_bootable() {
     let mut disk = vec![0u8; 900 << 20];
     let plan = plan(disk.sectors(), Layout::Automatic).unwrap();
     let mut src = MemSource::new();
-    src.fail_at = Some("/etc/hostname".into());
+    src.fail_at = Some("/ProgramData/FerNT/System/hostname".into());
     let e = install(&mut disk, &plan, &mut src, &config(), &mut Log::default()).unwrap_err();
     assert!(matches!(e, Error::Source(_)), "{e}");
     let mut esp = fernt_fat::FileSystem::mount(Window::new(&mut disk, plan.esp_first, plan.esp_sectors)).unwrap();
@@ -434,7 +497,7 @@ fn an_interrupted_installation_is_not_bootable() {
     // A second attempt on the same disk starts over and succeeds.
     drop(esp);
     let mut bad_source = MemSource::new();
-    bad_source.oversize_at = Some("/etc/hostname".into());
+    bad_source.oversize_at = Some("/ProgramData/FerNT/System/hostname".into());
     assert!(matches!(
         install(&mut disk, &plan, &mut bad_source, &config(), &mut Log::default()),
         Err(Error::Source(_))
@@ -443,7 +506,7 @@ fn an_interrupted_installation_is_not_bootable() {
     assert!(esp.metadata("/EFI/BOOT/BOOTX64.EFI").is_err());
     drop(esp);
     let mut truncated = MemSource::new();
-    truncated.data.get_mut("/bin/init").unwrap().truncate(1);
+    truncated.data.get_mut("/FerNT/System32/init").unwrap().truncate(1);
     assert!(matches!(install(&mut disk, &plan, &mut truncated, &config(), &mut Log::default()), Err(Error::Source(_))));
     let mut esp = fernt_fat::FileSystem::mount(Window::new(&mut disk, plan.esp_first, plan.esp_sectors)).unwrap();
     assert!(esp.metadata("/EFI/BOOT/BOOTX64.EFI").is_err());

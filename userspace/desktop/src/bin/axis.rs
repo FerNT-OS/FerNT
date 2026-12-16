@@ -2,7 +2,7 @@
 //!
 //! Reads commands from standard input (the AXIS Terminal connects it to
 //! pipes) or from a script file (`axis script.ax arguments...`; a script
-//! that starts with `#!/bin/axis` and is executable runs the same way). A line is either a
+//! that starts with `#!/FerNT/System32/axis` and is executable runs the same way). A line is either a
 //! command or a small Python-flavoured statement:
 //!
 //! ```text
@@ -36,7 +36,7 @@ use os_std::{env, io, ipc, os, system};
 
 os_std::entry!(main);
 
-const SEARCH: [&str; 3] = ["/bin", "/usr/bin", "/system/bin"];
+const SEARCH: [&str; 2] = ["/FerNT/System32", "/Program Files/PowerShell/7"];
 
 struct Shell {
     vars: BTreeMap<String, String>,
@@ -1028,8 +1028,8 @@ fn cmd_mounts() -> os_std::error::Result<i32> {
 /// network to join from `/etc/fernt/wifi.conf` and reports the state and
 /// scan results in `/run/wifi.status`.
 fn cmd_wifi(args: &[&str]) -> os_std::error::Result<i32> {
-    const CONF: &str = "/etc/fernt/wifi.conf";
-    const STATUS: &str = "/run/wifi.status";
+    const CONF: &str = "/ProgramData/FerNT/wifi.conf";
+    const STATUS: &str = "/ProgramData/FerNT/Run/wifi.status";
     match args {
         ["connect", ssid] | ["connect", ssid, _] => {
             let pass = args.get(2).copied().unwrap_or("");
@@ -1082,7 +1082,7 @@ fn cmd_wifi(args: &[&str]) -> os_std::error::Result<i32> {
 /// The kernel log (`/run/kernel.log`, refreshed every two seconds); with
 /// words only the lines containing one of them (any case).
 fn cmd_dmesg(args: &[&str]) -> os_std::error::Result<i32> {
-    let text = fs::read_to_string("/run/kernel.log")?;
+    let text = fs::read_to_string("/ProgramData/FerNT/Run/kernel.log")?;
     let words: Vec<String> = args.iter().map(|w| w.to_lowercase()).collect();
     for line in text.lines() {
         let lower = line.to_lowercase();
@@ -1100,7 +1100,7 @@ const AUDIO_RATE: u32 = 48_000;
 fn cmd_volume(args: &[&str]) -> os_std::error::Result<i32> {
     let line = match args {
         [] => {
-            match fs::read_to_string("/run/audio.status") {
+            match fs::read_to_string("/ProgramData/FerNT/Run/audio.status") {
                 Ok(t) => print!("{t}"),
                 Err(_) => println!("volume: no sound card with a driver (see `devices audio`)"),
             }
@@ -1117,7 +1117,7 @@ mute=0"
             return Ok(2);
         }
     };
-    let mut f = fs::OpenOptions::new().write(true).open("/dev/mixer")?;
+    let mut f = fs::OpenOptions::new().write(true).open("/Device/mixer")?;
     f.write_all(line.as_bytes())?;
     Ok(0)
 }
@@ -1159,7 +1159,7 @@ fn cmd_beep(args: &[&str]) -> os_std::error::Result<i32> {
 }
 
 fn play_pcm(pcm: &[u8]) -> os_std::error::Result<i32> {
-    let mut f = match fs::OpenOptions::new().write(true).open("/dev/audio") {
+    let mut f = match fs::OpenOptions::new().write(true).open("/Device/audio") {
         Ok(f) => f,
         Err(e) => {
             eprintln!("sound: /dev/audio: {e} (see `devices audio`)");

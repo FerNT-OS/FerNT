@@ -50,6 +50,8 @@ jobs:
           title=""
           if [ "$event" = push ] && [[ "$ref" == refs/heads/* ]]; then
             branch="${ref#refs/heads/}"
+            base_ver="$(tr -d ' \r\n' < VERSION 2>/dev/null || echo '0.1.0')"
+            version="${base_ver}.${GITHUB_RUN_NUMBER:-0}"
             case "$branch" in
               canary)
                 channel=canary
@@ -131,6 +133,7 @@ jobs:
 
       - name: Install build tools
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             binutils clang cpio lld mingw-w64 python3 zstd
@@ -150,15 +153,19 @@ jobs:
           bash scripts/build-linux.sh build/release
 
       - name: Sign the system update
-        if: steps.channel.outputs.channel == 'release'
         env:
+          CHANNEL: ${{ steps.channel.outputs.channel }}
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           VERSION: ${{ steps.channel.outputs.version }}
         run: |
           set -euo pipefail
           if [ -z "$RELEASE_SIGNING_KEY" ]; then
-            echo '::error::Add the Ed25519 release key (the hex file release.ps1 uses) as the RELEASE_SIGNING_KEY repository secret.'
-            exit 1
+            if [ "$CHANNEL" = release ]; then
+              echo '::error::Add the Ed25519 release key (the hex file release.ps1 uses) as the RELEASE_SIGNING_KEY repository secret.'
+              exit 1
+            fi
+            echo '::warning::RELEASE_SIGNING_KEY is not set; skipping manifest.txt/manifest.sig/payload.bin signing for rolling channel.'
+            exit 0
           fi
           umask 077
           key="$RUNNER_TEMP/release-signing.key"
@@ -197,9 +204,11 @@ jobs:
             echo "::error::no channel images built"
             exit 1
           fi
-          if [ "$CHANNEL" = release ]; then
-            files+=(build/release/manifest.txt build/release/manifest.sig build/release/payload.bin)
-          fi
+          for f in manifest.txt manifest.sig payload.bin; do
+            if [ -s "build/release/$f" ]; then
+              files+=("build/release/$f")
+            fi
+          done
           if [ "$ROLLING" = true ]; then
             gh release delete "$TAG" --yes --cleanup-tag || true
             gh release create "$TAG" "${files[@]}" \

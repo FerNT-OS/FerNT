@@ -142,7 +142,10 @@ mod tests {
             [s("ls", Kind::Command), s("-", Kind::Operator), s("|", Kind::Operator), s("cat", Kind::Command)]
         );
         assert_eq!(parts("  # only a comment"), [s("# only a comment", Kind::Comment)]);
-        assert_eq!(parts("/bin/worker exit 3"), [s("/bin/worker", Kind::Command), s("3", Kind::Number)]);
+        assert_eq!(
+            parts("/FerNT/System32/worker exit 3"),
+            [s("/FerNT/System32/worker", Kind::Command), s("3", Kind::Number)]
+        );
     }
 
     #[test]

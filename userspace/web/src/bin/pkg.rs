@@ -36,12 +36,12 @@ use sha2::{Digest, Sha256};
 
 os_std::entry!(main);
 
-const CONF: &str = "/etc/fernt/packages.conf";
-const UPDATE_CONF: &str = "/etc/fernt/update.conf";
-const KEYS: &str = "/etc/fernt/packages.keys";
-const DB: &str = "/var/lib/fernt/pkg";
-const CACHE: &str = "/var/cache/fernt/pkg";
-const LOG: &str = "/var/log/fernt-pkg.log";
+const CONF: &str = "/ProgramData/FerNT/packages.conf";
+const UPDATE_CONF: &str = "/ProgramData/FerNT/update.conf";
+const KEYS: &str = "/ProgramData/FerNT/packages.keys";
+const DB: &str = "/ProgramData/FerNT/Packages";
+const CACHE: &str = "/ProgramData/FerNT/Cache/pkg";
+const LOG: &str = "/ProgramData/FerNT/Logs/fernt-pkg.log";
 const LOCK: &str = "/var/lib/fernt/pkg/.lock";
 const MANIFEST_MAX: usize = 4 << 20;
 const STAGED: &str = fernt_update::STAGED_SUFFIX;
@@ -211,7 +211,7 @@ fn all_installed() -> Vec<Package> {
 fn say(line: &str) {
     println!("{line}");
     if os::getuid().0 == 0 {
-        let _ = fs::create_dir_all("/var/log");
+        let _ = fs::create_dir_all("/ProgramData/FerNT/Logs");
         if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(LOG) {
             let _ = f.write_all(format!("{line}\n").as_bytes());
         }
@@ -286,7 +286,7 @@ fn remove_file(path: &str) -> Result<(), String> {
 fn remove_empty_dirs(path: &str) {
     let mut dir = path;
     while let Some((parent, _)) = dir.rsplit_once('/') {
-        if !parent.starts_with("/opt/pkg/") || fs::remove_dir(parent).is_err() {
+        if !parent.starts_with("/Program Files/Packages/") || fs::remove_dir(parent).is_err() {
             break;
         }
         dir = parent;

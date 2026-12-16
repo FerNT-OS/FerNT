@@ -39,11 +39,11 @@ pub const INDEX_MAGIC: &str = "fernt-packages 1";
 pub const INDEX: &str = "packages.txt";
 pub const INDEX_SIGNATURE: &str = "packages.sig";
 /// Where a package's own files go, with its name appended.
-pub const PREFIX: &str = "opt/pkg/";
+pub const PREFIX: &str = "Program Files/Packages/";
 /// Suffix of an installed file set aside while its replacement moves in.
 pub const KEPT_SUFFIX: &str = ".fernt-old";
 /// Where launcher entries live.
-pub const APPLICATIONS: &str = "system/share/applications/";
+pub const APPLICATIONS: &str = "FerNT/Share/Applications/";
 
 /// The repository's file names of package `name`: manifest, signature,
 /// payload.
@@ -297,7 +297,10 @@ mod tests {
             description: "Says hello, in a window".to_string(),
             payload_size: 30,
             payload_sha256: [3; 32],
-            files: vec![entry("opt/pkg/hello/hello.ax", 10), entry("system/share/applications/pkg-hello.app", 20)],
+            files: vec![
+                entry("Program Files/Packages/hello/hello.ax", 10),
+                entry("FerNT/Share/Applications/pkg-hello.app", 20),
+            ],
         }
     }
 
@@ -319,30 +322,34 @@ mod tests {
 
     #[test]
     fn a_package_writes_only_its_own_directory_and_launcher_entry() {
-        for ok in ["opt/pkg/hello/hello.ax", "opt/pkg/hello/data/a b.txt", "system/share/applications/pkg-hello.app"] {
+        for ok in [
+            "Program Files/Packages/hello/hello.ax",
+            "Program Files/Packages/hello/data/a b.txt",
+            "FerNT/Share/Applications/pkg-hello.app",
+        ] {
             assert!(allowed_path("hello", ok), "{ok}");
         }
         for bad in [
-            "bin/axis",
-            "system/bin/desktop",
-            "etc/passwd",
-            "opt/pkg/hello",
-            "opt/pkg/hello/",
-            "opt/pkg/other/x",
-            "opt/pkg/hello-2/x",
-            "opt/pkg/hello/../other/x",
-            "/opt/pkg/hello/x",
-            "opt/pkg/hello/x.fernt-new",
-            "opt/pkg/hello/x.fernt-old",
-            "system/share/applications/pkg-other.app",
-            "system/share/applications/10-terminal.app",
+            "FerNT/System32/axis",
+            "FerNT/System32/desktop",
+            "ProgramData/FerNT/System/passwd",
+            "Program Files/Packages/hello",
+            "Program Files/Packages/hello/",
+            "Program Files/Packages/other/x",
+            "Program Files/Packages/hello-2/x",
+            "Program Files/Packages/hello/../other/x",
+            "/Program Files/Packages/hello/x",
+            "Program Files/Packages/hello/x.fernt-new",
+            "Program Files/Packages/hello/x.fernt-old",
+            "FerNT/Share/Applications/pkg-other.app",
+            "FerNT/Share/Applications/10-terminal.app",
             "esp/EFI/FERNT/KERNEL.ELF",
-            "opt\\pkg\\hello\\x",
+            "Program Files\\Packages\\hello\\x",
         ] {
             assert!(!allowed_path("hello", bad), "{bad}");
         }
         // A manifest that tries is refused whole.
-        let evil = hello().to_text().replace("opt/pkg/hello/hello.ax", "system/bin/desktop");
+        let evil = hello().to_text().replace("Program Files/Packages/hello/hello.ax", "FerNT/System32/desktop");
         assert!(Package::parse(&evil).unwrap_err().contains("may not write"));
         let other = hello().to_text().replace("name hello", "name other");
         assert!(Package::parse(&other).is_err(), "the files belong to another name");
@@ -406,8 +413,8 @@ mod tests {
     fn an_upgrade_removes_what_the_new_version_dropped() {
         let old = hello();
         let mut new = hello();
-        new.files[0].path = "opt/pkg/hello/hello2.ax".to_string();
-        assert_eq!(stale_files(&old, &new), vec!["opt/pkg/hello/hello.ax"]);
+        new.files[0].path = "Program Files/Packages/hello/hello2.ax".to_string();
+        assert_eq!(stale_files(&old, &new), vec!["Program Files/Packages/hello/hello.ax"]);
         assert!(stale_files(&old, &old).is_empty());
     }
 }

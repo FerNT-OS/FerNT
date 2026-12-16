@@ -211,6 +211,7 @@ pub struct SimpleFileSystem {
 }
 
 pub const FILE_MODE_READ: u64 = 1;
+pub const FILE_MODE_WRITE: u64 = 2;
 pub const FILE_DIRECTORY: u64 = 0x10;
 
 #[repr(C)]
@@ -220,12 +221,12 @@ pub struct File {
     pub close: unsafe extern "efiapi" fn(*mut File) -> Status,
     pub delete: Unused,
     pub read: unsafe extern "efiapi" fn(*mut File, *mut usize, *mut c_void) -> Status,
-    pub write: Unused,
+    pub write: unsafe extern "efiapi" fn(*mut File, *mut usize, *const c_void) -> Status,
     pub get_position: Unused,
-    pub set_position: Unused,
+    pub set_position: unsafe extern "efiapi" fn(*mut File, u64) -> Status,
     pub get_info: unsafe extern "efiapi" fn(*mut File, *const Guid, *mut usize, *mut c_void) -> Status,
     pub set_info: Unused,
-    pub flush: Unused,
+    pub flush: unsafe extern "efiapi" fn(*mut File) -> Status,
 }
 
 /// Fixed-size prefix of EFI_FILE_INFO (the variable-length name follows).

@@ -4,7 +4,7 @@
 use crate::paint::Painter;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use fernt_gfx::{rgb, Color, Rect};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,7 +18,8 @@ pub enum Icon {
     Power,
     Restart,
     Apps,
-    Start,
+    /// The FerNT system mark (launcher button, branding).
+    Fernt,
     Search,
     TaskView,
     Up,
@@ -66,11 +67,20 @@ const FOLDER_FRONT: Color = rgb(86, 142, 240);
 const PAPER: Color = rgb(196, 205, 222);
 const PAPER_FOLD: Color = rgb(140, 152, 176);
 
+static FERNT_MARK: &[u8] = include_bytes!("../../assets/fernt-mark.png");
+
 /// Draws `icon` into the square `r` (its smaller side) in colour `c` (line
 /// icons) or its own colours (file type icons).
 pub fn draw(p: &mut Painter, icon: Icon, r: Rect, c: Color) {
-    if let Icon::Bitmap(id) = icon {
-        return draw_bitmap(p, id, r);
+    match icon {
+        Icon::Bitmap(id) => return draw_bitmap(p, id, r),
+        Icon::Fernt => {
+            if let Some(Icon::Bitmap(id)) = fernt_icon() {
+                draw_bitmap(p, id, r);
+            }
+            return;
+        }
+        _ => {}
     }
     let s = r.w.min(r.h) as i32;
     let x0 = r.x + (r.w as i32 - s) / 2;
@@ -83,13 +93,7 @@ pub fn draw(p: &mut Painter, icon: Icon, r: Rect, c: Color) {
         Rect::new(x0 + px(fx), y0 + px(fy), px(fw).max(1) as u32, px(fh).max(1) as u32)
     };
     match icon {
-        Icon::Bitmap(_) => {} // drawn above
-        Icon::Start => {
-            let radius = (s / 18).max(1) as u32;
-            for (fx, fy) in [(8, 8), (52, 8), (8, 52), (52, 52)] {
-                p.rounded(sub(fx, fy, 40, 40), radius, c, 255);
-            }
-        }
+        Icon::Bitmap(_) | Icon::Fernt => {} // drawn above
         Icon::Browser => {
             let ink = rgb(244, 220, 186);
             p.disc(x0 + s / 2, y0 + s / 2, (s * 47 / 100) as u32, rgb(47, 43, 40), 255);
@@ -313,6 +317,27 @@ pub struct Bitmap {
 /// Most bitmap icons that can be registered (an [`Icon::Bitmap`] holds a
 /// 16-bit number).
 const MAX_BITMAPS: usize = 512;
+
+const FERNT_ICON_UNREAD: u32 = u32::MAX;
+const FERNT_ICON_FAILED: u32 = u32::MAX - 1;
+static FERNT_ICON: AtomicU32 = AtomicU32::new(FERNT_ICON_UNREAD);
+
+fn fernt_icon() -> Option<Icon> {
+    let cached = FERNT_ICON.load(Ordering::Acquire);
+    if cached < MAX_BITMAPS as u32 {
+        return Some(Icon::Bitmap(cached as u16));
+    }
+    if cached == FERNT_ICON_FAILED {
+        return None;
+    }
+    let icon = decode_png(FERNT_MARK).and_then(register_bitmap);
+    let stored = match icon {
+        Some(Icon::Bitmap(id)) => id as u32,
+        _ => FERNT_ICON_FAILED,
+    };
+    FERNT_ICON.store(stored, Ordering::Release);
+    icon
+}
 
 /// The registered bitmaps. The shell registers icons from its one thread;
 /// the lock only keeps the table sound if that ever changes.

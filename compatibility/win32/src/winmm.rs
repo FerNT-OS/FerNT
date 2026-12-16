@@ -212,7 +212,7 @@ impl Callback {
 }
 
 fn dev_names(prefix: &str) -> alloc::vec::Vec<String> {
-    let mut names: alloc::vec::Vec<String> = match os_std::fs::read_dir("/dev") {
+    let mut names: alloc::vec::Vec<String> = match os_std::fs::read_dir("/Device") {
         Ok(d) => d
             .map(|e| String::from(e.file_name()))
             // `prefix` and a number: `audio0`, not the `audio` alias.
@@ -228,7 +228,7 @@ fn dev_names(prefix: &str) -> alloc::vec::Vec<String> {
 
 /// The sound card the kernel drives, from `/run/audio.status`.
 fn sound_card() -> Option<String> {
-    let text = os_std::fs::read_to_string("/run/audio.status").ok()?;
+    let text = os_std::fs::read_to_string("/ProgramData/FerNT/Run/audio.status").ok()?;
     text.lines().find_map(|l| l.strip_prefix("device=")).map(|d| String::from(d.trim()))
 }
 
@@ -245,7 +245,7 @@ struct WaveDevice {
 /// The playback (`audio`) or recording (`audioin`) cards, one `/dev` node
 /// each, named after the `audioN=card` lines of `/run/audio.status`.
 fn wave_devices(prefix: &str) -> alloc::vec::Vec<WaveDevice> {
-    let status = os_std::fs::read_to_string("/run/audio.status").unwrap_or_default();
+    let status = os_std::fs::read_to_string("/ProgramData/FerNT/Run/audio.status").unwrap_or_default();
     dev_names(prefix)
         .into_iter()
         .map(|node| {
@@ -265,7 +265,7 @@ fn wave_devices(prefix: &str) -> alloc::vec::Vec<WaveDevice> {
 fn wave_device(id: u64, prefix: &str) -> Option<(String, String)> {
     let devices = wave_devices(prefix);
     if id as u32 == u32::MAX {
-        let status = os_std::fs::read_to_string("/run/audio.status").unwrap_or_default();
+        let status = os_std::fs::read_to_string("/ProgramData/FerNT/Run/audio.status").unwrap_or_default();
         let key = if prefix == "audio" { "device=" } else { "input=" };
         let card = status.lines().find_map(|l| l.strip_prefix(key)).map(str::trim).filter(|c| !c.is_empty())?;
         return (!devices.is_empty()).then(|| (String::from(prefix), String::from(card)));
@@ -345,7 +345,7 @@ pub(crate) fn play_tone(freq: u32, ms: u32) -> bool {
                 pcm.extend_from_slice(&level.to_le_bytes());
                 pcm.extend_from_slice(&level.to_le_bytes());
             }
-            if let Ok(mut f) = os_std::fs::OpenOptions::new().write(true).open("/dev/audio") {
+            if let Ok(mut f) = os_std::fs::OpenOptions::new().write(true).open("/Device/audio") {
                 let _ = f.write_all(&pcm);
             }
         })
@@ -583,7 +583,7 @@ extern "win64" fn waveOutOpen(
     if query {
         return MMSYSERR_NOERROR;
     }
-    let path = alloc::format!("/dev/{node}");
+    let path = alloc::format!("/Device/{node}");
     let file = match os_std::fs::OpenOptions::new().write(true).open(path.as_str()) {
         Ok(f) => f,
         Err(_) => return MMSYSERR_NODRIVER,
@@ -765,7 +765,7 @@ extern "win64" fn waveOutGetVolume(h: u64, volume: *mut u32) -> u32 {
     if wave_out(h).is_none() && device_index(h, 1).is_none() {
         return MMSYSERR_BADDEVICEID;
     }
-    let text = os_std::fs::read_to_string("/run/audio.status").unwrap_or_default();
+    let text = os_std::fs::read_to_string("/ProgramData/FerNT/Run/audio.status").unwrap_or_default();
     let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(k).map(str::trim));
     let percent: u32 = field("volume=").and_then(|v| v.parse().ok()).unwrap_or(0).min(100);
     let level = percent * 0xFFFF / 100;
@@ -781,7 +781,7 @@ extern "win64" fn waveOutSetVolume(h: u64, volume: u32) -> u32 {
     }
     let level = ((volume & 0xFFFF) + (volume >> 16)) / 2;
     let line = alloc::format!("volume={}\n", level * 100 / 0xFFFF);
-    match os_std::fs::OpenOptions::new().write(true).open("/dev/mixer") {
+    match os_std::fs::OpenOptions::new().write(true).open("/Device/mixer") {
         Ok(mut f) => {
             let _ = f.write_all(line.as_bytes());
             MMSYSERR_NOERROR
@@ -986,7 +986,7 @@ extern "win64" fn waveInOpen(
     if query {
         return MMSYSERR_NOERROR;
     }
-    let path = alloc::format!("/dev/{node}");
+    let path = alloc::format!("/Device/{node}");
     let Ok(file) = os_std::fs::OpenOptions::new().read(true).open(path.as_str()) else { return MMSYSERR_ALLOCATED };
     let h = new_handle();
     let w = Arc::new(WaveIn {
@@ -1204,7 +1204,7 @@ extern "win64" fn midiOutOpen(handle: *mut u64, id: u32, callback: u64, instance
         Ok(c) => c,
         Err(e) => return e,
     };
-    let path = alloc::format!("/dev/{}", ports[i]);
+    let path = alloc::format!("/Device/{}", ports[i]);
     let Ok(file) = os_std::fs::OpenOptions::new().write(true).open(path.as_str()) else { return MMSYSERR_ALLOCATED };
     let h = new_handle();
     MIDI_OUTS.lock().unwrap().insert(h, Arc::new(MidiOut { cb, file: Mutex::new(file) }));
@@ -1445,7 +1445,7 @@ extern "win64" fn midiInOpen(handle: *mut u64, id: u32, callback: u64, instance:
         Ok(c) => c,
         Err(e) => return e,
     };
-    let path = alloc::format!("/dev/{}", ports[i]);
+    let path = alloc::format!("/Device/{}", ports[i]);
     let Ok(file) = os_std::fs::OpenOptions::new().read(true).open(path.as_str()) else { return MMSYSERR_ALLOCATED };
     let h = new_handle();
     let m = Arc::new(MidiIn {

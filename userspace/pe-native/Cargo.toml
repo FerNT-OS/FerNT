@@ -1,0 +1,68 @@
+# SPDX-FileCopyrightText: 2026 v3nn7
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "fernt-pe-native"
+version = "0.1.0"
+edition = "2021"
+license = "MPL-2.0"
+description = "Native FerNT userspace programs compiled directly to PE32+ (.exe)"
+
+[[bin]]
+name = "fernt-pe-probe"
+path = "src/bin/fernt-pe-probe.rs"
+
+[[bin]]
+name = "fernt-pe-sh"
+path = "src/bin/fernt-pe-sh.rs"
+
+[[bin]]
+name = "fernt-pe-net"
+path = "src/bin/fernt-pe-net.rs"
+
+[[bin]]
+name = "fernt-pe-gui"
+path = "src/bin/fernt-pe-gui.rs"
+
+[[bin]]
+name = "taskmgr"
+path = "src/bin/taskmgr.rs"
+
+[[bin]]
+name = "services"
+path = "src/bin/services.rs"
+
+[[bin]]
+name = "sc"
+path = "src/bin/sc.rs"
+
+[[bin]]
+name = "ping"
+path = "src/bin/ping.rs"
+
+[[bin]]
+name = "ipconfig"
+path = "src/bin/ipconfig.rs"
+
+[[bin]]
+name = "whoami"
+path = "src/bin/whoami.rs"
+
+[[bin]]
+name = "ls"
+path = "src/bin/ls.rs"
+
+[[bin]]
+name = "cat"
+path = "src/bin/cat.rs"
+
+[[bin]]
+name = "rm"
+path = "src/bin/rm.rs"
+
+[[bin]]
+name = "systeminfo"
+path = "src/bin/systeminfo.rs"
+
+[dependencies]
+fernt-shell = { path = "../shell" }
+pe-rt = { path = "../../runtime/pe-rt" }

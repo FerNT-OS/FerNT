@@ -669,6 +669,7 @@ dependencies = [
  "fernt-pe",
  "fernt-shell",
  "fernt-ui",
+ "fernt-web",
  "miniz_oxide",
  "os-std",
  "prism-client",
@@ -854,6 +855,14 @@ name = "fernt-pe-loader"
 version = "0.1.0"
 dependencies = [
  "fernt-pe",
+]
+
+[[package]]
+name = "fernt-pe-native"
+version = "0.1.0"
+dependencies = [
+ "fernt-shell",
+ "pe-rt",
 ]
 
 [[package]]
@@ -1321,6 +1330,10 @@ dependencies = [
  "digest 0.11.3",
  "hmac 0.13.0",
 ]
+
+[[package]]
+name = "pe-rt"
+version = "0.1.0"
 
 [[package]]
 name = "pem-rfc7468"

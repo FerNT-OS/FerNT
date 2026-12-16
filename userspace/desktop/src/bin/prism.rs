@@ -122,7 +122,7 @@ fn main() -> i32 {
             _ => 1,
         };
     }
-    let shell_program = args.get(1).cloned().unwrap_or_else(|| String::from("/system/bin/desktop"));
+    let shell_program = args.get(1).cloned().unwrap_or_else(|| String::from("/FerNT/System32/desktop"));
     let info = match system::display_info() {
         Ok(i) => i,
         Err(e) => {
@@ -155,7 +155,7 @@ fn main() -> i32 {
             return 1;
         }
     };
-    let seat = match File::open("/dev/input/seat0") {
+    let seat = match File::open("/Device/input/seat0") {
         Ok(f) => Some(f),
         Err(e) => {
             eprintln!("prism: no input seat ({e}); running without keyboard and mouse");
@@ -277,12 +277,12 @@ struct Prism {
 
 /// The keyboard layout of `/etc/fernt/keyboard` (Settings > Keyboard).
 fn configured_layout() -> Option<Layout> {
-    fs::read_to_string("/etc/fernt/keyboard").ok().and_then(|s| Layout::from_name(s.trim()))
+    fs::read_to_string("/ProgramData/FerNT/keyboard").ok().and_then(|s| Layout::from_name(s.trim()))
 }
 
 /// The pointer settings of `/etc/fernt/pointer` (Settings > Mouse & Touchpad).
 fn configured_pointer() -> PointerSettings {
-    PointerSettings::parse(&fs::read_to_string("/etc/fernt/pointer").unwrap_or_default())
+    PointerSettings::parse(&fs::read_to_string("/ProgramData/FerNT/pointer").unwrap_or_default())
 }
 
 impl Prism {
@@ -612,7 +612,7 @@ impl Prism {
             .map_or(0, |d| d.as_secs());
         let (days, rem) = (secs / 86_400, secs % 86_400);
         let (y, m, d) = screenshot::civil_from_days(days as i64);
-        let dir = format!("/home/user/{folder}");
+        let dir = format!("/Users/user/{folder}");
         // A second capture within the same second gets a number: nothing
         // already saved is written over.
         let stamp = format!("{kind} {y:04}-{m:02}-{d:02} {:02}.{:02}.{:02} UTC", rem / 3600, rem / 60 % 60, rem % 60);
@@ -740,7 +740,7 @@ impl Prism {
                     if let Some(entry) = prism_proto::clipboard_files_entry(core::slice::from_ref(&s.path), false) {
                         self.comp.set_clipboard(vec![entry, prism_proto::clipboard_text_entry(&s.path)]);
                     }
-                    let shown = s.path.strip_prefix("/home/user/").unwrap_or(&s.path);
+                    let shown = s.path.strip_prefix("/Users/user/").unwrap_or(&s.path);
                     self.comp.notify_shell("Recording saved", shown);
                 }
                 Err(e) => {

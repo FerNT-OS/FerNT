@@ -68,7 +68,7 @@ UEFI firmware (OVMF)
 | C++23 components | Planned (no current need) | Not tested |
 | PE32+ parser | Implemented (headers, sections, imports, exports, relocations, TLS, exception data) | host: fixtures, malformed, fuzz-style robustness; System32 sweep |
 | PE32+ loader | Implemented initial subset | host linker/image tests and QEMU execution |
-| NT / Win32 compatibility | Implemented initial subset | PE console/files/threads/TLS/DLL/GUI/Winsock/inventory tests in QEMU |
+| NT / Win32 compatibility | Implemented initial subset; System32 PE forwarder DLLs in `/FerNT/System32`, drive letters `C:`..`Z:` for mounted volumes | PE console/files/threads/TLS/DLL/GUI/Winsock/inventory tests in QEMU |
 | Native TCP/IP and VirtIO-Net | Implemented (IPv4) | host stack tests and QEMU/host communication |
 | VirtIO-GPU and PRISM display backend | Implemented (software composition) | QEMU desktop and damage-flush measurements |
 | Task Manager, Settings and four Windows GUI utilities | Implemented initial versions | USB-driven QEMU desktop tests |

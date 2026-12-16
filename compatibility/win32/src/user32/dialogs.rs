@@ -100,7 +100,7 @@ impl Picker {
             result: None,
         };
         if !picker.navigate(&directory) {
-            picker.navigate("/home/user");
+            picker.navigate("/Users/user");
         }
         picker
     }
@@ -197,7 +197,7 @@ impl Picker {
                 self.focus = 2;
                 return;
             }
-            let win = if text.starts_with('/') { format!("C:{}", text.replace('/', "\\")) } else { String::from(text) };
+            let win = if text.starts_with('/') { path::to_windows(text) } else { String::from(text) };
             match path::to_fernt(&win, &path::to_windows(&self.cwd)).and_then(|p| path::resolve(&p).map(|(p, _)| p)) {
                 Ok(p) => p,
                 Err(_) => {
@@ -376,9 +376,9 @@ impl Picker {
         });
         if let Some(place) = place {
             self.navigate(match place {
-                10 => "/home/user",
-                11 => "/home/user/Documents",
-                12 => "/home/user/Desktop",
+                10 => "/Users/user",
+                11 => "/Users/user/Documents",
+                12 => "/Users/user/Desktop",
                 _ => "/",
             });
             if self.options.folder {

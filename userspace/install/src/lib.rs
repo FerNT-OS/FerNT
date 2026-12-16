@@ -43,7 +43,7 @@ pub const USER_ID: u32 = 1000;
 /// `/etc/hostname`).
 pub const ADMIN_GID: u32 = 27;
 /// Home of the desktop user; the desktop shell and applications use it.
-pub const USER_HOME: &str = "/home/user";
+pub const USER_HOME: &str = "/Users/user";
 const PASSWORD_ROUNDS: u32 = 100_000;
 /// Copy buffer for file contents.
 const CHUNK: usize = 256 * 1024;
@@ -271,7 +271,7 @@ pub trait Source {
 
 /// Top-level directories of the running system that hold mounts or
 /// run-time state: created empty (with their modes), never copied.
-pub const EMPTY_DIRS: &[&str] = &["/dev", "/tmp", "/run", "/mnt", "/boot", "/proc"];
+pub const EMPTY_DIRS: &[&str] = &["/Device", "/Temp", "/ProgramData/FerNT/Run", "/Volumes", "/Boot"];
 
 /// Choices made in the installer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -771,16 +771,35 @@ fn put_file<D: fernt_ntfs::BlockDevice>(
     Ok(())
 }
 
-/// Host name, account, first-boot settings, Windows layout and the installation record.
+/// Host name, account, first-boot settings, compatibility layout and the installation record.
 fn configure<D: fernt_ntfs::BlockDevice>(fs: &mut Ntfs<D>, c: &Config) -> Result<()> {
-    put_file(fs, "/etc/hostname", format!("{}\n", c.hostname).as_bytes(), 0o664, 0, ADMIN_GID)?;
+    for dir in [
+        "/FerNT",
+        "/FerNT/System32",
+        "/Program Files",
+        "/ProgramData",
+        "/ProgramData/FerNT",
+        "/ProgramData/FerNT/System",
+        "/ProgramData/FerNT/Logs",
+        "/Users",
+    ] {
+        ensure_dir(fs, dir, 0o755, 0, 0)?;
+    }
+    put_file(fs, "/ProgramData/FerNT/System/hostname", format!("{}\n", c.hostname).as_bytes(), 0o664, 0, ADMIN_GID)?;
     let gecos = if c.full_name.is_empty() { c.user_name.clone() } else { c.full_name.clone() };
     let passwd = format!(
-        "root:x:0:0:Administrator:/root:/bin/axis\n{}:x:{USER_ID}:{ADMIN_GID}:{gecos}:{USER_HOME}:/bin/axis\n",
+        "root:x:0:0:Administrator:/Users/Administrator:/FerNT/System32/axis\n{}:x:{USER_ID}:{ADMIN_GID}:{gecos}:{USER_HOME}:/FerNT/System32/axis\n",
         c.user_name
     );
-    put_file(fs, "/etc/passwd", passwd.as_bytes(), 0o644, 0, 0)?;
-    put_file(fs, "/etc/group", format!("root:x:0:\nsudo:x:{ADMIN_GID}:{}\n", c.user_name).as_bytes(), 0o644, 0, 0)?;
+    put_file(fs, "/ProgramData/FerNT/System/passwd", passwd.as_bytes(), 0o644, 0, 0)?;
+    put_file(
+        fs,
+        "/ProgramData/FerNT/System/group",
+        format!("root:x:0:\nsudo:x:{ADMIN_GID}:{}\n", c.user_name).as_bytes(),
+        0o644,
+        0,
+        0,
+    )?;
     let secret = match &c.password {
         Some(p) => {
             let mut salt = [0u8; 16];
@@ -789,20 +808,21 @@ fn configure<D: fernt_ntfs::BlockDevice>(fs: &mut Ntfs<D>, c: &Config) -> Result
         }
         None => String::new(),
     };
-    put_file(fs, "/etc/shadow", format!("root:!:\n{}:{secret}:\n", c.user_name).as_bytes(), 0o600, 0, 0)?;
+    put_file(
+        fs,
+        "/ProgramData/FerNT/System/shadow",
+        format!("root:!:\n{}:{secret}:\n", c.user_name).as_bytes(),
+        0o600,
+        0,
+        0,
+    )?;
     ensure_dir(fs, USER_HOME, 0o755, USER_ID, USER_ID)?;
-    ensure_dir(fs, "/home/user/Desktop", 0o755, USER_ID, USER_ID)?;
-    ensure_dir(fs, "/var/log", 0o755, 0, 0)?;
-    ensure_dir(fs, "/etc/fernt", 0o755, 0, 0)?;
-    for dir in ["/FerNT", "/Program Files", "/ProgramData", "/Windows", "/Users"] {
-        ensure_dir(fs, dir, 0o755, 0, 0)?;
-    }
+    ensure_dir(fs, "/Users/user/Desktop", 0o755, USER_ID, USER_ID)?;
     ensure_link(fs, "/Users/All Users", "/ProgramData")?;
-    ensure_link(fs, "/Users/user", USER_HOME)?;
     ensure_link(fs, "/Documents and Settings", "/Users")?;
     put_file(
         fs,
-        "/etc/fernt/firstboot.conf",
+        "/ProgramData/FerNT/firstboot.conf",
         format!("# Tasks for the first start of the installed system.\nzen={}\n", if c.install_zen { 1 } else { 0 })
             .as_bytes(),
         0o644,
@@ -811,7 +831,7 @@ fn configure<D: fernt_ntfs::BlockDevice>(fs: &mut Ntfs<D>, c: &Config) -> Result
     )?;
     put_file(
         fs,
-        "/etc/fernt/installed",
+        "/ProgramData/FerNT/installed",
         format!(
             "installed={}\nhostname={}\nuser={}\nchannel={}\nedition={}\nbuild={}\n",
             c.time, c.hostname, c.user_name, CHANNEL_ID, EDITION_TITLE, BUILD_TAG
@@ -929,32 +949,30 @@ pub fn verify<D: Disk>(disk: &mut D, plan: &Plan, config: &Config, boot: &[(Stri
     .map_err(|e| ntfs_err("root", e))?;
     fs.check().map_err(|e| Error::Verify(format!("root consistency: {e}")))?;
     for path in [
-        "/etc/hostname",
-        "/etc/passwd",
-        "/etc/fernt/firstboot.conf",
-        "/etc/fernt/installed",
+        "/ProgramData/FerNT/System/hostname",
+        "/ProgramData/FerNT/System/passwd",
+        "/ProgramData/FerNT/firstboot.conf",
+        "/ProgramData/FerNT/installed",
         "/FerNT",
         "/Program Files",
         "/ProgramData",
-        "/Windows",
         "/Users",
     ] {
         lookup_path(&mut fs, path).map_err(|e| Error::Verify(format!("{path}: {e}")))?;
     }
-    for (path, target) in
-        [("/Users/All Users", "/ProgramData"), ("/Users/user", USER_HOME), ("/Documents and Settings", "/Users")]
-    {
+    for (path, target) in [("/Users/All Users", "/ProgramData"), ("/Documents and Settings", "/Users")] {
         let ino = lookup_path(&mut fs, path).map_err(|e| Error::Verify(format!("{path}: {e}")))?;
         let link = fs.readlink(ino).map_err(|e| Error::Verify(format!("{path}: {e}")))?;
         if link != target {
             return Err(Error::Verify(format!("{path} points to {link} instead of {target}")));
         }
     }
-    let host = lookup_path(&mut fs, "/etc/hostname").map_err(|e| Error::Verify(format!("hostname: {e}")))?;
+    let host = lookup_path(&mut fs, "/ProgramData/FerNT/System/hostname")
+        .map_err(|e| Error::Verify(format!("hostname: {e}")))?;
     let mut b = [0u8; 64];
     let n = fs.read(host, 0, &mut b).map_err(|e| ntfs_err("hostname", e))?;
     if b[..n] != *format!("{}\n", config.hostname).as_bytes() {
-        return Err(Error::Verify("/etc/hostname has the wrong contents".into()));
+        return Err(Error::Verify("/ProgramData/FerNT/System/hostname has the wrong contents".into()));
     }
     Ok(())
 }

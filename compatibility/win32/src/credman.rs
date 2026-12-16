@@ -27,7 +27,7 @@ struct Cred {
 static SESSION: Mutex<Vec<Cred>> = Mutex::new(Vec::new());
 
 fn file() -> String {
-    let home = os_std::env::var("HOME").unwrap_or_else(|_| String::from("/home/user"));
+    let home = os_std::env::var("HOME").unwrap_or_else(|_| String::from("/Users/user"));
     format!("{}/.fernt-credentials", home.trim_end_matches('/'))
 }
 

@@ -136,7 +136,7 @@ void __stdcall start(void) {
     DosToNt d2n = (DosToNt)GetProcAddress(nt, "RtlDosPathNameToNtPathName_U_WithStatus");
     USTR ntname = {0};
     PWSTR part = NULL;
-    check("RtlDosPathNameToNtPathName_U_WithStatus", d2n && d2n(L"C:\\Windows\\..\\temp\\x.txt", &ntname, &part, NULL) == 0 &&
+    check("RtlDosPathNameToNtPathName_U_WithStatus", d2n && d2n(L"C:\\FerNT\\..\\temp\\x.txt", &ntname, &part, NULL) == 0 &&
                                                           wstr_eq(ntname.Buffer, L"\\??\\C:\\temp\\x.txt") && part && wstr_eq(part, L"x.txt") &&
                                                           ntname.Length == 34);
     if (ntname.Buffer) HeapFree(GetProcessHeap(), 0, ntname.Buffer);

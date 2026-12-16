@@ -113,10 +113,10 @@ fn listing(cx: &Lookup, p: &str) -> Result<Vec<(String, u32)>, Errno> {
 
 pub fn tmpfs_files() -> TestResult {
     let cx = root();
-    let d = "/tmp/kst";
+    let d = "/Temp/kst";
     remove_tree(d);
     vfs::mkdir(&cx, d, 0o755).map_err(|x| e("mkdir", x))?;
-    let mut f = create(&cx, "/tmp/kst/a.txt", 0o640).map_err(|x| e("create", x))?;
+    let mut f = create(&cx, "/Temp/kst/a.txt", 0o640).map_err(|x| e("create", x))?;
     f.write(b"Hello, ").map_err(|x| e("write", x))?;
     f.write(b"VFS").map_err(|x| e("write", x))?;
     ensure!(f.seek(-3, SEEK_END) == Ok(7), "seek from end");
@@ -128,45 +128,45 @@ pub fn tmpfs_files() -> TestResult {
     ensure!(st.mtime_ns > 1_600_000_000_000_000_000, "mtime {} is not a plausible wall-clock time", st.mtime_ns);
     f.truncate(5).map_err(|x| e("truncate", x))?;
     drop(f);
-    let mut a = vfs::open(&cx, "/tmp/kst/a.txt", OPEN_WRITE | OPEN_APPEND, 0).map_err(|x| e("open append", x))?;
+    let mut a = vfs::open(&cx, "/Temp/kst/a.txt", OPEN_WRITE | OPEN_APPEND, 0).map_err(|x| e("open append", x))?;
     a.write(b"!").map_err(|x| e("append", x))?;
     drop(a);
-    ensure!(read_file(&cx, "/tmp/kst/a.txt") == Ok(b"Hello!".to_vec()), "contents after append");
+    ensure!(read_file(&cx, "/Temp/kst/a.txt") == Ok(b"Hello!".to_vec()), "contents after append");
     let flags = OPEN_WRITE | OPEN_CREATE | OPEN_EXCLUSIVE;
-    ensure!(vfs::open(&cx, "/tmp/kst/a.txt", flags, 0o644).err() == Some(Errno::AlreadyExists), "exclusive create");
-    ensure!(vfs::open(&cx, "/tmp/kst/missing", OPEN_READ, 0).err() == Some(Errno::NotFound), "missing file");
-    ensure!(vfs::open(&cx, "/tmp/kst/a.txt/x", OPEN_READ, 0).err() == Some(Errno::NotADirectory), "file as directory");
+    ensure!(vfs::open(&cx, "/Temp/kst/a.txt", flags, 0o644).err() == Some(Errno::AlreadyExists), "exclusive create");
+    ensure!(vfs::open(&cx, "/Temp/kst/missing", OPEN_READ, 0).err() == Some(Errno::NotFound), "missing file");
+    ensure!(vfs::open(&cx, "/Temp/kst/a.txt/x", OPEN_READ, 0).err() == Some(Errno::NotADirectory), "file as directory");
     ensure!(
-        vfs::open(&cx, "/tmp/kst/a.txt", OPEN_CREATE, 0).err() == Some(Errno::InvalidArgument),
+        vfs::open(&cx, "/Temp/kst/a.txt", OPEN_CREATE, 0).err() == Some(Errno::InvalidArgument),
         "create without write"
     );
     ensure!(
-        vfs::open(&cx, "/tmp/kst/a.txt", OPEN_READ | OPEN_DIRECTORY, 0).err() == Some(Errno::NotADirectory),
+        vfs::open(&cx, "/Temp/kst/a.txt", OPEN_READ | OPEN_DIRECTORY, 0).err() == Some(Errno::NotADirectory),
         "O_DIRECTORY"
     );
-    let rel = Lookup { cwd: String::from("/tmp/kst"), ..root() };
+    let rel = Lookup { cwd: String::from("/Temp/kst"), ..root() };
     ensure!(read_file(&rel, "a.txt") == Ok(b"Hello!".to_vec()), "relative path from cwd");
     ensure!(read_file(&rel, "../kst/./a.txt").is_ok(), "relative path with ..");
-    vfs::mkdir(&cx, "/tmp/kst/sub", 0o755).map_err(|x| e("mkdir sub", x))?;
-    ensure!(vfs::mkdir(&cx, "/tmp/kst/sub", 0o755) == Err(Errno::AlreadyExists), "mkdir twice");
-    vfs::rename(&cx, "/tmp/kst/a.txt", "/tmp/kst/sub/./../sub/moved.txt").map_err(|x| e("rename", x))?;
-    ensure!(vfs::rmdir(&cx, "/tmp/kst/sub") == Err(Errno::DirectoryNotEmpty), "removed a non-empty directory");
-    ensure!(listing(&cx, "/tmp/kst/sub") == Ok(alloc::vec![(String::from("moved.txt"), KIND_FILE)]), "listing");
+    vfs::mkdir(&cx, "/Temp/kst/sub", 0o755).map_err(|x| e("mkdir sub", x))?;
+    ensure!(vfs::mkdir(&cx, "/Temp/kst/sub", 0o755) == Err(Errno::AlreadyExists), "mkdir twice");
+    vfs::rename(&cx, "/Temp/kst/a.txt", "/Temp/kst/sub/./../sub/moved.txt").map_err(|x| e("rename", x))?;
+    ensure!(vfs::rmdir(&cx, "/Temp/kst/sub") == Err(Errno::DirectoryNotEmpty), "removed a non-empty directory");
+    ensure!(listing(&cx, "/Temp/kst/sub") == Ok(alloc::vec![(String::from("moved.txt"), KIND_FILE)]), "listing");
     ensure!(
-        vfs::open(&cx, "/tmp/kst/sub", OPEN_WRITE, 0).err() == Some(Errno::IsADirectory),
+        vfs::open(&cx, "/Temp/kst/sub", OPEN_WRITE, 0).err() == Some(Errno::IsADirectory),
         "directory opened for writing"
     );
     // A removed file stays readable through an open handle.
-    let mut h = vfs::open(&cx, "/tmp/kst/sub/moved.txt", OPEN_READ, 0).map_err(|x| e("open", x))?;
-    vfs::unlink(&cx, "/tmp/kst/sub/moved.txt").map_err(|x| e("unlink", x))?;
-    ensure!(vfs::stat(&cx, "/tmp/kst/sub/moved.txt") == Err(Errno::NotFound), "name still there");
+    let mut h = vfs::open(&cx, "/Temp/kst/sub/moved.txt", OPEN_READ, 0).map_err(|x| e("open", x))?;
+    vfs::unlink(&cx, "/Temp/kst/sub/moved.txt").map_err(|x| e("unlink", x))?;
+    ensure!(vfs::stat(&cx, "/Temp/kst/sub/moved.txt") == Err(Errno::NotFound), "name still there");
     let n = h.read(&mut buf).map_err(|x| e("read unlinked", x))?;
     ensure!(&buf[..n] == b"Hello!", "unlinked file data");
     drop(h);
-    vfs::rmdir(&cx, "/tmp/kst/sub").map_err(|x| e("rmdir", x))?;
-    ensure!(vfs::unlink(&cx, "/tmp") == Err(Errno::Busy), "removing a mount point");
+    vfs::rmdir(&cx, "/Temp/kst/sub").map_err(|x| e("rmdir", x))?;
+    ensure!(vfs::unlink(&cx, "/Temp") == Err(Errno::Busy), "removing a mount point");
     ensure!(vfs::rmdir(&cx, "/") == Err(Errno::InvalidArgument), "rmdir /");
-    let fs = vfs::statfs(&cx, "/tmp/kst").map_err(|x| e("statfs", x))?;
+    let fs = vfs::statfs(&cx, "/Temp/kst").map_err(|x| e("statfs", x))?;
     ensure!(&fs.fstype[..5] == b"tmpfs" && fs.total_blocks > 0, "statfs {:?}", fs);
     vfs::rmdir(&cx, d).map_err(|x| e("rmdir kst", x))?;
     Ok(())
@@ -174,84 +174,84 @@ pub fn tmpfs_files() -> TestResult {
 
 pub fn links_cwd_perms() -> TestResult {
     let cx = root();
-    let d = "/tmp/lk";
+    let d = "/Temp/lk";
     remove_tree(d);
     vfs::mkdir(&cx, d, 0o755).map_err(|x| e("mkdir", x))?;
-    write_file(&cx, "/tmp/lk/target.txt", b"T").map_err(|x| e("target", x))?;
-    vfs::symlink(&cx, "target.txt", "/tmp/lk/rel").map_err(|x| e("symlink rel", x))?;
-    vfs::symlink(&cx, "/tmp/lk/target.txt", "/tmp/lk/abs").map_err(|x| e("symlink abs", x))?;
-    vfs::symlink(&cx, "../lk/rel", "/tmp/lk/chain").map_err(|x| e("symlink chain", x))?;
+    write_file(&cx, "/Temp/lk/target.txt", b"T").map_err(|x| e("target", x))?;
+    vfs::symlink(&cx, "target.txt", "/Temp/lk/rel").map_err(|x| e("symlink rel", x))?;
+    vfs::symlink(&cx, "/Temp/lk/target.txt", "/Temp/lk/abs").map_err(|x| e("symlink abs", x))?;
+    vfs::symlink(&cx, "../lk/rel", "/Temp/lk/chain").map_err(|x| e("symlink chain", x))?;
     for l in ["rel", "abs", "chain"] {
-        ensure!(vfs::stat(&cx, &format!("/tmp/lk/{l}")).map(|s| s.size) == Ok(1), "stat through {l}");
+        ensure!(vfs::stat(&cx, &format!("/Temp/lk/{l}")).map(|s| s.size) == Ok(1), "stat through {l}");
     }
-    ensure!(vfs::lstat(&cx, "/tmp/lk/rel").map(|s| s.kind) == Ok(KIND_SYMLINK), "lstat");
-    ensure!(vfs::readlink(&cx, "/tmp/lk/rel").as_deref() == Ok("target.txt"), "readlink");
-    ensure!(vfs::readlink(&cx, "/tmp/lk/target.txt") == Err(Errno::InvalidArgument), "readlink on a file");
-    vfs::symlink(&cx, "loop2", "/tmp/lk/loop1").map_err(|x| e("loop1", x))?;
-    vfs::symlink(&cx, "loop1", "/tmp/lk/loop2").map_err(|x| e("loop2", x))?;
-    ensure!(vfs::stat(&cx, "/tmp/lk/loop1") == Err(Errno::Loop), "symlink loop");
-    ensure!(vfs::open(&cx, "/tmp/lk/rel", OPEN_READ | OPEN_NOFOLLOW, 0).err() == Some(Errno::Loop), "O_NOFOLLOW");
-    vfs::symlink(&cx, "/tmp/lk", "/tmp/lk/self").map_err(|x| e("self", x))?;
-    ensure!(vfs::stat(&cx, "/tmp/lk/self/self/self/target.txt").is_ok(), "directory symlinks");
+    ensure!(vfs::lstat(&cx, "/Temp/lk/rel").map(|s| s.kind) == Ok(KIND_SYMLINK), "lstat");
+    ensure!(vfs::readlink(&cx, "/Temp/lk/rel").as_deref() == Ok("target.txt"), "readlink");
+    ensure!(vfs::readlink(&cx, "/Temp/lk/target.txt") == Err(Errno::InvalidArgument), "readlink on a file");
+    vfs::symlink(&cx, "loop2", "/Temp/lk/loop1").map_err(|x| e("loop1", x))?;
+    vfs::symlink(&cx, "loop1", "/Temp/lk/loop2").map_err(|x| e("loop2", x))?;
+    ensure!(vfs::stat(&cx, "/Temp/lk/loop1") == Err(Errno::Loop), "symlink loop");
+    ensure!(vfs::open(&cx, "/Temp/lk/rel", OPEN_READ | OPEN_NOFOLLOW, 0).err() == Some(Errno::Loop), "O_NOFOLLOW");
+    vfs::symlink(&cx, "/Temp/lk", "/Temp/lk/self").map_err(|x| e("self", x))?;
+    ensure!(vfs::stat(&cx, "/Temp/lk/self/self/self/target.txt").is_ok(), "directory symlinks");
     // A link into another file system, and `..` after following it.
-    vfs::symlink(&cx, "/dev", "/tmp/lk/devlink").map_err(|x| e("devlink", x))?;
-    ensure!(vfs::stat(&cx, "/tmp/lk/devlink/null").map(|s| s.kind) == Ok(KIND_CHAR_DEVICE), "link across mounts");
-    let up = vfs::walk(&cx, "/tmp/lk/devlink/..", true).map_err(|x| e("walk ..", x))?;
+    vfs::symlink(&cx, "/Device", "/Temp/lk/devlink").map_err(|x| e("devlink", x))?;
+    ensure!(vfs::stat(&cx, "/Temp/lk/devlink/null").map(|s| s.kind) == Ok(KIND_CHAR_DEVICE), "link across mounts");
+    let up = vfs::walk(&cx, "/Temp/lk/devlink/..", true).map_err(|x| e("walk ..", x))?;
     ensure!(up.path == "/", ".. after a symlink is physical: got {}", up.path);
-    vfs::symlink(&cx, "missing", "/tmp/lk/dangle").map_err(|x| e("dangle", x))?;
+    vfs::symlink(&cx, "missing", "/Temp/lk/dangle").map_err(|x| e("dangle", x))?;
     ensure!(
-        vfs::stat(&cx, "/tmp/lk/dangle") == Err(Errno::NotFound) && vfs::lstat(&cx, "/tmp/lk/dangle").is_ok(),
+        vfs::stat(&cx, "/Temp/lk/dangle") == Err(Errno::NotFound) && vfs::lstat(&cx, "/Temp/lk/dangle").is_ok(),
         "dangling link"
     );
-    let in_lk = Lookup { cwd: String::from("/tmp/lk"), ..root() };
-    ensure!(vfs::chdir(&in_lk, "../lk/./self").as_deref() == Ok("/tmp/lk"), "chdir canonicalises through links");
+    let in_lk = Lookup { cwd: String::from("/Temp/lk"), ..root() };
+    ensure!(vfs::chdir(&in_lk, "../lk/./self").as_deref() == Ok("/Temp/lk"), "chdir canonicalises through links");
     ensure!(vfs::chdir(&in_lk, "target.txt") == Err(Errno::NotADirectory), "chdir to a file");
     // Case-insensitive resolution (the Windows compatibility hook).
-    write_file(&cx, "/tmp/lk/CaseFile.Txt", b"c").map_err(|x| e("case file", x))?;
+    write_file(&cx, "/Temp/lk/CaseFile.Txt", b"c").map_err(|x| e("case file", x))?;
     ensure!(
-        vfs::open(&cx, "/TMP/LK/casefile.txt", OPEN_READ, 0).err() == Some(Errno::NotFound),
+        vfs::open(&cx, "/TEMP/LK/casefile.txt", OPEN_READ, 0).err() == Some(Errno::NotFound),
         "case-sensitive by default"
     );
-    let ci = vfs::open(&cx, "/TMP/LK/casefile.txt", OPEN_READ | OPEN_CASE_INSENSITIVE, 0);
+    let ci = vfs::open(&cx, "/TEMP/LK/casefile.txt", OPEN_READ | OPEN_CASE_INSENSITIVE, 0);
     ensure!(ci.is_ok(), "OPEN_CASE_INSENSITIVE: {:?}", ci.err());
     let ci_root = Lookup { case_insensitive: true, ..root() };
     ensure!(
-        vfs::walk(&ci_root, "/TMP/Lk/CASEFILE.TXT", true).map(|n| n.path).as_deref() == Ok("/tmp/lk/CaseFile.Txt"),
+        vfs::walk(&ci_root, "/TEMP/Lk/CASEFILE.TXT", true).map(|n| n.path).as_deref() == Ok("/Temp/lk/CaseFile.Txt"),
         "canonical spelling"
     );
     ensure!(vfs::statfs(&ci_root, "/TMP").map(|s| s.fstype[0]) == Ok(b't'), "mount point found case-insensitively");
     // Permissions.
     let u = user(1000);
     let other = user(1001);
-    write_file(&cx, "/tmp/lk/secret", b"s").map_err(|x| e("secret", x))?;
-    vfs::chmod(&cx, "/tmp/lk/secret", 0o600).map_err(|x| e("chmod", x))?;
+    write_file(&cx, "/Temp/lk/secret", b"s").map_err(|x| e("secret", x))?;
+    vfs::chmod(&cx, "/Temp/lk/secret", 0o600).map_err(|x| e("chmod", x))?;
     ensure!(
-        vfs::open(&u, "/tmp/lk/secret", OPEN_READ, 0).err() == Some(Errno::PermissionDenied),
+        vfs::open(&u, "/Temp/lk/secret", OPEN_READ, 0).err() == Some(Errno::PermissionDenied),
         "0600 root file readable by a user"
     );
-    ensure!(vfs::chmod(&u, "/tmp/lk/secret", 0o666) == Err(Errno::PermissionDenied), "user chmod of a root file");
-    vfs::chmod(&cx, "/tmp/lk/secret", 0o644).map_err(|x| e("chmod 644", x))?;
-    ensure!(read_file(&u, "/tmp/lk/secret") == Ok(b"s".to_vec()), "0644 file readable");
+    ensure!(vfs::chmod(&u, "/Temp/lk/secret", 0o666) == Err(Errno::PermissionDenied), "user chmod of a root file");
+    vfs::chmod(&cx, "/Temp/lk/secret", 0o644).map_err(|x| e("chmod 644", x))?;
+    ensure!(read_file(&u, "/Temp/lk/secret") == Ok(b"s".to_vec()), "0644 file readable");
     ensure!(
-        vfs::open(&u, "/tmp/lk/secret", OPEN_WRITE, 0).err() == Some(Errno::PermissionDenied),
+        vfs::open(&u, "/Temp/lk/secret", OPEN_WRITE, 0).err() == Some(Errno::PermissionDenied),
         "0644 file writable by others"
     );
     ensure!(
-        create(&u, "/tmp/lk/mine", 0o644).err() == Some(Errno::PermissionDenied),
+        create(&u, "/Temp/lk/mine", 0o644).err() == Some(Errno::PermissionDenied),
         "create in a 0755 root directory"
     );
-    vfs::mkdir(&cx, "/tmp/lk/private", 0o700).map_err(|x| e("private", x))?;
-    ensure!(vfs::stat(&u, "/tmp/lk/private/x") == Err(Errno::PermissionDenied), "search without x permission");
+    vfs::mkdir(&cx, "/Temp/lk/private", 0o700).map_err(|x| e("private", x))?;
+    ensure!(vfs::stat(&u, "/Temp/lk/private/x") == Err(Errno::PermissionDenied), "search without x permission");
     // Sticky /tmp: users create their own files and cannot remove others'.
-    write_file(&u, "/tmp/kst-user.txt", b"u").map_err(|x| e("user file in /tmp", x))?;
-    ensure!(vfs::stat(&cx, "/tmp/kst-user.txt").map(|s| s.uid) == Ok(1000), "owner of a new file");
-    ensure!(vfs::unlink(&other, "/tmp/kst-user.txt") == Err(Errno::PermissionDenied), "sticky bit");
+    write_file(&u, "/Temp/kst-user.txt", b"u").map_err(|x| e("user file in /tmp", x))?;
+    ensure!(vfs::stat(&cx, "/Temp/kst-user.txt").map(|s| s.uid) == Ok(1000), "owner of a new file");
+    ensure!(vfs::unlink(&other, "/Temp/kst-user.txt") == Err(Errno::PermissionDenied), "sticky bit");
     ensure!(
-        vfs::rename(&other, "/tmp/kst-user.txt", "/tmp/kst-stolen") == Err(Errno::PermissionDenied),
+        vfs::rename(&other, "/Temp/kst-user.txt", "/Temp/kst-stolen") == Err(Errno::PermissionDenied),
         "sticky rename"
     );
-    vfs::unlink(&u, "/tmp/kst-user.txt").map_err(|x| e("owner unlink", x))?;
-    ensure!(vfs::mount(&u, "", "/tmp/lk", "tmpfs", 0, 0) == Err(Errno::PermissionDenied), "mount by an ordinary user");
+    vfs::unlink(&u, "/Temp/kst-user.txt").map_err(|x| e("owner unlink", x))?;
+    ensure!(vfs::mount(&u, "", "/Temp/lk", "tmpfs", 0, 0) == Err(Errno::PermissionDenied), "mount by an ordinary user");
     remove_tree(d);
     ensure!(vfs::stat(&cx, d) == Err(Errno::NotFound), "cleanup");
     Ok(())
@@ -259,9 +259,9 @@ pub fn links_cwd_perms() -> TestResult {
 
 pub fn mount_unmount() -> TestResult {
     let cx = root();
-    let m = "/tmp/kst-mnt";
+    let m = "/Temp/kst-mnt";
     remove_tree(m);
-    let before = vfs::statfs(&cx, "/tmp").map_err(|x| e("statfs /tmp", x))?;
+    let before = vfs::statfs(&cx, "/Temp").map_err(|x| e("statfs /tmp", x))?;
     vfs::mkdir(&cx, m, 0o755).map_err(|x| e("mkdir", x))?;
     vfs::mount(&cx, "", m, "tmpfs", 0, 64 * 1024).map_err(|x| e("mount tmpfs", x))?;
     let st = vfs::statfs(&cx, m).map_err(|x| e("statfs", x))?;
@@ -292,13 +292,13 @@ pub fn mount_unmount() -> TestResult {
     ensure!(vfs::unmount(&cx, m) == Err(Errno::InvalidArgument), "unmount of a plain directory");
     ensure!(vfs::unmount(&cx, "/") == Err(Errno::Busy), "unmount /");
     ensure!(vfs::mount(&cx, "", m, "nosuchfs", 0, 0) == Err(Errno::InvalidArgument), "unknown file system type");
-    ensure!(vfs::mount(&cx, "", "/tmp/kst-none", "tmpfs", 0, 0) == Err(Errno::NotFound), "missing mount point");
+    ensure!(vfs::mount(&cx, "", "/Temp/kst-none", "tmpfs", 0, 0) == Err(Errno::NotFound), "missing mount point");
     vfs::rmdir(&cx, m).map_err(|x| e("rmdir", x))?;
     // Memory used by deleted files goes back to /tmp.
-    write_file(&cx, "/tmp/kst-reclaim", &alloc::vec![1u8; 1 << 20]).map_err(|x| e("1 MiB file", x))?;
-    let full = vfs::statfs(&cx, "/tmp").map_err(|x| e("statfs", x))?;
-    vfs::unlink(&cx, "/tmp/kst-reclaim").map_err(|x| e("unlink", x))?;
-    let after = vfs::statfs(&cx, "/tmp").map_err(|x| e("statfs", x))?;
+    write_file(&cx, "/Temp/kst-reclaim", &alloc::vec![1u8; 1 << 20]).map_err(|x| e("1 MiB file", x))?;
+    let full = vfs::statfs(&cx, "/Temp").map_err(|x| e("statfs", x))?;
+    vfs::unlink(&cx, "/Temp/kst-reclaim").map_err(|x| e("unlink", x))?;
+    let after = vfs::statfs(&cx, "/Temp").map_err(|x| e("statfs", x))?;
     ensure!(
         full.free_blocks + 256 <= after.free_blocks,
         "1 MiB not charged/reclaimed: {} -> {}",
@@ -327,53 +327,54 @@ impl CharDevice for Probe {
 
 pub fn devfs() -> TestResult {
     let cx = root();
-    let mut null = vfs::open(&cx, "/dev/null", OPEN_READ | OPEN_WRITE, 0).map_err(|x| e("null", x))?;
+    let mut null = vfs::open(&cx, "/Device/null", OPEN_READ | OPEN_WRITE, 0).map_err(|x| e("null", x))?;
     let mut buf = [0xFFu8; 64];
-    ensure!(null.read(&mut buf) == Ok(0) && null.write(b"gone") == Ok(4), "/dev/null");
-    let mut zero = vfs::open(&cx, "/dev/zero", OPEN_READ, 0).map_err(|x| e("zero", x))?;
-    ensure!(zero.read(&mut buf) == Ok(64) && buf == [0; 64], "/dev/zero");
+    ensure!(null.read(&mut buf) == Ok(0) && null.write(b"gone") == Ok(4), "/Device/null");
+    let mut zero = vfs::open(&cx, "/Device/zero", OPEN_READ, 0).map_err(|x| e("zero", x))?;
+    ensure!(zero.read(&mut buf) == Ok(64) && buf == [0; 64], "/Device/zero");
     if crate::random::is_seeded() {
-        let mut r = vfs::open(&cx, "/dev/random", OPEN_READ, 0).map_err(|x| e("random", x))?;
+        let mut r = vfs::open(&cx, "/Device/random", OPEN_READ, 0).map_err(|x| e("random", x))?;
         let (mut a, mut b) = ([0u8; 64], [0u8; 64]);
         ensure!(r.read(&mut a) == Ok(64) && r.read(&mut b) == Ok(64), "random reads");
         ensure!(a != b && a != [0; 64] && b != [0; 64], "random output repeats or is zero");
         kprintln!("[test]   /dev/random seeded from {}", crate::random::sources());
     } else {
-        ensure!(vfs::stat(&cx, "/dev/random") == Err(Errno::NotFound), "/dev/random without entropy");
+        ensure!(vfs::stat(&cx, "/Device/random") == Err(Errno::NotFound), "/Device/random without entropy");
         kprintln!("[test]   no entropy source: /dev/random absent");
     }
-    let mut con = vfs::open(&cx, "/dev/console", OPEN_READ | OPEN_WRITE, 0).map_err(|x| e("console", x))?;
+    let mut con = vfs::open(&cx, "/Device/console", OPEN_READ | OPEN_WRITE, 0).map_err(|x| e("console", x))?;
     ensure!(con.write(b"[kernel self-test via /dev/console]\n") == Ok(36), "console write");
     ensure!(con.read(&mut buf) == Err(Errno::NotSupported), "console read without an input driver");
-    let names: Vec<String> = listing(&cx, "/dev").map_err(|x| e("ls /dev", x))?.into_iter().map(|(n, _)| n).collect();
+    let names: Vec<String> =
+        listing(&cx, "/Device").map_err(|x| e("ls /dev", x))?.into_iter().map(|(n, _)| n).collect();
     for want in ["null", "zero", "console", "disks"] {
         ensure!(names.iter().any(|n| n == want), "/dev lacks {want}: {names:?}");
     }
     // /dev/input: the seat stream of the input core, plus one node per
     // attached device and nothing else.
     ensure!(names.iter().any(|n| n == "input"), "/dev lacks input: {names:?}");
-    let inputs = listing(&cx, "/dev/input").map_err(|x| e("ls /dev/input", x))?;
+    let inputs = listing(&cx, "/Device/input").map_err(|x| e("ls /dev/input", x))?;
     ensure!(inputs.iter().any(|(n, k)| n == "seat0" && *k == KIND_CHAR_DEVICE), "no seat0 in {inputs:?}");
     let attached: Vec<String> = crate::input::devices().iter().map(|d| format!("event{}", d.0)).collect();
     for (n, _) in &inputs {
-        ensure!(n == "seat0" || attached.contains(n), "/dev/input/{n} without an attached device ({attached:?})");
+        ensure!(n == "seat0" || attached.contains(n), "/Device/input/{n} without an attached device ({attached:?})");
     }
-    let seat = vfs::stat(&cx, "/dev/input/seat0").map_err(|x| e("stat seat0", x))?;
+    let seat = vfs::stat(&cx, "/Device/input/seat0").map_err(|x| e("stat seat0", x))?;
     ensure!(seat.mode == 0o600 && seat.uid == 0, "seat0 mode {:o}", seat.mode);
     ensure!(
-        vfs::open(&user(1000), "/dev/input/seat0", OPEN_READ, 0).err() == Some(Errno::PermissionDenied),
+        vfs::open(&user(1000), "/Device/input/seat0", OPEN_READ, 0).err() == Some(Errno::PermissionDenied),
         "seat0 open by a user"
     );
     {
-        let first = vfs::open(&cx, "/dev/input/seat0", OPEN_READ, 0).map_err(|x| e("open seat0", x))?;
-        ensure!(vfs::open(&cx, "/dev/input/seat0", OPEN_READ, 0).err() == Some(Errno::Busy), "seat0 is exclusive");
+        let first = vfs::open(&cx, "/Device/input/seat0", OPEN_READ, 0).map_err(|x| e("open seat0", x))?;
+        ensure!(vfs::open(&cx, "/Device/input/seat0", OPEN_READ, 0).err() == Some(Errno::Busy), "seat0 is exclusive");
         drop(first);
     }
-    ensure!(vfs::open(&cx, "/dev/input/seat0", OPEN_READ, 0).is_ok(), "seat0 reopens after close");
+    ensure!(vfs::open(&cx, "/Device/input/seat0", OPEN_READ, 0).is_ok(), "seat0 reopens after close");
     kprintln!("[test]   /dev/input: seat0 exclusive and root-only, {} attached device node(s)", inputs.len() - 1);
-    let disks = listing(&cx, "/dev/disks").map_err(|x| e("ls /dev/disks", x))?;
+    let disks = listing(&cx, "/Device/disks").map_err(|x| e("ls /dev/disks", x))?;
     ensure!(!disks.is_empty() && disks.iter().all(|(_, k)| *k == KIND_BLOCK_DEVICE), "disks {disks:?}");
-    let first = format!("/dev/disks/{}", disks[0].0);
+    let first = format!("/Device/disks/{}", disks[0].0);
     let st = vfs::stat(&cx, &first).map_err(|x| e("stat disk", x))?;
     ensure!(st.mode == 0o600 && st.uid == 0 && st.size > 0, "disk node {st:?}");
     ensure!(
@@ -390,14 +391,14 @@ pub fn devfs() -> TestResult {
     }
     // Dynamic registration.
     devices::register("kselftest/probe", DeviceKind::Char(Arc::new(Probe)), 0o666, 0).map_err(|x| e("register", x))?;
-    ensure!(read_first(&cx, "/dev/kselftest/probe") == Ok(b'p'), "registered device");
+    ensure!(read_first(&cx, "/Device/kselftest/probe") == Ok(b'p'), "registered device");
     ensure!(
         devices::register("kselftest/probe", DeviceKind::Char(Arc::new(Probe)), 0o666, 0).is_err(),
         "duplicate registration"
     );
     devices::unregister("kselftest/probe").map_err(|x| e("unregister", x))?;
-    ensure!(vfs::stat(&cx, "/dev/kselftest") == Err(Errno::NotFound), "empty devfs directory still visible");
-    ensure!(create(&cx, "/dev/newfile", 0o644).err() == Some(Errno::PermissionDenied), "creating files in /dev");
+    ensure!(vfs::stat(&cx, "/Device/kselftest") == Err(Errno::NotFound), "empty devfs directory still visible");
+    ensure!(create(&cx, "/Device/newfile", 0o644).err() == Some(Errno::PermissionDenied), "creating files in /dev");
     Ok(())
 }
 
@@ -409,7 +410,7 @@ fn read_first(cx: &Lookup, p: &str) -> Result<u8, Errno> {
 }
 
 fn boot_fat() -> Option<Arc<vfs::Mount>> {
-    vfs::mounts().into_iter().find(|m| m.path == "/boot" && m.fs.fs_type() == "fat32" && !m.read_only())
+    vfs::mounts().into_iter().find(|m| m.path == "/Boot" && m.fs.fs_type() == "fat32" && !m.read_only())
 }
 
 pub fn fat_boot() -> TestResult {
@@ -418,45 +419,45 @@ pub fn fat_boot() -> TestResult {
         return Ok(());
     };
     let cx = root();
-    let d = "/boot/kselftest";
+    let d = "/Boot/kselftest";
     remove_tree(d);
-    ensure!(vfs::stat(&cx, "/boot/EFI/BOOT/BOOTX64.EFI").map(|s| s.kind) == Ok(KIND_FILE), "loader on the ESP");
-    ensure!(vfs::stat(&cx, "/boot/efi/boot/bootx64.efi").is_ok(), "FAT names are case-insensitive");
+    ensure!(vfs::stat(&cx, "/Boot/EFI/BOOT/BOOTX64.EFI").map(|s| s.kind) == Ok(KIND_FILE), "loader on the ESP");
+    ensure!(vfs::stat(&cx, "/Boot/efi/boot/bootx64.efi").is_ok(), "FAT names are case-insensitive");
     vfs::mkdir(&cx, d, 0o755).map_err(|x| e("mkdir", x))?;
     let data: Vec<u8> = (0..100_000u32).map(|i| (i * 7 + 3) as u8).collect();
-    write_file(&cx, "/boot/kselftest/Mixed Case Name.TXT", &data).map_err(|x| e("write", x))?;
-    ensure!(read_file(&cx, "/boot/kselftest/mixed case name.txt") == Ok(data.clone()), "read back 100 KB");
+    write_file(&cx, "/Boot/kselftest/Mixed Case Name.TXT", &data).map_err(|x| e("write", x))?;
+    ensure!(read_file(&cx, "/Boot/kselftest/mixed case name.txt") == Ok(data.clone()), "read back 100 KB");
     let names = listing(&cx, d).map_err(|x| e("ls", x))?;
     ensure!(names == alloc::vec![(String::from("Mixed Case Name.TXT"), KIND_FILE)], "long name kept: {names:?}");
-    ensure!(vfs::stat(&cx, "/boot/kselftest/ż.txt") == Err(Errno::NotFound), "cache Unicode miss");
-    write_file(&cx, "/boot/kselftest/Ż.txt", b"unicode").map_err(|x| e("Unicode file", x))?;
-    ensure!(read_file(&cx, "/boot/kselftest/ż.txt") == Ok(b"unicode".to_vec()), "Unicode miss invalidated on create");
-    vfs::unlink(&cx, "/boot/kselftest/Ż.txt").map_err(|x| e("unlink Unicode file", x))?;
-    ensure!(vfs::stat(&cx, "/boot/kselftest/ż.txt") == Err(Errno::NotFound), "Unicode hit invalidated on unlink");
-    ensure!(vfs::stat(&cx, "/boot/kselftest/Ος.txt") == Err(Errno::NotFound), "cache contextual Unicode miss");
-    write_file(&cx, "/boot/kselftest/ΟΣ.txt", b"unicode").map_err(|x| e("contextual Unicode file", x))?;
+    ensure!(vfs::stat(&cx, "/Boot/kselftest/ż.txt") == Err(Errno::NotFound), "cache Unicode miss");
+    write_file(&cx, "/Boot/kselftest/Ż.txt", b"unicode").map_err(|x| e("Unicode file", x))?;
+    ensure!(read_file(&cx, "/Boot/kselftest/ż.txt") == Ok(b"unicode".to_vec()), "Unicode miss invalidated on create");
+    vfs::unlink(&cx, "/Boot/kselftest/Ż.txt").map_err(|x| e("unlink Unicode file", x))?;
+    ensure!(vfs::stat(&cx, "/Boot/kselftest/ż.txt") == Err(Errno::NotFound), "Unicode hit invalidated on unlink");
+    ensure!(vfs::stat(&cx, "/Boot/kselftest/Ος.txt") == Err(Errno::NotFound), "cache contextual Unicode miss");
+    write_file(&cx, "/Boot/kselftest/ΟΣ.txt", b"unicode").map_err(|x| e("contextual Unicode file", x))?;
     ensure!(
-        read_file(&cx, "/boot/kselftest/Ος.txt") == Ok(b"unicode".to_vec()),
+        read_file(&cx, "/Boot/kselftest/Ος.txt") == Ok(b"unicode".to_vec()),
         "contextual Unicode miss invalidated on create"
     );
-    vfs::unlink(&cx, "/boot/kselftest/ΟΣ.txt").map_err(|x| e("unlink contextual Unicode file", x))?;
+    vfs::unlink(&cx, "/Boot/kselftest/ΟΣ.txt").map_err(|x| e("unlink contextual Unicode file", x))?;
     ensure!(
-        vfs::stat(&cx, "/boot/kselftest/Ος.txt") == Err(Errno::NotFound),
+        vfs::stat(&cx, "/Boot/kselftest/Ος.txt") == Err(Errno::NotFound),
         "contextual Unicode hit invalidated on unlink"
     );
-    vfs::rename(&cx, "/boot/kselftest/Mixed Case Name.TXT", "/boot/kselftest/renamed.bin")
+    vfs::rename(&cx, "/Boot/kselftest/Mixed Case Name.TXT", "/Boot/kselftest/renamed.bin")
         .map_err(|x| e("rename", x))?;
-    let h = vfs::open(&cx, "/boot/kselftest/renamed.bin", OPEN_READ, 0).map_err(|x| e("open", x))?;
-    ensure!(vfs::unlink(&cx, "/boot/kselftest/renamed.bin") == Err(Errno::Busy), "FAT refuses to remove an open file");
+    let h = vfs::open(&cx, "/Boot/kselftest/renamed.bin", OPEN_READ, 0).map_err(|x| e("open", x))?;
+    ensure!(vfs::unlink(&cx, "/Boot/kselftest/renamed.bin") == Err(Errno::Busy), "FAT refuses to remove an open file");
     drop(h);
-    ensure!(vfs::symlink(&cx, "x", "/boot/kselftest/link") == Err(Errno::NotSupported), "symlink on FAT");
-    ensure!(vfs::chmod(&cx, "/boot/kselftest/renamed.bin", 0o600) == Err(Errno::NotSupported), "chmod on FAT");
+    ensure!(vfs::symlink(&cx, "x", "/Boot/kselftest/link") == Err(Errno::NotSupported), "symlink on FAT");
+    ensure!(vfs::chmod(&cx, "/Boot/kselftest/renamed.bin", 0o600) == Err(Errno::NotSupported), "chmod on FAT");
     ensure!(
-        vfs::stat(&cx, "/boot/kselftest/renamed.bin").map(|s| (s.mode, s.uid)) == Ok((0o644, 0)),
+        vfs::stat(&cx, "/Boot/kselftest/renamed.bin").map(|s| (s.mode, s.uid)) == Ok((0o644, 0)),
         "FAT permissions"
     );
     ensure!(
-        vfs::open(&user(1000), "/boot/kselftest/renamed.bin", OPEN_WRITE, 0).err() == Some(Errno::PermissionDenied),
+        vfs::open(&user(1000), "/Boot/kselftest/renamed.bin", OPEN_WRITE, 0).err() == Some(Errno::PermissionDenied),
         "user write to /boot"
     );
     remove_tree(d);
@@ -479,7 +480,10 @@ pub fn ntfs_root() -> TestResult {
     };
     let cx = root();
     let release = format!("FerNT {}\n", include_str!("../../VERSION").trim());
-    ensure!(read_file(&cx, "/etc/fernt-release") == Ok(release.into_bytes()), "/etc/fernt-release");
+    ensure!(
+        read_file(&cx, "/ProgramData/FerNT/System/fernt-release") == Ok(release.into_bytes()),
+        "/ProgramData/FerNT/System/fernt-release"
+    );
     let st = vfs::stat(&cx, "/fernt-seed/secret").map_err(|x| e("stat secret", x))?;
     ensure!((st.mode, st.uid, st.kind) == (0o600, 0, KIND_FILE), "NTFS ownership and mode {st:?}");
     ensure!(
@@ -542,8 +546,8 @@ fn pattern(seed: u64, len: usize) -> Vec<u8> {
 /// Writes its own file in chunks (yielding in between), reads it back.
 fn worker(slot: u64, _: u64) {
     let dir = match slot {
-        0 | 1 => "/tmp",
-        2 | 3 => "/boot",
+        0 | 1 => "/Temp",
+        2 | 3 => "/Boot",
         _ => "",
     };
     let path = format!("{dir}/kst-worker-{slot}.bin");
@@ -597,21 +601,21 @@ pub fn concurrent() -> TestResult {
 pub fn restricted_opens() -> TestResult {
     use fernt_vfs::{sandbox::PathPolicy, Access};
     let root = root();
-    let dir = "/tmp/kst-sandbox";
+    let dir = "/Temp/kst-sandbox";
     remove_tree(dir);
     vfs::mkdir(&root, dir, 0o755).map_err(|err| e("mkdir", err))?;
     let result = (|| -> TestResult {
         let inside = format!("{dir}/inside");
-        let outside = "/tmp/kst-sandbox-outside";
+        let outside = "/Temp/kst-sandbox-outside";
         write_file(&root, &inside, b"inside").map_err(|err| e("write inside", err))?;
         write_file(&root, outside, b"outside").map_err(|err| e("write outside", err))?;
         vfs::symlink(&root, outside, &format!("{dir}/escape")).map_err(|err| e("symlink", err))?;
         let policy = PathPolicy::new(&[(dir, Access::READ)]).map_err(|err| e("policy", err))?;
         let restricted = Lookup { path_policy: Some(Arc::new(policy)), ..root.clone() };
         ensure!(read_file(&restricted, &inside).is_ok(), "allowed file denied");
-        ensure!(vfs::stat(&restricted, "/tmp").is_ok(), "allowed ancestor metadata denied");
+        ensure!(vfs::stat(&restricted, "/Temp").is_ok(), "allowed ancestor metadata denied");
         ensure!(
-            matches!(vfs::open(&restricted, "/tmp", OPEN_READ | OPEN_DIRECTORY, 0), Err(Errno::PermissionDenied)),
+            matches!(vfs::open(&restricted, "/Temp", OPEN_READ | OPEN_DIRECTORY, 0), Err(Errno::PermissionDenied)),
             "ancestor listing allowed"
         );
         ensure!(
@@ -669,11 +673,11 @@ pub fn restricted_opens() -> TestResult {
             "hard link in read-only subtree allowed"
         );
         ensure!(
-            matches!(vfs::link(&writable, &inside, "/tmp/kst-sandbox-link-outside"), Err(Errno::PermissionDenied)),
+            matches!(vfs::link(&writable, &inside, "/Temp/kst-sandbox-link-outside"), Err(Errno::PermissionDenied)),
             "hard link to outside path allowed"
         );
         ensure!(
-            matches!(vfs::stat(&root, "/tmp/kst-sandbox-link-outside"), Err(Errno::NotFound)),
+            matches!(vfs::stat(&root, "/Temp/kst-sandbox-link-outside"), Err(Errno::NotFound)),
             "outside hard link created"
         );
         let linked = format!("{dir}/allowed-link");
@@ -689,7 +693,7 @@ pub fn restricted_opens() -> TestResult {
         let _ = vfs::unlink(&root, outside);
         Ok(())
     })();
-    let _ = vfs::unlink(&root, "/tmp/kst-sandbox-outside");
+    let _ = vfs::unlink(&root, "/Temp/kst-sandbox-outside");
     remove_tree(dir);
     result
 }
@@ -699,7 +703,8 @@ pub fn restricted_process() -> TestResult {
     use crate::{exec::ExecRequest, process};
     use fernt_abi::{nr, sandbox::SyscallPolicy};
     use fernt_vfs::{sandbox::PathPolicy, Access};
-    let req = ExecRequest::new("/bin/worker", &["worker", "sandbox"], &[]).map_err(|err| e("request", err))?;
+    let req =
+        ExecRequest::new("/FerNT/System32/worker", &["worker", "sandbox"], &[]).map_err(|err| e("request", err))?;
     let denied_paths = Arc::new(PathPolicy::default());
     let allowed: Vec<u64> = (0..256).filter(|n| *n != nr::CPU_INFO).collect();
     let syscalls = Arc::new(SyscallPolicy::new(&allowed));
@@ -711,12 +716,12 @@ pub fn restricted_process() -> TestResult {
         "executable loaded without permission"
     );
     let access = Access { read: true, write: false, exec: true };
-    let paths = Arc::new(PathPolicy::new(&[("/bin", access)]).map_err(|err| e("policy", err))?);
+    let paths = Arc::new(PathPolicy::new(&[("/FerNT/System32", access)]).map_err(|err| e("policy", err))?);
     let pid = process::spawn_kernel_restricted(&req, paths, syscalls).map_err(|err| format!("spawn: {err}"))?;
     let (_, status) = process::wait(process::KERNEL_PID, pid).map_err(|err| e("wait", err))?;
     ensure!(status == 0, "restricted worker exited with status {status}");
-    let broker =
-        ExecRequest::new("/bin/worker", &["worker", "sandbox-broker"], &[]).map_err(|err| e("broker request", err))?;
+    let broker = ExecRequest::new("/FerNT/System32/worker", &["worker", "sandbox-broker"], &[])
+        .map_err(|err| e("broker request", err))?;
     let pid = process::spawn(process::KERNEL_PID, &broker).map_err(|err| format!("broker spawn: {err}"))?;
     let (_, status) = process::wait(process::KERNEL_PID, pid).map_err(|err| e("broker wait", err))?;
     ensure!(status == 0, "broker test exited with status {status}");
@@ -726,7 +731,8 @@ pub fn restricted_process() -> TestResult {
 /// Verify a held child cannot execute before resume or after termination.
 pub fn suspended_process() -> TestResult {
     use crate::{exec::ExecRequest, process};
-    let req = ExecRequest::new("/bin/worker", &["worker", "suspend-test"], &[]).map_err(|err| e("request", err))?;
+    let req = ExecRequest::new("/FerNT/System32/worker", &["worker", "suspend-test"], &[])
+        .map_err(|err| e("request", err))?;
     let pid = process::spawn(process::KERNEL_PID, &req).map_err(|err| format!("spawn: {err}"))?;
     let (_, status) = process::wait(process::KERNEL_PID, pid).map_err(|err| e("wait", err))?;
     ensure!(status == 0, "suspended process test exited with status {status}");
@@ -738,18 +744,18 @@ pub fn suspended_process() -> TestResult {
 pub fn restricted_winrun() -> TestResult {
     use crate::{exec::ExecRequest, process};
     let cx = root();
-    let image = read_file(&cx, "/bin/sandboxpe").map_err(|err| e("read PE fixture", err))?;
-    if vfs::stat(&cx, "/opt/zen/zen.exe").is_ok() {
+    let image = read_file(&cx, "/FerNT/System32/sandboxpe").map_err(|err| e("read PE fixture", err))?;
+    if vfs::stat(&cx, "/Program Files/Zen/zen.exe").is_ok() {
         return Err(String::from("refusing to replace an installed browser"));
     }
-    let opt_created = vfs::mkdir(&cx, "/opt", 0o755).is_ok();
-    let zen_created = vfs::mkdir(&cx, "/opt/zen", 0o755).is_ok();
+    let opt_created = vfs::mkdir(&cx, "/Program Files", 0o755).is_ok();
+    let zen_created = vfs::mkdir(&cx, "/Program Files/Zen", 0o755).is_ok();
     let mut fixture_created = false;
     let mut secret_created = false;
     let result = (|| -> TestResult {
         // Exclusive creation protects an existing browser even if it appears
         // after the check above.
-        let mut file = vfs::open(&cx, "/opt/zen/zen.exe", OPEN_WRITE | OPEN_CREATE | OPEN_EXCLUSIVE, 0o755)
+        let mut file = vfs::open(&cx, "/Program Files/Zen/zen.exe", OPEN_WRITE | OPEN_CREATE | OPEN_EXCLUSIVE, 0o755)
             .map_err(|err| e("create PE fixture", err))?;
         fixture_created = true;
         let mut done = 0;
@@ -761,30 +767,34 @@ pub fn restricted_winrun() -> TestResult {
             done += n;
         }
         drop(file);
-        let mut secret = vfs::open(&cx, "/tmp/sandbox-winrun-secret", OPEN_WRITE | OPEN_CREATE | OPEN_EXCLUSIVE, 0o600)
-            .map_err(|err| e("create secret", err))?;
+        let mut secret =
+            vfs::open(&cx, "/Temp/sandbox-winrun-secret", OPEN_WRITE | OPEN_CREATE | OPEN_EXCLUSIVE, 0o600)
+                .map_err(|err| e("create secret", err))?;
         secret_created = true;
         secret.write(b"private").map_err(|err| e("write secret", err))?;
         drop(secret);
-        let req =
-            ExecRequest::new("/bin/winrun", &["winrun", "/opt/zen/zen.exe"], &["FERNT_EXPERIMENTAL_CONTENT_SANDBOX=1"])
-                .map_err(|err| e("request", err))?;
+        let req = ExecRequest::new(
+            "/FerNT/System32/winrun",
+            &["winrun", "/Program Files/Zen/zen.exe"],
+            &["FERNT_EXPERIMENTAL_CONTENT_SANDBOX=1"],
+        )
+        .map_err(|err| e("request", err))?;
         let pid = process::spawn(process::KERNEL_PID, &req).map_err(|err| format!("winrun spawn: {err}"))?;
         let (_, status) = process::wait(process::KERNEL_PID, pid).map_err(|err| e("winrun wait", err))?;
         ensure!(status == 0, "Winrun PE fixture exited with status {status}");
         Ok(())
     })();
     if fixture_created {
-        let _ = vfs::unlink(&cx, "/opt/zen/zen.exe");
+        let _ = vfs::unlink(&cx, "/Program Files/Zen/zen.exe");
     }
     if secret_created {
-        let _ = vfs::unlink(&cx, "/tmp/sandbox-winrun-secret");
+        let _ = vfs::unlink(&cx, "/Temp/sandbox-winrun-secret");
     }
     if zen_created {
-        let _ = vfs::rmdir(&cx, "/opt/zen");
+        let _ = vfs::rmdir(&cx, "/Program Files/Zen");
     }
     if opt_created {
-        let _ = vfs::rmdir(&cx, "/opt");
+        let _ = vfs::rmdir(&cx, "/Program Files");
     }
     result
 }
@@ -798,18 +808,18 @@ pub fn program_loader() -> TestResult {
     let load = |cx: &Lookup, p: &str| exec::load(cx, p).map(|prog| prog.path);
     match load(&cx, "init") {
         Ok(p) => {
-            ensure!(p == "/bin/init", "init found at {p}");
-            let prog = exec::load(&cx, "/bin/../bin/init").map_err(|err| e("load by path", err))?;
+            ensure!(p == "/FerNT/System32/init", "init found at {p}");
+            let prog = exec::load(&cx, "/FerNT/System32/../System32/init").map_err(|err| e("load by path", err))?;
             ensure!(prog.image.starts_with(b"\x7fELF"), "/bin/init is not ELF");
         }
         Err(Errno::NotFound) => kprintln!("[test]   no /bin/init on this root; search path checked without it"),
         Err(err) => return Err(e("load init", err)),
     }
     ensure!(load(&cx, "no-such-program") == Err(Errno::NotFound), "missing program not NotFound");
-    ensure!(load(&cx, "/bin/no-such-program") == Err(Errno::NotFound), "missing path not NotFound");
+    ensure!(load(&cx, "/FerNT/System32/no-such-program") == Err(Errno::NotFound), "missing path not NotFound");
     ensure!(load(&cx, "..") == Err(Errno::InvalidArgument), "'..' accepted as a program name");
 
-    let dir = "/tmp/loader-test";
+    let dir = "/Temp/loader-test";
     remove_tree(dir);
     vfs::mkdir(&cx, dir, 0o755).map_err(|err| e("mkdir", err))?;
     let r = (|| -> TestResult {
@@ -836,7 +846,7 @@ pub fn program_loader() -> TestResult {
         ensure!(Script::parse(b"\x7fELF") == Ok(None), "ELF taken for a script");
         ensure!(
             Script::parse(b"#! /bin/axis \t-x  y \r\necho")
-                == Ok(Some(Script { interpreter: "/bin/axis", argument: Some("-x  y") })),
+                == Ok(Some(Script { interpreter: "/FerNT/System32/axis", argument: Some("-x  y") })),
             "interpreter line with an argument"
         );
         ensure!(
@@ -849,11 +859,13 @@ pub fn program_loader() -> TestResult {
         ensure!(Script::parse(&long) == Err(Errno::BadExecutable), "overlong interpreter line accepted");
         ensure!(Script::parse(&long[..long.len() - 2]).is_ok_and(|s| s.is_some()), "longest interpreter line refused");
         let through = ExecRequest::new("./s", &["s", "a", "b"], &["K=V"])
-            .and_then(|r| r.through_interpreter(&Script { interpreter: "/bin/axis", argument: Some("-x") }, "/tmp/s"))
+            .and_then(|r| {
+                r.through_interpreter(&Script { interpreter: "/FerNT/System32/axis", argument: Some("-x") }, "/Temp/s")
+            })
             .map_err(|err| e("through_interpreter", err))?;
         ensure!(
-            through.path == "/bin/axis"
-                && through.argv == ["/bin/axis", "-x", "/tmp/s", "a", "b"]
+            through.path == "/FerNT/System32/axis"
+                && through.argv == ["/FerNT/System32/axis", "-x", "/Temp/s", "a", "b"]
                 && through.envp == ["K=V"],
             "interpreter arguments {:?}",
             through.argv
@@ -891,7 +903,7 @@ pub fn program_loader() -> TestResult {
         "too many env strings accepted"
     );
     ensure!(ExecRequest::new("init", &["a\0b"], &[]).err() == Some(Errno::InvalidArgument), "NUL in argv accepted");
-    let ok = ExecRequest::new("/usr/bin/probe", &["probe"], &["K=V"]).map_err(|err| e("request", err))?;
+    let ok = ExecRequest::new("/FerNT/System32/probe", &["probe"], &["K=V"]).map_err(|err| e("request", err))?;
     ensure!(ok.name() == "probe", "process name {:?}", ok.name());
     Ok(())
 }

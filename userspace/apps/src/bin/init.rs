@@ -100,7 +100,7 @@ fn main() -> i32 {
         // the power afterwards and reads the disk.
         Some("dirty") => {
             let data = "written without fsync\n".repeat(1000);
-            match fs::write("/home/user/writeback.txt", data.as_bytes()) {
+            match fs::write("/Users/user/writeback.txt", data.as_bytes()) {
                 Ok(()) => println!("WRITEBACK_WRITTEN {} bytes", data.len()),
                 Err(e) => println!("WRITEBACK_FAILED {e}"),
             }
@@ -126,7 +126,7 @@ fn main() -> i32 {
         // driver) and exit with its status. The i2c-hid-test script gives the
         // VM an SSDT with a touchpad whose controller does not exist.
         Some("i2c") => {
-            return match Command::new("/bin/i2chidd").arg("--once").status() {
+            return match Command::new("/FerNT/System32/i2chidd").arg("--once").status() {
                 Ok(s) => {
                     println!("init: i2chidd exit status {:?}", s.code());
                     s.code().unwrap_or(1)
@@ -206,7 +206,7 @@ fn main() -> i32 {
         // `init tests winapp <program> [args...]`: PRISM and then one Windows
         // GUI program (an installer, for instance) with winrun's verbose log.
         Some("winapp") => {
-            if let Err(e) = Command::new("/system/bin/prism").spawn() {
+            if let Err(e) = Command::new("/FerNT/System32/prism").spawn() {
                 println!("winapp: PRISM did not start: {e}");
                 return 1;
             }
@@ -241,9 +241,9 @@ fn main() -> i32 {
                 }
             }
             let mut c = if as_user {
-                Command::new("/system/bin/run-app")
+                Command::new("/FerNT/System32/run-app")
             } else {
-                let mut c = Command::new("/bin/winrun");
+                let mut c = Command::new("/FerNT/System32/winrun");
                 if !quiet {
                     c.arg("-v");
                 }
@@ -267,7 +267,7 @@ fn main() -> i32 {
         // `init winrun <program> [args...]`: one Windows program with no
         // sessions around it, for bring-up diagnostics.
         Some("winrun") => {
-            let mut c = Command::new("/bin/winrun");
+            let mut c = Command::new("/FerNT/System32/winrun");
             c.arg("-v");
             for a in &args[2..] {
                 c.arg(a);
@@ -572,16 +572,16 @@ fn zen_probe(
     println!("zen-probe: official /opt/zen/zen.exe via /bin/winrun; no substitute browser");
     let sandbox_fat = os_std::env::args().any(|a| a == "sandboxfat");
     if sandbox_fat {
-        let setup = fs::create_dir_all("/opt/zen")
-            .and_then(|_| fs::create_dir_all("/home"))
-            .and_then(|_| os_std::os::unmount("/mnt/vdb"))
-            .and_then(|_| os_std::os::mount("/dev/disks/vdb", "/opt/zen", "fat32", true, 0));
+        let setup = fs::create_dir_all("/Program Files/Zen")
+            .and_then(|_| fs::create_dir_all("/Users"))
+            .and_then(|_| os_std::os::unmount("/Volumes/vdb"))
+            .and_then(|_| os_std::os::mount("/Device/disks/vdb", "/Program Files/Zen", "fat32", true, 0));
         if let Err(e) = setup {
             println!("ZEN_PROBE_RESULT infrastructure=zen_mount_failed: {e}");
             return 1;
         }
     }
-    let mut prism_cmd = Command::new(if sandbox_fat { "/bin/prism" } else { "/system/bin/prism" });
+    let mut prism_cmd = Command::new(if sandbox_fat { "/FerNT/System32/prism" } else { "/FerNT/System32/prism" });
     // Trace only on request: serial output is slow and the compositor's
     // per-frame logging costs more than a full frame at 1080p.
     if network_trace {
@@ -603,7 +603,7 @@ fn zen_probe(
     // window-placement preferences and incomplete startup caches. Each run
     // leaves a ~30 MiB browser cache behind, which would otherwise fill the
     // 1 GiB root file system after a few dozen boots.
-    if let Ok(entries) = os_std::fs::read_dir("/home") {
+    if let Ok(entries) = os_std::fs::read_dir("/Users") {
         for entry in entries {
             if entry.file_name().starts_with("zen-probe-profile-") {
                 let _ = os_std::fs::remove_dir_all(entry.path());
@@ -611,7 +611,7 @@ fn zen_probe(
         }
     }
     let stamp = os_std::time::SystemTime::now().duration_since(os_std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let profile = format!("/home/zen-probe-profile-{stamp}");
+    let profile = format!("/Users/zen-probe-profile-{stamp}");
     println!("zen-probe: profile {profile}");
     let mut prefs = String::from(
         r#"user_pref("gfx.webrender.software", true);
@@ -678,14 +678,14 @@ user_pref("network.connectivity-service.enabled", false);
         format!("{profile}/user.js"),
         prefs,
     )).and_then(|_| os_std::fs::write(
-        "/tmp/zen-probe-page.html",
+        "/Temp/zen-probe-page.html",
         "<!doctype html><meta charset=utf-8><title>FerNT Zen rendering test</title><style>body{margin:40px;background:#dbeafe;color:#172554;font:20px Lato,sans-serif}button{font:inherit;padding:16px}#box{width:240px;height:120px;background:#16a34a;margin:24px 0}</style><h1>Zen renders HTML</h1><p>This page is rendered by the unmodified browser.</p><input id=inp autofocus oninput=\"document.title='INPUT:'+this.value\" style=\"font:20px Lato,sans-serif;padding:8px;width:320px;caret-color:transparent\"><div id=box></div><button onclick=\"document.title='FerNT click verified';this.textContent='Click verified';document.getElementById('box').style.background='#f97316'\">Verify click</button><p><a target=_blank href=https://example.com/>Open example.com over HTTPS</a></p><script>addEventListener('keydown',e=>{document.title='KD:'+(e.target.id||e.target.nodeName)+':'+e.key});addEventListener('keypress',e=>{document.title='KP:'+e.key})</script>",
     )).is_err() {
         println!("ZEN_PROBE_RESULT infrastructure=profile_creation_failed");
         if let Ok(p) = prism { let _ = os_std::system::kill(p.id()); let _ = p.wait(); }
         return 1;
     }
-    let mut zen = Command::new(if installed { "/system/bin/zen" } else { "/bin/winrun" });
+    let mut zen = Command::new(if installed { "/FerNT/System32/zen" } else { "/FerNT/System32/winrun" });
     if sandbox {
         // Diagnostic only: Mozilla's launcher patches another process before
         // it starts. Skip that separate launcher in this isolated test so the
@@ -714,7 +714,7 @@ user_pref("network.connectivity-service.enabled", false);
         if network_trace || sandbox {
             zen.arg("-v");
         }
-        zen.args(["/opt/zen/zen.exe", "--no-remote", "-profile"]);
+        zen.args(["/Program Files/Zen/zen.exe", "--no-remote", "-profile"]);
     }
     let url = url.unwrap_or("file:///C:/tmp/zen-probe-page.html");
     println!("zen-probe: URL {url}");
@@ -829,11 +829,11 @@ user_pref("network.connectivity-service.enabled", false);
 }
 
 fn desktop_session() -> i32 {
-    const PRISM: &str = "/system/bin/prism";
+    const PRISM: &str = "/FerNT/System32/prism";
     // Tasks the installer left for the first start; they run beside the
     // session (a download must not hold up the desktop).
-    if fs::metadata("/etc/fernt/firstboot.conf").is_ok() {
-        match Command::new("/bin/firstboot").spawn() {
+    if fs::metadata("/ProgramData/FerNT/firstboot.conf").is_ok() {
+        match Command::new("/FerNT/System32/firstboot").spawn() {
             Ok(c) => println!("init: first-boot tasks running (process {})", c.id()),
             Err(e) => eprintln!("init: cannot start /bin/firstboot: {e}"),
         }
@@ -846,7 +846,7 @@ fn desktop_session() -> i32 {
         let mut quick_failures = 0;
         loop {
             let started = Instant::now();
-            match Command::new("/bin/batteryd").status() {
+            match Command::new("/FerNT/System32/batteryd").status() {
                 Ok(s) if s.success() => {
                     println!("init: batteryd finished");
                     return;
@@ -872,7 +872,7 @@ fn desktop_session() -> i32 {
     // retries refused devices); started again if it ends, and waited for so
     // it never lingers as a zombie.
     thread::spawn(|| loop {
-        match Command::new("/bin/i2chidd").status() {
+        match Command::new("/FerNT/System32/i2chidd").status() {
             Ok(s) => eprintln!("init: i2chidd ended with status {:#x}; starting it again", s.raw()),
             Err(e) => {
                 eprintln!("init: cannot start /bin/i2chidd: {e}");
@@ -883,23 +883,23 @@ fn desktop_session() -> i32 {
     });
     println!("init: HID over I2C discovery kept by /bin/i2chidd");
     // Recover an established Wi-Fi connection when its gateway stops responding.
-    match Command::new("/bin/wifi-watch").spawn() {
+    match Command::new("/FerNT/System32/wifi-watch").spawn() {
         Ok(c) => println!("init: Wi-Fi recovery running (process {})", c.id()),
         Err(e) => eprintln!("init: cannot start /bin/wifi-watch: {e}"),
     }
     // Network time: the clock is set once a network is up.
-    match Command::new("/bin/timesync").arg("--daemon").spawn() {
+    match Command::new("/FerNT/System32/timesync").arg("--daemon").spawn() {
         Ok(c) => println!("init: network time kept by process {}", c.id()),
         Err(e) => eprintln!("init: cannot start /bin/timesync: {e}"),
     }
     // System updates of an installed system (checks once a day).
-    if fs::metadata("/etc/fernt/installed").is_ok() {
-        match Command::new("/bin/fernt-update").arg("--daemon").spawn() {
+    if fs::metadata("/ProgramData/FerNT/installed").is_ok() {
+        match Command::new("/FerNT/System32/fernt-update").arg("--daemon").spawn() {
             Ok(c) => println!("init: system updates checked by process {}", c.id()),
             Err(e) => eprintln!("init: cannot start /bin/fernt-update: {e}"),
         }
     }
-    if let Ok(h) = fs::read_to_string("/etc/hostname") {
+    if let Ok(h) = fs::read_to_string("/ProgramData/FerNT/System/hostname") {
         println!("init: host name {}", h.trim());
     }
     for attempt in 1..=3 {
@@ -921,7 +921,7 @@ fn desktop_session() -> i32 {
 /// The live installation session: the desktop with FerNT Setup opened on
 /// it. `extra` goes to the installer (`--auto ...` in tests).
 fn setup_session(extra: &[String]) -> i32 {
-    const SETUP: &str = "/system/bin/setup";
+    const SETUP: &str = "/FerNT/System32/setup";
     let mut c = Command::new(SETUP);
     c.arg("--wait-session");
     for a in extra {

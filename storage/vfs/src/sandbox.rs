@@ -127,45 +127,42 @@ mod tests {
             .collect();
         let policy = PathPolicy::new(&rules).unwrap();
         for allowed in [
-            "/opt/zen/zen.exe",
-            "/opt/zen/xul.dll",
-            "/Windows/Fonts/Lato-Regular.ttf",
-            "/bin/winrun",
-            "/etc/TZ",
-            "/etc/hostname",
-            "/etc/fernt/registry/machine.reg",
-            "/dev/random",
+            "/Program Files/Zen/zen.exe",
+            "/Program Files/Zen/xul.dll",
+            "/FerNT/Fonts/Lato-Regular.ttf",
+            "/FerNT/System32/winrun",
+            "/ProgramData/FerNT/System/TZ",
+            "/ProgramData/FerNT/System/hostname",
+            "/ProgramData/FerNT/Registry/machine.reg",
+            "/Device/Random",
         ] {
             assert!(policy.allows(allowed, Access::READ), "{allowed} should be readable");
         }
-        assert!(policy.allows("/bin/winrun", Access::EXEC));
-        assert!(!policy.allows("/bin/sh", Access::EXEC));
-        assert!(!policy.allows("/bin/sh", Access::READ));
-        assert!(!policy.allows("/opt/zen/zen.exe", Access::WRITE));
+        assert!(policy.allows("/FerNT/System32/winrun", Access::EXEC));
+        assert!(!policy.allows("/FerNT/System32/sh", Access::EXEC));
+        assert!(!policy.allows("/Program Files/Zen/zen.exe", Access::WRITE));
         for denied in [
-            "/etc/fernt/wifi.conf",
-            "/etc/shadow",
-            "/etc/passwd",
-            "/etc/fernt/dpapi.key",
-            "/home/user/.config/zen/profile/prefs.js",
-            "/home/user/.mozilla/firefox/cookies.sqlite",
-            "/tmp/other",
-            "/run/winrun-objects/1000/x",
-            "/dev/audio",
-            "/dev/mem",
-            "/opt/zen/../etc/fernt/wifi.conf",
-            "/opt/zen/zen.exe/../../home/user/Documents/Welcome.txt",
-            "/usr/bin/sh",
-            "/system/bin/prism",
+            "/ProgramData/FerNT/wifi.conf",
+            "/ProgramData/FerNT/System/shadow",
+            "/ProgramData/FerNT/System/passwd",
+            "/ProgramData/FerNT/dpapi.key",
+            "/Users/user/.config/zen/profile/prefs.js",
+            "/Users/user/.mozilla/firefox/cookies.sqlite",
+            "/Temp/other",
+            "/ProgramData/FerNT/Run/winrun-objects/1000/x",
+            "/Device/audio",
+            "/Device/mem",
+            "/Program Files/Zen/../../ProgramData/FerNT/wifi.conf",
+            "/Program Files/Zen/zen.exe/../../Users/user/Documents/Welcome.txt",
         ] {
             assert!(!policy.allows(denied, Access::READ), "{denied} should be denied");
         }
-        assert!(policy.may_traverse("/opt"));
-        assert!(!policy.allows("/opt", Access::READ));
-        assert!(policy.may_traverse("/etc"));
-        assert!(!policy.allows("/etc", Access::READ));
-        assert!(policy.may_inspect_ancestor("/etc/fernt/registry"));
-        assert!(!policy.may_inspect_ancestor("/opt/zen"));
+        assert!(policy.may_traverse("/Program Files"));
+        assert!(!policy.allows("/Program Files", Access::READ));
+        assert!(policy.may_traverse("/ProgramData/FerNT"));
+        assert!(!policy.allows("/ProgramData/FerNT", Access::READ));
+        assert!(policy.may_inspect_ancestor("/ProgramData/FerNT/Registry"));
+        assert!(!policy.may_inspect_ancestor("/Program Files/Zen"));
     }
 
     #[test]

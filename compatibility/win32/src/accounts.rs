@@ -40,7 +40,7 @@ pub(crate) fn computer_name() -> String {
 }
 
 fn computer() -> String {
-    let name = os_std::fs::read_to_string("/etc/hostname")
+    let name = os_std::fs::read_to_string("/ProgramData/FerNT/System/hostname")
         .map(|s| String::from(s.trim()))
         .unwrap_or_else(|_| String::from("fernt"));
     name.to_uppercase().chars().take(15).collect()
@@ -232,7 +232,7 @@ pub(crate) struct Account {
 }
 
 pub(crate) fn local_accounts() -> Vec<Account> {
-    let Ok(text) = os_std::fs::read_to_string("/etc/passwd") else { return Vec::new() };
+    let Ok(text) = os_std::fs::read_to_string("/ProgramData/FerNT/System/passwd") else { return Vec::new() };
     text.lines()
         .filter_map(|l| {
             let mut f = l.split(':');
@@ -290,7 +290,7 @@ fn secret_matches(secret: &str, password: &str) -> bool {
 pub(crate) fn logon(user: &str, password: &str) -> Result<(u32, u32), LogonFailure> {
     let account =
         local_accounts().into_iter().find(|a| a.name.eq_ignore_ascii_case(user)).ok_or(LogonFailure::NoSuchUser)?;
-    let secret = os_std::fs::read_to_string("/etc/shadow").ok().and_then(|text| {
+    let secret = os_std::fs::read_to_string("/ProgramData/FerNT/System/shadow").ok().and_then(|text| {
         text.lines().find_map(|l| {
             let mut f = l.split(':');
             let (name, secret) = (f.next()?, f.next()?);
@@ -378,79 +378,8 @@ extern "win64" fn LsaNtStatusToWinError(status: u32) -> u32 {
 
 // ---- service control manager -----------------------------------------------------------
 
-/// Open service manager handles (SC_HANDLEs are not kernel handles).
-static MANAGERS: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
-static NEXT_SC: AtomicU32 = AtomicU32::new(0x5c00);
-
-extern "win64" fn OpenSCManagerW(machine: *const u16, database: *const u16, _access: u32) -> u64 {
-    // SAFETY: NULL or NUL-terminated names.
-    let (m, d) = unsafe { (path::wide_to_string(machine), path::wide_to_string(database)) };
-    if m.is_some_and(|m| !m.is_empty()) {
-        return fail(ERROR_NOT_SUPPORTED, 0);
-    }
-    if d.is_some_and(|d| d != "ServicesActive") {
-        return fail(1065, 0); // ERROR_DATABASE_DOES_NOT_EXIST
-    }
-    let h = NEXT_SC.fetch_add(4, Ordering::Relaxed) as u64;
-    MANAGERS.lock().unwrap().insert(h);
-    h
-}
-
-extern "win64" fn OpenServiceW(manager: u64, name: *const u16, _access: u32) -> u64 {
-    if !MANAGERS.lock().unwrap().contains(&manager) {
-        return fail(ERROR_INVALID_HANDLE, 0);
-    }
-    // SAFETY: a NUL-terminated name.
-    if unsafe { path::wide_to_string(name) }.is_none() {
-        return fail(ERROR_INVALID_PARAMETER, 0);
-    }
-    fail(ERROR_SERVICE_DOES_NOT_EXIST, 0)
-}
-
-/// Only manager handles exist, and they have no service status.
-extern "win64" fn QueryServiceStatus(_h: u64, _status: *mut u8) -> i32 {
-    fail(ERROR_INVALID_HANDLE, 0)
-}
-
-/// The other service calls take a service handle. FerNT's service database
-/// is empty (OpenServiceW finds no service), so none exists and each call
-/// fails as Windows fails for a handle that is not a service:
-/// ERROR_INVALID_HANDLE.
-extern "win64" fn QueryServiceStatusEx(_h: u64, level: u32, _buf: *mut u8, _size: u32, _needed: *mut u32) -> i32 {
-    if level != 0 {
-        return fail(ERROR_INVALID_LEVEL, 0);
-    }
-    fail(ERROR_INVALID_HANDLE, 0)
-}
-
-extern "win64" fn QueryServiceConfigW(_h: u64, _config: *mut u8, _size: u32, _needed: *mut u32) -> i32 {
-    fail(ERROR_INVALID_HANDLE, 0)
-}
-
-extern "win64" fn StartServiceW(_h: u64, _argc: u32, _argv: *const u64) -> i32 {
-    fail(ERROR_INVALID_HANDLE, 0)
-}
-
-extern "win64" fn ControlService(_h: u64, _control: u32, _status: *mut u8) -> i32 {
-    fail(ERROR_INVALID_HANDLE, 0)
-}
-
-extern "win64" fn CloseServiceHandle(h: u64) -> i32 {
-    if MANAGERS.lock().unwrap().remove(&h) {
-        1
-    } else {
-        fail(ERROR_INVALID_HANDLE, 0)
-    }
-}
-
-const ERROR_INVALID_LEVEL: u32 = 124;
-
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
-        QueryServiceStatusEx,
-        QueryServiceConfigW,
-        StartServiceW,
-        ControlService,
         GetUserNameW,
         LookupAccountNameW,
         ConvertSidToStringSidA,
@@ -460,9 +389,5 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         DestroyPrivateObjectSecurity,
         LogonUserW,
         LsaNtStatusToWinError,
-        OpenSCManagerW,
-        OpenServiceW,
-        QueryServiceStatus,
-        CloseServiceHandle,
     ]
 }

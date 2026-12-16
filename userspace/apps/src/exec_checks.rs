@@ -12,7 +12,7 @@ use os_std::os::{self, auxv};
 use os_std::prelude::*;
 use os_std::process::Command;
 
-const REPORT: &str = "/tmp/probe-report.txt";
+const REPORT: &str = "/Temp/probe-report.txt";
 
 /// A probe report: `key=value` lines in order.
 struct Report(Vec<(String, String)>);
@@ -66,7 +66,7 @@ pub fn run(t: &mut Tests) {
         let exe = env::current_exe().map(|p| String::from(p.as_str()));
         let path = env::var("PATH");
         println!("init: exe {exe:?}, PATH {path:?}, {} variables", env::vars().count());
-        exe.as_deref() == Ok("/bin/init")
+        exe.as_deref() == Ok("/FerNT/System32/init")
             && path.as_deref() == Ok("/bin:/usr/bin")
             && env::var("HOME").as_deref() == Ok("/")
     });
@@ -96,7 +96,7 @@ pub fn run(t: &mut Tests) {
         println!("probe argv {args:?} envp {envs:?}");
         args == ["renamed-probe", "report", REPORT, "two words", "", "zażółć"]
             && envs == ["EMPTY=", "FERNT_A=1"]
-            && r.get("exe") == "/usr/bin/probe"
+            && r.get("exe") == "/FerNT/System32/probe"
             && r.get("phdr") == "ok"
             && r.get("entry") == "ok"
             && r.get("uid") == "0"
@@ -112,7 +112,7 @@ pub fn run(t: &mut Tests) {
         r.is_some_and(|r| {
             let envs = r.all("env");
             envs.contains(&"FERNT_INHERIT=from-init")
-                && envs.contains(&"PATH=/bin:/usr/bin")
+                && envs.contains(&r"PATH=C:\FerNT\System32")
                 && !envs.iter().any(|e| e.starts_with("HOME="))
         })
     });
@@ -142,9 +142,9 @@ pub fn run(t: &mut Tests) {
         runs.len() == 4 && in_range && distinct(|r| r.0) >= 3 && distinct(|r| r.1) >= 3
     });
     t.check("exec: absolute and relative program paths", || {
-        let abs = matches!(Command::new("/usr/bin/probe").args(["count", "0"]).status(), Ok(s) if s.success());
+        let abs = matches!(Command::new("/FerNT/System32/probe").args(["count", "0"]).status(), Ok(s) if s.success());
         let rel = env::set_current_dir("/usr")
-            .and_then(|_| Command::new("./bin/probe").args(["count", "0"]).status())
+            .and_then(|_| Command::new("./FerNT/System32/probe").args(["count", "0"]).status())
             .is_ok_and(|s| s.success());
         let back = env::set_current_dir("/").is_ok();
         abs && rel && back
@@ -160,23 +160,23 @@ pub fn run(t: &mut Tests) {
         ok && refused
     });
     t.check("exec: execute permission, non-ELF files, directories", || {
-        let Ok(image) = fs::read("/usr/bin/probe") else { return false };
-        let copied = fs::write("/tmp/probe-copy", &image).is_ok();
+        let Ok(image) = fs::read("/FerNT/System32/probe") else { return false };
+        let copied = fs::write("/Temp/probe-copy", &image).is_ok();
         let kind = |p: &str| Command::new(p).args(["count", "0"]).status().map(|s| s.code()).map_err(|e| e.kind());
-        let no_x = kind("/tmp/probe-copy") == Err(ErrorKind::PermissionDenied);
-        let made_x = fs::set_permissions("/tmp/probe-copy", Permissions::from_mode(0o755)).is_ok();
-        let runs_from_tmpfs = kind("/tmp/probe-copy") == Ok(Some(0));
-        let script = fs::write("/tmp/exec-script", "neither ELF nor a script\n").is_ok()
-            && fs::set_permissions("/tmp/exec-script", Permissions::from_mode(0o755)).is_ok();
-        let not_elf = kind("/tmp/exec-script") == Err(ErrorKind::InvalidExecutable);
-        let dir = kind("/tmp") == Err(ErrorKind::PermissionDenied);
-        let _ = fs::remove_file("/tmp/probe-copy");
+        let no_x = kind("/Temp/probe-copy") == Err(ErrorKind::PermissionDenied);
+        let made_x = fs::set_permissions("/Temp/probe-copy", Permissions::from_mode(0o755)).is_ok();
+        let runs_from_tmpfs = kind("/Temp/probe-copy") == Ok(Some(0));
+        let script = fs::write("/Temp/exec-script", "neither ELF nor a script\n").is_ok()
+            && fs::set_permissions("/Temp/exec-script", Permissions::from_mode(0o755)).is_ok();
+        let not_elf = kind("/Temp/exec-script") == Err(ErrorKind::InvalidExecutable);
+        let dir = kind("/Temp") == Err(ErrorKind::PermissionDenied);
+        let _ = fs::remove_file("/Temp/probe-copy");
         println!("exec perms: copied {copied} no-x {no_x} made-x {made_x} tmpfs {runs_from_tmpfs} not-elf {not_elf} dir {dir}");
         copied && no_x && made_x && runs_from_tmpfs && script && not_elf && dir
     });
     t.check("exec: #! scripts run their interpreter", || {
-        const SCRIPT: &str = "/tmp/exec-shebang";
-        const OUT: &str = "/tmp/exec-shebang.out";
+        const SCRIPT: &str = "/Temp/exec-shebang";
+        const OUT: &str = "/Temp/exec-shebang.out";
         let _ = fs::remove_file(OUT);
         let run = |text: &str| {
             fs::write(SCRIPT, text)
@@ -187,7 +187,7 @@ pub fn run(t: &mut Tests) {
         };
         // AXIS takes the script's path as its argument; the #! line is a
         // comment to it.
-        let ran = run(&format!("#!/bin/axis\necho from-script > {OUT}\n"));
+        let ran = run(&format!("#!/FerNT/System32/axis\necho from-script > {OUT}\n"));
         let wrote = fs::read_to_string(OUT).is_ok_and(|t| t.trim() == "from-script");
         // The interpreter is searched like any program name.
         let _ = fs::remove_file(OUT);
@@ -195,7 +195,7 @@ pub fn run(t: &mut Tests) {
         let wrote_by_name = fs::read_to_string(OUT).is_ok_and(|t| t.trim() == "by-name");
         // The script's own arguments: $1, $#, and $@ as separate words.
         let _ = fs::remove_file(OUT);
-        let with_args = fs::write(SCRIPT, format!("#!/bin/axis\necho $1+$2+$# > {OUT}\nfor a in $@ {{\n    echo [$a] >> {OUT}\n}}\n"))
+        let with_args = fs::write(SCRIPT, format!("#!/FerNT/System32/axis\necho $1+$2+$# > {OUT}\nfor a in $@ {{\n    echo [$a] >> {OUT}\n}}\n"))
             .and_then(|_| Command::new(SCRIPT).args(["one", "two words"]).status())
             .map(|s| s.code())
             .map_err(|e| e.kind());
@@ -204,7 +204,7 @@ pub fn run(t: &mut Tests) {
         if !args_ok {
             println!("exec script arguments: {with_args:?} {args_text:?}");
         }
-        let missing = run("#!/bin/no-such-interpreter\n") == Err(ErrorKind::NotFound);
+        let missing = run("#!/FerNT/System32/no-such-interpreter\n") == Err(ErrorKind::NotFound);
         let itself = run(&format!("#!{SCRIPT}\n")).is_err();
         let _ = fs::remove_file(SCRIPT);
         let _ = fs::remove_file(OUT);
@@ -235,16 +235,16 @@ pub fn run(t: &mut Tests) {
     });
     t.check("exec: execve keeps pid, handles and cwd; replaces program and env", || {
         let _ = fs::remove_file(REPORT);
-        let Ok(child) = worker(&["exec-report", "/tmp/exec-handle.txt", REPORT]).spawn() else { return false };
+        let Ok(child) = worker(&["exec-report", "/Temp/exec-handle.txt", REPORT]).spawn() else { return false };
         let pid = child.id();
         let status = child.wait();
         let Some(r) = Report::read(REPORT) else { return false };
-        let handle_text = fs::read_to_string("/tmp/exec-handle.txt");
+        let handle_text = fs::read_to_string("/Temp/exec-handle.txt");
         println!("execve: status {status:?}, report pid {} cwd {} exe {}", r.get("pid"), r.get("cwd"), r.get("exe"));
         matches!(status, Ok(s) if s.success())
             && r.get("pid") == format!("{pid}")
-            && r.get("cwd") == "/tmp"
-            && r.get("exe") == "/usr/bin/probe"
+            && r.get("cwd") == "/Temp"
+            && r.get("exe") == "/FerNT/System32/probe"
             && r.all("arg") == ["probe", "report", REPORT, "after-exec"]
             && r.all("env").contains(&"FROM=worker")
             && r.get("handle3") == "ok"
@@ -263,6 +263,6 @@ pub fn run(t: &mut Tests) {
         || matches!(Command::new("probe").args(["chain", "5"]).status(), Ok(s) if s.code() == Some(42)),
     );
     let _ = fs::remove_file(REPORT);
-    let _ = fs::remove_file("/tmp/exec-handle.txt");
-    let _ = fs::remove_file("/tmp/exec-script");
+    let _ = fs::remove_file("/Temp/exec-handle.txt");
+    let _ = fs::remove_file("/Temp/exec-script");
 }

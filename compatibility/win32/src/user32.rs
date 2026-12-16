@@ -411,6 +411,8 @@ struct Gui {
     icons: BTreeMap<u64, Icon>,
     /// The window that has the clipboard open (Some(0): opened without one).
     clipboard_open: Option<u64>,
+    clipboard_owner: u64,
+    clipboard_listeners: Vec<u64>,
     /// The system clipboard as last reported by the compositor (registered
     /// formats resolved to this process's ids).
     clipboard: Vec<proto::ClipEntry>,
@@ -509,6 +511,8 @@ fn with<R>(f: impl FnOnce(&mut Gui) -> R) -> R {
             track_leave: Vec::new(),
             icons: BTreeMap::new(),
             clipboard_open: None,
+            clipboard_owner: 0,
+            clipboard_listeners: Vec::new(),
             clipboard: Vec::new(),
             clipboard_seq: 0,
             clipboard_own: Vec::new(),
@@ -1009,7 +1013,18 @@ impl Gui {
 
     /// Adopts clipboard contents reported by the compositor, resolving
     /// registered format names to this process's format ids.
+    fn notify_clipboard_listeners(&mut self) {
+        const WM_CLIPBOARDUPDATE: u32 = 0x031D;
+        let listeners = self.clipboard_listeners.clone();
+        for hwnd in listeners {
+            if self.windows.contains_key(&hwnd) {
+                self.post(hwnd, WM_CLIPBOARDUPDATE, 0, 0);
+            }
+        }
+    }
+
     fn set_clipboard(&mut self, seq: u32, entries: Vec<proto::ClipEntry>) {
+        let changed = self.clipboard_seq != seq;
         self.clipboard_seq = seq;
         self.clipboard = entries
             .into_iter()
@@ -1021,13 +1036,18 @@ impl Gui {
             })
             .collect();
         self.drop_clipboard_handles();
+        if changed {
+            self.notify_clipboard_listeners();
+        }
     }
 
     /// Replaces the system clipboard (local format ids; registered formats
     /// carry their names so other processes map them to their own ids).
     fn publish_clipboard(&mut self, entries: Vec<proto::ClipEntry>) {
+        self.clipboard_seq = self.clipboard_seq.wrapping_add(1);
         self.clipboard = entries.clone();
         self.drop_clipboard_handles();
+        self.notify_clipboard_listeners();
         let Some(c) = self.conn.as_mut() else { return };
         let wire: Vec<proto::ClipEntry> = entries
             .into_iter()
@@ -7735,13 +7755,18 @@ extern "win64" fn CloseClipboard() -> Bool {
 /// clipboard is cleared for everyone at once.
 extern "win64" fn EmptyClipboard() -> Bool {
     with(|g| {
-        if g.clipboard_open.is_none() {
+        let Some(owner) = g.clipboard_open else {
             return fail(ERROR_CLIPBOARD_NOT_OPEN, FALSE);
-        }
+        };
+        g.clipboard_owner = owner;
         g.clipboard_own.clear();
         g.publish_clipboard(Vec::new());
         TRUE
     })
+}
+
+extern "win64" fn GetClipboardOwner() -> u64 {
+    with(|g| g.clipboard_owner)
 }
 
 extern "win64" fn GetOpenClipboardWindow() -> u64 {
@@ -7779,6 +7804,12 @@ extern "win64" fn GetClipboardData(format: u32) -> u64 {
         let entries: Vec<_> = g.clipboard_own.iter().chain(g.clipboard.iter()).cloned().collect();
         let data = proto::clipboard_text_format(&entries, format)
             .or_else(|| (format == 15).then(|| proto::clipboard_hdrop(&entries)).flatten())
+            .or_else(|| {
+                entries
+                    .iter()
+                    .find(|e| e.format == format && (format == 8 || format == 2 || format >= 0xC000))
+                    .map(|e| e.data.clone())
+            })
             .or_else(|| {
                 (format == register_format("Preferred DropEffect"))
                     .then(|| proto::clipboard_file_effect(&entries))
@@ -7856,6 +7887,36 @@ pub(crate) extern "win64" fn GetClipboardFormatNameW(format: u32, buf: *mut u16,
 /// Clipboard formats share the atom table of registered window messages.
 extern "win64" fn RegisterClipboardFormatW(name: *const u16) -> u32 {
     RegisterWindowMessageW(name)
+}
+
+extern "win64" fn RegisterClipboardFormatA(name: *const u8) -> u32 {
+    let Some(w) = (unsafe { crate::path::ansi_to_wide(name) }) else {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    };
+    RegisterWindowMessageW(w.as_ptr())
+}
+
+extern "win64" fn AddClipboardFormatListener(hwnd: u64) -> Bool {
+    with(|g| {
+        if !g.windows.contains_key(&hwnd) {
+            return fail(ERROR_INVALID_WINDOW_HANDLE, FALSE);
+        }
+        if !g.clipboard_listeners.contains(&hwnd) {
+            g.clipboard_listeners.push(hwnd);
+        }
+        TRUE
+    })
+}
+
+extern "win64" fn RemoveClipboardFormatListener(hwnd: u64) -> Bool {
+    with(|g| {
+        if let Some(i) = g.clipboard_listeners.iter().position(|&h| h == hwnd) {
+            g.clipboard_listeners.remove(i);
+            TRUE
+        } else {
+            fail(ERROR_INVALID_WINDOW_HANDLE, FALSE)
+        }
+    })
 }
 
 extern "win64" fn EnumThreadWindows(thread: u32, proc_: u64, param: u64) -> Bool {
@@ -9437,6 +9498,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         OpenClipboard,
         CloseClipboard,
         EmptyClipboard,
+        GetClipboardOwner,
         GetOpenClipboardWindow,
         SetClipboardData,
         GetClipboardData,
@@ -9444,6 +9506,10 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         GetClipboardSequenceNumber,
         EnumClipboardFormats,
         GetClipboardFormatNameW,
+        RegisterClipboardFormatW,
+        RegisterClipboardFormatA,
+        AddClipboardFormatListener,
+        RemoveClipboardFormatListener,
         EnumDisplayDevicesW,
         EnumDisplaySettingsExW,
         EnumDisplaySettingsW,

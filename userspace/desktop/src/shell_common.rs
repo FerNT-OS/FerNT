@@ -12,7 +12,7 @@ use os_std::{env, fs, os};
 use prism_client::ui::Adapter;
 use prism_client::{Connection, Event, WindowSpec};
 
-pub const WATERMARK_FILE: &str = "/etc/fernt/watermark";
+pub const WATERMARK_FILE: &str = "/ProgramData/FerNT/watermark";
 
 /// The desktop watermark is shown on all channels except release builds,
 /// where it stays hidden until enabled in Settings.
@@ -233,7 +233,7 @@ pub const USER_UID: u32 = 1000;
 /// The administrators group ("sudo"), the desktop user's primary group: it
 /// may change the system settings.
 pub const ADMIN_GID: u32 = 27;
-pub const USER_HOME: &str = "/home/user";
+pub const USER_HOME: &str = "/Users/user";
 
 /// Drops root privileges (programs started by the shell run as root until
 /// they call this) and sets the user's environment.
@@ -264,8 +264,8 @@ pub struct AppEntry {
     pub group: String,
 }
 
-pub const APP_DIR: &str = "/system/share/applications";
-pub const DESKTOP_DIR: &str = "/home/user/Desktop";
+pub const APP_DIR: &str = "/FerNT/Share/Applications";
+pub const DESKTOP_DIR: &str = "/Users/user/Desktop";
 
 /// How often a running program looks whether the theme changed.
 pub const THEME_POLL_MS: u64 = 3000;
@@ -274,7 +274,7 @@ pub mod scheme;
 
 pub fn configured_theme() -> Theme {
     let mut theme = Theme::of(scheme::current());
-    let name = fs::read_to_string("/etc/fernt/accent").unwrap_or_default();
+    let name = fs::read_to_string("/ProgramData/FerNT/accent").unwrap_or_default();
     let (r, g, b) = match name.trim() {
         "Purple" => (160, 110, 240),
         "Pink" => (236, 92, 160),
@@ -420,7 +420,7 @@ pub fn load_apps() -> Vec<AppEntry> {
 /// names. A shortcut's own file name is the program's name.
 pub fn windows_apps() -> Vec<AppEntry> {
     let mut apps: Vec<AppEntry> = Vec::new();
-    let home = env::var("HOME").unwrap_or_else(|_| String::from("/home/user"));
+    let home = env::var("HOME").unwrap_or_else(|_| String::from("/Users/user"));
     let menus = [
         format!("{}/AppData/Roaming/Microsoft/Windows/Start Menu/Programs", home.trim_end_matches('/')),
         String::from("/ProgramData/Microsoft/Windows/Start Menu/Programs"),
@@ -778,7 +778,7 @@ pub fn human_duration(secs: u64) -> String {
 
 /// The configured time zone (`/etc/TZ`, a POSIX TZ string), UTC otherwise.
 pub fn system_tz() -> fernt_ui::time::Tz {
-    fs::read_to_string("/etc/TZ")
+    fs::read_to_string("/ProgramData/FerNT/System/TZ")
         .ok()
         .and_then(|s| fernt_ui::time::Tz::parse(s.trim()))
         .unwrap_or_else(fernt_ui::time::Tz::utc)
@@ -793,7 +793,7 @@ pub fn unix_now() -> i64 {
 
 /// The taskbar's pinned applications, one source file per line: an `.app`
 /// entry, a Windows shortcut or a program.
-pub const PINS_FILE: &str = "/home/user/.pinned";
+pub const PINS_FILE: &str = "/Users/user/.pinned";
 
 /// The entry a pinned source stands for (`None` once it is gone).
 pub fn load_pinned(source: &str) -> Option<AppEntry> {

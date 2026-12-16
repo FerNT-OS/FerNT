@@ -408,9 +408,9 @@ fn master_key(machine: bool) -> Result<[u8; 32], u32> {
         return Ok(k);
     }
     let file = if machine {
-        String::from("/etc/fernt/dpapi.key")
+        String::from("/ProgramData/FerNT/dpapi.key")
     } else {
-        let home = os_std::env::var("HOME").unwrap_or_else(|_| String::from("/home/user"));
+        let home = os_std::env::var("HOME").unwrap_or_else(|_| String::from("/Users/user"));
         alloc::format!("{}/.fernt-dpapi.key", home.trim_end_matches('/'))
     };
     let read = |f: &str| os_std::fs::read(f).ok().and_then(|d| <[u8; 32]>::try_from(d.as_slice()).ok());

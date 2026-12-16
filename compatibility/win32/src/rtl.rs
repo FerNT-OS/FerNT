@@ -3634,7 +3634,7 @@ fn cookie() -> u64 {
         return c;
     }
     let mut bytes = [0u8; 8];
-    let fresh = match os_sys::open("/dev/random", fernt_abi::OPEN_READ, 0) {
+    let fresh = match os_sys::open("/Device/random", fernt_abi::OPEN_READ, 0) {
         Ok(fd) => {
             let ok = os_sys::read_raw(fd, bytes.as_mut_ptr() as usize, 8) == Ok(8);
             let _ = os_sys::close(fd);

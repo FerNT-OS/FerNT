@@ -251,7 +251,7 @@ fn pipe_woken(cpu: u32, level: u64, spin: Duration) -> Woken {
 /// queued, the second one sleeps until the next event arrives.
 fn input_woken(cpu: u32, level: u64, spin: Duration) -> Woken {
     woken(cpu, level, spin, || {
-        let Ok(mut seat) = fs::File::open("/dev/input/seat0") else {
+        let Ok(mut seat) = fs::File::open("/Device/input/seat0") else {
             println!("prio2: /dev/input/seat0 cannot be opened");
             return false;
         };

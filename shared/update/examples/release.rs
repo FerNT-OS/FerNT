@@ -18,8 +18,8 @@ use std::io::Write;
 use std::path::Path;
 
 /// Where the installer's boot files sit in a live system's tree.
-const SETUP_ESP: &str = "system/share/fernt-setup/esp/";
-const SETUP_DIR: &str = "system/share/fernt-setup/";
+const SETUP_ESP: &str = "FerNT/Share/fernt-setup/esp/";
+const SETUP_DIR: &str = "FerNT/Share/fernt-setup/";
 
 fn octal(field: &[u8]) -> Result<u64, String> {
     let start = field.iter().position(|&b| b != b' ').unwrap_or(field.len());

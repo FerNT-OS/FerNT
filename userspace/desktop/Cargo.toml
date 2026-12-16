@@ -41,6 +41,12 @@ path = "src/bin/axis.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "appstore"
+path = "src/bin/appstore.rs"
+test = false
+bench = false
+
 [dependencies]
 fernt-abi = { path = "../../shared/abi" }
 os-std = { path = "../../runtime/os-std" }
@@ -57,5 +63,6 @@ fernt-filekit = { path = "../filekit" }
 fernt-media = { path = "../media" }
 fernt-shell = { path = "../shell" }
 fernt-7z = { path = "../../storage/sevenz" }
+fernt-web = { path = "../web" }
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 qrcodegen-no-heap = "1.8.1"

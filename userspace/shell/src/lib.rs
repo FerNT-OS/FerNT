@@ -180,12 +180,12 @@ mod tests {
 
     #[test]
     fn operators_need_no_spaces() {
-        let stages = parse("cat</fernt-seed/a|cat>/tmp/out").unwrap();
+        let stages = parse("cat</fernt-seed/a|cat>/Temp/out").unwrap();
         assert_eq!(stages.len(), 2);
         assert_eq!(stages[0].command, "cat");
         assert_eq!(stages[0].stdin.as_deref(), Some("/fernt-seed/a"));
         assert_eq!(stages[1].command, "cat");
-        assert_eq!(stages[1].stdout, Some(Redirect { path: String::from("/tmp/out"), append: false }));
+        assert_eq!(stages[1].stdout, Some(Redirect { path: String::from("/Temp/out"), append: false }));
     }
 
     #[test]

@@ -53,10 +53,10 @@ RUSTFLAGS='-C relocation-model=static -C code-model=small --cfg polyval_force_so
     $CARGO build --locked --release --target x86_64-unknown-none --target-dir "$TARGET/user" \
     -p fernt-apps -p fernt-desktop -p fernt-nettools -p fernt-win32 -p fernt-web
 
-install_dirs="init:bin worker:bin probe:usr/bin axis:bin firstboot:bin fetch:bin get:bin fernt-update:bin pkg:bin batteryd:bin i2chidd:bin
-prism:system/bin desktop:system/bin terminal:system/bin files:system/bin sysinfo:system/bin
-ping:bin net:bin netstat:bin dns:bin nc:bin timesync:bin wifi-watch:bin winrun:bin
-taskmgr:system/bin settings:system/bin setup:system/bin zen:system/bin open:bin run-app:system/bin elevate:bin edit:system/bin"
+install_dirs="init:FerNT/System32 worker:FerNT/System32 probe:FerNT/System32 axis:FerNT/System32 firstboot:FerNT/System32 fetch:FerNT/System32 get:FerNT/System32 fernt-update:FerNT/System32 pkg:FerNT/System32 batteryd:FerNT/System32 i2chidd:FerNT/System32
+prism:FerNT/System32 desktop:FerNT/System32 terminal:FerNT/System32 files:FerNT/System32 sysinfo:FerNT/System32
+ping:FerNT/System32 net:FerNT/System32 netstat:FerNT/System32 dns:FerNT/System32 nc:FerNT/System32 timesync:FerNT/System32 wifi-watch:FerNT/System32 winrun:FerNT/System32
+taskmgr:FerNT/System32 settings:FerNT/System32 setup:FerNT/System32 appstore:FerNT/System32 zen:FerNT/System32 open:FerNT/System32 run-app:FerNT/System32 elevate:FerNT/System32 edit:FerNT/System32"
 
 echo '==> validating user programs'
 for entry in $install_dirs; do
@@ -79,13 +79,14 @@ printf 'init.args=desktop live' > "$esp/EFI/FERNT/CMDLINE.TXT"
 
 echo '==> staging the installed system tree'
 stage="$(mktemp -d "$BUILD/rootfs-programs.XXXXXX")"
-mkdir -p "$stage/bin" "$stage/usr/bin" "$stage/system/bin"
+mkdir -p "$stage/FerNT/System32"
 python3 scripts/png2osxi.py graphics/assets/wallpaper/fernt-default.png "$BUILD/wallpaper-default.osxi"
-mkdir -p "$stage/system/share/wallpapers"
-cp "$BUILD/wallpaper-default.osxi" "$stage/system/share/wallpapers/default.osxi"
-mkdir -p "$stage/Windows/Fonts" "$stage/etc/fernt/registry"
-cp graphics/assets/fonts/windows/* "$stage/Windows/Fonts/"
-python3 scripts/seed-registry.py "$stage/etc/fernt/registry/machine.reg"
+mkdir -p "$stage/FerNT/Share/Wallpapers"
+cp "$BUILD/wallpaper-default.osxi" "$stage/FerNT/Share/Wallpapers/default.osxi"
+mkdir -p "$stage/FerNT/Fonts" "$stage/FerNT/System32" "$stage/ProgramData/FerNT/Registry"
+cp graphics/assets/fonts/windows/* "$stage/FerNT/Fonts/"
+python3 scripts/gen-system-dlls.py "$stage/FerNT/System32"
+python3 scripts/seed-registry.py "$stage/ProgramData/FerNT/Registry/machine.reg"
 
 # Windows applications (PE32+) for /bin/winrun, built with clang + lld and
 # the mingw-w64 import libraries; skipped when the toolchain is incomplete.
@@ -107,8 +108,8 @@ if command -v clang >/dev/null && [ -d "$winapps_libdir" ]; then
         for lib in "${lib_names[@]}"; do libs+=("-l$lib"); done
         run clang "${win_cflags[@]}" "$source" "${libs[@]}" -o "$winapps/$name.exe"
     done
-    mkdir -p "$stage/opt/apps"
-    cp "$winapps"/*.exe "$stage/opt/apps/"
+    mkdir -p "$stage/Program Files/Apps"
+    cp "$winapps"/*.exe "$stage/Program Files/Apps/"
 else
     echo '==> clang with mingw-w64 not found: Windows applications not built'
 fi
@@ -119,9 +120,12 @@ for entry in $install_dirs; do
     cp "$TARGET/user/x86_64-unknown-none/release/$bin" "$stage/$dir/$bin"
 done
 
+echo '==> building native PE32+ (.exe) programs'
+bash scripts/build-pe.sh "$stage/FerNT/System32"
+
 # The installer's payload: the boot files it writes to the new EFI system
 # partition (the kernel is stripped with the tree below).
-payload="$stage/system/share/fernt-setup/esp"
+payload="$stage/FerNT/Share/fernt-setup/esp"
 mkdir -p "$payload/EFI/BOOT" "$payload/EFI/FERNT"
 cp "$esp/EFI/BOOT/BOOTX64.EFI" "$payload/EFI/BOOT/BOOTX64.EFI"
 cp "$esp/EFI/FERNT/KERNEL.ELF" "$payload/EFI/FERNT/KERNEL.ELF"

@@ -33,8 +33,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use fernt_abi::media::{self as status, Disk, DiskState, Volume};
 use fernt_abi::{Errno, MOUNT_READ_ONLY, OPEN_CREATE, OPEN_TRUNCATE, OPEN_WRITE};
 
-const STATUS_TMP: &str = "/run/media.status.tmp";
-const ROOTS: [&str; 2] = ["/media", "/run/media"];
+const STATUS_TMP: &str = "/ProgramData/FerNT/Run/media.status.tmp";
+const ROOTS: [&str; 2] = ["/Media", "/ProgramData/FerNT/Run/media"];
 
 static MEDIA: KMutex<Vec<Disk>> = KMutex::new(Vec::new());
 /// One operation (mount, eject, removal) at a time.
@@ -171,7 +171,7 @@ fn mount_volume(cx: &Lookup, root: Option<&str>, dev: &Arc<dyn BlockDev>, fstype
         return None;
     }
     let flags = if read_only { MOUNT_READ_ONLY } else { 0 };
-    match vfs::mount_fs(&at, &format!("/dev/disks/{}", dev.name()), flags, fs.clone()) {
+    match vfs::mount_fs(&at, &format!(r"\Device\Disks\{}", dev.name()), flags, fs.clone()) {
         Ok(_) => {
             kprintln!("media: {} ({fstype}) mounted at {at}", dev.name());
             Some((label, at))

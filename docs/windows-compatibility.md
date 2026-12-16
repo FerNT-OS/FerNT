@@ -29,15 +29,22 @@ holds each Windows thread's TEB and is switched by the kernel. FS remains
 available to the FerNT runtime. Supported exceptions may resume through a
 registered vectored handler; unhandled faults terminate the FerNT process.
 
-The built-in system DLLs take precedence over DLL files; other DLLs are
-searched beside the executable and in the current directory. Missing DLLs
-and symbols produce a loader diagnostic before the entry point executes.
+The built-in Win32 modules are real PE32+ forwarder DLLs in
+`C:\FerNT\System32` (`/FerNT/System32`). Each wrapper exports the module's
+public names and ordinals and forwards them to a hidden width-agnostic
+built-in backend compiled into `winrun` (the `fernt.backend.*` modules).
+For 64-bit programs the System32 file is tried first and the built-in table
+is the fallback; PE32 programs use the built-in table directly. Other DLLs
+are searched beside the executable and in the current directory. Missing
+DLLs and symbols produce a loader diagnostic before the entry point
+executes. The generator `scripts/gen-system-dlls.py` derives the PE files
+from the same export scan used by `winparity.py`.
 
 | Module | Implemented subset |
 |---|---|
 | ntdll | File/section/memory operations, thread creation and waits, process/time queries, last-error/status helpers, events/mutants/semaphores/tokens by native names, NtDuplicateObject (this process), Zw* aliases of the Nt entry points |
 | kernel32 / kernelbase | Console and synchronous file I/O, handles, process/thread identity and exit, threads, events/mutexes/semaphores/waits, TLS, virtual memory/heap, clocks, environment/arguments, dynamic DLL loading, strings and UTF conversion |
-| kernel32 volume APIs | C: root volume information/capacity, drive enumeration, UTF-16 FindFirstFile/FindNextFile/FindClose with ASCII-insensitive wildcards |
+| kernel32 volume APIs | Mounted-volume drive letters (`C:` is `/`, real extra mounts get `D:`..`Z:`), volume information/capacity, volume/device paths and drive/volume enumeration, UTF-16 FindFirstFile/FindNextFile/FindClose with ASCII-insensitive wildcards |
 | user32 / gdi32 | Top-level PRISM windows, message queues, paint/input/timers, software GDI text/brushes/pens/rectangles, MB_OK and MB_OKCANCEL dialogs |
 | ws2_32 | IPv4 TCP/UDP sockets, bind/connect/listen/accept, send/receive, basic socket options, DNS/getaddrinfo and ordinal imports |
 | setupapi | Read-only ALLCLASSES/PRESENT inventory from real kernel PCI functions and attached HID inputs; descriptions, classes, hardware IDs, locations |
@@ -381,8 +388,8 @@ the program draws itself remain unsupported.
 DirectWrite exposes the original IDWriteFactory font/file/face APIs,
 custom font loaders, metrics, character maps, TrueType, CFF and default-instance CFF2 outlines and glyph
 coverage rasterization. The bundled unmodified Lato and KaTeX fonts and
-their SIL OFL license are in `graphics/assets/fonts/windows`; registry
-substitutes map common Windows family names to them. There is no hinting,
+their SIL OFL license are in `graphics/assets/fonts/windows` and install to
+`C:\FerNT\Fonts`; registry substitutes map common Windows family names to them. There is no hinting,
 ClearType subpixel filtering, custom variation-axis selection, DirectWrite text
 layout/analysis or newer factory interface support. Existing GDI atlas
 fonts remain separate from these DirectWrite font faces.
@@ -395,11 +402,14 @@ same page they execute from, and writable executable shared/file sections,
 remain unsupported. JIT code patching and execution require external
 synchronization as on Windows.
 
-C: maps to `/`; other drive letters and UNC paths are rejected. Mounted
-filesystems are available through paths such as `C:\boot` and `C:\tmp`.
-Disk Utility currently lists C:; it does not manage partitions. Device
-Manager reports FerNT's PCI/input inventory, not all Windows PnP properties.
-Network Center supports IPv4; custom ICMP IP options fail explicitly.
+`C:` maps to the FerNT root `/`; mounted volumes get the next free letters
+`D:`..`Z:` in mount order. Virtual file systems (`/boot`, `/tmp`, `/run`,
+`/proc`, `/sys`, `/dev`) and `/run/media` stay reachable below `C:`.
+Drive-relative and absolute paths follow Windows rules; UNC paths and
+unknown drive letters are rejected. Disk Utility lists the drive roots and
+does not manage partitions. Device Manager reports FerNT's PCI/input
+inventory, not all Windows PnP properties. Network Center supports IPv4;
+custom ICMP IP options fail explicitly.
 
 ## File system preparation (VFS)
 

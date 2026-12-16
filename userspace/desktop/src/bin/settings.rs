@@ -56,10 +56,10 @@ const SIDEBAR: u32 = 240;
 /// Programs listed at once in the Applications section.
 const PROGRAM_ROWS: usize = 8;
 /// Written by the update daemon (root) and read here.
-const UPDATE_STATUS: &str = "/run/update.status";
+const UPDATE_STATUS: &str = "/ProgramData/FerNT/Run/update.status";
 /// Where Settings asks the daemon (`fernt-update --daemon`, root) for a check
 /// (`check`) or an installation (`install`); the daemon removes it.
-const UPDATE_REQUEST: &str = "/etc/fernt/update.request";
+const UPDATE_REQUEST: &str = "/ProgramData/FerNT/update.request";
 
 /// State of the system update service: (state, version, detail).
 fn update_state() -> (String, String, String) {
@@ -71,10 +71,10 @@ fn update_state() -> (String, String, String) {
 
 /// What to tell the user about the update service.
 fn update_text() -> String {
-    if fs::metadata("/etc/fernt/installed").is_err() {
+    if fs::metadata("/ProgramData/FerNT/installed").is_err() {
         return String::from("Updates are only available on an installed system");
     }
-    if fs::metadata("/etc/fernt/update.conf").is_err() {
+    if fs::metadata("/ProgramData/FerNT/update.conf").is_err() {
         return String::from("Updates are not configured (no /etc/fernt/update.conf)");
     }
     let (state, version, detail) = update_state();
@@ -244,7 +244,7 @@ fn slider_value(row: Rect, x: i32, min: u32, max: u32) -> u32 {
 
 /// Output volume and mute from the kernel's `/run/audio.status`.
 fn mixer_state() -> Option<(u32, bool)> {
-    let status = fs::read_to_string("/run/audio.status").ok()?;
+    let status = fs::read_to_string("/ProgramData/FerNT/Run/audio.status").ok()?;
     let field = |k: &str| status.lines().find_map(|l| l.strip_prefix(k).map(str::trim));
     field("device=")?;
     Some((field("volume=").and_then(|v| v.parse().ok()).unwrap_or(0), field("mute=") == Some("1")))
@@ -254,7 +254,7 @@ fn set_mixer(volume: u32, muted: bool) -> Result<(), os_std::error::Error> {
     use os_std::io::Write;
     fs::OpenOptions::new()
         .write(true)
-        .open("/dev/mixer")
+        .open("/Device/mixer")
         .and_then(|mut f| f.write_all(format!("volume={}\nmute={}\n", volume.min(100), muted as u8).as_bytes()))
 }
 
@@ -312,7 +312,7 @@ fn read_raw(path: &str) -> String {
 }
 
 fn write(path: &str, value: &str) -> String {
-    let _ = fs::create_dir("/etc/fernt");
+    let _ = fs::create_dir("/ProgramData/FerNT");
     match fs::write(path, format!("{value}\n").as_bytes()) {
         Ok(()) => {
             println!("settings: saved {path}={value}");
@@ -324,7 +324,7 @@ fn write(path: &str, value: &str) -> String {
 
 /// Writes `contents` to `path`; `done` on success, the reason otherwise.
 fn save(path: &str, contents: &str, done: &str) -> String {
-    let _ = fs::create_dir("/etc/fernt");
+    let _ = fs::create_dir("/ProgramData/FerNT");
     match fs::write(path, contents.as_bytes()) {
         Ok(()) => {
             println!("settings: saved {path}={}", contents.trim_end().replace('\n', " "));
@@ -346,7 +346,7 @@ struct Cards {
 
 impl Cards {
     fn read() -> Cards {
-        let status = read("/run/audio.status");
+        let status = read("/ProgramData/FerNT/Run/audio.status");
         let mut cards = Cards { outputs: Vec::new(), inputs: Vec::new(), output: String::new(), input: String::new() };
         for line in status.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
@@ -368,21 +368,21 @@ impl Cards {
 /// `/etc/fernt/audio`, which keeps one line per direction.
 fn choose_card(key: &str, card: &str) -> String {
     let line = format!("{key}={card}\n");
-    if let Err(e) = fs::OpenOptions::new().write(true).open("/dev/mixer").and_then(|mut f| {
+    if let Err(e) = fs::OpenOptions::new().write(true).open("/Device/mixer").and_then(|mut f| {
         use os_std::io::Write;
         f.write_all(line.as_bytes())
     }) {
         return format!("Cannot switch to {card}: {e}");
     }
     let prefix = format!("{key}=");
-    let mut saved: Vec<String> = read("/etc/fernt/audio")
+    let mut saved: Vec<String> = read("/ProgramData/FerNT/audio")
         .lines()
         .filter(|l| !l.starts_with(prefix.as_str()) && !l.trim().is_empty())
         .map(String::from)
         .collect();
     saved.push(format!("{key}={card}"));
-    let _ = fs::create_dir("/etc/fernt");
-    match fs::write("/etc/fernt/audio", format!("{}\n", saved.join("\n")).as_bytes()) {
+    let _ = fs::create_dir("/ProgramData/FerNT");
+    match fs::write("/ProgramData/FerNT/audio", format!("{}\n", saved.join("\n")).as_bytes()) {
         Ok(()) => format!("{card} is now the default {key}"),
         Err(e) => format!("Switched to {card}, but cannot save /etc/fernt/audio: {e}"),
     }
@@ -475,7 +475,7 @@ impl Settings {
     fn model(&self) -> Option<Vec<Group>> {
         Some(match self.section {
             Section::Keyboard => {
-                let current = Layout::from_name(&read("/etc/fernt/keyboard")).unwrap_or(Layout::Us);
+                let current = Layout::from_name(&read("/ProgramData/FerNT/keyboard")).unwrap_or(Layout::Us);
                 let layouts = Layout::ALL
                     .iter()
                     .map(|l| Row::Radio(Act::Layout(*l), String::from(l.label()), *l == current))
@@ -493,7 +493,7 @@ impl Settings {
                 ]
             }
             Section::Mouse => {
-                let s = PointerSettings::parse(&read_raw("/etc/fernt/pointer"));
+                let s = PointerSettings::parse(&read_raw("/ProgramData/FerNT/pointer"));
                 vec![
                     Group::new(
                         "Pointer",
@@ -563,7 +563,7 @@ impl Settings {
             }
             Section::Power => self.power_model(),
             Section::DateTime => {
-                let zone = read("/etc/TZ");
+                let zone = read("/ProgramData/FerNT/System/TZ");
                 let o = ClockOptions::parse(&read_raw(ClockOptions::PATH));
                 vec![
                     Group::new(
@@ -796,13 +796,13 @@ impl Settings {
                 };
             }
             Slide::PointerSpeed => {
-                let mut s = PointerSettings::parse(&read_raw("/etc/fernt/pointer"));
+                let mut s = PointerSettings::parse(&read_raw("/ProgramData/FerNT/pointer"));
                 // Steps of 25 %: the difference between 137 % and 138 % is not felt.
                 let speed = ((value + SPEED_STEP / 2) / SPEED_STEP * SPEED_STEP)
                     .clamp(PointerSettings::MIN_SPEED, PointerSettings::MAX_SPEED);
                 if speed != s.speed {
                     s.speed = speed;
-                    self.status = save("/etc/fernt/pointer", &s.to_text(), &format!("Pointer speed {speed} %"));
+                    self.status = save("/ProgramData/FerNT/pointer", &s.to_text(), &format!("Pointer speed {speed} %"));
                 }
             }
         }
@@ -811,9 +811,9 @@ impl Settings {
     /// A switch or a choice was clicked.
     fn apply(&mut self, act: Act) {
         let pointer = |change: &dyn Fn(&mut PointerSettings), done: &str| {
-            let mut s = PointerSettings::parse(&read_raw("/etc/fernt/pointer"));
+            let mut s = PointerSettings::parse(&read_raw("/ProgramData/FerNT/pointer"));
             change(&mut s);
-            save("/etc/fernt/pointer", &s.to_text(), done)
+            save("/ProgramData/FerNT/pointer", &s.to_text(), done)
         };
         let clock = |change: &dyn Fn(&mut ClockOptions)| {
             let mut o = ClockOptions::parse(&read_raw(ClockOptions::PATH));
@@ -827,11 +827,15 @@ impl Settings {
         };
         self.status = match act {
             Act::Layout(l) => save(
-                "/etc/fernt/keyboard",
+                "/ProgramData/FerNT/keyboard",
                 &format!("{}\n", l.name()),
                 &format!("{}: applies within seconds", l.label()),
             ),
-            Act::Zone(i) => save("/etc/TZ", &format!("{}\n", ZONES[i].0), &format!("Time zone: {}", ZONES[i].1)),
+            Act::Zone(i) => save(
+                "/ProgramData/FerNT/System/TZ",
+                &format!("{}\n", ZONES[i].0),
+                &format!("Time zone: {}", ZONES[i].1),
+            ),
             Act::TwelveHour(on) => clock(&|o| o.twelve_hour = on),
             Act::ClockSeconds => clock(&|o| o.seconds = !o.seconds),
             Act::ClockDate => clock(&|o| o.date = !o.date),
@@ -1018,7 +1022,7 @@ impl App for Settings {
                         let r = Rect::new(c.x + 20 + i as i32 * 52, c.y + 80, 40, 40);
                         if inside(r, x, y) {
                             self.accent = i;
-                            self.status = write("/etc/fernt/accent", accent.0);
+                            self.status = write("/ProgramData/FerNT/accent", accent.0);
                             return true;
                         }
                     }
@@ -1032,7 +1036,7 @@ impl App for Settings {
                     for (i, r) in option_rows(c, WALLPAPERS.len(), c.y + 300).into_iter().enumerate() {
                         if inside(r, x, y) {
                             self.wallpaper = i;
-                            self.status = write("/etc/fernt/wallpaper", &format!("{i}"));
+                            self.status = write("/ProgramData/FerNT/wallpaper", &format!("{i}"));
                             return true;
                         }
                     }
@@ -1072,7 +1076,7 @@ impl App for Settings {
                         if h.is_empty() || h.len() > 63 || !h.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
                             String::from("A host name has 1-63 letters, digits or '-'")
                         } else {
-                            write("/etc/hostname", &h)
+                            write("/ProgramData/FerNT/System/hostname", &h)
                         };
                     redraw = true;
                 }
@@ -1081,7 +1085,7 @@ impl App for Settings {
                 let chosen = self.selected_program.and_then(|i| self.programs.get(i)).cloned();
                 if let (Some(program), Response::Activated(_)) = (chosen, self.uninstall.event(&ev, cx.focused)) {
                     // The uninstaller is the program's own: run as root like Settings.
-                    self.status = match Command::new("/bin/winrun").arg(&program.uninstaller).spawn() {
+                    self.status = match Command::new("/FerNT/System32/winrun").arg(&program.uninstaller).spawn() {
                         Ok(child) => format!("Started the uninstaller of {} (process {})", program.name, child.id()),
                         Err(e) => format!("Cannot start {}: {e}", program.uninstaller),
                     };
@@ -1089,7 +1093,7 @@ impl App for Settings {
                 }
             }
             Section::About => {
-                let can_ask = fs::metadata("/etc/fernt/installed").is_ok();
+                let can_ask = fs::metadata("/ProgramData/FerNT/installed").is_ok();
                 let available = update_state().0 == "available";
                 if matches!(self.check_update.event(&ev, cx.focused), Response::Activated(_)) {
                     self.status = if !can_ask {
@@ -1203,7 +1207,7 @@ impl App for Settings {
                 self.save_host.draw(p, cx.focused);
                 let si = os::sysinfo().ok();
                 let g2 = Self::group(p, Rect::new(c.x, c.y + 190, c.w, 26 + 3 * 40), "This computer");
-                Self::row(p, Rect::new(g2.x, g2.y, g2.w, 40), "Host name", &read("/etc/hostname"));
+                Self::row(p, Rect::new(g2.x, g2.y, g2.w, 40), "Host name", &read("/ProgramData/FerNT/System/hostname"));
                 Self::row(
                     p,
                     Rect::new(g2.x, g2.y + 40, g2.w, 40),
@@ -1422,7 +1426,7 @@ impl App for Settings {
                 p.text(FontKind::Display, c.x + 4, c.y + 40, "FerNT", t.text);
                 let g = Self::group(p, Rect::new(c.x, c.y + 110, c.w, 26 + 8 * 40), "Software");
                 let rows = [
-                    ("Version", read("/etc/fernt-release")),
+                    ("Version", read("/ProgramData/FerNT/System/fernt-release")),
                     ("Edition", String::from(env!("FERNT_EDITION_TITLE"))),
                     ("Channel", String::from(env!("FERNT_CHANNEL_ID"))),
                     ("Build", String::from(env!("FERNT_BUILD_TAG"))),
@@ -1431,7 +1435,7 @@ impl App for Settings {
                     ("Compositor", String::from("PRISM")),
                     (
                         "Windows programs",
-                        String::from(if fs::metadata("/bin/winrun").is_ok() {
+                        String::from(if fs::metadata("/FerNT/System32/winrun").is_ok() {
                             "winrun (PE32+, Win32 subset)"
                         } else {
                             "not installed"
@@ -1462,9 +1466,9 @@ impl App for Settings {
 }
 
 fn main() -> i32 {
-    let accent = read("/etc/fernt/accent");
-    let wallpaper: usize = read("/etc/fernt/wallpaper").parse().unwrap_or(0);
-    let host = read("/etc/hostname");
+    let accent = read("/ProgramData/FerNT/accent");
+    let wallpaper: usize = read("/ProgramData/FerNT/wallpaper").parse().unwrap_or(0);
+    let host = read("/ProgramData/FerNT/System/hostname");
     let mut hostname = TextField::new("");
     hostname.set_text(&host);
     // `settings <section>` opens at that section (the launcher's search).

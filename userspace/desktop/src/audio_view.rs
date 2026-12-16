@@ -393,7 +393,7 @@ pub fn play(mut dec: Box<dyn Decoder>, s: Arc<Shared>) {
             continue;
         }
         if card.is_none() {
-            match OpenOptions::new().write(true).open("/dev/audio") {
+            match OpenOptions::new().write(true).open("/Device/audio") {
                 Ok(f) => card = Some(f),
                 Err(e) => {
                     fail(&s, format!("cannot open the sound card: {e}"));
