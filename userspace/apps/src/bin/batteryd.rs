@@ -154,6 +154,9 @@ impl Extras {
         if !thermal.is_empty() || !self.thermal.is_empty() {
             publish(fernt_abi::THERMAL_STATUS_PATH, &thermal, &mut self.thermal, false);
         }
+        if let Some(active) = acpi.update_fans() {
+            println!("batteryd: {} ACPI fan(s) -> {}", acpi.fan_devices(), if active { "ON" } else { "OFF" });
+        }
         if let Some(open) = acpi.lid_open() {
             publish(fernt_abi::LID_STATUS_PATH, if open { "open\n" } else { "closed\n" }, &mut self.lid, true);
         }
