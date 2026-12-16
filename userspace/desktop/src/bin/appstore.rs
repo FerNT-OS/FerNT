@@ -465,6 +465,8 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter)
             };
             let mut sink = Unpack { root: partial.clone(), file: None, files: 0, bytes: 0 };
             if let Err(e) = fernt_7z::extract(src, base, &mut sink) {
+                let _ = fs::remove_dir_all(&partial);
+                let _ = fs::remove_file(ZEN_CACHE);
                 set_err(format!("Unpack failed: {e}"), &mut notify_tx);
                 return;
             }
@@ -839,7 +841,9 @@ impl App for AppStore {
             p.text(FontKind::Ui, pad + 16, y + 20, &reason, t.text_dim);
         }
         if let Stage::Failed(e) = &stage {
-            p.text(FontKind::Ui, pad, 492, &format!("Error: {e}"), fernt_gfx::rgb(240, 120, 120));
+            let fy = h as i32 - 36;
+            p.card(Rect::new(0, fy, w, 36), 0, t.raised, t.border);
+            p.text(FontKind::Ui, pad, fy + 10, &format!("Error: {e}"), fernt_gfx::rgb(240, 120, 120));
         }
     }
 }
