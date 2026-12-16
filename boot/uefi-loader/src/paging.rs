@@ -40,8 +40,8 @@ pub struct TableBuilder {
 pub fn tables_needed(hhdm_size: u64, kernel_span: u64) -> u64 {
     let gib = hhdm_size.div_ceil(GIB);
     let pdpts = gib.div_ceil(512);
-    // +2: kernel PDPT and PD; +1: a segment straddling a 2 MiB boundary.
-    1 + pdpts + gib + 2 + kernel_span.div_ceil(MIB2) + 1
+    // +3: kernel PDPT and up to 2 PDs (2 GiB range); +1: a segment straddling a 2 MiB boundary.
+    1 + pdpts + gib + 3 + kernel_span.div_ceil(MIB2) + 1
 }
 
 impl TableBuilder {
