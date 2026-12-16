@@ -24,6 +24,8 @@ fn main() -> i32 {
     let mut failures = 0u32;
     let mut last_recovery = None;
     let mut seq = 0u16;
+    let mut prev_rx_bytes = 0u64;
+    let mut prev_rx_packets = 0u64;
     loop {
         let iface = net::interfaces().unwrap_or_default().into_iter().find(|i| {
             i.flags & (IFF_WIRELESS | IFF_LINK) == (IFF_WIRELESS | IFF_LINK) && i.addr != [0; 4] && i.gateway != [0; 4]
@@ -63,11 +65,26 @@ fn main() -> i32 {
             gateway = i.gateway;
             verified = false;
             failures = 0;
+            prev_rx_bytes = i.rx_bytes;
+            prev_rx_packets = i.rx_packets;
         }
+        // If traffic is actively flowing over Wi-Fi (e.g. heavy download),
+        // never drop the link due to delayed ICMP replies.
+        if i.rx_bytes > prev_rx_bytes || i.rx_packets > prev_rx_packets {
+            prev_rx_bytes = i.rx_bytes;
+            prev_rx_packets = i.rx_packets;
+            verified = true;
+            failures = 0;
+            status("Gateway reachable (active traffic)");
+            thread::sleep(Duration::from_secs(30));
+            continue;
+        }
+        prev_rx_bytes = i.rx_bytes;
+        prev_rx_packets = i.rx_packets;
         seq = seq.wrapping_add(1);
         let answer = PingSocket::new()
             .and_then(|s| {
-                s.set_read_timeout(Some(Duration::from_secs(3)))?;
+                s.set_read_timeout(Some(Duration::from_secs(5)))?;
                 s.send(Ipv4Addr(gateway), seq, b"fernt-wifi-health")?;
                 let mut buf = [0u8; 64];
                 let reply = s.recv(&mut buf)?;
@@ -85,7 +102,7 @@ fn main() -> i32 {
             failures += 1;
             status("Gateway not responding");
             let now = start.elapsed().as_secs();
-            if failures >= 3 && last_recovery.is_none_or(|t| now.saturating_sub(t) >= 300) {
+            if failures >= 5 && last_recovery.is_none_or(|t| now.saturating_sub(t) >= 300) {
                 match fs::write("/ProgramData/FerNT/Run/wifi.reconnect", format!("automatic {now}\n")) {
                     Ok(()) => {
                         status("Reconnect requested");
