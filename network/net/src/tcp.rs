@@ -65,8 +65,8 @@ pub const DEFAULT_MSS: u16 = 536;
 /// Bytes buffered in each direction. The receive buffer is larger than the
 /// 64 KiB a window field can express; the window scale option advertises it,
 /// so a busy application (a browser parsing a page) does not stall the peer.
-pub const SEND_BUFFER: usize = 512 * 1024;
-pub const RECV_BUFFER: usize = 1024 * 1024;
+pub const SEND_BUFFER: usize = 1024 * 1024;
+pub const RECV_BUFFER: usize = 2 * 1024 * 1024;
 /// A blocked writer is woken once this much of the send buffer is free,
 /// not for every acknowledged segment (as Linux wakes at a third of its
 /// buffer): one wakeup then moves a useful amount of data.
