@@ -6,7 +6,7 @@
 param([string]$Version = '1.23.4b', [switch]$SkipBuild, [switch]$SkipFetch, [int]$TimeoutSec = 90,
       [ValidateRange(1024, 16384)][int]$MemoryMiB = 6144,
       [ValidateRange(1, 16)][int]$CpuCount = 4,
-      [ValidatePattern('^(https?://|file:///)[^\s,]+$')][string]$ProbeUrl = 'file:///C:/tmp/zen-probe-page.html',
+      [ValidatePattern('^(https?://|file:///)[^\s,]+$')][string]$ProbeUrl = 'file:///C:/Temp/zen-probe-page.html',
       [switch]$NetworkTrace, [switch]$Count, [switch]$Installed,
       # Leaves out the kernel's once-a-second statistics, which cost real
       # time on the serial port; use it to measure speed.

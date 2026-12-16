@@ -716,7 +716,7 @@ user_pref("network.connectivity-service.enabled", false);
         }
         zen.args(["/Program Files/Zen/zen.exe", "--no-remote", "-profile"]);
     }
-    let url = url.unwrap_or("file:///C:/tmp/zen-probe-page.html");
+    let url = url.unwrap_or("file:///C:/Temp/zen-probe-page.html");
     println!("zen-probe: URL {url}");
     if events {
         // TEMP clock-check: RDTSC fast clock vs kernel tick clock, once the
