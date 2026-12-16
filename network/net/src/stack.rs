@@ -2135,7 +2135,14 @@ impl Stack {
             return Resolve::Done(if addrs.is_empty() { Err(NetError::NameNotFound) } else { Ok(addrs) });
         }
         if self.dns_servers.is_empty() && !n.ends_with(".local") {
-            return Resolve::Done(Err(NetError::DnsFailure));
+            let has_route =
+                !self.routes.is_empty() && self.ifaces.iter().skip(1).any(|i| i.link_up && i.addr.is_some());
+            if has_route {
+                self.dns_servers.push(Ipv4Addr([1, 1, 1, 1]));
+                self.dns_servers.push(Ipv4Addr([8, 8, 8, 8]));
+            } else {
+                return Resolve::Done(Err(NetError::DnsFailure));
+            }
         }
         if self.queries.len() >= MAX_QUERIES {
             return Resolve::Done(Err(NetError::NoBuffers));
