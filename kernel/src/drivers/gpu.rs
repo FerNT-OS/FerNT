@@ -93,6 +93,25 @@ impl DmaBuffer {
         self.len == 0
     }
 
+    pub fn zeroed(len: usize) -> Result<Self, FirmwareError> {
+        if len == 0 {
+            return Err(FirmwareError::Empty);
+        }
+        if len > FIRMWARE_MAX_BYTES {
+            return Err(FirmwareError::TooLarge);
+        }
+        let pages = (len as u64).div_ceil(PAGE_SIZE);
+        let phys = alloc_frames_contiguous(pages, PAGE_SIZE, 1 << 32).ok_or(FirmwareError::NoMemory)?;
+        unsafe {
+            core::ptr::write_bytes(phys_to_virt(phys) as *mut u8, 0, (pages * PAGE_SIZE) as usize);
+        }
+        Ok(Self { phys, len, pages })
+    }
+
+    pub fn virt(&self) -> u64 {
+        phys_to_virt(self.phys)
+    }
+
     pub fn as_slice(&self) -> &[u8] {
         // SAFETY: the HHDM maps the owned contiguous frames and `len` bytes
         // were initialised in `from_bytes`.

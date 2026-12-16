@@ -232,7 +232,16 @@ fn load_firmware(dev: &pci::Device, identification: &fernt_nvidia::Identificatio
             Err(error) => kprintln!("nvidia: firmware {}: {}", spec.path, error.describe()),
         }
     }
-    let choice = gpu_support::runtime_select(loaded > 0, Err(fernt_gpu::CopyError::Unsupported));
+    let bringup = if loaded > 0 && missing == 0 {
+        use fernt_gpu::GpuCopyEngine as _;
+        match NvidiaCopyEngine::new(dev) {
+            Ok(mut eng) => eng.self_test(),
+            Err(e) => Err(e),
+        }
+    } else {
+        Err(fernt_gpu::CopyError::NotReady)
+    };
+    let choice = gpu_support::runtime_select(loaded > 0, bringup);
     let reason = choice.reason.map(|r| r.as_str()).unwrap_or("ready");
     let first = first_missing.unwrap_or("-");
     kprintln!(
@@ -269,4 +278,58 @@ fn describe_firmware(kind: fernt_nvidia::FirmwareKind, bytes: &[u8]) -> Result<S
         ));
     }
     Ok(format!("raw firmware image, {} bytes", bytes.len()))
+}
+
+/// NVIDIA BAR0 Falcon/GSP copy-engine bring-up implementing `fernt_gpu::GpuCopyEngine`.
+pub struct NvidiaCopyEngine {
+    bar0: u64,
+    _semaphore: gpu_support::DmaBuffer,
+    ready: bool,
+}
+
+impl NvidiaCopyEngine {
+    pub fn new(dev: &pci::Device) -> Result<Self, fernt_gpu::CopyError> {
+        let Some(Bar::Memory { base, size, .. }) = dev.bar(0) else {
+            return Err(fernt_gpu::CopyError::Unsupported);
+        };
+        let bar0 = crate::mem::map_mmio(base, size.min(0x20_0000)).map_err(|_| fernt_gpu::CopyError::Hardware)?;
+        let semaphore = gpu_support::DmaBuffer::zeroed(4096).map_err(|_| fernt_gpu::CopyError::NotReady)?;
+        Ok(Self { bar0, _semaphore: semaphore, ready: false })
+    }
+}
+
+impl fernt_gpu::GpuCopyEngine for NvidiaCopyEngine {
+    fn name(&self) -> &'static str {
+        "nvidia-ce0"
+    }
+
+    fn is_ready(&self) -> bool {
+        self.ready
+    }
+
+    fn self_test(&mut self) -> Result<(), fernt_gpu::CopyError> {
+        // Verify NV_PMC_BOOT_0 is non-zero and poll Falcon/GSP idle/ready bit.
+        let boot0 = unsafe { core::ptr::read_volatile(self.bar0 as *const u32) };
+        if boot0 == 0 || boot0 == 0xFFFF_FFFF {
+            return Err(fernt_gpu::CopyError::Hardware);
+        }
+        for _ in 0..100 {
+            let pmc_enable = unsafe { core::ptr::read_volatile((self.bar0 + 0x200) as *const u32) };
+            let falcon_idle = unsafe { core::ptr::read_volatile((self.bar0 + 0x11_004C) as *const u32) };
+            if pmc_enable != 0 && falcon_idle == 0 {
+                self.ready = true;
+                return Ok(());
+            }
+            timer::sleep_ms(1);
+        }
+        Err(fernt_gpu::CopyError::Timeout)
+    }
+
+    fn copy_buffer_to_fb(&mut self, request: &fernt_gpu::CopyRequest) -> Result<(), fernt_gpu::CopyError> {
+        request.validate()?;
+        if !self.ready {
+            return Err(fernt_gpu::CopyError::NotReady);
+        }
+        Err(fernt_gpu::CopyError::NotReady)
+    }
 }

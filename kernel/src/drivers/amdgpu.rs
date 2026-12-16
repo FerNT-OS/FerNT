@@ -152,7 +152,16 @@ fn load_firmware(dev: &pci::Device) {
             Err(error) => crate::kprintln!("amdgpu: firmware {}: {}", spec.path, error.describe()),
         }
     }
-    let choice = gpu_support::runtime_select(loaded > 0, Err(fernt_gpu::CopyError::Unsupported));
+    let bringup = if loaded > 0 && missing == 0 {
+        use fernt_gpu::GpuCopyEngine as _;
+        match AmdSdmaEngine::new(dev) {
+            Ok(mut eng) => eng.self_test(),
+            Err(e) => Err(e),
+        }
+    } else {
+        Err(fernt_gpu::CopyError::NotReady)
+    };
+    let choice = gpu_support::runtime_select(loaded > 0, bringup);
     let reason = choice.reason.map(|r| r.as_str()).unwrap_or("ready");
     let first = first_missing.unwrap_or("-");
     crate::kprintln!(
@@ -303,4 +312,112 @@ fn read_rom(dev: &pci::Device, size: u64) -> Option<Vec<u8>> {
     dev.addr.write32(ROM_BAR, original);
     dev.addr.write16(0x04, command);
     mapped.ok().map(|_| rom)
+}
+
+/// AMD SDMA0 ring-buffer copy engine implementing `fernt_gpu::GpuCopyEngine`.
+pub struct AmdSdmaEngine {
+    mmio: u64,
+    doorbell: u64,
+    ring: gpu_support::DmaBuffer,
+    fence: gpu_support::DmaBuffer,
+    wptr: u32,
+    ready: bool,
+}
+
+impl AmdSdmaEngine {
+    pub fn new(dev: &pci::Device) -> Result<Self, fernt_gpu::CopyError> {
+        let Some(Bar::Memory { base: mmio_base, size: mmio_size, .. }) = dev.bar(gpu::bar::MMIO_REGISTERS) else {
+            return Err(fernt_gpu::CopyError::Unsupported);
+        };
+        let Some(Bar::Memory { base: db_base, size: db_size, .. }) = dev.bar(gpu::bar::DOORBELL) else {
+            return Err(fernt_gpu::CopyError::Unsupported);
+        };
+        let mmio =
+            crate::mem::map_mmio(mmio_base, mmio_size.min(0x1_0000)).map_err(|_| fernt_gpu::CopyError::Hardware)?;
+        let doorbell =
+            crate::mem::map_mmio(db_base, db_size.min(0x1000)).map_err(|_| fernt_gpu::CopyError::Hardware)?;
+        let ring = gpu_support::DmaBuffer::zeroed(4096).map_err(|_| fernt_gpu::CopyError::NotReady)?;
+        let fence = gpu_support::DmaBuffer::zeroed(4096).map_err(|_| fernt_gpu::CopyError::NotReady)?;
+        Ok(Self { mmio, doorbell, ring, fence, wptr: 0, ready: false })
+    }
+
+    #[inline]
+    fn write_mmio(&self, offset: u32, val: u32) {
+        unsafe { core::ptr::write_volatile((self.mmio + offset as u64) as *mut u32, val) };
+    }
+
+    fn submit_dwords(&mut self, dwords: &[u32]) {
+        let ring_ptr = self.ring.virt() as *mut u32;
+        for &w in dwords {
+            let idx = (self.wptr as usize) & 1023;
+            unsafe { core::ptr::write_volatile(ring_ptr.add(idx), w) };
+            self.wptr = self.wptr.wrapping_add(1);
+        }
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        self.write_mmio(gpu::regs::SDMA0_BASE + 0x0085 * 4, self.wptr);
+        self.write_mmio(gpu::regs::SDMA0_BASE + 0x0086 * 4, 0);
+        unsafe { core::ptr::write_volatile(self.doorbell as *mut u64, self.wptr as u64) };
+    }
+}
+
+impl fernt_gpu::GpuCopyEngine for AmdSdmaEngine {
+    fn name(&self) -> &'static str {
+        "amdgpu-sdma0"
+    }
+
+    fn is_ready(&self) -> bool {
+        self.ready
+    }
+
+    fn self_test(&mut self) -> Result<(), fernt_gpu::CopyError> {
+        let rb_phys = self.ring.phys();
+        let fence_phys = self.fence.phys();
+        let fence_ptr = self.fence.virt() as *mut u32;
+        unsafe { core::ptr::write_volatile(fence_ptr, 0) };
+
+        // Program SDMA0 ring base, RPTR writeback, doorbell, and enable ring (log2(1024)=10).
+        self.write_mmio(gpu::regs::SDMA0_BASE + 0x0081 * 4, (rb_phys >> 8) as u32);
+        self.write_mmio(gpu::regs::SDMA0_BASE + 0x0082 * 4, (rb_phys >> 40) as u32);
+        self.write_mmio(gpu::regs::SDMA0_BASE + 0x0089 * 4, fence_phys as u32);
+        self.write_mmio(gpu::regs::SDMA0_BASE + 0x0088 * 4, (fence_phys >> 32) as u32);
+        self.write_mmio(gpu::regs::SDMA0_BASE + gpu::regs::SDMA_GFX_DOORBELL, 1 << 28);
+        self.write_mmio(gpu::regs::SDMA0_BASE + 0x0080 * 4, (10 << 1) | 1);
+
+        let pkt = gpu::sdma::fence(fence_phys, 0xFE47_5344);
+        self.submit_dwords(&pkt);
+        for _ in 0..100 {
+            if unsafe { core::ptr::read_volatile(fence_ptr) } == 0xFE47_5344 {
+                self.ready = true;
+                return Ok(());
+            }
+            crate::arch::timer::sleep_ms(1);
+        }
+        Err(fernt_gpu::CopyError::Timeout)
+    }
+
+    fn copy_buffer_to_fb(&mut self, request: &fernt_gpu::CopyRequest) -> Result<(), fernt_gpu::CopyError> {
+        request.validate()?;
+        if !self.ready {
+            return Err(fernt_gpu::CopyError::NotReady);
+        }
+        let row_bytes = request.width * u32::from(request.bytes_per_pixel);
+        for row in 0..request.height {
+            let src = request.src_phys + u64::from(row) * u64::from(request.src_stride);
+            let dst = request.dst_phys + u64::from(row) * u64::from(request.dst_stride);
+            let pkt = gpu::sdma::copy_linear(src, dst, row_bytes);
+            self.submit_dwords(&pkt);
+        }
+        let fence_phys = self.fence.phys();
+        let fence_ptr = self.fence.virt() as *mut u32;
+        unsafe { core::ptr::write_volatile(fence_ptr, 0) };
+        let fpkt = gpu::sdma::fence(fence_phys, 0xFE47_4350);
+        self.submit_dwords(&fpkt);
+        for _ in 0..100 {
+            if unsafe { core::ptr::read_volatile(fence_ptr) } == 0xFE47_4350 {
+                return Ok(());
+            }
+            crate::arch::timer::sleep_ms(1);
+        }
+        Err(fernt_gpu::CopyError::Timeout)
+    }
 }

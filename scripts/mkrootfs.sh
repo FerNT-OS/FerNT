@@ -35,6 +35,12 @@ if [ -d "$HERE/../drivers/bsd/firmware" ]; then
     find "$HERE/../drivers/bsd/firmware" -maxdepth 1 -type f -exec install -m 0644 -t "$R/FerNT/Firmware/" {} +
     chmod 0755 "$R/FerNT/Firmware"
 fi
+if [ -d "$HERE/../drivers/gpu/firmware" ]; then
+    mkdir -p "$R/FerNT/Firmware"
+    cp -a "$HERE/../drivers/gpu/firmware/." "$R/FerNT/Firmware/"
+    find "$R/FerNT/Firmware" -type d -exec chmod 0755 {} +
+    find "$R/FerNT/Firmware" -type f -exec chmod 0644 {} +
+fi
 if [ -d "$BIN/Program Files/Zen" ]; then
     mkdir -p "$R/Program Files/Zen"
     cp -a "$BIN/Program Files/Zen/." "$R/Program Files/Zen/"
