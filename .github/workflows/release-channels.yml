@@ -2,7 +2,9 @@ name: Release channels
 
 # Multi-channel builds and releases:
 #   push canary branch      -> FERNT_CHANNEL=canary, rolling canary-latest pre-release
-#   push main branch        -> FERNT_CHANNEL=dev, rolling dev-latest pre-release
+#   push dev branch         -> FERNT_CHANNEL=dev, rolling dev-latest pre-release
+#   push beta branch        -> FERNT_CHANNEL=beta, rolling beta-latest pre-release
+#   push preview branch     -> FERNT_CHANNEL=preview, rolling preview-latest pre-release
 #   tag v*-beta*            -> FERNT_CHANNEL=beta, tagged pre-release
 #   tag v*-preview* / v*-rc* -> FERNT_CHANNEL=preview, tagged pre-release
 #   tag v* (no suffix)      -> FERNT_CHANNEL=release, signed standard release
@@ -10,7 +12,7 @@ name: Release channels
 # shared/update/release.pub); it never enters the repository.
 on:
   push:
-    branches: [canary, main]
+    branches: [canary, dev, beta, preview]
     tags: ['v*']
 
 permissions:
@@ -56,12 +58,26 @@ jobs:
                 prerelease=true
                 title='FerNT Canary (rolling)'
                 ;;
-              main)
+              dev)
                 channel=dev
                 tag=dev-latest
                 rolling=true
                 prerelease=true
                 title='FerNT Developer Edition (rolling)'
+                ;;
+              beta)
+                channel=beta
+                tag=beta-latest
+                rolling=true
+                prerelease=true
+                title='FerNT Beta (rolling)'
+                ;;
+              preview)
+                channel=preview
+                tag=preview-latest
+                rolling=true
+                prerelease=true
+                title='FerNT Release Preview (rolling)'
                 ;;
               *)
                 echo "::error::unsupported branch '$branch' for channel releases"
