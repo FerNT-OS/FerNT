@@ -163,6 +163,54 @@ pub struct EngineSelection {
     pub reason: Option<UnavailableReason>,
 }
 
+/// Which vendor engine a native render backend drives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderVendor {
+    Amd,
+    Nvidia,
+}
+
+impl RenderVendor {
+    /// Name of the native backend for this vendor.
+    pub const fn backend_name(self) -> &'static str {
+        match self {
+            Self::Amd => "amdgpu-sdma0",
+            Self::Nvidia => "nvidia-ce0",
+        }
+    }
+}
+
+/// The render backend chosen after firmware loading and bring-up: the
+/// vendor's native engine only when its self-test passed, otherwise the
+/// software CPU/GOP path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RenderBackend {
+    pub native: bool,
+    pub name: &'static str,
+    pub reason: Option<UnavailableReason>,
+}
+
+/// Selects a render backend for a detected vendor, or the software path
+/// when no supported GPU was found.
+pub fn select_render_backend(
+    vendor: Option<RenderVendor>,
+    firmware_loaded: bool,
+    bringup: Result<(), CopyError>,
+) -> RenderBackend {
+    if vendor.is_none() {
+        return RenderBackend {
+            native: false,
+            name: "software (CPU/GOP)",
+            reason: Some(UnavailableReason::NoSupportedGpu),
+        };
+    }
+    let selection = select_engine(firmware_loaded, bringup);
+    match (selection.use_gpu, vendor) {
+        (true, Some(v)) => RenderBackend { native: true, name: v.backend_name(), reason: None },
+        _ => RenderBackend { native: false, name: "software (CPU/GOP)", reason: selection.reason },
+    }
+}
+
 /// Selects the GPU path only after firmware loaded and a copy-engine
 /// bring-up/self-test succeeded; otherwise returns the fallback reason.
 pub fn select_engine(firmware_loaded: bool, bringup: Result<(), CopyError>) -> EngineSelection {
@@ -353,6 +401,25 @@ mod tests {
         let mut bad = ok;
         bad.src_phys = u64::MAX - 3;
         assert_eq!(bad.validate(), Err(CopyError::InvalidArgument));
+    }
+
+    #[test]
+    fn render_backend_selection_prefers_native_only_after_self_test() {
+        let amd = select_render_backend(Some(RenderVendor::Amd), true, Ok(()));
+        assert_eq!(amd, RenderBackend { native: true, name: "amdgpu-sdma0", reason: None });
+        let nv = select_render_backend(Some(RenderVendor::Nvidia), true, Ok(()));
+        assert_eq!(nv.native, true);
+        assert_eq!(nv.name, "nvidia-ce0");
+        let no_fw = select_render_backend(Some(RenderVendor::Amd), false, Ok(()));
+        assert!(!no_fw.native);
+        assert_eq!(no_fw.name, "software (CPU/GOP)");
+        assert_eq!(no_fw.reason, Some(UnavailableReason::FirmwareMissing));
+        let failed = select_render_backend(Some(RenderVendor::Nvidia), true, Err(CopyError::Timeout));
+        assert!(!failed.native);
+        assert_eq!(failed.reason, Some(UnavailableReason::BringupTimeout));
+        let none = select_render_backend(None, true, Ok(()));
+        assert!(!none.native);
+        assert_eq!(none.reason, Some(UnavailableReason::NoSupportedGpu));
     }
 
     #[test]
