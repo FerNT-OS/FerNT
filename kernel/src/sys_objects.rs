@@ -569,6 +569,29 @@ pub fn display_flush_rects(rects: u64, count: u64) -> Result<u64, Errno> {
     crate::display::flush_rects(sched::current_pid(), &list).map(|_| 0)
 }
 
+pub fn display_gpu_fill(x: u64, y: u64, w: u64, h: u64, color: u64) -> Result<u64, Errno> {
+    let to_u32 = |v: u64| u32::try_from(v).map_err(|_| Errno::InvalidArgument);
+    crate::display::gpu_fill(sched::current_pid(), to_u32(x)?, to_u32(y)?, to_u32(w)?, to_u32(h)?, color as u32)
+        .map(|_| 0)
+}
+
+pub fn display_gpu_blit(src: u64, src_stride: u64, x: u64, y: u64, w: u64, h: u64) -> Result<u64, Errno> {
+    if src == 0 {
+        return Err(Errno::InvalidArgument);
+    }
+    let to_u32 = |v: u64| u32::try_from(v).map_err(|_| Errno::InvalidArgument);
+    crate::display::gpu_blit(
+        sched::current_pid(),
+        src,
+        to_u32(src_stride)?,
+        to_u32(x)?,
+        to_u32(y)?,
+        to_u32(w)?,
+        to_u32(h)?,
+    )
+    .map(|_| 0)
+}
+
 /// A `CURSOR_SIZE` x `CURSOR_SIZE` ARGB image at `image` (0 hides the cursor).
 pub fn display_cursor(image: u64, hot_x: u64, hot_y: u64) -> Result<u64, Errno> {
     let n = fernt_abi::ipc::CURSOR_SIZE as u64;

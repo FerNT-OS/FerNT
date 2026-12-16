@@ -21,6 +21,7 @@
 //! submit it after releasing it.
 
 use crate::drivers::virtio_gpu::{self, VirtioGpu};
+use crate::fixup::copy_from_user;
 use crate::mem::phys_to_virt;
 use crate::shm::SharedMemory;
 use crate::sync::IrqSpinLock;
@@ -521,6 +522,116 @@ pub fn flush_rects(pid: u64, rects: &[[u32; 4]]) -> Result<(), Errno> {
     };
     if let Err(e) = gpu.present_rects(resource, &list, stride) {
         crate::kprintln!("display: virtio-gpu present failed: {}", e.describe());
+    }
+    Ok(())
+}
+
+/// Maps a GPU backend error to the system call error the caller sees.
+fn gpu_error(error: fernt_gpu::CopyError) -> Errno {
+    match error {
+        fernt_gpu::CopyError::InvalidArgument => Errno::InvalidArgument,
+        fernt_gpu::CopyError::NoMemory => Errno::NoMemory,
+        fernt_gpu::CopyError::Timeout | fernt_gpu::CopyError::Hardware => Errno::Io,
+        fernt_gpu::CopyError::Unsupported | fernt_gpu::CopyError::NotReady => Errno::NotSupported,
+    }
+}
+
+/// The owner's linear scanout surface when it is the native GPU target.
+fn linear_surface(d: &Display, pid: u64) -> Result<fernt_gpu::LinearSurface, Errno> {
+    if d.owner != pid {
+        return Err(Errno::PermissionDenied);
+    }
+    let Output::Linear { phys } = &d.output else { return Err(Errno::NotSupported) };
+    let stride_bytes = d.stride.checked_mul(4).ok_or(Errno::InvalidArgument)?;
+    Ok(fernt_gpu::LinearSurface {
+        phys: *phys,
+        stride_bytes,
+        width: d.width,
+        height: d.height,
+        bytes_per_pixel: 4,
+        rgb: d.rgb,
+    })
+}
+
+/// Fills a rectangle of the owner's linear scanout surface through the
+/// native GPU backend. The CPU fallback is the caller's responsibility
+/// (NotSupported is returned while no engine is active).
+pub fn gpu_fill(pid: u64, x: u32, y: u32, w: u32, h: u32, color: u32) -> Result<(), Errno> {
+    let (surface, w, h) = {
+        let g = DISPLAY.lock();
+        let d = g.as_ref().ok_or(Errno::NotSupported)?;
+        let surface = linear_surface(d, pid)?;
+        if x >= d.width || y >= d.height || w == 0 || h == 0 {
+            return Err(Errno::InvalidArgument);
+        }
+        (surface, w.min(d.width - x), h.min(d.height - y))
+    };
+    if !crate::drivers::gpu::render_active() {
+        return Err(Errno::NotSupported);
+    }
+    crate::drivers::gpu::fill_rect(&surface, x, y, w, h, color).map_err(gpu_error)
+}
+
+/// Copies a rectangle of the owner's canonical source buffer to the linear
+/// scanout surface through the native GPU backend. Rows are staged in
+/// bounded chunks through the kernel GPU DMA manager; returns NotSupported
+/// when the CPU/GOP fallback is active (or the output is not linear).
+pub fn gpu_blit(pid: u64, src: u64, src_stride: u32, x: u32, y: u32, w: u32, h: u32) -> Result<(), Errno> {
+    if src == 0 || w == 0 || h == 0 {
+        return Err(Errno::InvalidArgument);
+    }
+    let (surface, w, h) = {
+        let g = DISPLAY.lock();
+        let d = g.as_ref().ok_or(Errno::NotSupported)?;
+        let surface = linear_surface(d, pid)?;
+        if x >= d.width || y >= d.height {
+            return Err(Errno::InvalidArgument);
+        }
+        (surface, w.min(d.width - x), h.min(d.height - y))
+    };
+    if !crate::drivers::gpu::render_active() {
+        return Err(Errno::NotSupported);
+    }
+    let right = x.checked_add(w).ok_or(Errno::InvalidArgument)?;
+    if src_stride < right {
+        return Err(Errno::InvalidArgument);
+    }
+    let src_stride_bytes = u64::from(src_stride).checked_mul(4).ok_or(Errno::InvalidArgument)?;
+    let row_bytes = u64::from(w) * 4;
+    const BAND_BYTES: u64 = 1024 * 1024;
+    if row_bytes > BAND_BYTES {
+        return Err(Errno::InvalidArgument);
+    }
+    let rows_per_band = (BAND_BYTES / row_bytes) as u32;
+    let mut pixels: Vec<u32> = Vec::new();
+    let mut done = 0u32;
+    while done < h {
+        let rows = (h - done).min(rows_per_band);
+        let count = (rows as usize).checked_mul(w as usize).ok_or(Errno::NoMemory)?;
+        pixels.clear();
+        pixels.resize(count, 0);
+        {
+            // SAFETY: the Vec holds count u32 pixels; the byte view covers it.
+            let bytes = unsafe { core::slice::from_raw_parts_mut(pixels.as_mut_ptr() as *mut u8, count * 4) };
+            for row in 0..rows as usize {
+                let source_row = u64::from(y)
+                    .checked_add(u64::from(done))
+                    .and_then(|row| row.checked_add(row as u64))
+                    .ok_or(Errno::InvalidArgument)?;
+                let offset = source_row
+                    .checked_mul(src_stride_bytes)
+                    .and_then(|offset| offset.checked_add(u64::from(x) * 4))
+                    .ok_or(Errno::InvalidArgument)?;
+                let address = src.checked_add(offset).ok_or(Errno::InvalidArgument)?;
+                let start = row * (w as usize) * 4;
+                copy_from_user(&mut bytes[start..start + (w as usize) * 4], address)?;
+            }
+        }
+        crate::drivers::gpu::copy_rect(&surface, x, y + done, w, rows, &pixels).map_err(|error| {
+            crate::kprintln!("display: GPU copy failed ({:?}); CPU fallback needed", error);
+            gpu_error(error)
+        })?;
+        done += rows;
     }
     Ok(())
 }

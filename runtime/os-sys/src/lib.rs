@@ -84,6 +84,18 @@ mod imp {
     }
 
     #[inline]
+    fn syscall6(n: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64) -> u64 {
+        let ret: u64;
+        // SAFETY: as in syscall1.
+        unsafe {
+            asm!("syscall", inlateout("rax") n => ret, in("rdi") a1, in("rsi") a2, in("rdx") a3,
+                 in("r10") a4, in("r8") a5, in("r9") a6,
+                 lateout("rcx") _, lateout("r11") _, options(nostack));
+        }
+        ret
+    }
+
+    #[inline]
     fn syscall0(n: u64) -> u64 {
         let ret: u64;
         // SAFETY: as in `syscall1`.
@@ -1006,6 +1018,21 @@ mod imp {
     /// Presents several changed rectangles `[x, y, w, h]` at once (owner only).
     pub fn display_flush_rects(rects: &[[u32; 4]]) -> Result<(), Errno> {
         decode(syscall2(nr::DISPLAY_FLUSH_RECTS, rects.as_ptr() as u64, rects.len() as u64)).map(|_| ())
+    }
+
+    /// Fills a rectangle of the display with one canonical 0x00RRGGBB color
+    /// through the native GPU render backend (owner only). NotSupported while
+    /// the CPU/GOP fallback is active.
+    pub fn display_gpu_fill(x: u32, y: u32, w: u32, h: u32, color: u32) -> Result<(), Errno> {
+        decode(syscall5(nr::DISPLAY_GPU_FILL, x as u64, y as u64, w as u64, h as u64, color as u64)).map(|_| ())
+    }
+
+    /// Copies a rectangle of canonical 0x00RRGGBB pixels from src (stride
+    /// src_stride pixels) to the display through the native GPU render
+    /// backend (owner only). NotSupported while the CPU/GOP fallback is active.
+    pub fn display_gpu_blit(src: *const u32, src_stride: u32, x: u32, y: u32, w: u32, h: u32) -> Result<(), Errno> {
+        decode(syscall6(nr::DISPLAY_GPU_BLIT, src as u64, src_stride as u64, x as u64, y as u64, w as u64, h as u64))
+            .map(|_| ())
     }
 
     /// Shows `image` (`CURSOR_SIZE` squared ARGB pixels) as the hardware

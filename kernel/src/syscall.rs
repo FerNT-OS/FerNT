@@ -544,6 +544,8 @@ extern "C" fn fernt_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
         nr::DISPLAY_FLUSH_RECTS => sys_objects::display_flush_rects(f.rdi, f.rsi),
         nr::DISPLAY_CURSOR => sys_objects::display_cursor(f.rdi, f.rsi, f.rdx),
         nr::DISPLAY_CURSOR_MOVE => sys_objects::display_cursor_move(f.rdi, f.rsi),
+        nr::DISPLAY_GPU_FILL => sys_objects::display_gpu_fill(f.rdi, f.rsi, f.rdx, f.r10, f.r8),
+        nr::DISPLAY_GPU_BLIT => sys_objects::display_gpu_blit(f.rdi, f.rsi, f.rdx, f.r10, f.r8, f.r9),
         nr::FAULT_HANDLER => crate::user_fault::register(f.rdi),
         nr::FAULT_RETURN => crate::user_fault::resume(f.rdi),
         nr::FIRMWARE => crate::firmware::syscall(f.rdi, f.rsi, f.rdx, f.r10, f.r8),

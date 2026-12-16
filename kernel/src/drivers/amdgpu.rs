@@ -152,16 +152,30 @@ fn load_firmware(dev: &pci::Device) {
             Err(error) => crate::kprintln!("amdgpu: firmware {}: {}", spec.path, error.describe()),
         }
     }
+    let mut ready_engine = None;
     let bringup = if loaded > 0 && missing == 0 {
         use fernt_gpu::GpuCopyEngine as _;
         match AmdSdmaEngine::new(dev) {
-            Ok(mut eng) => eng.self_test(),
+            Ok(mut eng) => match eng.self_test() {
+                Ok(()) => {
+                    ready_engine = Some(eng);
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            },
             Err(e) => Err(e),
         }
     } else {
         Err(fernt_gpu::CopyError::NotReady)
     };
     let choice = gpu_support::runtime_select(loaded > 0, bringup);
+    if choice.use_gpu {
+        if let Some(engine) = ready_engine {
+            if gpu_support::install_engine(gpu_support::NativeRenderEngine::Amd(engine)) {
+                crate::kprintln!("amdgpu: {}: SDMA0 retained as the active render engine", dev.addr);
+            }
+        }
+    }
     let backend = fernt_gpu::select_render_backend(
         Some(fernt_gpu::RenderVendor::Amd),
         loaded > 0,
