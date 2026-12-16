@@ -371,15 +371,16 @@ impl fernt_gpu::GpuCopyEngine for AmdSdmaEngine {
 
     fn self_test(&mut self) -> Result<(), fernt_gpu::CopyError> {
         let rb_phys = self.ring.phys();
-        let fence_phys = self.fence.phys();
-        let fence_ptr = self.fence.virt() as *mut u32;
+        let rptr_phys = self.fence.phys();
+        let fence_phys = rptr_phys + 8;
+        let fence_ptr = (self.fence.virt() + 8) as *mut u32;
         unsafe { core::ptr::write_volatile(fence_ptr, 0) };
 
         // Program SDMA0 ring base, RPTR writeback, doorbell, and enable ring (log2(1024)=10).
         self.write_mmio(gpu::regs::SDMA0_BASE + 0x0081 * 4, (rb_phys >> 8) as u32);
         self.write_mmio(gpu::regs::SDMA0_BASE + 0x0082 * 4, (rb_phys >> 40) as u32);
-        self.write_mmio(gpu::regs::SDMA0_BASE + 0x0089 * 4, fence_phys as u32);
-        self.write_mmio(gpu::regs::SDMA0_BASE + 0x0088 * 4, (fence_phys >> 32) as u32);
+        self.write_mmio(gpu::regs::SDMA0_BASE + 0x0089 * 4, rptr_phys as u32);
+        self.write_mmio(gpu::regs::SDMA0_BASE + 0x0088 * 4, (rptr_phys >> 32) as u32);
         self.write_mmio(gpu::regs::SDMA0_BASE + gpu::regs::SDMA_GFX_DOORBELL, 1 << 28);
         self.write_mmio(gpu::regs::SDMA0_BASE + 0x0080 * 4, (10 << 1) | 1);
 

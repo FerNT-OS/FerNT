@@ -489,7 +489,9 @@ impl Stack {
                 i.link_up = up;
                 // Reacquire configuration after a link change: Wi-Fi may have
                 // rejoined a different network while the old lease is valid.
-                restart = up && i.dhcp.is_some();
+                // An interface configured for DHCP restarts even when its
+                // client was dropped, so a lost lease is rediscovered.
+                restart = up && (i.dhcp.is_some() || i.method == ConfigMethod::Dhcp);
                 if up {
                     i.arp.flush();
                 }
@@ -930,7 +932,12 @@ impl Stack {
         let broadcast = h.dst.is_broadcast() || subnet_broadcast;
         let to_us = self.is_local(h.dst) && (iface == 0 || !h.dst.is_loopback());
         // While unconfigured, DHCP replies may be unicast to the offered address.
-        let dhcp_unicast = unconfigured && h.protocol == PROTO_UDP;
+        // Only DHCP ports count here: otherwise any UDP datagram to an address
+        // the interface does not have would be delivered while no lease exists.
+        let dhcp_unicast = unconfigured
+            && h.protocol == PROTO_UDP
+            && payload.len() >= 4
+            && (be16(payload, 2) == dhcp::CLIENT_PORT || be16(payload, 2) == dhcp::SERVER_PORT);
         if !(to_us || broadcast || dhcp_unicast) {
             self.stats.ip_not_for_us += 1;
             return;
@@ -2446,9 +2453,10 @@ impl Stack {
                         let len = be16(&q.reply, 0) as usize;
                         if q.reply.len() >= 2 + len {
                             let msg = q.reply[2..2 + len].to_vec();
-                            if !self.dns_reply(qid, &msg, true) && self.queries.contains_key(&qid) {
-                                self.finish_query(qid, Err(NetError::DnsFailure));
-                            }
+                            // A message that does not settle the lookup leaves the
+                            // query to the deadline path, which rotates servers;
+                            // aborting it here would kill the retry.
+                            self.dns_reply(qid, &msg, true);
                             continue;
                         }
                     }

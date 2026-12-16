@@ -248,9 +248,9 @@ extern "win64" fn vkCreateSwapchainKHR(_dev: u64, info: *const u8, _alloc: *cons
     if info.is_null() || out.is_null() {
         return VK_ERROR_INITIALIZATION_FAILED;
     }
-    let surf = unsafe { *(info.add(24) as *const u64) };
-    let w = unsafe { *(info.add(40) as *const u32) }.max(1);
-    let h = unsafe { *(info.add(44) as *const u32) }.max(1);
+    let surf = unsafe { *(info.add(16) as *const u64) };
+    let w = unsafe { *(info.add(36) as *const u32) }.max(1);
+    let h = unsafe { *(info.add(40) as *const u32) }.max(1);
     let id = with(|s| {
         let hwnd = s.surfaces.get(&surf).copied().unwrap_or(0);
         let id = s.alloc_id();
@@ -302,8 +302,8 @@ extern "win64" fn vkCmdClearColorImage(
 
 extern "win64" fn vkQueuePresentKHR(_q: u64, info: *const u8) -> i32 {
     if !info.is_null() {
-        let count = unsafe { *(info.add(24) as *const u32) };
-        let scs = unsafe { *(info.add(32) as *const *const u64) };
+        let count = unsafe { *(info.add(32) as *const u32) };
+        let scs = unsafe { *(info.add(40) as *const *const u64) };
         if count > 0 && !scs.is_null() {
             let sc = unsafe { *scs };
             with(|s| {

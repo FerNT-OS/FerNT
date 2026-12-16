@@ -315,8 +315,8 @@ impl Xhci {
             }
             Op::Write => {
                 let cdb = write_cdb(request.lba, len / SECTOR_SIZE);
-                let data = request.data.lock();
-                self.scsi(request.slot, &cdb, false, len, Some(&data))?;
+                let copy = request.data.lock().to_vec();
+                self.scsi(request.slot, &cdb, false, len, Some(&copy))?;
             }
             Op::Flush => {
                 let cdb = [SCSI_SYNC_CACHE_10, 0, 0, 0, 0, 0, 0, 0, 0, 0];

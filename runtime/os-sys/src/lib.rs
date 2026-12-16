@@ -544,7 +544,7 @@ mod imp {
             return None;
         }
         let step = CAL_STEP.load(Ordering::Relaxed);
-        let delta = rdtsc().wrapping_sub(CAL_TSC.load(Ordering::Relaxed));
+        let delta = rdtsc().saturating_sub(CAL_TSC.load(Ordering::Relaxed));
         Some((((delta as u128) * step as u128) >> 32) as u64)
     }
 

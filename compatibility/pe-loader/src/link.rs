@@ -372,6 +372,10 @@ impl<'s, H: Host> Linker<'s, H> {
                     self.host.release(m.base, size as u64);
                 }
             }
+            // Surviving modules may still point at the drained indices.
+            for m in self.modules.iter_mut() {
+                m.deps.retain(|&d| d < first);
+            }
             self.cycles.truncate(cycles);
         }
         result

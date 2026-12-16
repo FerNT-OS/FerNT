@@ -5,7 +5,9 @@
 
 #![allow(non_snake_case)]
 
-use crate::error::{ERROR_ACCESS_DENIED, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED};
+use crate::error::{
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+};
 
 const ERROR_SERVICE_ALREADY_RUNNING: u32 = 1056;
 const ERROR_SERVICE_DOES_NOT_EXIST: u32 = 1060;
@@ -277,20 +279,24 @@ extern "win64" fn StartServiceW(h: u64, _argc: u32, _argv: *const u64) -> i32 {
     if rec.start_type == 4 {
         return fail(1058, 0); // ERROR_SERVICE_DISABLED
     }
-    if !rec.bin_path.is_empty() {
-        if let Ok((fernt, true)) = crate::kernel32::locate(&rec.bin_path) {
-            let mut cmd = os_std::process::Command::new(if fernt.to_ascii_lowercase().ends_with(".exe") {
-                "/FerNT/System32/winrun"
-            } else {
-                &fernt
-            });
-            if fernt.to_ascii_lowercase().ends_with(".exe") {
-                cmd.arg(&fernt);
-            }
-            if let Ok(child) = cmd.spawn() {
-                rec.pid = child.id() as u32;
-            }
-        }
+    if rec.bin_path.is_empty() {
+        return fail(ERROR_FILE_NOT_FOUND, 0);
+    }
+    let fernt = match crate::kernel32::locate(&rec.bin_path) {
+        Ok((fernt, true)) => fernt,
+        _ => return fail(ERROR_FILE_NOT_FOUND, 0),
+    };
+    let mut cmd = os_std::process::Command::new(if fernt.to_ascii_lowercase().ends_with(".exe") {
+        "/FerNT/System32/winrun"
+    } else {
+        &fernt
+    });
+    if fernt.to_ascii_lowercase().ends_with(".exe") {
+        cmd.arg(&fernt);
+    }
+    match cmd.spawn() {
+        Ok(child) => rec.pid = child.id() as u32,
+        Err(_) => return fail(ERROR_ACCESS_DENIED, 0),
     }
     rec.state = SERVICE_RUNNING;
     save_service(&rec);

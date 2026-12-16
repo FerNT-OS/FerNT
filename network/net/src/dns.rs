@@ -249,7 +249,7 @@ pub fn chase(qname: &str, answers: &[Record]) -> Result<Option<Answer>, DnsError
             let t = addrs.iter().map(|a| a.1).min().unwrap_or(0).min(ttl);
             return Ok(Some(Answer { canonical: name, addrs: addrs.into_iter().map(|a| a.0).collect(), ttl: t }));
         }
-        let next = answers.iter().find(|r| r.name == name).and_then(|r| match &r.data {
+        let next = answers.iter().filter(|r| r.name == name).find_map(|r| match &r.data {
             Data::Cname(c) => Some((c.clone(), r.ttl)),
             _ => None,
         });

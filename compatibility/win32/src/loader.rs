@@ -1775,7 +1775,7 @@ pub fn load_library(name: &str) -> Result<u64, u32> {
         l.state[root].pending_loads -= 1;
         if let Err(failed) = attached {
             l.state[root].refs = drop_ref(l.state[root].refs);
-            for (base, _, _, _) in &todo[failed + 1..] {
+            for (base, _, _, _) in &todo[failed..] {
                 if let Some(i) = l.linker.modules.iter().position(|m| m.base == *base) {
                     l.state[i].attached = false;
                 }

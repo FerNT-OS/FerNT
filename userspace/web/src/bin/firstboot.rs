@@ -93,8 +93,10 @@ fn main() -> i32 {
     } else {
         log.line("nothing to do");
     }
-    if let Err(e) = fs::write(STATE, new_state.as_bytes()) {
-        log.line(&format!("cannot record the state in {STATE}: {e}"));
+    if !new_state.is_empty() {
+        if let Err(e) = fs::write(STATE, new_state.as_bytes()) {
+            log.line(&format!("cannot record the state in {STATE}: {e}"));
+        }
     }
     println!("FIRSTBOOT_RESULT ok");
     0
