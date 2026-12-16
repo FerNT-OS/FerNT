@@ -549,11 +549,12 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter)
                 .args([VCREDIST_CACHE, "/install", "/quiet", "/norestart"])
                 .status()
                 .is_ok_and(|s| s.success());
-            let _ = fs::write(
-                "/ProgramData/FerNT/vcredist.installed",
-                if ok { b"1\n".as_slice() } else { b"cached\n".as_slice() },
-            );
-            println!("appstore: VC++ Redistributable x64 setup finished (ok={ok})");
+            if !ok {
+                set_err(String::from("VC++ Redistributable install failed"), &mut notify_tx);
+                return;
+            }
+            let _ = fs::write("/ProgramData/FerNT/vcredist.installed", b"1\n".as_slice());
+            println!("appstore: VC++ Redistributable x64 setup finished");
         }
         AppId::GpuFirmware => return,
     }
@@ -667,11 +668,31 @@ impl App for AppStore {
         }
         if Self::is_pwsh_installed() && matches!(self.uninstall_pwsh.event(&ev, false), Response::Activated(_)) {
             let _ = fs::remove_dir_all(PWSH_DIR);
+            let _ = fs::remove_file("/FerNT/Share/Applications/97-pwsh.app");
+            let _ = fs::remove_file("/Users/user/Desktop/97-pwsh.app");
             return true;
         }
         if let Ui::Wheel { dy, .. } = ev {
             let errors = self.shared.lock().map(|g| g.firmware_errors.len()).unwrap_or(0);
-            self.scroll = (self.scroll - dy * 24).clamp(0, 160 + errors as i32 * 44);
+            let next = (self.scroll - dy * 24).clamp(0, 160 + errors as i32 * 44);
+            if next != self.scroll {
+                // Move the buttons with the scroll until the next layout, so a
+                // click right after the wheel still hits them.
+                let d = self.scroll - next;
+                for b in [
+                    &mut self.zen_btn,
+                    &mut self.uninstall_zen,
+                    &mut self.vscode_btn,
+                    &mut self.uninstall_vscode,
+                    &mut self.pwsh_btn,
+                    &mut self.uninstall_pwsh,
+                    &mut self.vcredist_btn,
+                    &mut self.gpu_btn,
+                ] {
+                    b.rect.y += d;
+                }
+                self.scroll = next;
+            }
             return true;
         }
         false

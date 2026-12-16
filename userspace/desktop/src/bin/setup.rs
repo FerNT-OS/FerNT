@@ -2,7 +2,7 @@
 //! system. A step list on the left (Welcome, Disk, Account, Options,
 //! Summary, Install, Finish) and one page per step, in the style of
 //! Calamares. The work is done by `fernt-install` on the raw disk node
-//! (`/dev/disks/<name>`). The disk the running system uses (`/` or
+//! (`/Device/disks/<name>`). The disk the running system uses (`/` or
 //! `/boot`, i.e. the live medium) is shown as unavailable; other disks
 //! whose volumes are merely mounted (below `/mnt`) can be chosen, and
 //! Setup unmounts those volumes before it writes.
@@ -13,8 +13,7 @@
 //! same disk as `--disk`.
 //!
 //! The installer runs as root (it opens raw disks). Its log goes to
-//! `/tmp/fernt-install.log` here and to `/var/log/fernt-install.log` on the
-//! installed system.
+//! `/Temp/fernt-install.log` here.
 
 #![no_std]
 #![no_main]
@@ -110,7 +109,7 @@ fn release_disk(disk: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Whole disks below `/dev/disks` (partition nodes are named after their
+/// Whole disks below `/Device/disks` (partition nodes are named after their
 /// disk plus a number, optionally after a `p`).
 fn scan_disks() -> Vec<DiskInfo> {
     let mut names: Vec<String> = match fs::read_dir("/Device/disks") {
@@ -305,7 +304,7 @@ fn start_job(disk: String, plan: Plan, config: Config) -> Arc<Mutex<JobState>> {
     os_std::thread::spawn(move || {
         let file = fs::File::create(LOG).ok();
         let mut rep = Reporter { state: shared.clone(), file };
-        rep.log(&format!("FerNT Setup: installing on /dev/disks/{disk} for host {}", config.hostname));
+        rep.log(&format!("FerNT Setup: installing on /Device/disks/{disk} for host {}", config.hostname));
         let result = release_disk(&disk)
             .and_then(|_| RawDisk::open(&disk))
             .map_err(fernt_install::Error::Io)
@@ -937,7 +936,7 @@ impl App for Setup {
                     let note = if matches!(result, Some(Ok(_))) {
                         "Remove the installation medium, then restart."
                     } else {
-                        "The disk is not bootable. The full log is in /tmp/fernt-install.log."
+                        "The disk is not bootable. The full log is in /Temp/fernt-install.log."
                     };
                     p.text(FontKind::Ui, c.x + 196, c.y + 160, note, t.text_dim);
                 }
