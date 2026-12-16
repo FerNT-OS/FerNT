@@ -158,6 +158,7 @@ impl<H: Hardware> Firmware<H> {
     /// Waits until `(status & mask == 0) == clear`.
     fn wait(&self, ec: EcPorts, mask: u64, clear: bool) -> bool {
         let start = self.hw.now_ms();
+        let mut spins = 0u32;
         loop {
             let s = self.status(ec);
             if s != u64::MAX && (s & mask == 0) == clear {
@@ -165,6 +166,10 @@ impl<H: Hardware> Firmware<H> {
             }
             if self.hw.now_ms().saturating_sub(start) >= EC_TIMEOUT_MS {
                 return false;
+            }
+            spins += 1;
+            if spins >= 16 {
+                self.hw.sleep_ms(1);
             }
         }
     }

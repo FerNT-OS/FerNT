@@ -65,8 +65,8 @@ pub const DEFAULT_MSS: u16 = 536;
 /// Bytes buffered in each direction. The receive buffer is larger than the
 /// 64 KiB a window field can express; the window scale option advertises it,
 /// so a busy application (a browser parsing a page) does not stall the peer.
-pub const SEND_BUFFER: usize = 256 * 1024;
-pub const RECV_BUFFER: usize = 256 * 1024;
+pub const SEND_BUFFER: usize = 1024 * 1024;
+pub const RECV_BUFFER: usize = 2 * 1024 * 1024;
 /// A blocked writer is woken once this much of the send buffer is free,
 /// not for every acknowledged segment (as Linux wakes at a third of its
 /// buffer): one wakeup then moves a useful amount of data.
@@ -74,8 +74,8 @@ pub const SEND_LOW_WATER: usize = SEND_BUFFER / 4;
 /// Window scale shift announced in our SYN (RFC 7323). A larger receive
 /// buffer needs a larger shift: the field is `window >> shift`.
 pub const WINDOW_SCALE: u8 = 8;
-pub const INITIAL_RTO_MS: u64 = 1_000;
-pub const MIN_RTO_MS: u64 = 200;
+pub const INITIAL_RTO_MS: u64 = 500;
+pub const MIN_RTO_MS: u64 = 100;
 pub const MAX_RTO_MS: u64 = 30_000;
 /// Retransmissions of one segment before the connection fails.
 pub const MAX_RETRIES: u32 = 8;

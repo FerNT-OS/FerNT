@@ -135,12 +135,15 @@ impl fernt_7z::Sink for Unpack {
     }
 }
 
-fn unpack_zip(zip_path: &str, dest_dir: &str) -> Result<usize, String> {
+fn unpack_zip(zip_path: &str, dest_dir: &str, on_progress: &mut dyn FnMut(usize, usize)) -> Result<usize, String> {
     let data = fs::read(zip_path).map_err(|e| format!("{zip_path}: {e}"))?;
     let entries = fernt_filekit::zip::list(&data)?;
+    let total_files = entries.iter().filter(|e| !e.is_dir).count().max(1);
     let partial = format!("{dest_dir}.partial");
     let _ = fs::remove_dir_all(&partial);
     fs::create_dir_all(&partial).map_err(|e| format!("{partial}: {e}"))?;
+    let mut dirs = BTreeSet::new();
+    dirs.insert(partial.clone());
     let mut files = 0usize;
     for entry in &entries {
         if entry.path.is_empty() || entry.path.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
@@ -148,18 +151,29 @@ fn unpack_zip(zip_path: &str, dest_dir: &str) -> Result<usize, String> {
         }
         let target = format!("{partial}/{}", entry.path);
         if entry.is_dir {
-            fs::create_dir_all(&target).map_err(|e| format!("{target}: {e}"))?;
+            if dirs.insert(target.clone()) {
+                fs::create_dir_all(&target).map_err(|e| format!("{target}: {e}"))?;
+            }
             continue;
         }
         if let Some((parent, _)) = target.rsplit_once('/') {
-            fs::create_dir_all(parent).map_err(|e| format!("{parent}: {e}"))?;
+            let p = String::from(parent);
+            if dirs.insert(p) {
+                fs::create_dir_all(parent).map_err(|e| format!("{parent}: {e}"))?;
+            }
         }
         let bytes = fernt_filekit::zip::extract(&data, entry)?;
         fs::write(&target, &bytes).map_err(|e| format!("{target}: {e}"))?;
-        if target.to_ascii_lowercase().ends_with(".exe") || target.to_ascii_lowercase().ends_with(".dll") {
-            let _ = fs::set_permissions(&target, fs::Permissions::from_mode(0o755));
+        if target.len() > 4 {
+            let ext = &target[target.len() - 4..];
+            if ext.eq_ignore_ascii_case(".exe") || ext.eq_ignore_ascii_case(".dll") {
+                let _ = fs::set_permissions(&target, fs::Permissions::from_mode(0o755));
+            }
         }
         files += 1;
+        if files % 16 == 0 || files == total_files {
+            on_progress(files, total_files);
+        }
     }
     let _ = fs::remove_dir_all(dest_dir);
     if let Some((parent, _)) = dest_dir.rsplit_once('/') {
@@ -242,10 +256,17 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter)
         g.files_unpacked = 0;
     }
     let _ = notify_tx.write(&[1]);
-    let _ = fs::create_dir_all("/ProgramData/FerNT/Cache");
+    if let Err(e) = fs::create_dir_all("/ProgramData/FerNT/Cache") {
+        set_err(format!("Cache dir: {e}"), &mut notify_tx);
+        return;
+    }
     if id == AppId::GpuFirmware {
-        let _ = fs::create_dir_all("/FerNT/Firmware/amdgpu");
-        let _ = fs::create_dir_all("/FerNT/Firmware/nvidia/tu102/gr");
+        if let Err(e) = fs::create_dir_all("/FerNT/Firmware/amdgpu")
+            .and_then(|_| fs::create_dir_all("/FerNT/Firmware/nvidia/tu102/gr"))
+        {
+            set_err(format!("Firmware dir: {e}"), &mut notify_tx);
+            return;
+        }
     }
     let mut last_ping = 0u64;
     let res = fernt_web::download(url, cache, sha, &mut |done, total| {
@@ -296,12 +317,14 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter)
                 set_err(String::from("Archive missing core/zen.exe"), &mut notify_tx);
                 return;
             }
+            let _ = fs::set_permissions(&partial, fs::Permissions::from_mode(0o755));
             let _ = fs::set_permissions(&exe, fs::Permissions::from_mode(0o755));
             let _ = fs::remove_dir_all(ZEN_DIR);
             if let Err(e) = fs::rename(&partial, ZEN_DIR) {
                 set_err(format!("Install move failed: {e}"), &mut notify_tx);
                 return;
             }
+            let _ = fs::set_permissions(ZEN_DIR, fs::Permissions::from_mode(0o755));
             let _ = fs::remove_file(ZEN_CACHE);
             let entry =
                 "Name=Zen Browser\nExec=/FerNT/System32/zen\nIcon=zen\nComment=Browse the web with Zen (default browser)\n";
@@ -318,7 +341,13 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter)
                 g.files_unpacked = sink.files;
             }
         }
-        AppId::VsCode => match unpack_zip(VSCODE_CACHE, VSCODE_DIR) {
+        AppId::VsCode => match unpack_zip(VSCODE_CACHE, VSCODE_DIR, &mut |done_f, total_f| {
+            if let Ok(mut g) = shared.lock() {
+                g.done_bytes = done_f as u64;
+                g.total_bytes = total_f as u64;
+            }
+            let _ = notify_tx.write(&[1]);
+        }) {
             Ok(n) => {
                 let _ = fs::remove_file(VSCODE_CACHE);
                 let entry = "Name=Visual Studio Code\nExec=/Program Files/VSCode/Code.exe\nIcon=text\nComment=Code editing. Redefined.\n";
@@ -334,9 +363,19 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter)
                 return;
             }
         },
-        AppId::Pwsh => match unpack_zip(PWSH_CACHE, PWSH_DIR) {
+        AppId::Pwsh => match unpack_zip(PWSH_CACHE, PWSH_DIR, &mut |done_f, total_f| {
+            if let Ok(mut g) = shared.lock() {
+                g.done_bytes = done_f as u64;
+                g.total_bytes = total_f as u64;
+            }
+            let _ = notify_tx.write(&[1]);
+        }) {
             Ok(n) => {
                 let _ = fs::remove_file(PWSH_CACHE);
+                let entry =
+                    "Name=PowerShell 7 (LTS)\nExec=/Program Files/PowerShell/7/pwsh.exe\nIcon=terminal\nComment=PowerShell 7.6.11 LTS\n";
+                let _ = fs::write("/FerNT/Share/Applications/97-pwsh.app", entry.as_bytes());
+                let _ = fs::write("/Users/user/Desktop/97-pwsh.app", entry.as_bytes());
                 if let Ok(mut g) = shared.lock() {
                     g.files_unpacked = n;
                 }
@@ -572,7 +611,13 @@ impl App for AppStore {
                     let pct = if total > 0 { (done * 100 / total).min(100) } else { 0 };
                     format!("Downloading: {} / {} MiB ({pct}%)", done >> 20, total >> 20)
                 }
-                Stage::Installing(cur) if *cur == id => String::from("Unpacking / Installing..."),
+                Stage::Installing(cur) if *cur == id => {
+                    if total > 0 && done <= total && total < 100_000 {
+                        format!("Unpacking: {done} / {total} files...")
+                    } else {
+                        String::from("Unpacking / Installing...")
+                    }
+                }
                 Stage::Done(cur) if *cur == id => String::from("Installed successfully!"),
                 _ if installed => String::from("Status: Installed"),
                 _ => String::from(desc),
@@ -585,7 +630,13 @@ impl App for AppStore {
                 Stage::Downloading(cur) if *cur == id && total > 0 => {
                     ((bar.w as u64 * done) / total).min(bar.w as u64) as u32
                 }
-                Stage::Installing(cur) if *cur == id => (bar.w * 90) / 100,
+                Stage::Installing(cur) if *cur == id => {
+                    if total > 0 && done <= total && total < 100_000 {
+                        ((bar.w as u64 * done) / total).min(bar.w as u64) as u32
+                    } else {
+                        (bar.w * 90) / 100
+                    }
+                }
                 Stage::Done(cur) if *cur == id => bar.w,
                 _ if installed => bar.w,
                 _ => 0,

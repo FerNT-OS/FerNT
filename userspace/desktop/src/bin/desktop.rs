@@ -1940,7 +1940,8 @@ impl Shell {
     /// so a user-edited shortcut can start them but cannot add arguments:
     /// the only argument passed on is a section of Settings the launcher's
     /// search knows ([`Self::privileged_args`]).
-    const PRIVILEGED: &'static [&'static str] = &["/FerNT/System32/setup", "/FerNT/System32/settings"];
+    const PRIVILEGED: &'static [&'static str] =
+        &["/FerNT/System32/setup", "/FerNT/System32/settings", "/FerNT/System32/appstore"];
 
     /// The arguments a root program gets: none, except one known section
     /// name for Settings. Whatever else a shortcut asks for is dropped.

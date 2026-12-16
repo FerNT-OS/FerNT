@@ -134,7 +134,7 @@ mod tests {
             "/ProgramData/FerNT/System/TZ",
             "/ProgramData/FerNT/System/hostname",
             "/ProgramData/FerNT/Registry/machine.reg",
-            "/Device/Random",
+            "/Device/random",
         ] {
             assert!(policy.allows(allowed, Access::READ), "{allowed} should be readable");
         }

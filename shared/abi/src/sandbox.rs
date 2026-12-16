@@ -85,7 +85,7 @@ pub const ZEN_CONTENT_PATHS: &[(&str, u64)] = &[
     // The kernel executes the restricted child as winrun itself.
     ("/FerNT/System32/winrun", PATH_READ | PATH_EXEC),
     // Gecko's CSPRNG (ProcessPrng) reads this device; no other device is allowed.
-    ("/Device/Random", PATH_READ),
+    ("/Device/random", PATH_READ),
     // winrun's timezone, hostname and machine-registry lookups.
     ("/ProgramData/FerNT/System/TZ", PATH_READ),
     ("/ProgramData/FerNT/System/hostname", PATH_READ),
