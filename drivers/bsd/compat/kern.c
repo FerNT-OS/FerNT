@@ -207,7 +207,7 @@ int64_t fernt_bsd_file_read(const char *path, uint8_t *buf, size_t len);
 int loadfirmware(const char *name, uint8_t **bufp, size_t *lenp)
 {
 	char path[128];
-	snprintf(path, sizeof(path), "/etc/firmware/%s", name);
+	snprintf(path, sizeof(path), "/FerNT/Firmware/%s", name);
 	int64_t size = fernt_bsd_file_size(path);
 	if (size <= 0) {
 		printf("loadfirmware: %s not found\n", path);
