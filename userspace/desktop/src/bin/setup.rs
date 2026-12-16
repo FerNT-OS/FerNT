@@ -80,12 +80,12 @@ fn c_str(b: &[u8]) -> &str {
 /// Mount points of the volumes on `disk` (the disk itself or one of its
 /// partitions), innermost first.
 fn mounts_of(disk: &str) -> Vec<String> {
-    let prefix = format!("/Device/disks/{disk}");
+    let prefix = format!("/device/disks/{}", disk.to_ascii_lowercase());
     let mut v: Vec<String> = system::mounts()
         .unwrap_or_default()
         .iter()
         .filter(|m| {
-            let src = c_str(&m.source);
+            let src = c_str(&m.source).replace('\\', "/").to_ascii_lowercase();
             src == prefix
                 || src.strip_prefix(prefix.as_str()).is_some_and(|r| {
                     let r = r.trim_start_matches('p');
