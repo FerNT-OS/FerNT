@@ -83,8 +83,9 @@ mkdir -p "$stage/bin" "$stage/usr/bin" "$stage/system/bin"
 python3 scripts/png2osxi.py graphics/assets/wallpaper/fernt-default.png "$BUILD/wallpaper-default.osxi"
 mkdir -p "$stage/system/share/wallpapers"
 cp "$BUILD/wallpaper-default.osxi" "$stage/system/share/wallpapers/default.osxi"
-mkdir -p "$stage/Windows/Fonts" "$stage/etc/fernt/registry"
-cp graphics/assets/fonts/windows/* "$stage/Windows/Fonts/"
+mkdir -p "$stage/FerNT/Fonts" "$stage/FerNT/System32" "$stage/etc/fernt/registry"
+cp graphics/assets/fonts/windows/* "$stage/FerNT/Fonts/"
+python3 scripts/gen-system-dlls.py "$stage/FerNT/System32"
 python3 scripts/seed-registry.py "$stage/etc/fernt/registry/machine.reg"
 
 # Windows applications (PE32+) for /bin/winrun, built with clang + lld and

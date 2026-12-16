@@ -435,13 +435,22 @@ extern "win64" fn _wgetdcwd(drive: i32, buf: *mut u16, max: i32) -> *mut u16 {
         invalid_parameter();
         return core::ptr::null_mut();
     }
-    // FerNT exposes only C:. Drive 0 means the current drive.
-    if drive != 0 && drive != 3 {
-        ptd().doserrno = 15; // ERROR_INVALID_DRIVE
-        set_errno(EACCES);
-        return core::ptr::null_mut();
+    if drive == 0 {
+        return _wgetcwd(buf, max);
     }
-    _wgetcwd(buf, max)
+    let letter = (b'A' + (drive as u8 - 1)) as char;
+    let cwd = os_std::env::current_dir().map(|p| String::from(p.as_str())).unwrap_or_else(|_| String::from("/"));
+    let current = crate::path::drive_for_fernt(&cwd).0;
+    if letter == current {
+        return _wgetcwd(buf, max);
+    }
+    if crate::path::drive_root(letter).is_some() {
+        let text = [letter as u16, b':' as u16, b'\\' as u16];
+        return getcwd(buf, max, &text);
+    }
+    ptd().doserrno = 15; // ERROR_INVALID_DRIVE
+    set_errno(EACCES);
+    core::ptr::null_mut()
 }
 
 pub fn exports() -> Vec<(&'static str, u64)> {

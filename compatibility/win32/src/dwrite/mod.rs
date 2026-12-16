@@ -1,5 +1,5 @@
 //! dwrite: DirectWrite's font model (IDWriteFactory version 1) over the
-//! TrueType fonts in C:\Windows\Fonts and fonts a program loads itself
+//! TrueType fonts in C:\FerNT\Fonts and fonts a program loads itself
 //! (custom font file loaders, as browsers do for web fonts).
 //!
 //! The system collection groups faces by their typographic family name.
@@ -251,7 +251,7 @@ struct System {
 
 static SYSTEM: Mutex<Option<Arc<System>>> = Mutex::new(None);
 
-const FONTS_DIR: &str = "C:\\Windows\\Fonts";
+const FONTS_DIR: &str = "C:\\FerNT\\Fonts";
 
 fn system() -> Arc<System> {
     let mut s = SYSTEM.lock().unwrap();

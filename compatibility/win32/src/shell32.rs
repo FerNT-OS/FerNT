@@ -119,20 +119,16 @@ const FOLDERS: &[Folder] = &[
         0x23,
         Base::Machine("C:\\ProgramData"),
     ),
-    (
-        (0xF38BF404, 0x1D43, 0x42F2, [0x93, 0x05, 0x67, 0xDE, 0x0B, 0x28, 0xFC, 0x23]),
-        0x24,
-        Base::Machine("C:\\Windows"),
-    ),
+    ((0xF38BF404, 0x1D43, 0x42F2, [0x93, 0x05, 0x67, 0xDE, 0x0B, 0x28, 0xFC, 0x23]), 0x24, Base::Machine("C:\\FerNT")),
     (
         (0x1AC14E77, 0x02E7, 0x4E5D, [0xB7, 0x44, 0x2E, 0xB1, 0xAE, 0x51, 0x98, 0xB7]),
         0x25,
-        Base::Machine("C:\\Windows\\System32"),
+        Base::Machine("C:\\FerNT\\System32"),
     ),
     (
         (0xFD228CB7, 0xAE11, 0x4AE3, [0x86, 0x4C, 0x16, 0xF3, 0x91, 0x0A, 0xB8, 0xFE]),
         0x14,
-        Base::Machine("C:\\Windows\\Fonts"),
+        Base::Machine("C:\\FerNT\\Fonts"),
     ),
     (
         (0x905E63B6, 0xC1BF, 0x494E, [0xB2, 0x9C, 0x65, 0xB7, 0x32, 0xD3, 0xD2, 0x1A]),
@@ -1090,7 +1086,7 @@ extern "win64" fn SHGetStockIconInfo(id: i32, flags: u32, info: *mut u8) -> u32 
         core::ptr::write_bytes(info.add(8), 0, SHSTOCKICONINFO_SIZE as usize - 8);
     }
     let (index, dll, system) = STOCK_ICONS[id as usize];
-    let path = alloc::format!("C:\\Windows\\System32\\{}", STOCK_DLLS[dll as usize]);
+    let path = alloc::format!("C:\\FerNT\\System32\\{}", STOCK_DLLS[dll as usize]);
     // SAFETY: as above; the path fits szPath (260 UTF-16 units).
     unsafe {
         core::ptr::write_unaligned(

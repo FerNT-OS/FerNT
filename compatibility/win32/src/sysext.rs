@@ -432,8 +432,8 @@ extern "win64" fn SearchPathW(
                     }
                 }
                 v.push(String::from("."));
-                v.push(String::from("C:\\Windows\\System32"));
-                v.push(String::from("C:\\Windows"));
+                v.push(String::from("C:\\FerNT\\System32"));
+                v.push(String::from("C:\\FerNT"));
                 if let Some(p) = kernel32::env_get("PATH") {
                     v.extend(p.split(';').filter(|s| !s.is_empty()).map(String::from));
                 }
@@ -1336,15 +1336,15 @@ extern "win64" fn GetProductInfo(_major: u32, _minor: u32, _sp_major: u32, _sp_m
 }
 
 pub(crate) extern "win64" fn GetSystemDirectoryW(buf: *mut u16, size: u32) -> u32 {
-    kernel32::out_w("C:\\Windows\\System32", buf, size)
+    kernel32::out_w("C:\\FerNT\\System32", buf, size)
 }
 
 extern "win64" fn GetWindowsDirectoryW(buf: *mut u16, size: u32) -> u32 {
-    kernel32::out_w("C:\\Windows", buf, size)
+    kernel32::out_w("C:\\FerNT", buf, size)
 }
 
 extern "win64" fn GetWindowsDirectoryA(buf: *mut u8, size: u32) -> u32 {
-    kernel32::out_a("C:\\Windows", buf, size)
+    kernel32::out_a("C:\\FerNT", buf, size)
 }
 
 /// One installation, no per-session Windows directory.

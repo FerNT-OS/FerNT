@@ -68,11 +68,17 @@ if [ -d "$BIN/opt/wintests" ]; then
     find "$BIN/opt/wintests" -maxdepth 1 -type f -exec install -m 0755 -t "$R/opt/wintests/" {} +
     chmod 0755 "$R/opt" "$R/opt/wintests"
 fi
-# Fonts for Windows programs (C:\Windows\Fonts) and the initial HKLM hive.
-if [ -d "$BIN/Windows/Fonts" ]; then
-    mkdir -p "$R/Windows/Fonts"
-    find "$BIN/Windows/Fonts" -maxdepth 1 -type f -exec install -m 0644 -t "$R/Windows/Fonts/" {} +
-    chmod 0755 "$R/Windows" "$R/Windows/Fonts"
+# Fonts for Windows programs (C:\FerNT\Fonts), the System32 forwarder
+# DLLs and the initial HKLM hive.
+if [ -d "$BIN/FerNT/Fonts" ]; then
+    mkdir -p "$R/FerNT/Fonts"
+    find "$BIN/FerNT/Fonts" -maxdepth 1 -type f -exec install -m 0644 -t "$R/FerNT/Fonts/" {} +
+    chmod 0755 "$R/FerNT" "$R/FerNT/Fonts"
+fi
+if [ -d "$BIN/FerNT/System32" ]; then
+    mkdir -p "$R/FerNT/System32"
+    find "$BIN/FerNT/System32" -maxdepth 1 -type f -exec install -m 0644 -t "$R/FerNT/System32/" {} +
+    chmod 0755 "$R/FerNT" "$R/FerNT/System32"
 fi
 if [ -f "$BIN/etc/fernt/registry/machine.reg" ]; then
     mkdir -p "$R/etc/fernt/registry"

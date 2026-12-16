@@ -22,7 +22,7 @@ by the native Rust `mkntfs` example from a metadata-preserving archive that
 `scripts/mkrootfs.sh` and `scripts/mkrootfs-archive.py` stage in WSL),
 assembled by `fernt-part`'s `mkdisk`. OVMF boots from the ESP; the kernel
 finds both partitions by their GPT type GUIDs. `mkntfs` also creates the
-Windows layout (`/FerNT`, `/Program Files`, `/ProgramData`, `/Windows`,
+compatibility layout (`/FerNT`, `/Program Files`, `/ProgramData`,
 `/Users`, and the `Users/All Users`, `Users/user` and
 `Documents and Settings` reparse-point links).
 
@@ -145,7 +145,7 @@ builder or created by Windows:
   original name spelling on creation.
 - **Attributes and links**: Windows file attributes (`READONLY`, `HIDDEN`,
   `SYSTEM`, `ARCHIVE`, `DIRECTORY`, `NORMAL`, `REPARSE_POINT`, ...),
-  reparse-point symlinks for FerNT symlinks and Windows layouts, and POSIX
+  reparse-point symlinks for FerNT symlinks and compatibility layouts, and POSIX
   mode/uid/gid metadata stored in the `fernt.meta` alternate data stream.
 - **Consistency**: writable mounts set the `$Volume` dirty bit and clear it
   on `sync`/unmount; read-only mounts only report it (`was_dirty`,
@@ -157,7 +157,7 @@ builder or created by Windows:
   volume (4 KiB clusters by default, system records 0..15, root directory);
   `examples/mkntfs.rs` formats, populates from a directory or the
   `FNTARC1` archive (preserving modes, owners, symlinks and sparse extents),
-  adds the Windows layout and verifies the result.
+  adds the compatibility layout and verifies the result.
 - **Limits**: no journal replay, compression, encryption, quotas, security
   descriptors/ACLs or hard links; no `$LogFile` restart analysis. Volumes
   are limited to the cluster/MFT geometry produced by the formatter; Windows

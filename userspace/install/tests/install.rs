@@ -361,10 +361,11 @@ fn installs_a_bootable_system_on_a_whole_disk() {
         assert_eq!(fs.metadata(link).unwrap().is_symlink, true, "{path}");
         assert_eq!(fs.readlink(link).unwrap(), target);
     }
-    for path in ["/FerNT", "/Program Files", "/ProgramData", "/Windows"] {
+    for path in ["/FerNT", "/Program Files", "/ProgramData"] {
         let dir = lookup(&mut fs, path);
         assert!(fs.metadata(dir).unwrap().is_dir, "{path}");
     }
+    assert!(lookup_result(&mut fs, "/Windows").is_err());
     assert!(lookup_result(&mut fs, "/dev/should-not-copy").is_err());
     assert!(lookup_result(&mut fs, "/system/share/fernt-setup").is_err());
     drop(fs);

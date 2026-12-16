@@ -22,27 +22,42 @@ fn usage(p: *const u16) -> Result<FsStat, u32> {
 }
 
 pub(crate) extern "win64" fn GetLogicalDriveStringsW(size: u32, out: *mut u16) -> u32 {
-    if out.is_null() || size < 5 {
-        return 5;
+    let drives = path::drives();
+    let need = drives.len() * 4 + 1;
+    if out.is_null() || (size as usize) < need {
+        return need as u32;
     }
+    let mut at = 0usize;
     unsafe {
-        core::ptr::copy_nonoverlapping([67u16, 58, 92, 0, 0].as_ptr(), out, 5);
+        for (letter, _) in &drives {
+            *out.add(at) = *letter as u16;
+            *out.add(at + 1) = b':' as u16;
+            *out.add(at + 2) = b'\\' as u16;
+            *out.add(at + 3) = 0;
+            at += 4;
+        }
+        *out.add(at) = 0;
     }
-    4
+    (need - 1) as u32
 }
 extern "win64" fn GetLogicalDrives() -> u32 {
-    1 << 2
+    let mut mask = 0u32;
+    for (letter, _) in path::drives() {
+        mask |= 1u32 << (letter as u8 - b'A');
+    }
+    mask
 }
 pub(crate) extern "win64" fn GetDriveTypeW(root: *const u16) -> u32 {
-    match usage(root) {
-        Ok(s) => {
-            if fernt_abi::ipc::field_str(&s.fstype) == "tmpfs" {
-                6
-            } else {
-                3
-            }
-        }
-        Err(_) => 1,
+    let s = match usage(root) {
+        Ok(s) => s,
+        Err(_) => return 1,
+    };
+    if fernt_abi::ipc::field_str(&s.fstype) == "tmpfs" {
+        return 6;
+    }
+    match locate(root) {
+        Ok(p) if p == "/media" || p.starts_with("/media/") || p == "/run/media" || p.starts_with("/run/media/") => 2,
+        _ => 3,
     }
 }
 pub(crate) extern "win64" fn GetDiskFreeSpaceExW(
@@ -326,7 +341,7 @@ pub(crate) fn find_first(pattern: *const u16, out: u64, case_sensitive: bool) ->
     // Every directory but a drive's root lists "." and ".." first, so a
     // search of an empty directory with "*" finds them rather than failing
     // with ERROR_FILE_NOT_FOUND (directory enumerators rely on this).
-    if dir != "/" {
+    if !path::is_drive_root(&dir) {
         let parent = dir.rsplit_once('/').map_or("/", |(p, _)| if p.is_empty() { "/" } else { p });
         for (name, at) in [(".", dir.as_str()), ("..", parent)] {
             if if case_sensitive { matches_exact(pattern, name) } else { matches(pattern, name) } {
@@ -424,17 +439,32 @@ extern "win64" fn FindClose(h: u64) -> i32 {
         fail(ERROR_INVALID_HANDLE, 0)
     }
 }
-/// One volume, drive C:, as \Device\HarddiskVolume1. With a NULL name
-/// the list of DOS device names (just "C:") is returned.
+/// A drive's DOS device name (`\Device\HarddiskVolumeN`). With a NULL
+/// name the list of drive names (`C:`) separated by NULs is returned.
 extern "win64" fn QueryDosDeviceW(name: *const u16, buf: *mut u16, max: u32) -> u32 {
     // SAFETY: NULL or a NUL-terminated name.
     let n = unsafe { path::wide_to_string(name) };
-    let target = match n.as_deref() {
-        None => "C:",
-        Some(d) if d.eq_ignore_ascii_case("C:") => "\\Device\\HarddiskVolume1",
-        Some(_) => return fail(ERROR_FILE_NOT_FOUND, 0),
+    let drives = path::drives();
+    let targets: Vec<String> = match n.as_deref() {
+        None => drives.iter().map(|(l, _)| alloc::format!("{l}:")).collect(),
+        Some(d) => {
+            let b = d.as_bytes();
+            if b.len() != 2 || b[1] != b':' || !b[0].is_ascii_alphabetic() {
+                return fail(ERROR_FILE_NOT_FOUND, 0);
+            }
+            let l = b[0].to_ascii_uppercase() as char;
+            match drives.iter().position(|(dl, _)| *dl == l) {
+                Some(i) => alloc::vec![alloc::format!("\\Device\\HarddiskVolume{}", i + 1)],
+                None => return fail(ERROR_FILE_NOT_FOUND, 0),
+            }
+        }
     };
-    let w: Vec<u16> = target.encode_utf16().chain([0, 0]).collect();
+    let mut w = Vec::new();
+    for target in &targets {
+        w.extend(target.encode_utf16());
+        w.push(0);
+    }
+    w.push(0);
     if buf.is_null() || (max as usize) < w.len() {
         return fail(ERROR_INSUFFICIENT_BUFFER, 0);
     }
@@ -442,13 +472,21 @@ extern "win64" fn QueryDosDeviceW(name: *const u16, buf: *mut u16, max: u32) -> 
     unsafe { core::ptr::copy_nonoverlapping(w.as_ptr(), buf, w.len()) };
     w.len() as u32
 }
-/// Every path lies on the one volume, mounted at C:.
+/// The drive root of the volume containing `name`.
 extern "win64" fn GetVolumePathNameW(name: *const u16, buf: *mut u16, len: u32) -> i32 {
     // SAFETY: a NUL-terminated name.
-    if unsafe { path::wide_to_string(name) }.is_none() {
+    let Some(text) = (unsafe { path::wide_to_string(name) }) else {
         return fail(ERROR_INVALID_PARAMETER, 0);
-    }
-    let r = kernel32::out_w("C:\\", buf, len);
+    };
+    let cwd =
+        path::to_windows(os_std::env::current_dir().map(|p| String::from(p.as_str())).unwrap_or_default().as_str());
+    let fernt = match path::to_fernt(&text, &cwd) {
+        Ok(p) => p,
+        Err(e) => return fail(e, 0),
+    };
+    let (letter, _) = path::drive_for_fernt(&fernt);
+    let out = alloc::format!("{letter}:\\");
+    let r = kernel32::out_w(&out, buf, len);
     if r >= len {
         return fail(ERROR_FILENAME_EXCED_RANGE, 0);
     }

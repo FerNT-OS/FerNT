@@ -41,9 +41,12 @@ compatibility layer; an initial tested subset is implemented (see
   relocations, imports, forwarding, API sets, PEB/TEB and TLS. Original
   implementations of a subset of ntdll, kernel32, user32/gdi32, Winsock,
   SetupAPI and IP Helper run console, file, thread and GUI tests on FerNT.
-  Four small applications (`textedit.exe`, `diskutil.exe`, `devmgr.exe`,
-  `netcenter.exe`) are installed in `/opt/apps`; the launcher runs them
-  through winrun. See [docs/windows-compatibility.md](windows-compatibility.md).
+  The built-in Win32 DLLs are real PE32+ forwarder DLLs in
+  `C:\FerNT\System32` that forward to hidden in-process backends; `C:` maps
+  to `/` and mounted volumes get `D:`..`Z:`. Four small applications
+  (`textedit.exe`, `diskutil.exe`, `devmgr.exe`, `netcenter.exe`) are
+  installed in `/opt/apps`; the launcher runs them through winrun. See
+  [docs/windows-compatibility.md](windows-compatibility.md).
 - Native networking: VirtIO-Net, Ethernet/ARP/IPv4/ICMP, DHCP, DNS, UDP/TCP,
   ring-3 sockets and tools (`net`, `netstat`, `ping`, `dns`, `nc`).
 - Native graphics: VirtIO-GPU 2D scanout and damage flushing through PRISM,
