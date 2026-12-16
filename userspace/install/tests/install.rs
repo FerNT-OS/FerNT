@@ -4,7 +4,7 @@
 
 use fernt_install::*;
 use fernt_ntfs::{MountOptions, Ntfs};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[test]
 fn partition_window_rejects_out_of_bounds_and_unaligned_io() {
@@ -371,6 +371,66 @@ fn installs_a_bootable_system_on_a_whole_disk() {
     let mut esp = fernt_fat::FileSystem::mount(Window::new(&mut disk, p.esp_first, p.esp_sectors)).unwrap();
     assert_eq!(esp.metadata("/EFI/BOOT/BOOTX64.EFI").unwrap().size, 150_000);
     assert_eq!(esp.metadata("/EFI/FERNT/KERNEL.ELF").unwrap().size, 2_000_000);
+}
+
+struct SparseDisk {
+    sectors: u64,
+    data: HashMap<u64, Box<[u8; 512]>>,
+}
+
+impl SparseDisk {
+    fn new(bytes: u64) -> Self {
+        SparseDisk { sectors: bytes / SECTOR, data: HashMap::new() }
+    }
+}
+
+impl Disk for SparseDisk {
+    fn sectors(&self) -> u64 {
+        self.sectors
+    }
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> std::result::Result<(), String> {
+        if buf.len() % SECTOR as usize != 0
+            || lba.checked_add(buf.len() as u64 / SECTOR).is_none_or(|end| end > self.sectors)
+        {
+            return Err("read past the end".into());
+        }
+        for (i, chunk) in buf.chunks_exact_mut(512).enumerate() {
+            match self.data.get(&(lba + i as u64)) {
+                Some(sector) => chunk.copy_from_slice(&sector[..]),
+                None => chunk.fill(0),
+            }
+        }
+        Ok(())
+    }
+    fn write(&mut self, lba: u64, buf: &[u8]) -> std::result::Result<(), String> {
+        if buf.len() % SECTOR as usize != 0
+            || lba.checked_add(buf.len() as u64 / SECTOR).is_none_or(|end| end > self.sectors)
+        {
+            return Err("write past the end".into());
+        }
+        for (i, chunk) in buf.chunks_exact(512).enumerate() {
+            let key = lba + i as u64;
+            if chunk.iter().all(|&b| b == 0) {
+                self.data.remove(&key);
+            } else {
+                let mut sector = Box::new([0u8; 512]);
+                sector.copy_from_slice(chunk);
+                self.data.insert(key, sector);
+            }
+        }
+        Ok(())
+    }
+    fn flush(&mut self) -> std::result::Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+fn installs_on_a_4096_mib_disk() {
+    let mut disk = SparseDisk::new(4096 << 20);
+    let plan = plan(disk.sectors(), Layout::Automatic).unwrap();
+    let report = install(&mut disk, &plan, &mut MemSource::new(), &config(), &mut Log::default()).unwrap();
+    assert_eq!(report.files, 5);
 }
 
 #[test]
