@@ -310,18 +310,38 @@ fn zen_registry() -> String {
     out
 }
 
-/// Adds Zen to the applications, the user's desktop and as default browser.
+/// Adds Zen to the applications, the user's desktop, the Start Menu and as
+/// default browser.
 fn register(log: &mut Log) -> Result<(), String> {
     if fs::metadata("/FerNT/System32/zen").is_err() {
         return Err(String::from("the Zen launcher /system/bin/zen is missing"));
     }
-    let entry =
-        "Name=Zen Browser\nExec=/FerNT/System32/zen\nIcon=zen\nComment=Browse the web with Zen (default browser)\n";
+    let icon = if fs::metadata("/FerNT/Share/Icons/zen.ico").is_ok_and(|m| m.is_file()) {
+        "/FerNT/Share/Icons/zen.ico"
+    } else if fs::metadata("/FerNT/Share/Icons/program.ico").is_ok_and(|m| m.is_file()) {
+        "/FerNT/Share/Icons/program.ico"
+    } else {
+        return Err(String::from("the Zen shortcut icon is missing"));
+    };
+    let entry = format!(
+        "Name=Zen Browser\nExec=/FerNT/System32/zen\nIcon={icon}\nComment=Browse the web with Zen (default browser)\n"
+    );
     let w = |path: &str, data: &str| fs::write(path, data.as_bytes()).map_err(|e| format!("{path}: {e}"));
-    w("/FerNT/Share/Applications/95-zen.app", entry)?;
+    w("/FerNT/Share/Applications/95-zen.app", &entry)?;
     w("/ProgramData/FerNT/default-browser", "/FerNT/System32/zen\n")?;
-    let desktop = "/Users/user/Desktop/95-zen.app";
-    w(desktop, entry)?;
+    let link = fernt_filekit::lnk::encode("Zen Browser", "/FerNT/System32/zen", "", "", Some((icon, 0)))
+        .ok_or_else(|| String::from("cannot encode Zen shortcut"))?;
+    let desktop_dir = "/Users/user/Desktop";
+    fs::create_dir_all(desktop_dir).map_err(|e| format!("{desktop_dir}: {e}"))?;
+    let _ = fs::remove_file("/Users/user/Desktop/95-zen.app");
+    let link2 = link.clone();
+    let desktop = "/Users/user/Desktop/95-zen.lnk";
+    fs::write(desktop, link).map_err(|e| format!("{desktop}: {e}"))?;
+    let start_dir = "/ProgramData/Microsoft/Windows/Start Menu/Programs";
+    fs::create_dir_all(start_dir).map_err(|e| format!("{start_dir}: {e}"))?;
+    let _ = fs::remove_file(format!("{start_dir}/95-zen.app"));
+    let start_menu = format!("{start_dir}/95-zen.lnk");
+    fs::write(&start_menu, link2).map_err(|e| format!("{start_menu}: {e}"))?;
     // Later lines of a hive replace earlier values of the same name.
     let hive = "/ProgramData/FerNT/Registry/machine.reg";
     let mut f = fs::OpenOptions::new().append(true).create(true).open(hive).map_err(|e| format!("{hive}: {e}"))?;

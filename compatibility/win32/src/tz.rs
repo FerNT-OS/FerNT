@@ -14,10 +14,11 @@ static SYSTEM: Mutex<Option<Tz>> = Mutex::new(None);
 pub fn system() -> Tz {
     let mut s = SYSTEM.lock().unwrap();
     s.get_or_insert_with(|| {
-        os_std::fs::read("/ProgramData/FerNT/System/TZ")
-            .ok()
-            .and_then(|b| String::from_utf8(b).ok())
-            .and_then(|t| Tz::parse(t.trim()))
+        ["/ProgramData/FerNT/System/TZ", "/etc/TZ"]
+            .into_iter()
+            .find_map(|path| {
+                os_std::fs::read(path).ok().and_then(|b| String::from_utf8(b).ok()).and_then(|t| Tz::parse(t.trim()))
+            })
             .unwrap_or_else(Tz::utc)
     })
     .clone()
@@ -26,7 +27,7 @@ pub fn system() -> Tz {
 /// The zone of the C runtime: TZ if it is set and valid, else the system zone.
 pub fn crt() -> Tz {
     match crate::kernel32::env_get("TZ").filter(|t| !t.is_empty()) {
-        Some(t) => Tz::parse(&t).unwrap_or_else(system),
+        Some(t) => Tz::parse(t.trim().trim_start_matches(':')).unwrap_or_else(system),
         None => system(),
     }
 }

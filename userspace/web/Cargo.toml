@@ -40,6 +40,7 @@ os-std = { path = "../../runtime/os-std" }
 fernt-crypto = { path = "../../shared/crypto" }
 fernt-7z = { path = "../../storage/sevenz" }
 fernt-update = { path = "../../shared/update" }
+fernt-filekit = { path = "../filekit" }
 rustls = { version = "0.23", default-features = false, features = ["tls12"] }
 rustls-rustcrypto = { version = "0.0.2-alpha", default-features = false, features = ["alloc"] }
 webpki-roots = "1"

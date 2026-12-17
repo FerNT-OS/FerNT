@@ -422,6 +422,345 @@ extern "win64" fn EnumerateLoadedModules64(h: u64, callback: u64, context: u64) 
     1
 }
 
+/// Copies `s` into a UTF-16 array of `cap` units at `p`, NUL-terminated.
+unsafe fn put_wide(p: *mut u8, cap: usize, s: &str) {
+    if cap == 0 {
+        return;
+    }
+    let units: Vec<u16> = s.encode_utf16().take(cap - 1).collect();
+    // SAFETY: the caller's WCHAR array of cap units.
+    unsafe {
+        if !units.is_empty() {
+            core::ptr::copy_nonoverlapping(units.as_ptr() as *const u8, p, units.len() * 2);
+        }
+        core::ptr::write_unaligned(p.add(units.len() * 2) as *mut u16, 0);
+    }
+}
+
+fn resolve_symbol(h: u64, addr: u64) -> Result<(ModuleInfo, u64, String, bool), u32> {
+    let m = module_at(h, addr)?;
+    let inside = addr >= m.base && addr < m.base + m.size;
+    let (at, name) = {
+        let found = if inside {
+            m.symbols.iter().rev().find(|s| s.0 <= addr && s.0 >= m.base)
+        } else {
+            m.symbols.iter().find(|s| s.0 == addr)
+        };
+        let Some((a, n)) = found else { return Err(ERROR_INVALID_ADDRESS) };
+        (*a, n.clone())
+    };
+    Ok((m, at, name, inside))
+}
+
+extern "win64" fn SymFromAddrW(h: u64, addr: u64, displacement: *mut u64, info: *mut u8) -> i32 {
+    if info.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let (m, at, name, inside) = match resolve_symbol(h, addr) {
+        Ok(v) => v,
+        Err(e) => return fail(e, 0),
+    };
+    // SAFETY: the caller's SYMBOL_INFOW with MaxNameLen WCHARs of Name.
+    unsafe {
+        let max = *(info.add(80) as *const u32) as usize;
+        let put32 = |off: usize, v: u32| core::ptr::write_unaligned(info.add(off) as *mut u32, v);
+        put32(4, 0);
+        core::ptr::write_bytes(info.add(8), 0, 16);
+        put32(24, 0);
+        let next = m.symbols.iter().find(|s| s.0 > at).map_or(0, |s| (s.0 - at).min(u32::MAX as u64) as u32);
+        put32(28, if inside { next } else { 0 });
+        core::ptr::write_unaligned(info.add(32) as *mut u64, m.base);
+        put32(40, SYMFLAG_EXPORT);
+        core::ptr::write_unaligned(info.add(48) as *mut u64, 0);
+        core::ptr::write_unaligned(info.add(56) as *mut u64, at);
+        put32(64, 0);
+        put32(68, 0);
+        put32(72, SYM_TAG_PUBLIC_SYMBOL);
+        let units = name.encode_utf16().count();
+        put32(76, units as u32);
+        if max > 0 {
+            put_wide(info.add(84), max, &name);
+        }
+        if !displacement.is_null() {
+            *displacement = addr - at;
+        }
+    }
+    1
+}
+
+extern "win64" fn SymGetModuleInfoW64(h: u64, addr: u64, info: *mut u8) -> i32 {
+    if info.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: the caller's IMAGEHLP_MODULEW64 starts with SizeOfStruct.
+    let size = unsafe { *(info as *const u32) } as usize;
+    if size < 100 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let m = match module_at(h, addr) {
+        Ok(m) => m,
+        Err(e) => return fail(e, 0),
+    };
+    let module = m.name.strip_suffix(".dll").or(m.name.strip_suffix(".exe")).unwrap_or(&m.name);
+    // SAFETY: every field written lies below size.
+    unsafe {
+        core::ptr::write_bytes(info.add(4), 0, size - 4);
+        let put32 = |at: usize, v: u32| core::ptr::write_unaligned(info.add(at) as *mut u32, v);
+        core::ptr::write_unaligned(info.add(8) as *mut u64, m.base);
+        put32(16, m.size as u32);
+        put32(20, m.time_date_stamp);
+        put32(24, m.checksum);
+        put32(28, m.symbols.len() as u32);
+        put32(32, SYM_EXPORT);
+        put_wide(info.add(36), 32, module);
+        put_wide(info.add(100), 256, &m.path);
+        put_wide(info.add(612), 256, &m.path);
+        if size >= 3256 {
+            put32(3252, IMAGE_FILE_MACHINE_AMD64);
+        }
+    }
+    1
+}
+
+extern "win64" fn SymGetLineFromAddrW64(h: u64, addr: u64, _displacement: *mut u32, line: *mut u8) -> i32 {
+    if line.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if let Err(e) = module_at(h, addr) {
+        return fail(e, 0);
+    }
+    fail(ERROR_INVALID_ADDRESS, 0)
+}
+
+extern "win64" fn SymSetSearchPath(h: u64, search: *const u8) -> i32 {
+    // SAFETY: NULL or NUL-terminated search path.
+    let path = unsafe { path::ansi_to_string(search) };
+    match SEARCH_PATHS.lock().unwrap().get_mut(&h) {
+        Some(p) => {
+            *p = initial_search(path);
+            1
+        }
+        None => fail(ERROR_INVALID_HANDLE, 0),
+    }
+}
+
+extern "win64" fn SymGetSearchPath(h: u64, out: *mut u8, len: u32) -> i32 {
+    let paths = SEARCH_PATHS.lock().unwrap();
+    let Some(p) = paths.get(&h) else { return fail(ERROR_INVALID_HANDLE, 0) };
+    // Convert the stored UTF-16 path to the process ANSI (UTF-8) code page.
+    let units: Vec<u16> = p.iter().copied().take_while(|&u| u != 0).collect();
+    let text = String::from_utf16_lossy(&units);
+    if out.is_null() || text.len() >= len as usize {
+        return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+    }
+    // SAFETY: caller's buffer of len bytes.
+    unsafe {
+        core::ptr::copy_nonoverlapping(text.as_ptr(), out, text.len());
+        *out.add(text.len()) = 0;
+    }
+    1
+}
+
+fn load_module_names(h: u64, image: Option<String>, module: Option<String>, base: u64) -> u64 {
+    let wanted =
+        module.or(image).map(|n| String::from(n.rsplit(['\\', '/']).next().unwrap_or(&n)).to_ascii_lowercase());
+    let found = loader::modules().into_iter().find(|m| {
+        (base != 0 && m.base == base)
+            || (base == 0 && wanted.as_deref().is_some_and(|w| m.name == w || m.name.strip_suffix(".dll") == Some(w)))
+    });
+    let Some(m) = found else { return fail(ERROR_MOD_NOT_FOUND, 0) };
+    let mut s = SESSIONS.lock().unwrap();
+    let Some(list) = s.get_mut(&h) else { return fail(ERROR_INVALID_HANDLE, 0) };
+    if list.iter().any(|(n, b)| *n == m.name && *b == m.base) {
+        return fail(ERROR_SUCCESS, 0);
+    }
+    list.push((m.name, m.base));
+    m.base
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn SymLoadModuleExW(
+    h: u64,
+    _file: u64,
+    image: *const u16,
+    module: *const u16,
+    base: u64,
+    _size: u32,
+    _modinfo: u64,
+    _flags: u32,
+) -> u64 {
+    // SAFETY: NULL or NUL-terminated names.
+    let (image, module) = unsafe { (path::wide_to_string(image), path::wide_to_string(module)) };
+    load_module_names(h, image, module, base)
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn SymLoadModuleEx(
+    h: u64,
+    _file: u64,
+    image: *const u8,
+    module: *const u8,
+    base: u64,
+    _size: u32,
+    _modinfo: u64,
+    _flags: u32,
+) -> u64 {
+    // SAFETY: NULL or NUL-terminated names.
+    let (image, module) = unsafe { (path::ansi_to_string(image), path::ansi_to_string(module)) };
+    load_module_names(h, image, module, base)
+}
+
+extern "win64" fn SymUnloadModule64(h: u64, base: u64) -> i32 {
+    let mut s = SESSIONS.lock().unwrap();
+    let Some(list) = s.get_mut(&h) else { return fail(ERROR_INVALID_HANDLE, 0) };
+    let before = list.len();
+    list.retain(|(_, b)| *b != base);
+    if list.len() != before {
+        1
+    } else {
+        fail(ERROR_MOD_NOT_FOUND, 0)
+    }
+}
+
+extern "win64" fn SymRefreshModuleList(h: u64) -> i32 {
+    let mut s = SESSIONS.lock().unwrap();
+    let Some(list) = s.get_mut(&h) else { return fail(ERROR_INVALID_HANDLE, 0) };
+    *list = loader::modules().into_iter().map(|m| (m.name, m.base)).collect();
+    1
+}
+
+type EnumCallbackW = extern "win64" fn(*const u16, u64, u32, u64) -> i32;
+
+extern "win64" fn EnumerateLoadedModulesW64(h: u64, callback: u64, context: u64) -> i32 {
+    if !this_process(h) {
+        return fail(ERROR_ACCESS_DENIED, 0);
+    }
+    if callback == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: caller's PENUMLOADED_MODULES_CALLBACKW64.
+    let f: EnumCallbackW = unsafe { core::mem::transmute(callback as usize) };
+    for m in loader::modules() {
+        let mut name: Vec<u16> = m.path.encode_utf16().collect();
+        name.push(0);
+        if f(name.as_ptr(), m.base, m.size as u32, context) == 0 {
+            break;
+        }
+    }
+    1
+}
+
+extern "win64" fn SymRegisterCallback64(h: u64, _callback: u64, _context: u64) -> i32 {
+    if SESSIONS.lock().unwrap().contains_key(&h) {
+        1
+    } else {
+        fail(ERROR_INVALID_HANDLE, 0)
+    }
+}
+
+extern "win64" fn SymRegisterFunctionTableCallback(h: u64, _callback: u64) -> i32 {
+    if SESSIONS.lock().unwrap().contains_key(&h) {
+        1
+    } else {
+        fail(ERROR_INVALID_HANDLE, 0)
+    }
+}
+
+extern "win64" fn SymSetExtendedOption(_option: u32, _value: u32) -> i32 {
+    1
+}
+
+extern "win64" fn SymGetExtendedOption(_option: u32) -> i32 {
+    0
+}
+
+/// Basic C decoration stripping; full MSVC C++ name demangling is not
+/// implemented, so C++ mangled names are copied unchanged.
+fn undecorate(input: &str) -> String {
+    let mut s = input;
+    if let Some(rest) = s.strip_prefix('_') {
+        if !rest.starts_with('_') && !rest.starts_with('?') && !rest.is_empty() {
+            s = rest;
+        }
+    } else if let Some(rest) = s.strip_prefix('@') {
+        if !rest.is_empty() {
+            s = rest;
+        }
+    }
+    if let Some(pos) = s.rfind('@') {
+        if pos > 0 && s[pos + 1..].chars().all(|c| c.is_ascii_digit()) && !s[pos + 1..].is_empty() {
+            s = &s[..pos];
+        }
+    }
+    String::from(s)
+}
+
+extern "win64" fn UnDecorateSymbolName(name: *const u8, out: *mut u8, max: u32, _flags: u32) -> u32 {
+    if name.is_null() || out.is_null() || max == 0 {
+        return 0;
+    }
+    // SAFETY: caller's NUL-terminated name.
+    let text = match unsafe { path::ansi_to_string(name) } {
+        Some(t) => t,
+        None => return 0,
+    };
+    let d = undecorate(&text);
+    let bytes = d.as_bytes();
+    let n = bytes.len().min(max as usize - 1);
+    // SAFETY: out holds max bytes.
+    unsafe {
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), out, n);
+        *out.add(n) = 0;
+    }
+    n as u32
+}
+
+extern "win64" fn UnDecorateSymbolNameW(name: *const u16, out: *mut u16, max: u32, _flags: u32) -> u32 {
+    if name.is_null() || out.is_null() || max == 0 {
+        return 0;
+    }
+    // SAFETY: caller's NUL-terminated wide name.
+    let Some(text) = (unsafe { path::wide_to_string(name) }) else { return 0 };
+    let d = undecorate(&text);
+    let units: Vec<u16> = d.encode_utf16().collect();
+    let n = units.len().min(max as usize - 1);
+    // SAFETY: out holds max wide units.
+    unsafe {
+        core::ptr::copy_nonoverlapping(units.as_ptr(), out, n);
+        *out.add(n) = 0;
+    }
+    n as u32
+}
+
+extern "win64" fn SymGetSymFromAddr64(h: u64, addr: u64, displacement: *mut u64, symbol: *mut u8) -> i32 {
+    if symbol.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let (m, at, name, inside) = match resolve_symbol(h, addr) {
+        Ok(v) => v,
+        Err(e) => return fail(e, 0),
+    };
+    // SAFETY: the caller's IMAGEHLP_SYMBOL64 (SizeOfStruct at 0,
+    // Address@8, Size@16, Flags@20, MaxNameLength@24, Name@28).
+    unsafe {
+        let max = *(symbol.add(24) as *const u32) as usize;
+        core::ptr::write_unaligned(symbol.add(8) as *mut u64, at);
+        let next = m.symbols.iter().find(|s| s.0 > at).map_or(0, |s| (s.0 - at).min(u32::MAX as u64) as u32);
+        core::ptr::write_unaligned(symbol.add(16) as *mut u32, if inside { next } else { 0 });
+        core::ptr::write_unaligned(symbol.add(20) as *mut u32, SYMFLAG_EXPORT);
+        let bytes = name.as_bytes();
+        let n = bytes.len().min(max.saturating_sub(1));
+        if max > 0 {
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), symbol.add(28), n);
+            *symbol.add(28 + n) = 0;
+        }
+        if !displacement.is_null() {
+            *displacement = addr - at;
+        }
+    }
+    1
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         SymInitializeW,
@@ -439,5 +778,22 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         SymFunctionTableAccess64,
         SymGetModuleBase64,
         StackWalk64,
+        SymFromAddrW,
+        SymGetModuleInfoW64,
+        SymGetLineFromAddrW64,
+        SymSetSearchPath,
+        SymGetSearchPath,
+        SymLoadModuleExW,
+        SymLoadModuleEx,
+        SymUnloadModule64,
+        SymRefreshModuleList,
+        EnumerateLoadedModulesW64,
+        SymRegisterCallback64,
+        SymRegisterFunctionTableCallback,
+        SymSetExtendedOption,
+        SymGetExtendedOption,
+        UnDecorateSymbolName,
+        UnDecorateSymbolNameW,
+        SymGetSymFromAddr64,
     ]
 }

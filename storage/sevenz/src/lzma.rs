@@ -27,16 +27,25 @@ impl ByteIn {
         ByteIn { src, buf: vec![0; 64 * 1024], at: 0, len: 0 }
     }
 
+    #[inline(always)]
     pub(crate) fn byte(&mut self) -> Result<u8> {
-        if self.at == self.len {
-            self.len = self.src.read(&mut self.buf)?;
-            self.at = 0;
-            if self.len == 0 {
-                return Err(Error::Truncated("compressed stream ends early"));
-            }
+        if self.at < self.len {
+            let b = self.buf[self.at];
+            self.at += 1;
+            return Ok(b);
         }
-        let b = self.buf[self.at];
-        self.at += 1;
+        self.refill()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn refill(&mut self) -> Result<u8> {
+        self.len = self.src.read(&mut self.buf)?;
+        self.at = 0;
+        let Some(&b) = self.buf[..self.len].first() else {
+            return Err(Error::Truncated("compressed stream ends early"));
+        };
+        self.at = 1;
         Ok(b)
     }
 }
@@ -61,7 +70,7 @@ impl RangeDecoder {
         Ok(RangeDecoder { input, range: 0xFFFF_FFFF, code })
     }
 
-    #[inline]
+    #[inline(always)]
     fn normalize(&mut self) -> Result<()> {
         if self.range < 1 << 24 {
             self.range <<= 8;
@@ -70,7 +79,7 @@ impl RangeDecoder {
         Ok(())
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn bit(&mut self, p: &mut u16) -> Result<u32> {
         let bound = (self.range >> 11) * *p as u32;
         let bit = if self.code < bound {
@@ -87,6 +96,7 @@ impl RangeDecoder {
         Ok(bit)
     }
 
+    #[inline]
     fn direct(&mut self, bits: u32) -> Result<u32> {
         let mut res = 0u32;
         for _ in 0..bits {
@@ -103,6 +113,7 @@ impl RangeDecoder {
         Ok(res)
     }
 
+    #[inline]
     fn tree(&mut self, probs: &mut [u16], bits: u32) -> Result<u32> {
         let mut m = 1usize;
         for _ in 0..bits {
@@ -111,6 +122,7 @@ impl RangeDecoder {
         Ok(m as u32 - (1 << bits))
     }
 
+    #[inline]
     fn reverse_tree(&mut self, probs: &mut [u16], bits: u32) -> Result<u32> {
         let mut m = 1usize;
         let mut sym = 0u32;
@@ -244,6 +256,66 @@ impl Lzma {
         *n += 1;
     }
 
+    /// Copies count bytes of the current LZMA match (reps[0] + 1 back),
+    /// updating the circular dictionary and output.
+    fn copy_match(&mut self, count: usize, out: &mut [u8], n: &mut usize) {
+        let dist = self.reps[0] as usize + 1;
+        let dict_len = self.dict.len();
+        let mut pos = self.pos;
+        let mut left = count;
+        while left > 0 {
+            let chunk = left.min(dict_len - pos).min(out.len() - *n);
+            if chunk == 0 {
+                break;
+            }
+            if dist >= chunk && pos >= dist && pos + chunk <= dict_len {
+                let src_start = pos - dist;
+                self.dict.copy_within(src_start..src_start + chunk, pos);
+                out[*n..*n + chunk].copy_from_slice(&self.dict[pos..pos + chunk]);
+                pos += chunk;
+                *n += chunk;
+                left -= chunk;
+                self.total += chunk as u64;
+            } else if pos >= dist {
+                // Overlapping match that does not wrap the dictionary:
+                // repeat the pattern at `dist` back by doubling what has
+                // been generated so far.
+                self.dict.copy_within(pos - dist..pos, pos);
+                let mut done = dist.min(chunk);
+                while done < chunk {
+                    let take = done.min(chunk - done);
+                    self.dict.copy_within(pos..pos + take, pos + done);
+                    done += take;
+                }
+                out[*n..*n + chunk].copy_from_slice(&self.dict[pos..pos + chunk]);
+                pos += chunk;
+                *n += chunk;
+                left -= chunk;
+                self.total += chunk as u64;
+            } else {
+                for i in 0..chunk {
+                    let src = if dist <= pos { pos - dist } else { dict_len + pos - dist };
+                    let b = self.dict[src];
+                    self.dict[pos] = b;
+                    out[*n + i] = b;
+                    pos += 1;
+                    if pos == dict_len {
+                        pos = 0;
+                        self.full = true;
+                    }
+                }
+                *n += chunk;
+                left -= chunk;
+                self.total += chunk as u64;
+            }
+            if pos == dict_len {
+                pos = 0;
+                self.full = true;
+            }
+        }
+        self.pos = pos;
+    }
+
     fn check_dist(&self, dist: u32) -> Result<()> {
         let avail = if self.full { self.dict.len() as u64 } else { self.pos as u64 };
         if dist as u64 >= avail {
@@ -276,9 +348,9 @@ impl Stream for Lzma {
         let mut n = 0;
         while n < out.len() && self.total < self.size {
             if self.pending > 0 {
-                let b = self.back(self.reps[0] as usize + 1);
-                self.put(b, out, &mut n);
-                self.pending -= 1;
+                let take = (out.len() - n).min(self.pending as usize).min((self.size - self.total) as usize);
+                self.copy_match(take, out, &mut n);
+                self.pending -= take as u32;
                 continue;
             }
             let pos_state = (self.total as usize) & ((1 << self.pb) - 1);

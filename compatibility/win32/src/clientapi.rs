@@ -847,8 +847,234 @@ pub fn kernel32_exports() -> Vec<(&'static str, u64)> {
     .collect()
 }
 
+// ---- ANSI security entry points -------------------------------------------------------
+
+extern "win64" fn LookupAccountSidA(
+    system: *const u8,
+    sid: *const u8,
+    name: *mut u8,
+    name_len: *mut u32,
+    domain: *mut u8,
+    domain_len: *mut u32,
+    use_: *mut u32,
+) -> i32 {
+    // SAFETY: NULL or a NUL-terminated string.
+    if unsafe { path::ansi_to_string(system) }.is_some_and(|s| !s.is_empty()) {
+        return fail(ERROR_NOT_SUPPORTED, 0);
+    }
+    if name_len.is_null() || domain_len.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: NULL or the caller's SID.
+    let Ok(s) = (unsafe { crate::security::sid_bytes(sid) }) else { return fail(1337, 0) };
+    let (account, dom, ty) = match crate::security::lookup_account_sid(&s) {
+        Ok(v) => v,
+        Err(e) => return fail(e, 0),
+    };
+    let a = account.as_bytes();
+    let d = dom.as_bytes();
+    // SAFETY: the caller's in/out lengths and buffers.
+    unsafe {
+        let fits =
+            !name.is_null() && (*name_len as usize) > a.len() && !domain.is_null() && (*domain_len as usize) > d.len();
+        if !fits {
+            *name_len = a.len() as u32 + 1;
+            *domain_len = d.len() as u32 + 1;
+            return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+        }
+        core::ptr::copy_nonoverlapping(a.as_ptr(), name, a.len());
+        *name.add(a.len()) = 0;
+        core::ptr::copy_nonoverlapping(d.as_ptr(), domain, d.len());
+        *domain.add(d.len()) = 0;
+        *name_len = a.len() as u32;
+        *domain_len = d.len() as u32;
+        if !use_.is_null() {
+            *use_ = ty;
+        }
+    }
+    1
+}
+
+fn wide_or_null(p: *const u8) -> Option<Vec<u16>> {
+    // SAFETY: NULL or the caller's NUL-terminated ANSI string.
+    unsafe { path::ansi_to_wide(p) }
+}
+
+extern "win64" fn GetFileSecurityA(name: *const u8, info: u32, sd: *mut u8, len: u32, needed: *mut u32) -> i32 {
+    let Some(w) = wide_or_null(name) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    crate::security::GetFileSecurityW(w.as_ptr(), info, sd, len, needed)
+}
+
+extern "win64" fn SetFileSecurityA(name: *const u8, info: u32, sd: *const u8) -> i32 {
+    let Some(w) = wide_or_null(name) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    crate::security::SetFileSecurityW(w.as_ptr(), info, sd)
+}
+
+extern "win64" fn ConvertStringSidToSidA(s: *const u8, out: *mut u64) -> i32 {
+    let Some(w) = wide_or_null(s) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    crate::objsec::ConvertStringSidToSidW(w.as_ptr(), out)
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn GetNamedSecurityInfoA(
+    name: *const u8,
+    kind: u32,
+    info: u32,
+    owner: *mut u64,
+    group: *mut u64,
+    dacl: *mut u64,
+    sacl: *mut u64,
+    out: *mut u64,
+) -> u32 {
+    let Some(w) = wide_or_null(name) else { return ERROR_INVALID_PARAMETER };
+    crate::objsec::GetNamedSecurityInfoW(w.as_ptr(), kind, info, owner, group, dacl, sacl, out)
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn SetNamedSecurityInfoA(
+    name: *const u8,
+    kind: u32,
+    info: u32,
+    owner: *const u8,
+    group: *const u8,
+    dacl: *const u8,
+    sacl: *const u8,
+) -> u32 {
+    let Some(mut w) = wide_or_null(name) else { return ERROR_INVALID_PARAMETER };
+    crate::objsec::SetNamedSecurityInfoW(w.as_mut_ptr(), kind, info, owner, group, dacl, sacl)
+}
+
+// ---- ANSI identity entry points -------------------------------------------------------
+
+extern "win64" fn GetUserNameA(buf: *mut u8, len: *mut u32) -> i32 {
+    if len.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let name = crate::accounts::current_user_name();
+    let b = name.as_bytes();
+    // SAFETY: the caller's in/out length and buffer.
+    unsafe {
+        if buf.is_null() || (*len as usize) < b.len() + 1 {
+            *len = b.len() as u32 + 1;
+            return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+        }
+        core::ptr::copy_nonoverlapping(b.as_ptr(), buf, b.len());
+        *buf.add(b.len()) = 0;
+        *len = b.len() as u32 + 1;
+    }
+    1
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn LookupAccountNameA(
+    system: *const u8,
+    name: *const u8,
+    sid: *mut u8,
+    sid_len: *mut u32,
+    domain: *mut u8,
+    domain_len: *mut u32,
+    use_: *mut u32,
+) -> i32 {
+    // SAFETY: NULL or NUL-terminated strings.
+    let (sys, nm) = unsafe { (path::ansi_to_string(system), path::ansi_to_string(name)) };
+    if sys.is_some_and(|s| !s.is_empty()) {
+        return fail(ERROR_NOT_SUPPORTED, 0);
+    }
+    let Some(n) = nm else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    if sid_len.is_null() || domain_len.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let dom = crate::accounts::computer_name();
+    let account = match n.split_once('\\') {
+        Some((d, a)) if d == "." || d.eq_ignore_ascii_case(&dom) => a,
+        Some(_) => return fail(1332, 0), // ERROR_NONE_MAPPED
+        None => &n,
+    };
+    let me = os_sys::getuid().0;
+    let mut found = None;
+    if account.eq_ignore_ascii_case(&crate::accounts::user_name(me)) {
+        found = Some((me, 1));
+    } else if account.eq_ignore_ascii_case("root") {
+        found = Some((0, 1));
+    } else if let Some(a) = crate::accounts::local_accounts().into_iter().find(|a| a.name.eq_ignore_ascii_case(account))
+    {
+        found = Some((a.uid, 1));
+    }
+    let Some((uid, ty)) = found else { return fail(1332, 0) };
+    let s = crate::tokens::user_sid(uid);
+    let d = dom.as_bytes();
+    // SAFETY: the caller's in/out lengths and buffers.
+    unsafe {
+        let fits =
+            !sid.is_null() && (*sid_len as usize) >= s.len() && !domain.is_null() && (*domain_len as usize) > d.len();
+        if !fits {
+            *sid_len = s.len() as u32;
+            *domain_len = d.len() as u32 + 1;
+            return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+        }
+        core::ptr::copy_nonoverlapping(s.as_ptr(), sid, s.len());
+        core::ptr::copy_nonoverlapping(d.as_ptr(), domain, d.len());
+        *domain.add(d.len()) = 0;
+        *sid_len = s.len() as u32;
+        *domain_len = d.len() as u32;
+        if !use_.is_null() {
+            *use_ = ty;
+        }
+    }
+    1
+}
+
+extern "win64" fn LogonUserA(
+    user: *const u8,
+    domain: *const u8,
+    password: *const u8,
+    kind: u32,
+    provider: u32,
+    out: *mut u64,
+) -> i32 {
+    const ERROR_LOGON_FAILURE: u32 = 1326;
+    if out.is_null() || user.is_null() || provider > 3 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if !matches!(kind, 2 | 3 | 4 | 5 | 7 | 8 | 9) {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: NUL-terminated strings or NULL.
+    let (u, d, p) =
+        unsafe { (path::ansi_to_string(user), path::ansi_to_string(domain), path::ansi_to_string(password)) };
+    let (Some(u), d, p) = (u, d.unwrap_or_default(), p.unwrap_or_default()) else {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    };
+    if !crate::accounts::domain_is_local(&d) {
+        return fail(ERROR_LOGON_FAILURE, 0);
+    }
+    match crate::accounts::logon(&u, &p) {
+        Ok((uid, gid)) => {
+            // SAFETY: the caller's out pointer.
+            unsafe { *out = crate::accounts::logon_token(uid, gid, kind == 3) };
+            1
+        }
+        Err(_) => fail(ERROR_LOGON_FAILURE, 0),
+    }
+}
+
 pub fn advapi32_exports() -> Vec<(&'static str, u64)> {
-    export_table![RegDeleteValueA, RegDeleteTreeA, RegCreateKeyA, RegEnumKeyExA, RegEnumValueA]
+    export_table![
+        RegDeleteValueA,
+        RegDeleteTreeA,
+        RegCreateKeyA,
+        RegEnumKeyExA,
+        RegEnumValueA,
+        LookupAccountSidA,
+        GetFileSecurityA,
+        SetFileSecurityA,
+        ConvertStringSidToSidA,
+        GetNamedSecurityInfoA,
+        SetNamedSecurityInfoA,
+        GetUserNameA,
+        LookupAccountNameA,
+        LogonUserA,
+    ]
 }
 
 pub fn psapi_exports() -> Vec<(&'static str, u64)> {

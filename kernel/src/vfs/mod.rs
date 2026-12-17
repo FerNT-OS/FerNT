@@ -1139,6 +1139,30 @@ impl OpenFile {
         self.pos += n as u64;
     }
 
+    /// Reads at the current position straight into user memory through the
+    /// page cache (no bounce buffer). The caller has checked that the
+    /// destination range is mapped writable and that this is a cacheable
+    /// regular file. Advance the position by the returned count.
+    pub fn read_to_user(&mut self, dst: u64, len: usize) -> Result<usize> {
+        if !self.read {
+            return Err(Errno::BadHandle);
+        }
+        if self.device.is_some() || self.kind != KIND_FILE {
+            return Err(Errno::BadHandle);
+        }
+        let fs = self.node.mount.fs.clone();
+        let ino = self.node.ino;
+        let source = crate::filecache::Source { fs: fs.clone(), ino };
+        crate::filecache::read_to_user(
+            self.cache_key(),
+            self.pos,
+            dst,
+            len,
+            |off, b| fs.read(ino, off, b),
+            Some(&source),
+        )
+    }
+
     pub fn write(&mut self, data: &[u8]) -> Result<usize> {
         if !self.write {
             return Err(Errno::BadHandle);

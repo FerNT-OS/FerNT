@@ -497,6 +497,106 @@ extern "win64" fn UnmapViewOfFile(addr: u64) -> i32 {
     }
 }
 
+extern "win64" fn UnmapViewOfFileEx(addr: u64, flags: u32) -> i32 {
+    // MEM_UNMAP_WITH_TRANSIENT_BOOST (0x1) is a performance hint.
+    if flags & !1 != 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    UnmapViewOfFile(addr)
+}
+
+extern "win64" fn UnmapViewOfFile2(process: u64, addr: u64, flags: u32) -> i32 {
+    match crate::process::other_pid(process) {
+        Ok(None) => UnmapViewOfFileEx(addr, flags),
+        Ok(Some(_)) => fail(ERROR_ACCESS_DENIED, 0),
+        Err(e) => fail(e, 0),
+    }
+}
+
+/// CreateFileMappingFromApp: the app-container form of CreateFileMapping.
+extern "win64" fn CreateFileMappingFromApp(
+    file: u64,
+    attributes: u64,
+    protect: u32,
+    max_size: u64,
+    name: *const u16,
+) -> u64 {
+    // SAFETY: NULL or a NUL-terminated name.
+    create_common(file, attributes, protect, (max_size >> 32) as u32, max_size as u32, unsafe {
+        path::wide_to_string(name)
+    })
+}
+
+extern "win64" fn OpenFileMappingFromApp(access: u32, inherit: i32, name: *const u16) -> u64 {
+    crate::kernel32::OpenFileMappingW(access, inherit, name)
+}
+
+extern "win64" fn MapViewOfFileFromApp(section: u64, access: u32, offset: u64, len: usize) -> u64 {
+    MapViewOfFile(section, access, (offset >> 32) as u32, offset as u32, len)
+}
+
+fn view_access(protect: u32) -> Result<u32, u32> {
+    Ok(match protect & 0xFF {
+        PAGE_READONLY => FILE_MAP_READ,
+        PAGE_READWRITE => FILE_MAP_READ | FILE_MAP_WRITE,
+        PAGE_WRITECOPY => FILE_MAP_READ | FILE_MAP_COPY,
+        PAGE_EXECUTE_READ => FILE_MAP_READ | FILE_MAP_EXECUTE,
+        _ => return Err(ERROR_INVALID_PARAMETER),
+    })
+}
+
+/// MapViewOfFile3: the newer mapping call with explicit process, view size
+/// and page protection. Views are placed by FerNT, so a requested base
+/// address fails with ERROR_INVALID_ADDRESS; placeholder allocation types
+/// and extended parameters are not supported.
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn MapViewOfFile3(
+    section: u64,
+    process: u64,
+    base: u64,
+    offset: u64,
+    len: usize,
+    kind: u32,
+    protect: u32,
+    params: *const u8,
+    count: u32,
+) -> u64 {
+    match crate::process::other_pid(process) {
+        Ok(None) => {}
+        Ok(Some(_)) => return fail(ERROR_ACCESS_DENIED, 0),
+        Err(e) => return fail(e, 0),
+    }
+    if base != 0 {
+        return fail(ERROR_INVALID_ADDRESS, 0);
+    }
+    if kind & !0x2000 != 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if count != 0 || !params.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let access = match view_access(protect) {
+        Ok(a) => a,
+        Err(e) => return fail(e, 0),
+    };
+    MapViewOfFile(section, access, (offset >> 32) as u32, offset as u32, len)
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn MapViewOfFile3FromApp(
+    section: u64,
+    process: u64,
+    base: u64,
+    offset: u64,
+    len: usize,
+    kind: u32,
+    protect: u32,
+    params: *const u8,
+    count: u32,
+) -> u64 {
+    MapViewOfFile3(section, process, base, offset, len, kind, protect, params, count)
+}
+
 /// Views are private copies or shared memory: nothing is pending for the
 /// file, so flushing only validates the address.
 extern "win64" fn FlushViewOfFile(addr: u64, len: usize) -> i32 {
@@ -521,10 +621,17 @@ extern "win64" fn FlushViewOfFile(addr: u64, len: usize) -> i32 {
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         MapViewOfFileEx,
+        MapViewOfFileFromApp,
+        MapViewOfFile3,
+        MapViewOfFile3FromApp,
         CreateFileMappingW,
         CreateFileMappingA,
+        CreateFileMappingFromApp,
+        OpenFileMappingFromApp,
         MapViewOfFile,
         UnmapViewOfFile,
+        UnmapViewOfFileEx,
+        UnmapViewOfFile2,
         FlushViewOfFile
     ]
 }

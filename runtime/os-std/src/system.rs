@@ -139,3 +139,29 @@ pub fn display_cursor(image: Option<&[u32]>, hot: (u32, u32)) -> Result<()> {
 pub fn display_cursor_move(x: u32, y: u32) -> Result<()> {
     os_sys::display_cursor_move(x, y).map_err(Error::from)
 }
+
+/// Fills a rectangle of the display with one canonical 0x00RRGGBB color
+/// through the native GPU render backend. Returns Unsupported while the CPU
+/// path should draw instead.
+pub fn display_gpu_fill(x: u32, y: u32, w: u32, h: u32, color: u32) -> Result<()> {
+    os_sys::display_gpu_fill(x, y, w, h, color).map_err(Error::from)
+}
+
+/// Copies rectangle (x, y, w, h) of canonical 0x00RRGGBB pixels from the
+/// back buffer (stride pixels per row) to the display through the native GPU
+/// render backend. Returns Unsupported when the CPU present path should run.
+pub fn display_gpu_blit(back: &[u32], stride: u32, x: u32, y: u32, w: u32, h: u32) -> Result<()> {
+    if w == 0 || h == 0 || x >= stride {
+        return Err(os_sys::Errno::InvalidArgument.into());
+    }
+    let right = x.checked_add(w).ok_or(os_sys::Errno::InvalidArgument)?;
+    let bottom = y.checked_add(h).ok_or(os_sys::Errno::InvalidArgument)?;
+    if right > stride {
+        return Err(os_sys::Errno::InvalidArgument.into());
+    }
+    let needed = u64::from(stride) * u64::from(bottom);
+    if (back.len() as u64) < needed {
+        return Err(os_sys::Errno::InvalidArgument.into());
+    }
+    os_sys::display_gpu_blit(back.as_ptr(), stride, x, y, w, h).map_err(Error::from)
+}

@@ -24,9 +24,9 @@ fn le32(b: &[u8], o: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?))
 }
 
-const CRC32_TABLE: [u32; 256] = {
-    let mut t = [0u32; 256];
-    let mut i = 0;
+const CRC32_TABLES: [[u32; 256]; 8] = {
+    let mut tables = [[0u32; 256]; 8];
+    let mut i = 0usize;
     while i < 256 {
         let mut c = i as u32;
         let mut k = 0;
@@ -34,16 +34,39 @@ const CRC32_TABLE: [u32; 256] = {
             c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
             k += 1;
         }
-        t[i] = c;
+        tables[0][i] = c;
         i += 1;
     }
-    t
+    let mut t = 1usize;
+    while t < 8 {
+        let mut i = 0usize;
+        while i < 256 {
+            let prev = tables[t - 1][i];
+            tables[t][i] = tables[0][(prev & 0xFF) as usize] ^ (prev >> 8);
+            i += 1;
+        }
+        t += 1;
+    }
+    tables
 };
 
 pub fn crc32(data: &[u8]) -> u32 {
     let mut c = 0xFFFF_FFFFu32;
-    for &b in data {
-        c = CRC32_TABLE[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8);
+    let mut chunks = data.chunks_exact(8);
+    for chunk in &mut chunks {
+        let one = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) ^ c;
+        let two = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+        c = CRC32_TABLES[7][(one & 0xFF) as usize]
+            ^ CRC32_TABLES[6][((one >> 8) & 0xFF) as usize]
+            ^ CRC32_TABLES[5][((one >> 16) & 0xFF) as usize]
+            ^ CRC32_TABLES[4][((one >> 24) & 0xFF) as usize]
+            ^ CRC32_TABLES[3][(two & 0xFF) as usize]
+            ^ CRC32_TABLES[2][((two >> 8) & 0xFF) as usize]
+            ^ CRC32_TABLES[1][((two >> 16) & 0xFF) as usize]
+            ^ CRC32_TABLES[0][((two >> 24) & 0xFF) as usize];
+    }
+    for &byte in chunks.remainder() {
+        c = CRC32_TABLES[0][((c ^ byte as u32) & 0xFF) as usize] ^ (c >> 8);
     }
     !c
 }
@@ -194,5 +217,38 @@ mod tests {
     #[test]
     fn crc_vector() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    }
+
+    fn bytewise_crc32(data: &[u8]) -> u32 {
+        let mut c = 0xFFFF_FFFFu32;
+        for &b in data {
+            c ^= b as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        !c
+    }
+
+    #[test]
+    fn crc_slice_by_8_matches_bytewise() {
+        let mut data = Vec::with_capacity(100_020);
+        let mut x = 0x1234_5678u32;
+        for _ in 0..100_020 {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            data.push((x >> 24) as u8);
+        }
+        for len in 0..=260 {
+            assert_eq!(crc32(&data[..len]), bytewise_crc32(&data[..len]), "length {len}");
+        }
+        for len in [511, 512, 513, 1023, 1024, 1025, 4096, 65_535, 65_536, 100_003] {
+            assert_eq!(crc32(&data[..len]), bytewise_crc32(&data[..len]), "length {len}");
+        }
+        for off in 0..8 {
+            for len in [0, 1, 7, 8, 9, 31, 32, 33, 257] {
+                let part = &data[off..off + len];
+                assert_eq!(crc32(part), bytewise_crc32(part), "offset {off} length {len}");
+            }
+        }
     }
 }

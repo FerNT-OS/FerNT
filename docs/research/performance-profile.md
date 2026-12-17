@@ -138,3 +138,51 @@ the same x86-64 CPU; it is not a QEMU/Zen run.
 | RGBX present conversion, 1280x720 | 1.686 ms | 0.210 ms | ~8.0x |
 | opaque blit mask, 1920x1080 | 2.545 ms | 2.138 ms | ~1.2x |
 | RGBX present conversion, 1920x1080 | 4.490 ms | 2.490 ms | ~1.8x |
+
+
+## Kernel entry-lock and memory-path pass (2026-12-17)
+
+The profile's largest remaining kernel cost was the global kernel entry lock
+(`smp::enter_kernel`). This pass moves more syscalls that only need their own
+object, process-table, VFS or scheduler locks behind the same lock-free
+dispatch path as `READ`/`MAP`/`FUTEX`:
+
+- Regular-file `WRITE` copies the user bytes into a kernel buffer before
+  taking the open-file `KMutex`, then writes under that file lock; invalid
+  or not-yet-present user pages fall back to the normal entry-lock path.
+  `READ` now enables interrupts before taking the file `KMutex` (a sleeping
+  mutex must not be contended with interrupts masked).
+- `FSTAT`, `STAT`, `LSTAT`, `STATFS`, `OPEN`, `GETCWD`, `CLOSE`,
+  `SEEK` (including `SEEK_END`), `GETUID`, `SET_FS_BASE`,
+  `SET_FS32_BASE`, `SET_GS_BASE` and `SLEEP` bypass the entry lock. Path
+  and result buffers are checked page-by-page with `user_read_ready`/
+  `user_write_ready` before the copy; pages that are not present yet keep
+  the normal path so the copy cannot fault while a per-object lock is held.
+- `WAIT_HANDLES` uses the unlocked path only when the item array is mapped
+  readable and writable and every waitable polls under its own lock; device
+  waitables keep the normal path. Lock-free fast paths now run the same kill
+  and suspend safe points as the normal dispatcher.
+- `process::shared_key` caches the last shared-mapping lookup per CPU,
+  invalidated by an epoch bumped under the `SHARED_KEYS` lock, so hot futexes
+  in shared sections (SRW-lock words) no longer take the global mapping index
+  lock on every wait/wake.
+- The scheduler's thread map is now a thread-id-indexed slot vector instead
+  of a `BTreeMap`, making timer-tick, wake and switch lookups O(1) array loads.
+- `smp::leave_tickless` checks the tickless flag with a plain load before
+  its SeqCst swap (removing a locked instruction from every secondary-CPU
+  interrupt), the entry-lock waiter queue is a `VecDeque`, and
+  `release_lock` reads the CPU index once.
+- `kernel/src/fastmem.rs` keeps the GPR-only builtin overrides (no XMM/YMM
+  state touched); `memmove` now copies overlap blocks 32 bytes backward with
+  loads before stores, and the kernel self-tests cover every short size,
+  unaligned copy/memset/memcmp and both overlap directions.
+
+Verification on this host: `cargo fmt --all --check` passed,
+`cargo test --locked` passed all default host-testable members (including
+the os-std fastmem tests), and
+`cargo check --locked -p fernt-kernel --target x86_64-unknown-none` passed.
+A host harness also assembled the exact `kernel/src/fastmem.rs` asm and
+checked every length 0..1000 at source offsets 0..8 and destination offsets
+0..16, large copies up to 70000 bytes, both memmove overlap directions and
+guard bytes. QEMU/Zen timing was not run, so the real speedup of this pass
+is not measured yet.

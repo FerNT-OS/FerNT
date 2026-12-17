@@ -26,7 +26,7 @@ use crate::mem::paging;
 use crate::sync::IrqSpinLock;
 use crate::{interrupts, syscall};
 use alloc::boxed::Box;
-use alloc::collections::{BTreeMap, BinaryHeap, VecDeque};
+use alloc::collections::{BinaryHeap, VecDeque};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::arch::global_asm;
@@ -142,8 +142,59 @@ pub struct Thread {
 const IA32_FS_BASE: u32 = 0xC000_0100;
 const IA32_GS_BASE: u32 = crate::smp::USER_GS_BASE;
 
+/// Threads indexed directly by thread id. Thread ids start at 1 and are
+/// never reused, so a slot vector turns every lookup in the scheduler hot
+/// path into one array load instead of a BTreeMap walk and pointer chase.
+/// Removed slots stay empty; the vector grows only with the highest id ever
+/// assigned.
+struct ThreadTable {
+    slots: Vec<Option<Box<Thread>>>,
+    live: usize,
+}
+
+impl ThreadTable {
+    fn new() -> Self {
+        Self { slots: Vec::new(), live: 0 }
+    }
+
+    fn insert(&mut self, tid: Tid, t: Box<Thread>) {
+        let index = tid as usize;
+        if index >= self.slots.len() {
+            self.slots.resize_with(index + 1, || None);
+        }
+        if self.slots[index].replace(t).is_none() {
+            self.live += 1;
+        }
+    }
+
+    fn get(&self, tid: &Tid) -> Option<&Thread> {
+        self.slots.get(*tid as usize)?.as_deref()
+    }
+
+    fn get_mut(&mut self, tid: &Tid) -> Option<&mut Thread> {
+        self.slots.get_mut(*tid as usize)?.as_deref_mut()
+    }
+
+    fn remove(&mut self, tid: &Tid) -> Option<Box<Thread>> {
+        let slot = self.slots.get_mut(*tid as usize)?;
+        let removed = slot.take();
+        if removed.is_some() {
+            self.live -= 1;
+        }
+        removed
+    }
+
+    fn len(&self) -> usize {
+        self.live
+    }
+
+    fn values(&self) -> impl Iterator<Item = &Thread> {
+        self.slots.iter().filter_map(|slot| slot.as_deref())
+    }
+}
+
 struct Scheduler {
-    threads: BTreeMap<Tid, Box<Thread>>,
+    threads: ThreadTable,
     /// Ready threads, one queue per CPU. A CPU whose queue is empty takes
     /// the oldest runnable thread from the longest other queue.
     ready: [VecDeque<Tid>; crate::smp::MAX_CPUS],
@@ -351,7 +402,7 @@ pub fn init() {
         parked: false,
     });
     let idle = new_thread(2, "idle", 0, root, idle_loop, 0, 0, 0);
-    let mut threads = BTreeMap::new();
+    let mut threads = ThreadTable::new();
     threads.insert(1, boot);
     threads.insert(2, idle);
     *SCHED.lock() = Some(Scheduler {

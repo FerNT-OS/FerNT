@@ -51,6 +51,7 @@ const STATUS_PIPE_CLOSING: u64 = 0xC000_00B1;
 
 const PIPE_ACCESS_INBOUND: u32 = 0x1;
 const PIPE_ACCESS_OUTBOUND: u32 = 0x2;
+const PIPE_ACCESS_DUPLEX: u32 = PIPE_ACCESS_INBOUND | PIPE_ACCESS_OUTBOUND;
 const FILE_FLAG_FIRST_PIPE_INSTANCE: u32 = 0x0008_0000;
 const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
 const PIPE_TYPE_MESSAGE: u32 = 0x4;
@@ -79,6 +80,13 @@ static LISTENERS: Mutex<BTreeMap<String, (alloc::sync::Weak<Fd>, u32)>> = Mutex:
 
 pub struct PipeObj {
     server: bool,
+    /// Data access of this handle (server open mode or client access mask).
+    readable: bool,
+    writable: bool,
+    /// Configured buffer sizes and maximum instances (GetNamedPipeInfo).
+    out_size: u32,
+    in_size: u32,
+    max_instances: u32,
     /// Writes are messages (PIPE_TYPE_MESSAGE).
     message_type: bool,
     read_message: AtomicBool,
@@ -207,6 +215,9 @@ impl PipeObj {
     }
 
     fn read_mode(&self, out: &mut [u8], epoch: u64, wait: bool) -> Result<(usize, bool), u32> {
+        if !self.readable {
+            return Err(ERROR_ACCESS_DENIED);
+        }
         let chan = self.chan()?;
         // TEMP: is the tens-of-thousands-per-second receive rate a spin on
         // empty channels or real IPC traffic?
@@ -308,6 +319,9 @@ impl PipeObj {
     /// WOULD_BLOCK (also for data that needs several messages, which must not
     /// be sent partly here).
     fn try_write(&self, data: &[u8]) -> Result<usize, u32> {
+        if !self.writable {
+            return Err(ERROR_ACCESS_DENIED);
+        }
         let chan = self.chan()?;
         if data.len() > CHUNK {
             return Err(WOULD_BLOCK);
@@ -326,6 +340,9 @@ impl PipeObj {
     }
 
     fn write(&self, data: &[u8], epoch: u64) -> Result<usize, u32> {
+        if !self.writable {
+            return Err(ERROR_ACCESS_DENIED);
+        }
         let chan = self.chan()?;
         if self.message_type && data.len() > CHUNK {
             return Err(ERROR_NOT_SUPPORTED); // a message must fit one channel message
@@ -564,6 +581,9 @@ fn finish(r: Result<(usize, bool), u32>, done: *mut u32) -> i32 {
 /// message rather than the whole queue; message-mode pipes also report the
 /// remainder of the message after the copied part.
 pub fn peek_file(p: &PipeObj, buf: *mut u8, n: u32, read: *mut u32, avail: *mut u32, left: *mut u32) -> i32 {
+    if !p.readable {
+        return fail(ERROR_ACCESS_DENIED, 0);
+    }
     let chan = match p.chan() {
         Ok(c) => c,
         Err(e) => return fail(e, 0),
@@ -773,8 +793,16 @@ extern "win64" fn WaitNamedPipeW(name: *const u16, timeout: u32) -> i32 {
     }
 }
 
+extern "win64" fn WaitNamedPipeA(name: *const u8, timeout: u32) -> i32 {
+    // SAFETY: NULL or a NUL-terminated ANSI name.
+    let Some(win) = (unsafe { crate::path::ansi_to_wide(name) }) else {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    };
+    WaitNamedPipeW(win.as_ptr(), timeout)
+}
+
 /// The client end of `\\.\pipe\name` (CreateFile).
-pub fn open_client(name: &str, flags: u32) -> Result<u64, u32> {
+pub fn open_client(name: &str, flags: u32, access: u32) -> Result<u64, u32> {
     let svc = service(name);
     let c = match take_reserved(&svc).map(Ok).unwrap_or_else(|| os_sys::channel_connect(&svc)) {
         Ok(c) => c,
@@ -782,8 +810,14 @@ pub fn open_client(name: &str, flags: u32) -> Result<u64, u32> {
         Err(Errno::Busy) | Err(Errno::WouldBlock) => return Err(ERROR_PIPE_BUSY),
         Err(e) => return Err(errno_to_win32(e)),
     };
+    let (readable, writable, _) = objects::rights(access);
     Ok(objects::insert(Object::Pipe(Arc::new(PipeObj {
         server: false,
+        readable,
+        writable,
+        out_size: 0,
+        in_size: 0,
+        max_instances: 0,
         message_type: false,
         read_message: AtomicBool::new(false),
         nowait: AtomicBool::new(false),
@@ -820,14 +854,15 @@ extern "win64" fn CreateNamedPipeW(
     open_mode: u32,
     pipe_mode: u32,
     max_instances: u32,
-    _out_size: u32,
-    _in_size: u32,
+    out_size: u32,
+    in_size: u32,
     _timeout: u32,
     attributes: u64,
 ) -> u64 {
-    if let Err(e) = crate::security::validate_attributes(attributes) {
-        return fail(e, INVALID_HANDLE_VALUE);
-    }
+    let inherit = match crate::security::validate_inheritable(attributes) {
+        Ok(i) => i,
+        Err(e) => return fail(e, INVALID_HANDLE_VALUE),
+    };
     // SAFETY: a NUL-terminated name.
     let Some(win) = (unsafe { crate::path::wide_to_string(name) }) else {
         return fail(ERROR_INVALID_NAME, INVALID_HANDLE_VALUE);
@@ -844,7 +879,7 @@ extern "win64" fn CreateNamedPipeW(
         }
         return fail(ERROR_INVALID_NAME, INVALID_HANDLE_VALUE);
     };
-    if open_mode & (PIPE_ACCESS_INBOUND | PIPE_ACCESS_OUTBOUND) == 0
+    if open_mode & PIPE_ACCESS_DUPLEX == 0
         || max_instances == 0
         || max_instances > 255
         || pipe_mode & !(PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS) != 0
@@ -876,8 +911,13 @@ extern "win64" fn CreateNamedPipeW(
             },
         }
     };
-    objects::insert(Object::Pipe(Arc::new(PipeObj {
+    let h = objects::insert(Object::Pipe(Arc::new(PipeObj {
         server: true,
+        readable: open_mode & PIPE_ACCESS_INBOUND != 0,
+        writable: open_mode & PIPE_ACCESS_OUTBOUND != 0,
+        out_size: if out_size == 0 { 4096 } else { out_size },
+        in_size: if in_size == 0 { 4096 } else { in_size },
+        max_instances,
         message_type: pipe_mode & PIPE_TYPE_MESSAGE != 0,
         read_message: AtomicBool::new(pipe_mode & PIPE_READMODE_MESSAGE != 0),
         nowait: AtomicBool::new(pipe_mode & PIPE_NOWAIT != 0),
@@ -895,7 +935,28 @@ extern "win64" fn CreateNamedPipeW(
         cancel: AtomicU64::new(0),
         pending: AtomicU32::new(0),
         disconnected: AtomicBool::new(false),
-    })))
+    })));
+    if inherit {
+        objects::set_inheritable(h, true);
+    }
+    h
+}
+
+extern "win64" fn CreateNamedPipeA(
+    name: *const u8,
+    open_mode: u32,
+    pipe_mode: u32,
+    max_instances: u32,
+    out_size: u32,
+    in_size: u32,
+    timeout: u32,
+    attributes: u64,
+) -> u64 {
+    // SAFETY: NULL or a NUL-terminated ANSI name.
+    let Some(win) = (unsafe { crate::path::ansi_to_wide(name) }) else {
+        return fail(ERROR_INVALID_NAME, INVALID_HANDLE_VALUE);
+    };
+    CreateNamedPipeW(win.as_ptr(), open_mode, pipe_mode, max_instances, out_size, in_size, timeout, attributes)
 }
 
 /// A client that connected before this call makes it fail with
@@ -1016,6 +1077,174 @@ extern "win64" fn GetNamedPipeClientProcessId(h: u64, pid: *mut u32) -> i32 {
     1
 }
 
+/// GetNamedPipeInfo: end type, type and read mode bits, buffer sizes and
+/// instance limit of a named pipe handle.
+extern "win64" fn GetNamedPipeInfo(
+    h: u64,
+    flags: *mut u32,
+    out_size: *mut u32,
+    in_size: *mut u32,
+    max_instances: *mut u32,
+) -> i32 {
+    let p = match pipe(h) {
+        Ok(p) => p,
+        Err(e) => return fail(e, 0),
+    };
+    let f = (if p.server { 1 } else { 0 })
+        | (if p.message_type { PIPE_TYPE_MESSAGE } else { 0 })
+        | (if p.read_message.load(Ordering::SeqCst) { PIPE_READMODE_MESSAGE } else { 0 })
+        | (if p.nowait.load(Ordering::SeqCst) { PIPE_NOWAIT } else { 0 });
+    // SAFETY: the caller's optional out pointers.
+    unsafe {
+        if !flags.is_null() {
+            *flags = f;
+        }
+        if !out_size.is_null() {
+            *out_size = p.out_size;
+        }
+        if !in_size.is_null() {
+            *in_size = p.in_size;
+        }
+        if !max_instances.is_null() {
+            *max_instances = p.max_instances;
+        }
+    }
+    1
+}
+
+/// GetNamedPipeHandleState: the read mode and nowait bits; collection
+/// settings are zero and the user name is empty (FerNT pipes are local).
+extern "win64" fn GetNamedPipeHandleStateW(
+    h: u64,
+    state: *mut u32,
+    instances: *mut u32,
+    max_collection: *mut u32,
+    collect_timeout: *mut u32,
+    user: *mut u16,
+    user_len: u32,
+) -> i32 {
+    let p = match pipe(h) {
+        Ok(p) => p,
+        Err(e) => return fail(e, 0),
+    };
+    // SAFETY: the caller's optional out pointers.
+    unsafe {
+        if !state.is_null() {
+            *state = (if p.read_message.load(Ordering::SeqCst) { PIPE_READMODE_MESSAGE } else { 0 })
+                | (if p.nowait.load(Ordering::SeqCst) { PIPE_NOWAIT } else { 0 });
+        }
+        if !instances.is_null() {
+            *instances = 1;
+        }
+        if !max_collection.is_null() {
+            *max_collection = 0;
+        }
+        if !collect_timeout.is_null() {
+            *collect_timeout = 0;
+        }
+        if !user.is_null() && user_len > 0 {
+            *user = 0;
+        }
+    }
+    1
+}
+
+extern "win64" fn GetNamedPipeHandleStateA(
+    h: u64,
+    state: *mut u32,
+    instances: *mut u32,
+    max_collection: *mut u32,
+    collect_timeout: *mut u32,
+    user: *mut u8,
+    user_len: u32,
+) -> i32 {
+    if !user.is_null() && user_len > 0 {
+        // SAFETY: the caller's user-name buffer.
+        unsafe { *user = 0 };
+    }
+    GetNamedPipeHandleStateW(h, state, instances, max_collection, collect_timeout, core::ptr::null_mut(), 0)
+}
+
+/// CallNamedPipe: connects, sends one message and reads the reply, then
+/// closes the handle. ERROR_MORE_DATA reports a reply larger than the buffer.
+extern "win64" fn CallNamedPipeW(
+    name: *const u16,
+    input: *const u8,
+    in_len: u32,
+    output: *mut u8,
+    out_len: u32,
+    read: *mut u32,
+    timeout: u32,
+) -> i32 {
+    if input.is_null() && in_len > 0 || output.is_null() && out_len > 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if WaitNamedPipeW(name, timeout) == 0 {
+        return 0;
+    }
+    // SAFETY: a NUL-terminated name.
+    let Some(win) = (unsafe { crate::path::wide_to_string(name) }) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    let Some(n) = pipe_name(&win) else { return fail(ERROR_INVALID_NAME, 0) };
+    let h = match open_client(n, 0, objects::GENERIC_READ | objects::GENERIC_WRITE) {
+        Ok(h) => h,
+        Err(e) => return fail(e, 0),
+    };
+    let p = match pipe(h) {
+        Ok(p) => p,
+        Err(e) => {
+            crate::kernel32::CloseHandle(h);
+            return fail(e, 0);
+        }
+    };
+    p.read_message.store(true, Ordering::SeqCst);
+    let epoch = p.cancel.load(Ordering::SeqCst);
+    // SAFETY: the caller's input buffer of `in_len` bytes.
+    let data: &[u8] = if in_len == 0 { &[] } else { unsafe { core::slice::from_raw_parts(input, in_len as usize) } };
+    let result = match p.write(data, epoch) {
+        Ok(_) => {
+            // SAFETY: the caller's output buffer of `out_len` bytes.
+            let out: &mut [u8] = if out_len == 0 {
+                &mut []
+            } else {
+                unsafe { core::slice::from_raw_parts_mut(output, out_len as usize) }
+            };
+            match p.read(out, epoch) {
+                Ok((k, more)) => {
+                    if !read.is_null() {
+                        // SAFETY: the caller's out pointer.
+                        unsafe { *read = k as u32 };
+                    }
+                    if more {
+                        fail(ERROR_MORE_DATA, 0)
+                    } else {
+                        1
+                    }
+                }
+                Err(e) => fail(e, 0),
+            }
+        }
+        Err(e) => fail(e, 0),
+    };
+    crate::kernel32::CloseHandle(h);
+    result
+}
+
+extern "win64" fn CallNamedPipeA(
+    name: *const u8,
+    input: *const u8,
+    in_len: u32,
+    output: *mut u8,
+    out_len: u32,
+    read: *mut u32,
+    timeout: u32,
+) -> i32 {
+    // SAFETY: NULL or a NUL-terminated ANSI name.
+    let Some(win) = (unsafe { crate::path::ansi_to_wide(name) }) else {
+        return fail(ERROR_INVALID_NAME, 0);
+    };
+    CallNamedPipeW(win.as_ptr(), input, in_len, output, out_len, read, timeout)
+}
+
 /// Writes one message and reads the reply, in message read mode.
 #[allow(clippy::too_many_arguments)]
 extern "win64" fn TransactNamedPipe(
@@ -1033,6 +1262,9 @@ extern "win64" fn TransactNamedPipe(
     };
     if !p.read_message.load(Ordering::SeqCst) {
         return fail(ERROR_BAD_PIPE, 0);
+    }
+    if !p.readable || !p.writable {
+        return fail(ERROR_ACCESS_DENIED, 0);
     }
     let (i, il, o, ol) = (input as u64, in_len as usize, output as u64, out_len as usize);
     let op = move |p: &PipeObj, epoch: u64| -> Result<(usize, bool), u32> {
@@ -1066,6 +1298,8 @@ const RELAY_MESSAGE: u32 = 1;
 const RELAY_READ_MESSAGE: u32 = 2;
 const RELAY_NOWAIT: u32 = 4;
 const RELAY_OVERLAPPED: u32 = 8;
+const RELAY_READABLE: u32 = 16;
+const RELAY_WRITABLE: u32 = 32;
 /// How long a relay waits for the other process to connect.
 const RELAY_WAIT_NS: u64 = 30_000_000_000;
 
@@ -1100,7 +1334,9 @@ pub(crate) fn relay_out(h: u64) -> Result<(u32, u32), u32> {
     let flags = if p.message_type { RELAY_MESSAGE } else { 0 }
         | if p.read_message.load(Ordering::SeqCst) { RELAY_READ_MESSAGE } else { 0 }
         | if p.nowait.load(Ordering::SeqCst) { RELAY_NOWAIT } else { 0 }
-        | if p.overlapped { RELAY_OVERLAPPED } else { 0 };
+        | if p.overlapped { RELAY_OVERLAPPED } else { 0 }
+        | if p.readable { RELAY_READABLE } else { 0 }
+        | if p.writable { RELAY_WRITABLE } else { 0 };
     // Bytes this handle had read but not handed out go first.
     let rest = core::mem::take(&mut *p.rest.lock().unwrap());
     let spawned = os_std::thread::Builder::new().stack_size(64 << 10).spawn(move || {
@@ -1163,7 +1399,9 @@ pub(crate) fn relay_out_channel(h: u64) -> Result<(u64, u32), u32> {
     let flags = if p.message_type { RELAY_MESSAGE } else { 0 }
         | if p.read_message.load(Ordering::SeqCst) { RELAY_READ_MESSAGE } else { 0 }
         | if p.nowait.load(Ordering::SeqCst) { RELAY_NOWAIT } else { 0 }
-        | if p.overlapped { RELAY_OVERLAPPED } else { 0 };
+        | if p.overlapped { RELAY_OVERLAPPED } else { 0 }
+        | if p.readable { RELAY_READABLE } else { 0 }
+        | if p.writable { RELAY_WRITABLE } else { 0 };
     let spawned = os_std::thread::Builder::new().stack_size(64 << 10).spawn(move || {
         // Move the owning wrapper, not just its numeric handle, into the worker.
         let parent = parent;
@@ -1206,6 +1444,72 @@ pub(crate) fn relay_out_channel(h: u64) -> Result<(u64, u32), u32> {
     Ok((handle, flags))
 }
 
+/// Relays pipe `h` through a channel endpoint the parent granted to this
+/// process (for DuplicateHandle out of a restricted child, which cannot
+/// listen on the named IPC namespace). Ownership of `channel` moves into
+/// the relay worker, or it is closed on failure.
+pub(crate) fn relay_out_to_channel(h: u64, channel: u64) -> Result<u32, u32> {
+    let p = match pipe(h) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = os_sys::close(channel);
+            return Err(e);
+        }
+    };
+    let chan = match p.chan() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = os_sys::close(channel);
+            return Err(e);
+        }
+    };
+    let flags = if p.message_type { RELAY_MESSAGE } else { 0 }
+        | if p.read_message.load(Ordering::SeqCst) { RELAY_READ_MESSAGE } else { 0 }
+        | if p.nowait.load(Ordering::SeqCst) { RELAY_NOWAIT } else { 0 }
+        | if p.overlapped { RELAY_OVERLAPPED } else { 0 }
+        | if p.readable { RELAY_READABLE } else { 0 }
+        | if p.writable { RELAY_WRITABLE } else { 0 };
+    let other = Fd(channel);
+    let rest = core::mem::take(&mut *p.rest.lock().unwrap());
+    let spawned = os_std::thread::Builder::new().stack_size(64 << 10).spawn(move || {
+        let _pipe = p;
+        let other = other;
+        if !rest.is_empty() && !forward(other.0, &rest) {
+            return;
+        }
+        let mut buf = alloc::vec![0u8; CHUNK];
+        loop {
+            let mut items = [
+                os_sys::ipc::WaitItem {
+                    handle: chan.0,
+                    events: fernt_abi::ipc::WAIT_READABLE | fernt_abi::ipc::WAIT_HANGUP,
+                    revents: 0,
+                },
+                os_sys::ipc::WaitItem {
+                    handle: other.0,
+                    events: fernt_abi::ipc::WAIT_READABLE | fernt_abi::ipc::WAIT_HANGUP,
+                    revents: 0,
+                },
+            ];
+            if os_sys::wait_handles(&mut items, u64::MAX).is_err() {
+                return;
+            }
+            for (from, to, ready) in [(chan.0, other.0, items[0].revents), (other.0, chan.0, items[1].revents)] {
+                if ready == 0 {
+                    continue;
+                }
+                match os_sys::channel_recv(from, &mut buf, &mut []) {
+                    Ok((n, _)) if forward(to, &buf[..n]) => {}
+                    Err(Errno::WouldBlock) => {}
+                    _ => return,
+                }
+            }
+        }
+    });
+    spawned.map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+    Ok(flags)
+}
+
 /// The pipe handle another process (`pid`) relays to this one.
 pub(crate) fn relay_in(pid: u64, id: u32, flags: u32) -> Result<Object, u32> {
     let c = os_sys::channel_connect(&relay_name(pid, id)).map_err(errno_to_win32)?;
@@ -1213,8 +1517,18 @@ pub(crate) fn relay_in(pid: u64, id: u32, flags: u32) -> Result<Object, u32> {
 }
 
 pub(crate) fn relay_in_channel(c: u64, flags: u32) -> Object {
+    let (readable, writable) = if flags & (RELAY_READABLE | RELAY_WRITABLE) == 0 {
+        (true, true)
+    } else {
+        (flags & RELAY_READABLE != 0, flags & RELAY_WRITABLE != 0)
+    };
     Object::Pipe(Arc::new(PipeObj {
         server: false,
+        readable,
+        writable,
+        out_size: 0,
+        in_size: 0,
+        max_instances: 0,
         message_type: flags & RELAY_MESSAGE != 0,
         read_message: AtomicBool::new(flags & RELAY_READ_MESSAGE != 0),
         nowait: AtomicBool::new(flags & RELAY_NOWAIT != 0),
@@ -1238,12 +1552,19 @@ pub(crate) fn relay_in_channel(c: u64, flags: u32) -> Object {
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         CreateNamedPipeW,
+        CreateNamedPipeA,
         ConnectNamedPipe,
         DisconnectNamedPipe,
         SetNamedPipeHandleState,
+        GetNamedPipeHandleStateW,
+        GetNamedPipeHandleStateA,
+        GetNamedPipeInfo,
         GetNamedPipeServerProcessId,
         GetNamedPipeClientProcessId,
         TransactNamedPipe,
+        CallNamedPipeW,
+        CallNamedPipeA,
         WaitNamedPipeW,
+        WaitNamedPipeA,
     ]
 }

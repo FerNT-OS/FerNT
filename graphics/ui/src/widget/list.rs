@@ -45,12 +45,15 @@ pub struct ListView {
     pub columns: Vec<Column>,
     pub show_header: bool,
     pub row_height: u32,
+    /// Sorted column and whether it is ascending, drawn as a chevron in the header.
+    pub sort: Option<(usize, bool)>,
     items: Vec<ListItem>,
     selected: Option<usize>,
     /// Rows marked in addition to the selected one (multi-selection); the
     /// caller decides when to mark (Ctrl, Shift, a rubber band).
     marked: Vec<bool>,
     hovered: Option<usize>,
+    hovered_header: Option<usize>,
     pub scroll: Scroll,
     /// Row pressed and not yet released (activation needs press + release).
     pressed: Option<usize>,
@@ -66,10 +69,12 @@ impl ListView {
             columns,
             show_header,
             row_height: 30,
+            sort: None,
             items: Vec::new(),
             selected: None,
             marked: Vec::new(),
             hovered: None,
+            hovered_header: None,
             scroll: Scroll::default(),
             pressed: None,
         }
@@ -193,21 +198,111 @@ impl ListView {
         y - self.body().y + self.scroll.offset as i32
     }
 
-    /// Column cells of a row: (x, width) for each column.
+    /// The column whose header is under (`x`, `y`), if any.
+    pub fn header_column_at(&self, x: i32, y: i32) -> Option<usize> {
+        if !self.show_header {
+            return None;
+        }
+        let hr = split_top(self.rect, HEADER).0;
+        if !contains(&hr, x, y) {
+            return None;
+        }
+        let spans = self.column_spans(self.rows_area());
+        for (i, (sx, w)) in spans.iter().enumerate() {
+            let left = *sx - 6;
+            let right = match spans.get(i + 1) {
+                Some((nx, _)) => *nx - 6,
+                None => hr.right() as i32,
+            };
+            if *w > 0 && x >= left && x < right {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    /// Column cells of a row: (x, width) for each column. Flexible columns
+    /// share the remaining space and stay readable when the window narrows.
     fn column_spans(&self, area: Rect) -> Vec<(i32, u32)> {
-        let fixed: u32 = self.columns.iter().map(|c| c.width).sum();
-        let gaps = 12 * self.columns.len().saturating_sub(1) as u32;
-        let flex = area.w.saturating_sub(fixed + gaps + 24);
-        let mut x = area.x + 12;
-        self.columns
-            .iter()
-            .map(|c| {
-                let w = if c.width == 0 { flex } else { c.width };
-                let span = (x, w);
-                x += w as i32 + 12;
-                span
-            })
-            .collect()
+        let n = self.columns.len();
+        if n == 0 {
+            return Vec::new();
+        }
+        let gap = 12u32;
+        let pad = 12u32;
+        let gaps = gap * n.saturating_sub(1) as u32;
+        let avail = area.w.saturating_sub(pad * 2 + gaps);
+        let flex_n = self.columns.iter().filter(|c| c.width == 0).count();
+        let fixed_total: u32 = self.columns.iter().filter(|c| c.width > 0).map(|c| c.width).sum();
+        let mut widths = Vec::with_capacity(n);
+        if flex_n == 0 {
+            if fixed_total <= avail || fixed_total == 0 {
+                for c in &self.columns {
+                    widths.push(c.width);
+                }
+            } else {
+                let mut used = 0u32;
+                for c in &self.columns {
+                    let w = (c.width as u64 * avail as u64 / fixed_total as u64) as u32;
+                    widths.push(w);
+                    used += w;
+                }
+                if let Some(last) = widths.last_mut() {
+                    *last += avail - used;
+                }
+            }
+        } else if fixed_total <= avail {
+            let extra = avail - fixed_total;
+            let each = extra / flex_n as u32;
+            let rem = extra % flex_n as u32;
+            let mut seen = 0u32;
+            for c in &self.columns {
+                if c.width == 0 {
+                    seen += 1;
+                    widths.push(each + if seen == flex_n as u32 { rem } else { 0 });
+                } else {
+                    widths.push(c.width);
+                }
+            }
+        } else {
+            // Not enough room for fixed columns and flexible ones: keep the
+            // flexible columns readable and scale the fixed columns down.
+            let flex_total = (if flex_n == 1 { (avail / 2).min(160) } else { avail * 2 / 3 }).min(avail);
+            let fixed_budget = avail.saturating_sub(flex_total);
+            let mut used = 0u32;
+            let mut any_fixed = false;
+            for c in &self.columns {
+                if c.width == 0 {
+                    widths.push(0);
+                } else {
+                    let w = (c.width as u64 * fixed_budget as u64 / fixed_total as u64) as u32;
+                    widths.push(w);
+                    used += w;
+                    any_fixed |= w > 0;
+                }
+            }
+            if any_fixed {
+                if let Some(last_fixed) = widths.iter().rposition(|&w| w > 0) {
+                    widths[last_fixed] += fixed_budget - used;
+                }
+            }
+            let each = flex_total / flex_n as u32;
+            let rem = flex_total % flex_n as u32;
+            let mut seen = 0u32;
+            for (i, c) in self.columns.iter().enumerate() {
+                if c.width == 0 {
+                    seen += 1;
+                    widths[i] = each + if seen == flex_n as u32 { rem } else { 0 };
+                }
+            }
+        }
+        let mut x = area.x + pad as i32;
+        let mut spans = Vec::with_capacity(n);
+        for w in widths {
+            spans.push((x, w));
+            x += w as i32 + gap as i32;
+        }
+        spans
     }
 
     pub fn event(&mut self, ev: &Event, focused: bool) -> Response {
@@ -222,8 +317,17 @@ impl ListView {
         let resp = match *ev {
             Event::PointerMove { x, y } => {
                 let h = if self.scroll.is_dragging() { None } else { self.row_at(x, y) };
+                let hh = if self.scroll.is_dragging() { None } else { self.header_column_at(x, y) };
+                let mut redraw = false;
                 if h != self.hovered {
                     self.hovered = h;
+                    redraw = true;
+                }
+                if hh != self.hovered_header {
+                    self.hovered_header = hh;
+                    redraw = true;
+                }
+                if redraw {
                     Response::Redraw
                 } else {
                     Response::Ignored
@@ -231,7 +335,9 @@ impl ListView {
             }
             Event::PointerLeave => {
                 self.pressed = None;
-                if self.hovered.take().is_some() {
+                let row = self.hovered.take().is_some();
+                let header = self.hovered_header.take().is_some();
+                if row || header {
                     Response::Redraw
                 } else {
                     Response::Ignored
@@ -312,9 +418,33 @@ impl ListView {
             let hr = split_top(self.rect, HEADER).0;
             p.fill(hr, t.surface);
             p.hline(hr.x, hr.bottom() as i32 - 1, hr.w, t.border);
-            for (c, (x, w)) in self.columns.iter().zip(&spans) {
-                p.text_in(FontKind::Bold, Rect::new(*x, hr.y, *w, hr.h), &c.title, t.text_dim, c.align);
+            let old_clip = p.push_clip(hr);
+            for (ci, (c, (x, w))) in self.columns.iter().zip(&spans).enumerate() {
+                if *w == 0 {
+                    continue;
+                }
+                if self.hovered_header == Some(ci) {
+                    p.rounded(
+                        Rect::new(*x - 6, hr.y + 2, *w + 12, hr.h.saturating_sub(4)),
+                        t.radius_small,
+                        t.raised,
+                        255,
+                    );
+                }
+                let sorted = self.sort.filter(|(col, _)| *col == ci);
+                let mut title_w = *w;
+                if sorted.is_some() && *w >= 22 {
+                    title_w = *w - 16;
+                }
+                p.text_in(FontKind::Ui, Rect::new(*x, hr.y, title_w, hr.h), &c.title, t.text_dim, c.align);
+                if let Some((_, asc)) = sorted {
+                    if *w >= 22 {
+                        let ir = Rect::new(*x + title_w as i32 + 2, hr.y + (hr.h as i32 - 12) / 2, 12, 12);
+                        icon::draw(p, if asc { Icon::ChevronUp } else { Icon::ChevronDown }, ir, t.text_dim);
+                    }
+                }
             }
+            p.restore_clip(old_clip);
         }
         let old = p.push_clip(self.body());
         let first = (s.offset / self.row_height) as usize;

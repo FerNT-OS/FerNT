@@ -46,6 +46,7 @@ enum Handle {
     Query { events: Vec<EventView>, next: usize },
     Event { event: EventView, channel: &'static str },
     Context { kind: u32, paths: Vec<String> },
+    ChannelEnum { next: usize },
 }
 
 static HANDLES: Mutex<BTreeMap<u64, Handle>> = Mutex::new(BTreeMap::new());
@@ -509,6 +510,80 @@ extern "win64" fn EvtClose(h: u64) -> i32 {
     }
 }
 
+extern "win64" fn EvtOpenChannelEnum(session: u64, flags: u32) -> u64 {
+    if session != 0 || flags != 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    insert(Handle::ChannelEnum { next: 0 })
+}
+
+extern "win64" fn EvtNextChannelPath(enum_h: u64, buf_size: u32, buf: *mut u16, used: *mut u32) -> i32 {
+    if used.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let name = {
+        let mut handles = HANDLES.lock().unwrap();
+        match handles.get_mut(&enum_h) {
+            Some(Handle::ChannelEnum { next }) => {
+                let Some(name) = CHANNELS.get(*next).copied() else { return fail(ERROR_NO_MORE_ITEMS, 0) };
+                *next += 1;
+                name
+            }
+            _ => return fail(ERROR_INVALID_HANDLE, 0),
+        }
+    };
+    let units: Vec<u16> = name.encode_utf16().chain(core::iter::once(0)).collect();
+    // SAFETY: caller's out pointer.
+    unsafe { *used = units.len() as u32 };
+    if buf.is_null() || (buf_size as usize) < units.len() {
+        return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+    }
+    // SAFETY: caller's buffer of buf_size units.
+    unsafe { core::ptr::copy_nonoverlapping(units.as_ptr(), buf, units.len()) };
+    1
+}
+
+extern "win64" fn EvtSeek(result_set: u64, position: i64, bookmark: u64, _timeout: u32, flags: u32) -> i32 {
+    if bookmark != 0 || flags & !1 != 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let mut handles = HANDLES.lock().unwrap();
+    let Some(Handle::Query { events, next }) = handles.get_mut(&result_set) else {
+        return fail(ERROR_INVALID_HANDLE, 0);
+    };
+    if position < 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let pos = position as usize;
+    if pos > events.len() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if flags & 1 != 0 {
+        *next = events.len().saturating_sub(pos);
+    } else {
+        *next = pos;
+    }
+    1
+}
+
+extern "win64" fn EvtCancel(object: u64) -> i32 {
+    if HANDLES.lock().unwrap().contains_key(&object) {
+        1
+    } else {
+        fail(ERROR_INVALID_HANDLE, 0)
+    }
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
-    export_table![EvtQuery, EvtNext, EvtCreateRenderContext, EvtRender, EvtClose]
+    export_table![
+        EvtQuery,
+        EvtNext,
+        EvtCreateRenderContext,
+        EvtRender,
+        EvtClose,
+        EvtOpenChannelEnum,
+        EvtNextChannelPath,
+        EvtSeek,
+        EvtCancel
+    ]
 }

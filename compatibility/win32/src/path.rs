@@ -233,6 +233,9 @@ pub fn to_fernt(win: &str, cwd: &str) -> Result<String, u32> {
         return Err(if win.len() > MAX_PATH_CHARS { ERROR_FILENAME_EXCED_RANGE } else { ERROR_INVALID_NAME });
     }
     let mut p: String = win.replace('/', "\\");
+    if p.len() >= 8 && p[..8].eq_ignore_ascii_case("\\\\?\\UNC\\") {
+        return Err(ERROR_PATH_NOT_FOUND); // extended UNC path
+    }
     if let Some(rest) = p.strip_prefix("\\\\?\\") {
         p = String::from(rest);
     }
@@ -269,7 +272,7 @@ pub fn to_fernt(win: &str, cwd: &str) -> Result<String, u32> {
             c => {
                 // Trailing dots and spaces are dropped by Windows.
                 let t = c.trim_end_matches(['.', ' ']);
-                if t.is_empty() || t.contains(['<', '>', '"', '|', '?', '*', ':']) {
+                if t.is_empty() || t.contains(['<', '>', '"', '|', '?', '*', ':']) || t.chars().any(|ch| ch < ' ') {
                     return Err(ERROR_INVALID_NAME);
                 }
                 parts.push(t);

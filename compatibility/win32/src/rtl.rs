@@ -11,7 +11,7 @@ use crate::{
 };
 use alloc::vec::Vec;
 use core::arch::asm;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 const STATUS_BUFFER_OVERFLOW: NtStatus = 0x8000_0005;
 const STATUS_BUFFER_TOO_SMALL: NtStatus = 0xC000_0023;
@@ -2389,7 +2389,7 @@ extern "win64" fn RtlImageNtHeaderEx(flags: u32, base: *const u8, size: u64, out
     }
 }
 
-extern "win64" fn RtlImageNtHeader(base: *const u8) -> *mut u8 {
+pub(crate) extern "win64" fn RtlImageNtHeader(base: *const u8) -> *mut u8 {
     let mut out: *mut u8 = core::ptr::null_mut();
     if RtlImageNtHeaderEx(RTL_IMAGE_NT_HEADER_EX_FLAG_NO_RANGE_CHECK, base, 0, &mut out) == STATUS_SUCCESS {
         out
@@ -2398,7 +2398,7 @@ extern "win64" fn RtlImageNtHeader(base: *const u8) -> *mut u8 {
     }
 }
 
-extern "win64" fn RtlImageRvaToSection(nt: *const u8, _base: *const u8, rva: u32) -> *const u8 {
+pub(crate) extern "win64" fn RtlImageRvaToSection(nt: *const u8, _base: *const u8, rva: u32) -> *const u8 {
     if nt.is_null() {
         return core::ptr::null();
     }
@@ -2419,7 +2419,12 @@ extern "win64" fn RtlImageRvaToSection(nt: *const u8, _base: *const u8, rva: u32
     core::ptr::null()
 }
 
-extern "win64" fn RtlImageRvaToVa(nt: *const u8, base: *mut u8, rva: u32, section: *mut *const u8) -> *mut u8 {
+pub(crate) extern "win64" fn RtlImageRvaToVa(
+    nt: *const u8,
+    base: *mut u8,
+    rva: u32,
+    section: *mut *const u8,
+) -> *mut u8 {
     if nt.is_null() || base.is_null() {
         return core::ptr::null_mut();
     }
@@ -2452,11 +2457,11 @@ extern "win64" fn RtlImageRvaToVa(nt: *const u8, base: *mut u8, rva: u32, sectio
     unsafe { base.add((rva as i64 + raw_off as i64 - va as i64) as usize) }
 }
 
-extern "win64" fn RtlAddressInSectionTable(nt: *const u8, base: *mut u8, rva: u32) -> *mut u8 {
+pub(crate) extern "win64" fn RtlAddressInSectionTable(nt: *const u8, base: *mut u8, rva: u32) -> *mut u8 {
     RtlImageRvaToVa(nt, base, rva, core::ptr::null_mut())
 }
 
-extern "win64" fn RtlImageDirectoryEntryToData(
+pub(crate) extern "win64" fn RtlImageDirectoryEntryToData(
     base: *mut u8,
     mapped_as_image: u8,
     directory: u16,
@@ -3778,6 +3783,1033 @@ extern "win64" fn RtlFirstEntrySList(h: u64) -> u64 {
     header(h).map_or(0, |p| unsafe { load16(p)[1] & !0xf })
 }
 
+// ---- critical sections and SRW locks (NT names) ------------------------------
+
+// Same layouts as kernel32.rs: x64 CRITICAL_SECTION is 40 bytes with
+// LockCount@8, RecursionCount@12, OwningThread@16, SpinCount@32; the
+// WoW64 one is 24 bytes with those fields at 4, 8, 12 and 20.
+fn cs_offsets() -> (usize, usize, usize, usize, usize) {
+    if crate::wow64::is_active() {
+        (24, 4, 8, 12, 20)
+    } else {
+        (40, 8, 12, 16, 32)
+    }
+}
+
+extern "win64" fn RtlInitializeCriticalSection(cs: u64) -> NtStatus {
+    if cs == 0 {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let (size, ..) = cs_offsets();
+    // SAFETY: the caller's CRITICAL_SECTION of the platform's size.
+    unsafe { core::ptr::write_bytes(cs as *mut u8, 0, size) };
+    STATUS_SUCCESS
+}
+
+extern "win64" fn RtlInitializeCriticalSectionAndSpinCount(cs: u64, spin: u32) -> NtStatus {
+    let s = RtlInitializeCriticalSection(cs);
+    if s == STATUS_SUCCESS {
+        RtlSetCriticalSectionSpinCount(cs, spin);
+    }
+    s
+}
+
+const RTL_CRITICAL_SECTION_FLAG_NO_DEBUG_INFO: u32 = 0x0100_0000;
+const RTL_CRITICAL_SECTION_FLAG_DYNAMIC_SPIN: u32 = 0x0200_0000;
+const RTL_CRITICAL_SECTION_FLAG_STATIC_INIT: u32 = 0x0400_0000;
+const RTL_CRITICAL_SECTION_FLAG_RESERVED: u32 = 0x0800_0000;
+const RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO: u32 = 0x1000_0000;
+
+extern "win64" fn RtlInitializeCriticalSectionEx(cs: u64, spin: u32, flags: u32) -> NtStatus {
+    let known = RTL_CRITICAL_SECTION_FLAG_NO_DEBUG_INFO
+        | RTL_CRITICAL_SECTION_FLAG_DYNAMIC_SPIN
+        | RTL_CRITICAL_SECTION_FLAG_STATIC_INIT
+        | RTL_CRITICAL_SECTION_FLAG_RESERVED
+        | RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO;
+    if flags & !known != 0 {
+        return STATUS_INVALID_PARAMETER;
+    }
+    RtlInitializeCriticalSectionAndSpinCount(cs, spin)
+}
+
+extern "win64" fn RtlSetCriticalSectionSpinCount(cs: u64, spin: u32) -> u32 {
+    if cs == 0 {
+        return 0;
+    }
+    let (_, _, _, _, spin_off) = cs_offsets();
+    // SAFETY: the caller's CRITICAL_SECTION; SpinCount is a ULONG.
+    unsafe {
+        let p = (cs as usize + spin_off) as *mut u32;
+        let prev = core::ptr::read_unaligned(p);
+        core::ptr::write_unaligned(p, spin);
+        prev
+    }
+}
+
+extern "win64" fn RtlEnterCriticalSection(cs: u64) -> NtStatus {
+    kernel32::EnterCriticalSection(cs);
+    STATUS_SUCCESS
+}
+
+extern "win64" fn RtlLeaveCriticalSection(cs: u64) -> NtStatus {
+    kernel32::LeaveCriticalSection(cs);
+    STATUS_SUCCESS
+}
+
+extern "win64" fn RtlTryEnterCriticalSection(cs: u64) -> u8 {
+    if cs == 0 {
+        return 0;
+    }
+    let (_, lock_off, rec_off, owner_off, _) = cs_offsets();
+    let me = crate::teb::current_tid();
+    // SAFETY: the caller's CRITICAL_SECTION fields at the platform offsets.
+    unsafe {
+        let owner = if crate::wow64::is_active() {
+            core::ptr::read_unaligned((cs as usize + owner_off) as *const u32) as u64
+        } else {
+            core::ptr::read_unaligned((cs as usize + owner_off) as *const u64)
+        };
+        let rec = (cs as usize + rec_off) as *mut i32;
+        if owner == me {
+            core::ptr::write_unaligned(rec, core::ptr::read_unaligned(rec) + 1);
+            return 1;
+        }
+        let word = &*((cs as usize + lock_off) as *const AtomicU32);
+        if word.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_err() {
+            return 0;
+        }
+        if crate::wow64::is_active() {
+            core::ptr::write_unaligned((cs as usize + owner_off) as *mut u32, me as u32);
+        } else {
+            core::ptr::write_unaligned((cs as usize + owner_off) as *mut u64, me);
+        }
+        core::ptr::write_unaligned(rec, 1);
+    }
+    1
+}
+
+extern "win64" fn RtlDeleteCriticalSection(cs: u64) -> NtStatus {
+    if cs == 0 {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let (size, lock_off, ..) = cs_offsets();
+    // SAFETY: the caller's CRITICAL_SECTION; wake waiters before clearing
+    // it, as kernel32's DeleteCriticalSection does.
+    unsafe {
+        let word = &*((cs as usize + lock_off) as *const AtomicU32);
+        if word.load(Ordering::Acquire) == 2 {
+            os_sys::futex_wake(word.as_ptr(), u32::MAX);
+        }
+        core::ptr::write_bytes(cs as *mut u8, 0, size);
+    }
+    STATUS_SUCCESS
+}
+
+// SRWLOCK: high bit = exclusive owner, remaining bits = shared readers.
+const RTL_SRW_WRITER: u32 = 1 << 31;
+
+fn srw_word(l: u64) -> &'static AtomicU32 {
+    // SAFETY: the caller's 8-byte SRWLOCK.
+    unsafe { &*(l as *const AtomicU32) }
+}
+
+extern "win64" fn RtlInitializeSRWLock(l: u64) {
+    if l != 0 {
+        srw_word(l).store(0, Ordering::Relaxed);
+    }
+}
+
+extern "win64" fn RtlDeleteSRWLock(_l: u64) {}
+
+extern "win64" fn RtlTryAcquireSRWLockExclusive(l: u64) -> u8 {
+    if l == 0 {
+        return 0;
+    }
+    srw_word(l).compare_exchange(0, RTL_SRW_WRITER, Ordering::Acquire, Ordering::Relaxed).is_ok() as u8
+}
+
+extern "win64" fn RtlTryAcquireSRWLockShared(l: u64) -> u8 {
+    if l == 0 {
+        return 0;
+    }
+    let w = srw_word(l);
+    loop {
+        let old = w.load(Ordering::Relaxed);
+        if old >= RTL_SRW_WRITER - 1 {
+            return 0;
+        }
+        if w.compare_exchange_weak(old, old + 1, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+            return 1;
+        }
+    }
+}
+
+extern "win64" fn RtlInitializeConditionVariable(cv: u64) {
+    if cv != 0 {
+        // SAFETY: the caller's CONDITION_VARIABLE (pointer-sized, 8 bytes).
+        unsafe { core::ptr::write_bytes(cv as *mut u8, 0, 8) };
+    }
+}
+
+extern "win64" fn RtlSleepConditionVariableCS(cv: u64, cs: u64, timeout: *const i64) -> NtStatus {
+    if synch::SleepConditionVariableCS(cv, cs, timeout_ms(timeout)) != 0 {
+        STATUS_SUCCESS
+    } else if crate::teb::last_error() == ERROR_TIMEOUT {
+        STATUS_TIMEOUT
+    } else {
+        STATUS_INVALID_PARAMETER
+    }
+}
+
+// ---- heaps (NT names) ---------------------------------------------------------
+
+extern "win64" fn RtlCreateHeap(
+    flags: u32,
+    _base: u64,
+    reserve: usize,
+    commit: usize,
+    _lock: u64,
+    _params: u64,
+) -> u64 {
+    crate::heaps::create(flags, commit, reserve)
+}
+
+extern "win64" fn RtlDestroyHeap(heap: u64) -> u64 {
+    if crate::heaps::destroy(heap) != 0 {
+        0
+    } else {
+        heap
+    }
+}
+
+extern "win64" fn RtlSizeHeap(heap: u64, flags: u32, p: u64) -> usize {
+    crate::heaps::size(heap, flags, p)
+}
+
+extern "win64" fn RtlValidateHeap(heap: u64, flags: u32, p: u64) -> u8 {
+    (crate::heaps::validate(heap, flags, p) != 0) as u8
+}
+
+extern "win64" fn RtlLockHeap(heap: u64) -> u8 {
+    (crate::heaps::lock(heap) != 0) as u8
+}
+
+extern "win64" fn RtlUnlockHeap(heap: u64) -> u8 {
+    (crate::heaps::unlock(heap) != 0) as u8
+}
+
+extern "win64" fn RtlGetProcessHeaps(count: u32, out: *mut u64) -> u32 {
+    let all = crate::heaps::all();
+    if !out.is_null() {
+        for (i, &h) in all.iter().take(count as usize).enumerate() {
+            // SAFETY: the caller's array of count handles.
+            unsafe { *out.add(i) = h };
+        }
+    }
+    all.len() as u32
+}
+
+extern "win64" fn RtlSetHeapInformation(heap: u64, class: u32, info: u64, len: usize) -> NtStatus {
+    if heap != 0 && heap != kernel32::process_heap() && !crate::heaps::is_private(heap) {
+        return STATUS_INVALID_HANDLE;
+    }
+    match class {
+        0 => {
+            if len != 4 || info == 0 {
+                return STATUS_INVALID_PARAMETER;
+            }
+            // SAFETY: the caller passes a ULONG of len bytes.
+            if unsafe { *(info as *const u32) } <= 2 {
+                STATUS_SUCCESS
+            } else {
+                STATUS_INVALID_PARAMETER
+            }
+        }
+        1 if len == 0 => STATUS_SUCCESS,
+        _ => STATUS_INVALID_PARAMETER,
+    }
+}
+
+extern "win64" fn RtlQueryHeapInformation(
+    heap: u64,
+    class: u32,
+    info: *mut u8,
+    len: usize,
+    ret: *mut usize,
+) -> NtStatus {
+    if heap != 0 && heap != kernel32::process_heap() && !crate::heaps::is_private(heap) {
+        return STATUS_INVALID_HANDLE;
+    }
+    if class != 0 {
+        return STATUS_NOT_SUPPORTED;
+    }
+    if !ret.is_null() {
+        // SAFETY: the caller's out pointer.
+        unsafe { *ret = 4 };
+    }
+    if info.is_null() || len < 4 {
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+    // SAFETY: the caller's ULONG.
+    unsafe { *(info as *mut u32) = 2 }; // low-fragmentation heap
+    STATUS_SUCCESS
+}
+
+// ---- environment --------------------------------------------------------------
+
+const STATUS_VARIABLE_NOT_FOUND: NtStatus = 0xC000_0100;
+
+/// Units of a caller's UNICODE_STRING; None for NULL or a malformed one.
+///
+/// # Safety
+/// `p` is NULL or a valid UNICODE_STRING with a readable buffer.
+unsafe fn counted_units(p: *const Counted<u16>) -> Option<Vec<u16>> {
+    if p.is_null() {
+        return None;
+    }
+    // SAFETY: the caller's UNICODE_STRING.
+    let (len, buffer) = unsafe { ((*p).len as usize, (*p).buffer) };
+    if len % 2 != 0 || (len != 0 && buffer.is_null()) {
+        return None;
+    }
+    if len == 0 {
+        return Some(Vec::new());
+    }
+    // SAFETY: the caller's buffer of len bytes.
+    Some(unsafe { core::slice::from_raw_parts(buffer, len / 2) }.to_vec())
+}
+
+fn wide_string(units: &[u16]) -> alloc::string::String {
+    alloc::string::String::from_utf16_lossy(units)
+}
+
+/// The raw UTF-16 units of a NUL-terminated environment block, bounded.
+///
+/// # Safety
+/// `block` is NULL or a readable NUL-terminated environment block.
+unsafe fn env_block_units(block: u64) -> Vec<u16> {
+    let mut out = Vec::new();
+    if block == 0 {
+        return out;
+    }
+    for i in 0..(1usize << 20) {
+        // SAFETY: the caller's environment block; bounded by the limit.
+        let c = unsafe { core::ptr::read_unaligned((block as usize + i * 2) as *const u16) };
+        out.push(c);
+        if c == 0 && out.len() >= 2 && out[out.len() - 2] == 0 {
+            break;
+        }
+    }
+    out
+}
+
+fn env_pairs_from_units(units: &[u16]) -> Vec<(alloc::string::String, alloc::string::String)> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < units.len() {
+        if units[i] == 0 {
+            break;
+        }
+        let start = i;
+        while i < units.len() && units[i] != 0 {
+            i += 1;
+        }
+        let entry = wide_string(&units[start..i]);
+        if let Some((k, v)) = entry.split_once('=') {
+            out.push((alloc::string::String::from(k), alloc::string::String::from(v)));
+        }
+        i += 1;
+    }
+    out
+}
+
+/// A pair from a caller's raw environment block; None when absent.
+///
+/// # Safety
+/// As for `env_block_units`.
+unsafe fn env_block_get(block: u64, name: &str) -> Option<alloc::string::String> {
+    let units = unsafe { env_block_units(block) };
+    env_pairs_from_units(&units).into_iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v)
+}
+
+/// # Safety
+/// As for `env_block_units`.
+unsafe fn env_block_pairs(block: u64) -> Vec<(alloc::string::String, alloc::string::String)> {
+    env_pairs_from_units(&unsafe { env_block_units(block) })
+}
+
+fn build_env_block(vars: &[(alloc::string::String, alloc::string::String)]) -> Vec<u16> {
+    let mut units: Vec<u16> = Vec::new();
+    for (k, v) in vars {
+        units.extend(k.encode_utf16());
+        units.push(b'=' as u16);
+        units.extend(v.encode_utf16());
+        units.push(0);
+    }
+    units.push(0);
+    if vars.is_empty() {
+        units.push(0);
+    }
+    units
+}
+
+extern "win64" fn RtlQueryEnvironmentVariable_U(
+    environment: u64,
+    name: *const Counted<u16>,
+    value: *mut Counted<u16>,
+) -> NtStatus {
+    if value.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    // SAFETY: the caller's UNICODE_STRINGs.
+    let Some(name_units) = (unsafe { counted_units(name) }) else { return STATUS_INVALID_PARAMETER };
+    let name = wide_string(&name_units);
+    if name.is_empty() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let found = if environment == 0 {
+        kernel32::env_get(&name)
+    } else {
+        // SAFETY: a caller environment block.
+        unsafe { env_block_get(environment, &name) }
+    };
+    let Some(text) = found else { return STATUS_VARIABLE_NOT_FOUND };
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let bytes = units.len() * 2;
+    if bytes > u16::MAX as usize {
+        return STATUS_BUFFER_OVERFLOW;
+    }
+    let vp = value as u64;
+    // SAFETY: the caller's UNICODE_STRING fields.
+    let (max, buffer) = unsafe {
+        (core::ptr::read_unaligned((vp + 2) as *const u16) as usize, core::ptr::read_unaligned((vp + 8) as *const u64))
+    };
+    if max < bytes || (bytes != 0 && buffer == 0) {
+        // SAFETY: the caller's UNICODE_STRING Length.
+        unsafe { core::ptr::write_unaligned(vp as *mut u16, bytes as u16) };
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    if bytes != 0 {
+        // SAFETY: the caller's buffer holds max bytes, at least bytes.
+        unsafe { core::ptr::copy_nonoverlapping(units.as_ptr(), buffer as *mut u16, units.len()) };
+    }
+    if max >= bytes + 2 && buffer != 0 {
+        // SAFETY: one more unit fits.
+        unsafe { core::ptr::write_unaligned((buffer + bytes as u64) as *mut u16, 0) };
+    }
+    // SAFETY: the caller's UNICODE_STRING Length.
+    unsafe { core::ptr::write_unaligned(vp as *mut u16, bytes as u16) };
+    STATUS_SUCCESS
+}
+
+extern "win64" fn RtlSetEnvironmentVariable(
+    environment: *mut u64,
+    name: *const Counted<u16>,
+    value: *const Counted<u16>,
+) -> NtStatus {
+    // SAFETY: the caller's UNICODE_STRINGs.
+    let Some(name_units) = (unsafe { counted_units(name) }) else { return STATUS_INVALID_PARAMETER };
+    let name = wide_string(&name_units);
+    if name.is_empty() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let new_value = if value.is_null() {
+        None
+    } else {
+        // SAFETY: the caller's value UNICODE_STRING.
+        match unsafe { counted_units(value) } {
+            Some(u) => Some(wide_string(&u)),
+            None => return STATUS_INVALID_PARAMETER,
+        }
+    };
+    if environment.is_null() {
+        kernel32::with_process(|p| {
+            p.env.retain(|(k, _)| !k.eq_ignore_ascii_case(&name));
+            if let Some(v) = new_value {
+                p.env.push((name.clone(), v));
+            }
+        });
+        return STATUS_SUCCESS;
+    }
+    // SAFETY: the caller's environment pointer.
+    let old = unsafe { *environment };
+    let mut pairs = if old == 0 {
+        kernel32::env_vars()
+    } else {
+        // SAFETY: a caller environment block.
+        unsafe { env_block_pairs(old) }
+    };
+    pairs.retain(|(k, _)| !k.eq_ignore_ascii_case(&name));
+    if let Some(v) = new_value {
+        pairs.push((name, v));
+    }
+    let block = build_env_block(&pairs);
+    let bytes = block.len() * 2;
+    let Some(p) = kernel32::heap_alloc(bytes, false) else { return STATUS_NO_MEMORY };
+    // SAFETY: fresh block of bytes; the caller's pointer is updated.
+    unsafe {
+        core::ptr::copy_nonoverlapping(block.as_ptr(), p as *mut u16, block.len());
+        *environment = p;
+    }
+    STATUS_SUCCESS
+}
+
+fn expand_environment_text(environment: u64, text: &str) -> alloc::string::String {
+    let mut out = alloc::string::String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find('%') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        if let Some(j) = after.find('%') {
+            let name = &after[..j];
+            if !name.is_empty() {
+                let found = if environment == 0 {
+                    kernel32::env_get(name)
+                } else {
+                    // SAFETY: a caller environment block.
+                    unsafe { env_block_get(environment, name) }
+                };
+                if let Some(v) = found {
+                    out.push_str(&v);
+                    rest = &after[j + 1..];
+                    continue;
+                }
+            }
+        }
+        out.push('%');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+extern "win64" fn RtlExpandEnvironmentStrings_U(
+    environment: u64,
+    source: *const Counted<u16>,
+    target: *mut Counted<u16>,
+    length: *mut u32,
+) -> NtStatus {
+    if target.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    // SAFETY: the caller's source UNICODE_STRING.
+    let Some(src_units) = (unsafe { counted_units(source) }) else { return STATUS_INVALID_PARAMETER };
+    let expanded = expand_environment_text(environment, &wide_string(&src_units));
+    let units: Vec<u16> = expanded.encode_utf16().collect();
+    let bytes = units.len() * 2;
+    if bytes > u16::MAX as usize {
+        return STATUS_BUFFER_OVERFLOW;
+    }
+    if !length.is_null() {
+        // SAFETY: the caller's out pointer.
+        unsafe { *length = bytes as u32 };
+    }
+    let tp = target as u64;
+    // SAFETY: the caller's target UNICODE_STRING fields.
+    let (max, buffer) = unsafe {
+        (core::ptr::read_unaligned((tp + 2) as *const u16) as usize, core::ptr::read_unaligned((tp + 8) as *const u64))
+    };
+    if !length.is_null() {
+        // SAFETY: as above.
+        unsafe { *length = bytes as u32 };
+    }
+    if max < bytes || (bytes != 0 && buffer == 0) {
+        // SAFETY: the caller's Length.
+        unsafe { core::ptr::write_unaligned(tp as *mut u16, bytes as u16) };
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    if bytes != 0 {
+        // SAFETY: the caller's target buffer.
+        unsafe { core::ptr::copy_nonoverlapping(units.as_ptr(), buffer as *mut u16, units.len()) };
+    }
+    if max >= bytes + 2 && buffer != 0 {
+        // SAFETY: one more unit fits.
+        unsafe { core::ptr::write_unaligned((buffer + bytes as u64) as *mut u16, 0) };
+    }
+    // SAFETY: the caller's Length.
+    unsafe { core::ptr::write_unaligned(tp as *mut u16, bytes as u16) };
+    STATUS_SUCCESS
+}
+
+extern "win64" fn RtlCreateEnvironment(clone_current: u8, environment: *mut u64) -> NtStatus {
+    if environment.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let pairs = if clone_current != 0 { kernel32::env_vars() } else { Vec::new() };
+    let block = build_env_block(&pairs);
+    let bytes = block.len() * 2;
+    let Some(p) = kernel32::heap_alloc(bytes, false) else { return STATUS_NO_MEMORY };
+    // SAFETY: fresh block of bytes; the caller's out pointer.
+    unsafe {
+        core::ptr::copy_nonoverlapping(block.as_ptr(), p as *mut u16, block.len());
+        *environment = p;
+    }
+    STATUS_SUCCESS
+}
+
+extern "win64" fn RtlDestroyEnvironment(environment: u64) -> NtStatus {
+    if environment != 0 {
+        kernel32::heap_free(environment);
+    }
+    STATUS_SUCCESS
+}
+
+// ---- current directory and path names ----------------------------------------
+
+fn win32_error_to_status(e: u32) -> NtStatus {
+    match e {
+        ERROR_FILE_NOT_FOUND => STATUS_OBJECT_NAME_NOT_FOUND,
+        ERROR_PATH_NOT_FOUND => STATUS_OBJECT_PATH_NOT_FOUND,
+        ERROR_ACCESS_DENIED => STATUS_ACCESS_DENIED,
+        ERROR_INVALID_HANDLE => STATUS_INVALID_HANDLE,
+        ERROR_SHARING_VIOLATION => STATUS_SHARING_VIOLATION,
+        ERROR_FILE_EXISTS | ERROR_ALREADY_EXISTS => STATUS_OBJECT_NAME_COLLISION,
+        ERROR_INVALID_NAME => STATUS_OBJECT_NAME_INVALID,
+        ERROR_NOT_ENOUGH_MEMORY => STATUS_NO_MEMORY,
+        ERROR_DISK_FULL => STATUS_DISK_FULL,
+        ERROR_DIR_NOT_EMPTY => STATUS_DIRECTORY_NOT_EMPTY,
+        ERROR_NOT_SUPPORTED => STATUS_NOT_SUPPORTED,
+        ERROR_INVALID_PARAMETER => STATUS_INVALID_PARAMETER,
+        _ => STATUS_UNSUCCESSFUL,
+    }
+}
+
+extern "win64" fn RtlGetCurrentDirectory_U(maximum_length: u32, buffer: *mut u16) -> u32 {
+    let s = kernel32::cwd_win();
+    let units: Vec<u16> = s.encode_utf16().collect();
+    let bytes = units.len() * 2;
+    if buffer.is_null() || (maximum_length as usize) < bytes + 2 {
+        return (bytes + 2) as u32;
+    }
+    // SAFETY: the caller's buffer of maximum_length bytes.
+    unsafe {
+        core::ptr::copy_nonoverlapping(units.as_ptr(), buffer, units.len());
+        *buffer.add(units.len()) = 0;
+    }
+    bytes as u32
+}
+
+extern "win64" fn RtlSetCurrentDirectory_U(path: *const Counted<u16>) -> NtStatus {
+    // SAFETY: the caller's UNICODE_STRING.
+    let Some(units) = (unsafe { counted_units(path) }) else { return STATUS_INVALID_PARAMETER };
+    let win = wide_string(&units);
+    if win.is_empty() {
+        return STATUS_OBJECT_NAME_INVALID;
+    }
+    match kernel32::locate(&win) {
+        Ok((p, true)) => match os_sys::chdir(&p) {
+            Ok(()) => STATUS_SUCCESS,
+            Err(e) => errno_to_status(e),
+        },
+        Ok((_, false)) => STATUS_OBJECT_NAME_NOT_FOUND,
+        Err(e) => win32_error_to_status(e),
+    }
+}
+
+extern "win64" fn RtlGetFullPathName_U(
+    file_name: *const u16,
+    size: u32,
+    buffer: *mut u16,
+    file_part: *mut *mut u16,
+) -> u32 {
+    // SAFETY: a NUL-terminated file name or NULL.
+    let Some(name) = (unsafe { crate::path::wide_to_string(file_name) }) else { return 0 };
+    let Ok(full) = kernel32::full_path(Some(name)) else { return 0 };
+    let units: Vec<u16> = full.encode_utf16().collect();
+    let bytes = units.len() * 2;
+    let need = bytes + 2;
+    if buffer.is_null() || (size as usize) < need {
+        return need as u32;
+    }
+    // SAFETY: the caller's buffer of size bytes.
+    unsafe {
+        core::ptr::copy_nonoverlapping(units.as_ptr(), buffer, units.len());
+        *buffer.add(units.len()) = 0;
+        if !file_part.is_null() {
+            let at = full.rfind('\\').map_or(0, |i| full[..=i].encode_utf16().count());
+            *file_part = buffer.add(at.min(units.len()));
+        }
+    }
+    bytes as u32
+}
+
+extern "win64" fn RtlDosPathNameToNtPathName_U(
+    dos_name: *const u16,
+    nt_name: *mut u8,
+    file_part: *mut u64,
+    relative_name: *mut u8,
+) -> u8 {
+    (crate::ntdll::RtlDosPathNameToNtPathName_U_WithStatus(dos_name, nt_name, file_part, relative_name)
+        == STATUS_SUCCESS) as u8
+}
+
+const RTL_PATH_TYPE_UNKNOWN: u32 = 0;
+const RTL_PATH_TYPE_UNC_ABSOLUTE: u32 = 1;
+const RTL_PATH_TYPE_DRIVE_ABSOLUTE: u32 = 2;
+const RTL_PATH_TYPE_DRIVE_RELATIVE: u32 = 3;
+const RTL_PATH_TYPE_ROOTED: u32 = 4;
+const RTL_PATH_TYPE_RELATIVE: u32 = 5;
+const RTL_PATH_TYPE_LOCAL_DEVICE: u32 = 6;
+const RTL_PATH_TYPE_ROOT_LOCAL_DEVICE: u32 = 7;
+
+extern "win64" fn RtlDetermineDosPathNameType_U(path: *const u16) -> u32 {
+    // SAFETY: a NUL-terminated path or NULL.
+    let Some(s) = (unsafe { crate::path::wide_to_string(path) }) else { return RTL_PATH_TYPE_UNKNOWN };
+    if s.is_empty() {
+        return RTL_PATH_TYPE_UNKNOWN;
+    }
+    if let Some(rest) = s.strip_prefix("\\\\?\\") {
+        return if rest.to_ascii_uppercase().starts_with("UNC\\\\") {
+            RTL_PATH_TYPE_UNC_ABSOLUTE
+        } else {
+            RTL_PATH_TYPE_ROOT_LOCAL_DEVICE
+        };
+    }
+    if s.starts_with("\\\\.\\") {
+        return RTL_PATH_TYPE_LOCAL_DEVICE;
+    }
+    if s.starts_with("\\\\") {
+        return RTL_PATH_TYPE_UNC_ABSOLUTE;
+    }
+    let b = s.as_bytes();
+    if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+        return if b.len() >= 3 && (b[2] == b'\\' || b[2] == b'/') {
+            RTL_PATH_TYPE_DRIVE_ABSOLUTE
+        } else {
+            RTL_PATH_TYPE_DRIVE_RELATIVE
+        };
+    }
+    if s.starts_with('\\') || s.starts_with('/') {
+        return RTL_PATH_TYPE_ROOTED;
+    }
+    RTL_PATH_TYPE_RELATIVE
+}
+
+extern "win64" fn RtlIsDosDeviceName_U(path: *const u16) -> u32 {
+    // SAFETY: a NUL-terminated path or NULL.
+    let Some(s) = (unsafe { crate::path::wide_to_string(path) }) else { return 0 };
+    let last = s.rsplit(['\\', '/']).next().unwrap_or(&s);
+    let stem = last.split('.').next().unwrap_or(last);
+    let upper = stem.to_ascii_uppercase();
+    let is_device = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.len() == 4
+            && upper.as_bytes()[3].is_ascii_digit()
+            && upper.as_bytes()[3] != b'0');
+    if is_device {
+        (stem.len() * 2) as u32
+    } else {
+        0
+    }
+}
+
+// ---- random, processor and exit -----------------------------------------------
+
+extern "win64" fn RtlRandom(seed: *mut u32) -> u32 {
+    if seed.is_null() {
+        return 0;
+    }
+    // SAFETY: the caller's seed.
+    unsafe {
+        let next = (*seed).wrapping_mul(0x7FFF_EBCD).wrapping_add(1) & 0x7FFF_FFFF;
+        *seed = next;
+        next
+    }
+}
+
+extern "win64" fn RtlRandomEx(seed: *mut u32) -> u32 {
+    RtlRandom(seed)
+}
+
+extern "win64" fn RtlGenRandom(buffer: *mut u8, length: u32) -> u8 {
+    if length == 0 {
+        return 1;
+    }
+    if buffer.is_null() {
+        return 0;
+    }
+    // SAFETY: the caller's buffer of length bytes.
+    let out = unsafe { core::slice::from_raw_parts_mut(buffer, length as usize) };
+    crate::ucrt::entropy(out) as u8
+}
+
+extern "win64" fn RtlGetCurrentProcessorNumber() -> u32 {
+    os_sys::cpu_info().map_or(0, |(_, cpu)| cpu)
+}
+
+extern "win64" fn RtlGetCurrentProcessorNumberEx(out: *mut u8) {
+    if out.is_null() {
+        return;
+    }
+    let cpu = RtlGetCurrentProcessorNumber() as u8;
+    // SAFETY: the caller's PROCESSOR_NUMBER (GROUP_AFFINITY-like 4 bytes:
+    // Group u16, Number u8, Reserved u8).
+    unsafe {
+        core::ptr::write_unaligned(out as *mut u16, 0);
+        *out.add(2) = cpu;
+        *out.add(3) = 0;
+    }
+}
+
+extern "win64" fn RtlExitUserProcess(code: u32) -> ! {
+    kernel32::ExitProcess(code)
+}
+
+extern "win64" fn RtlExitUserThread(code: u32) -> ! {
+    kernel32::ExitThread(code)
+}
+
+// PEB lock: the loader lock's recursive pattern, kept separately (Windows
+// code taking the PEB lock expects no other PEB lock holder inside the
+// loader's critical section).
+static PEB_LOCK: os_std::sync::Mutex<(u64, u32)> = os_std::sync::Mutex::new((0, 0));
+
+extern "win64" fn RtlAcquirePebLock() -> NtStatus {
+    let me = os_sys::gettid();
+    loop {
+        {
+            let mut l = PEB_LOCK.lock().unwrap();
+            if l.1 == 0 || l.0 == me {
+                *l = (me, l.1 + 1);
+                return STATUS_SUCCESS;
+            }
+        }
+        os_std::thread::sleep(core::time::Duration::from_millis(1));
+    }
+}
+
+extern "win64" fn RtlReleasePebLock() -> NtStatus {
+    let mut l = PEB_LOCK.lock().unwrap();
+    if l.0 == os_sys::gettid() && l.1 > 0 {
+        l.1 -= 1;
+        if l.1 == 0 {
+            l.0 = 0;
+        }
+        STATUS_SUCCESS
+    } else {
+        STATUS_INVALID_PARAMETER
+    }
+}
+
+const FILETIME_EPOCH_DIFF: i64 = 116_444_736_000_000_000;
+const FILETIME_PER_SECOND: i64 = 10_000_000;
+
+extern "win64" fn RtlSystemTimeToLocalTime(utc: *const i64, local: *mut i64) -> NtStatus {
+    if utc.is_null() || local.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    // SAFETY: caller's LARGE_INTEGERs.
+    let ft = unsafe { core::ptr::read_unaligned(utc) };
+    let unix = (ft - FILETIME_EPOCH_DIFF).div_euclid(FILETIME_PER_SECOND);
+    let (offset, _) = crate::tz::crt().offset_at(unix);
+    // SAFETY: caller's out pointer.
+    unsafe { core::ptr::write_unaligned(local, ft + offset * FILETIME_PER_SECOND) };
+    STATUS_SUCCESS
+}
+
+extern "win64" fn RtlLocalTimeToSystemTime(local: *const i64, utc: *mut i64) -> NtStatus {
+    if local.is_null() || utc.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    // SAFETY: caller's LARGE_INTEGERs.
+    let ft = unsafe { core::ptr::read_unaligned(local) };
+    let wall = (ft - FILETIME_EPOCH_DIFF).div_euclid(FILETIME_PER_SECOND);
+    let instant = crate::tz::to_utc(&crate::tz::crt(), wall, None);
+    // SAFETY: caller's out pointer.
+    unsafe { core::ptr::write_unaligned(utc, instant * FILETIME_PER_SECOND + FILETIME_EPOCH_DIFF) };
+    STATUS_SUCCESS
+}
+
+// ---- version verification -----------------------------------------------------
+
+const RTL_VER_MINORVERSION: u32 = 0x1;
+const RTL_VER_MAJORVERSION: u32 = 0x2;
+const RTL_VER_BUILDNUMBER: u32 = 0x4;
+const RTL_VER_PLATFORMID: u32 = 0x8;
+const RTL_VER_SERVICEPACKMINOR: u32 = 0x10;
+const RTL_VER_SERVICEPACKMAJOR: u32 = 0x20;
+const RTL_VER_SUITENAME: u32 = 0x40;
+const RTL_VER_PRODUCT_TYPE: u32 = 0x80;
+const STATUS_REVISION_MISMATCH: NtStatus = 0xC000_0059;
+
+fn rtl_ver_compare(have: u32, want: u32, condition: u64) -> Option<bool> {
+    Some(match condition {
+        1 => have == want,
+        2 => have > want,
+        3 => have >= want,
+        4 => have < want,
+        5 => have <= want,
+        _ => return None,
+    })
+}
+
+/// RtlVerifyVersionInfo: the presented Windows version is 10.0.19041,
+/// platform Win32_NT, workstation, no service pack.
+extern "win64" fn RtlVerifyVersionInfo(info: *const u8, type_mask: u32, condition_mask: u64) -> NtStatus {
+    if info.is_null() || type_mask == 0 || condition_mask == 0 {
+        return STATUS_INVALID_PARAMETER;
+    }
+    // SAFETY: the caller's RTL_OSVERSIONINFOEXW (284 bytes).
+    let want = {
+        if teb_get_u32(info as u64, 0) < 284 {
+            return STATUS_INVALID_PARAMETER;
+        }
+        let g32 = |o: usize| teb_get_u32(info as u64, o);
+        let g16 = |o: usize| teb_get_u16(info as u64, o) as u32;
+        [
+            g32(4),                              // MajorVersion
+            g32(8),                              // MinorVersion
+            g32(12),                             // BuildNumber
+            g32(16),                             // PlatformId
+            g16(276),                            // ServicePackMajor
+            g16(278),                            // ServicePackMinor
+            g16(280),                            // SuiteMask
+            teb_get_u8(info as u64, 282) as u32, // ProductType
+        ]
+    };
+    // [major, minor, build, platform, sp_major, sp_minor, suite, product]
+    let os = [10u32, 0, 19041, 2, 0, 0, 0, 1];
+    let cond = |i: usize| (condition_mask >> (i * 3)) & 7;
+    let mut ok = true;
+    let mut decided = false;
+    let tuple = [
+        (0usize, RTL_VER_MAJORVERSION),
+        (1, RTL_VER_MINORVERSION),
+        (4, RTL_VER_SERVICEPACKMAJOR),
+        (5, RTL_VER_SERVICEPACKMINOR),
+    ];
+    for &(i, bit) in &tuple {
+        if decided || type_mask & bit == 0 {
+            continue;
+        }
+        let Some(r) = rtl_ver_compare(os[i], want[i], cond(i)) else { return STATUS_INVALID_PARAMETER };
+        if os[i] != want[i] {
+            ok = r;
+            decided = true;
+        } else if !r {
+            ok = false;
+            decided = true;
+        }
+    }
+    for (i, bit) in [(2usize, RTL_VER_BUILDNUMBER), (3, RTL_VER_PLATFORMID), (7, RTL_VER_PRODUCT_TYPE)] {
+        if type_mask & bit != 0 {
+            match rtl_ver_compare(os[i], want[i], cond(i)) {
+                Some(r) => ok &= r,
+                None => return STATUS_INVALID_PARAMETER,
+            }
+        }
+    }
+    if type_mask & RTL_VER_SUITENAME != 0 {
+        ok &= match cond(6) {
+            6 => os[6] & want[6] == want[6],
+            7 => os[6] & want[6] != 0,
+            _ => return STATUS_INVALID_PARAMETER,
+        };
+    }
+    if ok {
+        STATUS_SUCCESS
+    } else {
+        STATUS_REVISION_MISMATCH
+    }
+}
+
+fn teb_get_u32(p: u64, off: usize) -> u32 {
+    // SAFETY: caller's structure, validated by the caller's contract.
+    unsafe { core::ptr::read_unaligned((p as usize + off) as *const u32) }
+}
+fn teb_get_u16(p: u64, off: usize) -> u16 {
+    // SAFETY: as above.
+    unsafe { core::ptr::read_unaligned((p as usize + off) as *const u16) }
+}
+fn teb_get_u8(p: u64, off: usize) -> u8 {
+    // SAFETY: as above.
+    unsafe { *((p as usize + off) as *const u8) }
+}
+
+// ---- run-once begin/complete (NT names) ----------------------------------------
+
+fn run_once_state(once: u64) -> &'static AtomicU64 {
+    // SAFETY: the caller's pointer-sized RTL_RUN_ONCE (8-byte aligned).
+    unsafe { &*(once as *const AtomicU64) }
+}
+
+extern "win64" fn RtlRunOnceBeginInitialize(once: u64, flags: u32, context: *mut u64) -> NtStatus {
+    if once == 0 || !once.is_multiple_of(8) || flags & !3 != 0 || flags == 3 {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let st = run_once_state(once);
+    loop {
+        let old = st.load(Ordering::Acquire);
+        if old & 3 == 2 {
+            if !context.is_null() {
+                // SAFETY: caller's out pointer.
+                unsafe { *context = old & !3 };
+            }
+            return STATUS_SUCCESS;
+        }
+        if flags & 1 != 0 {
+            return STATUS_UNSUCCESSFUL;
+        }
+        if old == 0 && flags & 2 == 0 {
+            if st.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+                return 0x0000_0103; // STATUS_PENDING
+            }
+            continue;
+        }
+        if flags & 2 != 0 {
+            match old {
+                0 => {
+                    if st.compare_exchange(0, 3, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+                        return 0x0000_0103; // STATUS_PENDING
+                    }
+                    continue;
+                }
+                3 => return 0x0000_0103, // STATUS_PENDING
+                _ => return STATUS_INVALID_PARAMETER,
+            }
+        }
+        if old == 3 {
+            return STATUS_INVALID_PARAMETER;
+        }
+        let _ = objects::futex_sleep(st.as_ptr() as *const u32, 1, 0);
+    }
+}
+
+extern "win64" fn RtlRunOnceComplete(once: u64, flags: u32, context: u64) -> NtStatus {
+    if once == 0 || !once.is_multiple_of(8) || flags & !(2 | 4) != 0 {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let failed = flags & 4 != 0;
+    if failed && (flags & 2 != 0 || context != 0) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if !failed && context & 3 != 0 {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let st = run_once_state(once);
+    let old = st.load(Ordering::Acquire);
+    if failed {
+        st.store(0, Ordering::Release);
+        os_sys::futex_wake(st.as_ptr() as *const u32, u32::MAX);
+        return STATUS_SUCCESS;
+    }
+    let new = context | 2;
+    if flags & 2 != 0 {
+        if old != 3 {
+            return STATUS_INVALID_PARAMETER;
+        }
+        st.store(new, Ordering::Release);
+    } else if old == 1 {
+        st.store(new, Ordering::Release);
+    } else if old == 3 {
+        st.store(new, Ordering::Release);
+    } else {
+        return STATUS_INVALID_PARAMETER;
+    }
+    os_sys::futex_wake(st.as_ptr() as *const u32, u32::MAX);
+    STATUS_SUCCESS
+}
+
 pub fn ntdll_exports() -> Vec<(&'static str, u64)> {
     let mut e = export_table![
         RtlAllocateHeap,
@@ -3946,6 +4978,56 @@ pub fn ntdll_exports() -> Vec<(&'static str, u64)> {
         ("RtlMoveMemory", RtlMoveMemory as *const () as u64),
         ("RtlFillMemory", RtlFillMemory as *const () as u64),
         ("RtlZeroMemory", RtlZeroMemory as *const () as u64),
+    ]);
+    e.extend([
+        ("RtlInitializeCriticalSection", RtlInitializeCriticalSection as *const () as u64),
+        ("RtlInitializeCriticalSectionAndSpinCount", RtlInitializeCriticalSectionAndSpinCount as *const () as u64),
+        ("RtlInitializeCriticalSectionEx", RtlInitializeCriticalSectionEx as *const () as u64),
+        ("RtlSetCriticalSectionSpinCount", RtlSetCriticalSectionSpinCount as *const () as u64),
+        ("RtlEnterCriticalSection", RtlEnterCriticalSection as *const () as u64),
+        ("RtlLeaveCriticalSection", RtlLeaveCriticalSection as *const () as u64),
+        ("RtlTryEnterCriticalSection", RtlTryEnterCriticalSection as *const () as u64),
+        ("RtlDeleteCriticalSection", RtlDeleteCriticalSection as *const () as u64),
+        ("RtlInitializeSRWLock", RtlInitializeSRWLock as *const () as u64),
+        ("RtlDeleteSRWLock", RtlDeleteSRWLock as *const () as u64),
+        ("RtlTryAcquireSRWLockExclusive", RtlTryAcquireSRWLockExclusive as *const () as u64),
+        ("RtlTryAcquireSRWLockShared", RtlTryAcquireSRWLockShared as *const () as u64),
+        ("RtlInitializeConditionVariable", RtlInitializeConditionVariable as *const () as u64),
+        ("RtlSleepConditionVariableCS", RtlSleepConditionVariableCS as *const () as u64),
+        ("RtlCreateHeap", RtlCreateHeap as *const () as u64),
+        ("RtlDestroyHeap", RtlDestroyHeap as *const () as u64),
+        ("RtlSizeHeap", RtlSizeHeap as *const () as u64),
+        ("RtlValidateHeap", RtlValidateHeap as *const () as u64),
+        ("RtlLockHeap", RtlLockHeap as *const () as u64),
+        ("RtlUnlockHeap", RtlUnlockHeap as *const () as u64),
+        ("RtlGetProcessHeaps", RtlGetProcessHeaps as *const () as u64),
+        ("RtlSetHeapInformation", RtlSetHeapInformation as *const () as u64),
+        ("RtlQueryHeapInformation", RtlQueryHeapInformation as *const () as u64),
+        ("RtlQueryEnvironmentVariable_U", RtlQueryEnvironmentVariable_U as *const () as u64),
+        ("RtlSetEnvironmentVariable", RtlSetEnvironmentVariable as *const () as u64),
+        ("RtlExpandEnvironmentStrings_U", RtlExpandEnvironmentStrings_U as *const () as u64),
+        ("RtlCreateEnvironment", RtlCreateEnvironment as *const () as u64),
+        ("RtlDestroyEnvironment", RtlDestroyEnvironment as *const () as u64),
+        ("RtlGetCurrentDirectory_U", RtlGetCurrentDirectory_U as *const () as u64),
+        ("RtlSetCurrentDirectory_U", RtlSetCurrentDirectory_U as *const () as u64),
+        ("RtlGetFullPathName_U", RtlGetFullPathName_U as *const () as u64),
+        ("RtlDosPathNameToNtPathName_U", RtlDosPathNameToNtPathName_U as *const () as u64),
+        ("RtlDetermineDosPathNameType_U", RtlDetermineDosPathNameType_U as *const () as u64),
+        ("RtlIsDosDeviceName_U", RtlIsDosDeviceName_U as *const () as u64),
+        ("RtlRandom", RtlRandom as *const () as u64),
+        ("RtlRandomEx", RtlRandomEx as *const () as u64),
+        ("RtlGenRandom", RtlGenRandom as *const () as u64),
+        ("RtlGetCurrentProcessorNumber", RtlGetCurrentProcessorNumber as *const () as u64),
+        ("RtlGetCurrentProcessorNumberEx", RtlGetCurrentProcessorNumberEx as *const () as u64),
+        ("RtlExitUserProcess", RtlExitUserProcess as *const () as u64),
+        ("RtlExitUserThread", RtlExitUserThread as *const () as u64),
+        ("RtlAcquirePebLock", RtlAcquirePebLock as *const () as u64),
+        ("RtlReleasePebLock", RtlReleasePebLock as *const () as u64),
+        ("RtlSystemTimeToLocalTime", RtlSystemTimeToLocalTime as *const () as u64),
+        ("RtlLocalTimeToSystemTime", RtlLocalTimeToSystemTime as *const () as u64),
+        ("RtlVerifyVersionInfo", RtlVerifyVersionInfo as *const () as u64),
+        ("RtlRunOnceBeginInitialize", RtlRunOnceBeginInitialize as *const () as u64),
+        ("RtlRunOnceComplete", RtlRunOnceComplete as *const () as u64),
     ]);
     e
 }

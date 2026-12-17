@@ -83,6 +83,43 @@ fn ptp_report(fingers: &[(bool, u32, u32, u32)], count: u32, button: bool) -> Ve
     r
 }
 
+/// A touchscreen's digitizer collection (report id 1): `fingers` contacts of
+/// [confidence, tip, 2 bits padding, 4 bits id, X 16 bits, Y 16 bits], X/Y
+/// 0..4095, and an 8-bit contact count. No button page: this is a
+/// touchscreen, not a touchpad.
+fn pts(fingers: usize) -> Vec<u8> {
+    let mut d = vec![0x05, 0x0D, 0x09, 0x04, 0xA1, 0x01, 0x85, 0x01];
+    for _ in 0..fingers {
+        d.extend([
+            0x05, 0x0D, 0x09, 0x22, 0xA1, 0x02, 0x15, 0x00, 0x25, 0x01, 0x09, 0x47, 0x09, 0x42, 0x75, 0x01, 0x95, 0x02,
+            0x81, 0x02, 0x95, 0x02, 0x81, 0x03, 0x75, 0x04, 0x95, 0x01, 0x25, 0x0F, 0x09, 0x51, 0x81, 0x02, 0x05, 0x01,
+            0x15, 0x00, 0x26, 0xFF, 0x0F, 0x75, 0x10, 0x95, 0x01, 0x09, 0x30, 0x81, 0x02, 0x09, 0x31, 0x81, 0x02, 0xC0,
+        ]);
+    }
+    d.extend([0x05, 0x0D, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x01, 0x09, 0x54, 0x81, 0x02, 0xC0]);
+    d
+}
+
+/// A touchscreen report with `slots` contact records (the descriptor's
+/// contacts), `fingers.len()` of them active: (tip, id, x, y) each, followed
+/// by the contact count.
+fn pts_report(slots: usize, fingers: &[(bool, u32, u32, u32)], count: u32) -> Vec<u8> {
+    let bits = slots * 40 + 8;
+    let mut r = vec![0u8; 1 + bits / 8];
+    r[0] = 1;
+    let data = &mut r[1..];
+    for (n, &(tip, id, x, y)) in fingers.iter().enumerate() {
+        let base = n * 40;
+        put(data, base, 1, 1); // confident
+        put(data, base + 1, 1, tip as u32);
+        put(data, base + 4, 4, id);
+        put(data, base + 8, 16, x);
+        put(data, base + 24, 16, y);
+    }
+    put(data, slots * 40, 8, count);
+    r
+}
+
 // ---- helpers ----------------------------------------------------------------------------------
 
 fn controller(tx: u32, rx: u32) -> (SimMmio, DesignWare<SimMmio, SimClock>, SimClock) {
@@ -538,13 +575,39 @@ fn touchpad_with_a_mouse_collection_uses_the_mouse_in_default_mode() {
 }
 
 #[test]
-fn touchscreens_and_junk_are_unsupported() {
-    // Contacts without a button: a touchscreen. The input core has no absolute events.
-    let mut screen = ptp(1);
-    let n = screen.len();
-    // Drop the button field (05 09 09 01 25 01 75 01 95 01 81 02) and its padding.
-    screen.drain(n - 15..n - 1);
-    assert_eq!(ReportDecoder::from_descriptor(&screen).err(), Some(DecodeError::Unsupported));
+fn touchscreens_are_absolute_pointers() {
+    let desc = pts(2);
+    let mut d = ReportDecoder::from_descriptor(&desc).unwrap();
+    assert_eq!(d.kinds(), (false, false, true));
+    assert!(d.touchscreen());
+    assert_eq!(d.class(), DeviceClass::Pointer);
+    let max = fernt_i2c::report::ABSOLUTE_MAX;
+    // Touch down in the bottom-right corner.
+    assert_eq!(
+        decode(&mut d, &pts_report(2, &[(true, 0, 4095, 4095)], 1)),
+        [Action::Absolute { x: max, y: max }, Action::Button { number: 1, down: true }]
+    );
+    // Same contact and position: nothing repeated.
+    assert_eq!(decode(&mut d, &pts_report(2, &[(true, 0, 4095, 4095)], 1)), []);
+    // Move to the top-left; the button stays down.
+    assert_eq!(decode(&mut d, &pts_report(2, &[(true, 0, 0, 0)], 1)), [Action::Absolute { x: 0, y: 0 }]);
+    // A second finger does not steal the position while the first is down.
+    assert_eq!(decode(&mut d, &pts_report(2, &[(true, 0, 0, 0), (true, 1, 4095, 0)], 2)), []);
+    // Lift everything: button 1 is released, no stale absolute report.
+    assert_eq!(decode(&mut d, &pts_report(2, &[], 0)), [Action::Button { number: 1, down: false }]);
+    // A palm (no confidence) is ignored like a lifted contact.
+    let mut r = pts_report(2, &[(true, 1, 2048, 2048)], 1);
+    r[1] &= !1;
+    assert_eq!(decode(&mut d, &r), []);
+    // release_all releases a held touch.
+    decode(&mut d, &pts_report(2, &[(true, 1, 2048, 2048)], 1));
+    let mut out = Vec::new();
+    d.release_all(&mut out);
+    assert_eq!(out, [Action::Button { number: 1, down: false }]);
+}
+
+#[test]
+fn junk_is_unsupported() {
     // A vendor-defined device.
     let vendor = [
         0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, 0x09, 0x02, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x04,

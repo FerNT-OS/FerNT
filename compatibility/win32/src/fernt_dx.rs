@@ -17,6 +17,7 @@ const S_OK: u32 = 0;
 const E_POINTER: u32 = 0x8000_4003;
 const E_FAIL: u32 = 0x8000_4005;
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ShaderOp {
     Solid(u8, u8, u8, u8),
@@ -355,7 +356,7 @@ static GENERIC_VTBL: [Vptr; 24] = [
     Vptr(stub_ok as *const ()),
 ];
 
-static D2D_FACTORY_VTBL: [Vptr; 16] = [
+static D2D_FACTORY_VTBL: [Vptr; 17] = [
     Vptr(com_qi as *const ()),
     Vptr(com_addref as *const ()),
     Vptr(com_release as *const ()),
@@ -371,6 +372,7 @@ static D2D_FACTORY_VTBL: [Vptr; 16] = [
     Vptr(stub_ok as *const ()),
     Vptr(stub_ok as *const ()),
     Vptr(d2d1_create_hwnd_rt as *const ()),
+    Vptr(stub_ok as *const ()),
     Vptr(stub_ok as *const ()),
 ];
 
@@ -470,6 +472,23 @@ pub(crate) fn dxgi_resize_framebuffer(id: u64, w: u32, h: u32) {
 
 pub(crate) fn dxgi_detach_framebuffer(id: u64) {
     FRAMEBUFFERS.lock().unwrap().remove(&id);
+}
+
+/// Copies BGRA software surface pixels (top row first) into the framebuffer
+/// of a swap chain; used by IDXGISurface::Unmap.
+pub(crate) fn dxgi_commit_surface(id: u64, w: u32, h: u32, bgra: &[u8]) {
+    let mut map = FRAMEBUFFERS.lock().unwrap();
+    let Some(fb) = map.get_mut(&id) else { return };
+    if fb.w != w || fb.h != h || bgra.len() < (w as usize * h as usize * 4) {
+        return;
+    }
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let at = (y * w as usize + x) * 4;
+            let (b, g, r) = (bgra[at], bgra[at + 1], bgra[at + 2]);
+            fb.pixels[y * w as usize + x] = fernt_gfx::rgb(r, g, b);
+        }
+    }
 }
 
 // ---- D3D11 --------------------------------------------------------------------------------------

@@ -11,10 +11,11 @@
 //!   and clicks work without switching the device mode;
 //! * precision touchpads in their own mode: one finger moves the pointer,
 //!   scaled by the pad's physical size, and the pad's button 1 is the left
-//!   button. Gestures (tap, scroll) are not interpreted.
-//!
-//! Touchscreens (contacts without a button) are not supported: the input
-//! core has no absolute events.
+//!   button. Gestures (tap, scroll) are not interpreted;
+//! * touchscreens in their own mode (contacts without a button): the primary
+//!   contact's tip becomes button 1 and its position an absolute pointer
+//!   position from 0 to [`ABSOLUTE_MAX`], so the input core can deliver it
+//!   as an absolute event.
 
 use alloc::vec::Vec;
 use fernt_usb::hid::{
@@ -43,7 +44,15 @@ pub enum Action {
         vertical: i32,
         horizontal: i32,
     },
+    /// Absolute pointer position (a touchscreen), 0 to [`ABSOLUTE_MAX`].
+    Absolute {
+        x: i32,
+        y: i32,
+    },
 }
+
+/// Largest absolute coordinate, matching `fernt_input::ABSOLUTE_MAX`.
+pub const ABSOLUTE_MAX: i32 = 0xFFFF;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceClass {
@@ -54,8 +63,8 @@ pub enum DeviceClass {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecodeError {
     Parse(ParseError),
-    /// The descriptor describes no keyboard, mouse or touchpad this driver
-    /// can use (a touchscreen, a sensor hub, a vendor device).
+    /// The descriptor describes no keyboard, mouse, touchpad or touchscreen
+    /// this driver can use (a sensor hub, a vendor device).
     Unsupported,
 }
 
@@ -162,10 +171,19 @@ struct TouchLayout {
     report_id: u8,
     contacts: Vec<Contact>,
     count: Option<Field>,
-    button: Field,
-    /// Fixed-point (1/FRACTION pixel) per logical unit.
+    /// The pad's physical button; a digitizer without one is a touchscreen.
+    button: Option<Field>,
+    /// True for a touchscreen: emit absolute positions and use the tip as
+    /// button 1 instead of moving the pointer relatively.
+    absolute: bool,
+    /// Fixed-point (1/FRACTION pixel) per logical unit (touchpads).
     scale_x: i64,
     scale_y: i64,
+    /// Logical range of X and Y (touchscreens).
+    x_min: i32,
+    x_span: i64,
+    y_min: i32,
+    y_span: i64,
 }
 
 /// The extent of a field's physical range in micrometres, if the
@@ -221,9 +239,11 @@ impl TouchLayout {
             }
         }
         contacts.extend(cur.finish());
-        // A touchpad has a button; a touchscreen does not.
-        let button = button?;
+        // A touchpad has a button; a digitizer without one is a touchscreen.
         let first = contacts.first()?;
+        if first.x.logical_max <= first.x.logical_min || first.y.logical_max <= first.y.logical_min {
+            return None;
+        }
         let scale = |f: &Field, default_um: i64| {
             let range = (f.logical_max as i64 - f.logical_min as i64).max(1);
             let extent = extent_um(f).unwrap_or(default_um);
@@ -233,6 +253,11 @@ impl TouchLayout {
             report_id,
             scale_x: scale(&first.x, DEFAULT_WIDTH_UM),
             scale_y: scale(&first.y, DEFAULT_HEIGHT_UM),
+            x_min: first.x.logical_min,
+            x_span: (first.x.logical_max as i64 - first.x.logical_min as i64).max(1),
+            y_min: first.y.logical_min,
+            y_span: (first.y.logical_max as i64 - first.y.logical_min as i64).max(1),
+            absolute: button.is_none(),
             contacts,
             count,
             button,
@@ -246,6 +271,8 @@ struct TouchState {
     tracked: Option<(i32, i32, i32)>,
     remainder: (i64, i64),
     button: bool,
+    /// Last absolute position sent (touchscreens).
+    last_abs: Option<(i32, i32)>,
 }
 
 struct Finger {
@@ -268,6 +295,9 @@ impl TouchState {
             fingers.push(Finger { id, tip: tip && confident, x, y });
         }
         let count = l.count.and_then(|f| f.read(data));
+        if l.absolute {
+            return self.decode_absolute(l, &fingers, out);
+        }
         match self.tracked {
             Some((id, px, py)) => match fingers.iter().find(|f| f.id == id) {
                 Some(f) if f.tip => {
@@ -295,7 +325,10 @@ impl TouchState {
                 }
             }
         }
-        let down = l.button.read(data).ok_or(ReportError::Truncated)? != 0;
+        let down = match l.button.map(|f| f.read(data)) {
+            Some(v) => v.ok_or(ReportError::Truncated)? != 0,
+            None => false,
+        };
         if down != self.button {
             self.button = down;
             out.push(Action::Button { number: 1, down });
@@ -303,9 +336,48 @@ impl TouchState {
         Ok(())
     }
 
+    /// A touchscreen: the primary finger's tip is button 1 and its position
+    /// is reported absolutely from 0 to [`ABSOLUTE_MAX`].
+    fn decode_absolute(
+        &mut self,
+        l: &TouchLayout,
+        fingers: &[Finger],
+        out: &mut Vec<Action>,
+    ) -> Result<(), ReportError> {
+        let chosen = match self.tracked {
+            Some((id, _, _)) => fingers.iter().find(|f| f.id == id && f.tip).or_else(|| fingers.iter().find(|f| f.tip)),
+            None => fingers.iter().find(|f| f.tip),
+        };
+        let Some(f) = chosen else {
+            self.tracked = None;
+            self.last_abs = None;
+            if self.button {
+                self.button = false;
+                out.push(Action::Button { number: 1, down: false });
+            }
+            return Ok(());
+        };
+        self.tracked = Some((f.id, f.x, f.y));
+        let scale = |v: i32, min: i32, span: i64| -> i32 {
+            let v = (v as i64 - min as i64).clamp(0, span);
+            (v * ABSOLUTE_MAX as i64 / span) as i32
+        };
+        let pos = (scale(f.x, l.x_min, l.x_span), scale(f.y, l.y_min, l.y_span));
+        if self.last_abs != Some(pos) {
+            self.last_abs = Some(pos);
+            out.push(Action::Absolute { x: pos.0, y: pos.1 });
+        }
+        if !self.button {
+            self.button = true;
+            out.push(Action::Button { number: 1, down: true });
+        }
+        Ok(())
+    }
+
     fn lift(&mut self) {
         self.tracked = None;
         self.remainder = (0, 0);
+        self.last_abs = None;
     }
 }
 
@@ -344,6 +416,11 @@ impl ReportDecoder {
     /// (keyboard, mouse, touchpad): what the descriptor offers.
     pub fn kinds(&self) -> (bool, bool, bool) {
         (self.keyboard.is_some(), self.mouse.is_some(), self.touch.is_some())
+    }
+
+    /// True when the digitizer has no button: its contacts are a touchscreen.
+    pub fn touchscreen(&self) -> bool {
+        self.touch.as_ref().is_some_and(|(l, _)| l.absolute)
     }
 
     /// Releases everything that is held (after a device reset, when the

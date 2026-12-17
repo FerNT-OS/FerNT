@@ -15,7 +15,7 @@
 use crate::error::*;
 use crate::{mem, path, teb, wow64};
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -907,6 +907,10 @@ struct Loader {
 }
 
 static LOADER: Mutex<Option<Loader>> = Mutex::new(None);
+/// LoadLibrary names (lower-cased as written) whose DLL was not found, so
+/// repeated optional probes such as Gecko's Windows.* checks do not rescan
+/// the search paths and log on every call.
+static MISSING_DLLS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 pub(crate) fn release_if_owner_gone(tid: u64) -> bool {
     LOADER.release_if_owner_gone(tid)
@@ -1755,6 +1759,10 @@ pub(crate) fn numeric_resource(module: u64, kind: u16, name: u64) -> Result<Vec<
 
 /// `LoadLibrary`: a DLL name or a Windows path. Returns its handle.
 pub fn load_library(name: &str) -> Result<u64, u32> {
+    let key = name.to_ascii_lowercase();
+    if MISSING_DLLS.lock().unwrap().contains(&key) {
+        return Err(ERROR_MOD_NOT_FOUND);
+    }
     let (todo, h, loaded, root) = {
         let mut g = LOADER.lock().unwrap();
         let l = g.as_mut().expect("loader initialised");
@@ -1781,6 +1789,15 @@ pub fn load_library(name: &str) -> Result<u64, u32> {
             // Preserve the dependency error before reducing it to a Win32
             // code. A browser otherwise reports only "Couldn't load XPCOM".
             os_std::eprintln!("winrun: LoadLibrary({name}) failed: {e}");
+            let top_missing = match &e {
+                LinkError::DllNotFound { name: missing, .. } | LinkError::NoApiSetHost { name: missing, .. } => {
+                    missing == &n
+                }
+                _ => false,
+            };
+            if top_missing {
+                MISSING_DLLS.lock().unwrap().insert(key.clone());
+            }
             match e {
                 LinkError::DllNotFound { .. } | LinkError::NoApiSetHost { .. } => ERROR_MOD_NOT_FOUND,
                 LinkError::SymbolNotFound { .. } | LinkError::ForwarderTooDeep { .. } => ERROR_PROC_NOT_FOUND,

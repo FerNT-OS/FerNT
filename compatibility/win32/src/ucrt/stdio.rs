@@ -7,6 +7,7 @@
 
 use super::lowio::{self, O_APPEND, O_BINARY, O_CREAT, O_EXCL, O_RDONLY, O_RDWR, O_TEXT, O_TRUNC, O_WRONLY};
 use super::*;
+use alloc::string::String;
 use core::sync::atomic::AtomicI32;
 
 const READ: u32 = 0x1;
@@ -43,6 +44,9 @@ pub struct File {
     /// Text mode: raw file offset of each buffered byte (relative to the
     /// fill), then the raw bytes the fill consumed.
     map: Vec<u32>,
+    /// Wide text reads: code units decoded ahead (the low surrogate of a
+    /// non-BMP character, or an ungetwc result) in LIFO order.
+    wide_pending: Vec<u16>,
 }
 
 impl File {
@@ -58,6 +62,7 @@ impl File {
             tmpfname: core::ptr::null_mut(),
             lock: RLock::new(),
             map: Vec::new(),
+            wide_pending: Vec::new(),
         }
     }
 
@@ -426,6 +431,7 @@ fn seek_nolock(f: &mut File, off: i64, whence: i32) -> i32 {
     f.ptr = f.base;
     f.cnt = 0;
     f.map.clear();
+    f.wide_pending.clear();
     match lowio::seek(f.fd, off, whence) {
         Ok(_) => 0,
         Err(e) => {
@@ -462,26 +468,90 @@ fn ungetc_nolock(c: i32, f: &mut File) -> i32 {
     c & 0xFF
 }
 
+/// Writes wide characters to a stream: in text mode as the locale's
+/// multibyte encoding (whole string, so surrogate pairs convert together;
+/// EILSEQ if a code unit has no representation), in binary mode as UTF-16LE
+/// code units. Unicode translation modes override the locale's encoding.
+pub fn write_wide_nolock(units: &[u16], f: &mut File) -> bool {
+    match lowio::unicode_mode(f.fd) {
+        1 => {
+            let mut mb = Vec::new();
+            if super::locale::wide_to_mb_loc(super::locale::Locale::C_UTF8, units, &mut mb).is_err() {
+                set_errno(EILSEQ);
+                return false;
+            }
+            write_nolock(&mb, f) == mb.len()
+        }
+        2 | 3 => {
+            let mut bytes = Vec::with_capacity(units.len() * 2);
+            for &u in units {
+                if u == b'\n' as u16 {
+                    bytes.extend_from_slice(&[b'\r', 0, b'\n', 0]);
+                } else {
+                    bytes.extend_from_slice(&u.to_le_bytes());
+                }
+            }
+            write_nolock(&bytes, f) == bytes.len()
+        }
+        _ if lowio::is_text(f.fd) => {
+            let mut mb = Vec::new();
+            if super::locale::wide_to_mb(units, &mut mb).is_err() {
+                set_errno(EILSEQ);
+                return false;
+            }
+            write_nolock(&mb, f) == mb.len()
+        }
+        _ => {
+            let mut bytes = Vec::with_capacity(units.len() * 2);
+            for u in units {
+                bytes.extend_from_slice(&u.to_le_bytes());
+            }
+            write_nolock(&bytes, f) == bytes.len()
+        }
+    }
+}
+
 /// fputwc: in text mode the character goes out in the locale's multibyte
 /// form (EILSEQ if it has none), in binary mode as its two bytes.
 pub fn putwc_nolock(wc: u16, f: &mut File) -> u16 {
-    if lowio::is_text(f.fd) {
-        let mut mb = Vec::new();
-        if super::locale::wide_to_mb(&[wc], &mut mb).is_err() {
-            set_errno(EILSEQ);
-            return WEOF;
-        }
-        if write_nolock(&mb, f) != mb.len() {
-            return WEOF;
-        }
-    } else if write_nolock(&wc.to_le_bytes(), f) != 2 {
-        return WEOF;
+    if write_wide_nolock(&[wc], f) {
+        wc
+    } else {
+        WEOF
     }
-    wc
+}
+
+fn read_utf16_unit(f: &mut File) -> Option<u16> {
+    let lo = getc_nolock(f);
+    if lo == EOF {
+        return None;
+    }
+    let hi = getc_nolock(f);
+    if hi == EOF {
+        return None;
+    }
+    Some((lo as u16) | ((hi as u16) << 8))
 }
 
 fn getwc_nolock(f: &mut File) -> u16 {
-    if !lowio::is_text(f.fd) {
+    if let Some(u) = f.wide_pending.pop() {
+        return u;
+    }
+    let umode = lowio::unicode_mode(f.fd);
+    if umode == 2 || umode == 3 {
+        let Some(u) = read_utf16_unit(f) else { return WEOF };
+        if u == b'\r' as u16 {
+            if let Some(next) = read_utf16_unit(f) {
+                if next == b'\n' as u16 {
+                    return b'\n' as u16;
+                }
+                f.wide_pending.push(next);
+            }
+            return u;
+        }
+        return u;
+    }
+    if umode == 0 && !lowio::is_text(f.fd) {
         let lo = getc_nolock(f);
         if lo == EOF {
             return WEOF;
@@ -497,24 +567,39 @@ fn getwc_nolock(f: &mut File) -> u16 {
         return WEOF;
     }
     let mut bytes = alloc::vec![c as u8];
-    if super::locale::ctype_utf8() && c >= 0x80 {
+    let utf8 = umode == 1 || super::locale::ctype_utf8();
+    if utf8 && c >= 0x80 {
         let n = match c {
             0xC2..=0xDF => 2,
             0xE0..=0xEF => 3,
             0xF0..=0xF4 => 4,
-            _ => 1,
+            _ => {
+                set_errno(EILSEQ);
+                return WEOF;
+            }
         };
         while bytes.len() < n {
             let d = getc_nolock(f);
             if d == EOF {
                 break;
             }
+            if !(0x80..=0xBF).contains(&(d as u8)) {
+                set_errno(EILSEQ);
+                return WEOF;
+            }
             bytes.push(d as u8);
         }
     }
     let mut w = Vec::new();
-    match super::locale::mb_to_wide(&bytes, &mut w) {
+    let loc = if umode == 1 { super::locale::Locale::C_UTF8 } else { super::locale::current() };
+    match super::locale::mb_to_wide_loc(loc, &bytes, &mut w) {
         Ok(()) if w.len() == 1 => w[0],
+        Ok(()) if w.len() == 2 => {
+            // Non-BMP UTF-8 character: return the high surrogate now and
+            // keep the low surrogate for the next call.
+            f.wide_pending.push(w[1]);
+            w[0]
+        }
         _ => {
             set_errno(EILSEQ);
             WEOF
@@ -547,6 +632,7 @@ fn close_nolock(f: &mut File) -> i32 {
     f.fd = -1;
     f.tmpfname = core::ptr::null_mut();
     f.map.clear();
+    f.wide_pending.clear();
     r
 }
 
@@ -625,8 +711,16 @@ fn parse_mode(mode: &[u16]) -> Result<(i32, u32), bool> {
                 oflag |= O_EXCL;
             }
             ' ' => {}
-            // ",ccs=UTF-8" etc.: Unicode stream encodings are not provided.
-            ',' => return Err(false),
+            ',' => {
+                let rest: String = it.filter_map(char::from_u32).collect();
+                let enc = rest.trim().to_ascii_lowercase();
+                match enc.as_str() {
+                    "ccs=utf-8" | "ccs=utf8" => oflag |= lowio::O_U8TEXT,
+                    "ccs=utf-16" | "ccs=utf-16le" | "ccs=unicode" => oflag |= lowio::O_U16TEXT,
+                    _ => return Err(false),
+                }
+                break;
+            }
             _ => return Err(true),
         }
     }
@@ -645,9 +739,17 @@ fn open_into(f: &mut File, path: &[u16], mode: &[u16], shflag: i32) -> Result<()
         Err(false) => return Err(EINVAL),
     };
     let fd = lowio::open(path, oflag, shflag, 0x180)?;
-    *f = File::new();
-    f.fd = fd;
+    // Keep the stream's recursive lock: reopen holds it across this call.
+    f.ptr = core::ptr::null_mut();
+    f.base = core::ptr::null_mut();
+    f.cnt = 0;
     f.flags = flags | ALLOCATED;
+    f.fd = fd;
+    f.charbuf = 0;
+    f.bufsiz = 0;
+    f.tmpfname = core::ptr::null_mut();
+    f.map.clear();
+    f.wide_pending.clear();
     Ok(())
 }
 
@@ -954,14 +1056,27 @@ pub(super) extern "win64" fn ungetwc(c: u16, f: *mut File) -> u16 {
         return WEOF;
     }
     with(f, WEOF, |s| {
-        let bytes = if lowio::is_text(s.fd) {
-            let mut mb = Vec::new();
-            if super::locale::wide_to_mb(&[c], &mut mb).is_err() {
-                return WEOF;
+        if !s.wide_pending.is_empty() {
+            s.wide_pending.push(c);
+            return c;
+        }
+        let bytes = match lowio::unicode_mode(s.fd) {
+            1 => {
+                let mut mb = Vec::new();
+                if super::locale::wide_to_mb_loc(super::locale::Locale::C_UTF8, &[c], &mut mb).is_err() {
+                    return WEOF;
+                }
+                mb
             }
-            mb
-        } else {
-            c.to_le_bytes().to_vec()
+            2 | 3 => c.to_le_bytes().to_vec(),
+            _ if lowio::is_text(s.fd) => {
+                let mut mb = Vec::new();
+                if super::locale::wide_to_mb(&[c], &mut mb).is_err() {
+                    return WEOF;
+                }
+                mb
+            }
+            _ => c.to_le_bytes().to_vec(),
         };
         // All bytes must fit in front of the read position.
         let room = if s.base.is_null() { 1 } else { s.ptr as usize - s.base as usize };
@@ -981,7 +1096,7 @@ extern "win64" fn fputws(s: *const u16, f: *mut File) -> i32 {
     validate!(!s.is_null(), EINVAL, EOF);
     // SAFETY: a NUL-terminated string.
     let w = unsafe { wstr(s) };
-    with(f, EOF, |st| if w.iter().all(|&u| putwc_nolock(u, st) != WEOF) { 0 } else { EOF })
+    with(f, EOF, |st| if write_wide_nolock(w, st) { 0 } else { EOF })
 }
 
 extern "win64" fn fgetws(buf: *mut u16, n: i32, f: *mut File) -> *mut u16 {
@@ -1095,6 +1210,7 @@ extern "win64" fn setvbuf(f: *mut File, buf: *mut u8, mode: i32, size: usize) ->
         }
         s.base = core::ptr::null_mut();
         s.map.clear();
+        s.wide_pending.clear();
         if mode == IONBF {
             s.flags |= BUF_NONE;
             ensure_buf(s);
@@ -1178,6 +1294,544 @@ extern "win64" fn _getmaxstdio() -> i32 {
     MAXSTDIO.load(Ordering::SeqCst)
 }
 
+// ---- additional stdio entry points ---------------------------------------------------
+
+extern "win64" fn _fgetc_nolock(f: *mut File) -> i32 {
+    validate!(!f.is_null(), EINVAL, EOF);
+    getc_nolock(file(f))
+}
+
+extern "win64" fn _getc_nolock(f: *mut File) -> i32 {
+    _fgetc_nolock(f)
+}
+
+extern "win64" fn _fputc_nolock(c: i32, f: *mut File) -> i32 {
+    validate!(!f.is_null(), EINVAL, EOF);
+    putc_nolock(c, file(f))
+}
+
+extern "win64" fn _putc_nolock(c: i32, f: *mut File) -> i32 {
+    _fputc_nolock(c, f)
+}
+
+extern "win64" fn _fgetwc_nolock(f: *mut File) -> u16 {
+    validate!(!f.is_null(), EINVAL, WEOF);
+    getwc_nolock(file(f))
+}
+
+extern "win64" fn _getwc_nolock(f: *mut File) -> u16 {
+    _fgetwc_nolock(f)
+}
+
+extern "win64" fn _fputwc_nolock(c: u16, f: *mut File) -> u16 {
+    validate!(!f.is_null(), EINVAL, WEOF);
+    putwc_nolock(c, file(f))
+}
+
+extern "win64" fn _putwc_nolock(c: u16, f: *mut File) -> u16 {
+    _fputwc_nolock(c, f)
+}
+
+extern "win64" fn _ungetc_nolock(c: i32, f: *mut File) -> i32 {
+    validate!(!f.is_null(), EINVAL, EOF);
+    ungetc_nolock(c, file(f))
+}
+
+extern "win64" fn _ungetwc_nolock(c: u16, f: *mut File) -> u16 {
+    validate!(!f.is_null(), EINVAL, WEOF);
+    if c == WEOF {
+        return WEOF;
+    }
+    let s = file(f);
+    let bytes = match lowio::unicode_mode(s.fd) {
+        1 => {
+            let mut mb = Vec::new();
+            if super::locale::wide_to_mb_loc(super::locale::Locale::C_UTF8, &[c], &mut mb).is_err() {
+                return WEOF;
+            }
+            mb
+        }
+        2 | 3 => c.to_le_bytes().to_vec(),
+        _ if lowio::is_text(s.fd) => {
+            let mut mb = Vec::new();
+            if super::locale::wide_to_mb(&[c], &mut mb).is_err() {
+                return WEOF;
+            }
+            mb
+        }
+        _ => c.to_le_bytes().to_vec(),
+    };
+    for &b in bytes.iter().rev() {
+        if ungetc_nolock(b as i32, s) == EOF {
+            return WEOF;
+        }
+    }
+    c
+}
+
+extern "win64" fn _fflush_nolock(f: *mut File) -> i32 {
+    validate!(!f.is_null(), EINVAL, EOF);
+    flush_nolock(file(f))
+}
+
+extern "win64" fn _fread_nolock(buf: *mut u8, size: usize, count: usize, f: *mut File) -> usize {
+    if size == 0 || count == 0 {
+        return 0;
+    }
+    validate!(!buf.is_null() && !f.is_null(), EINVAL, 0);
+    validate!(count <= usize::MAX / size, EINVAL, 0);
+    // SAFETY: caller's buffer of size * count bytes.
+    let out = unsafe { core::slice::from_raw_parts_mut(buf, size * count) };
+    read_nolock(out, file(f)) / size
+}
+
+extern "win64" fn _fread_nolock_s(buf: *mut u8, bufsize: usize, size: usize, count: usize, f: *mut File) -> usize {
+    if count == 0 || size == 0 {
+        return 0;
+    }
+    validate!(!buf.is_null() && !f.is_null(), EINVAL, 0);
+    let need = match size.checked_mul(count) {
+        Some(n) => n,
+        None => return invalid(ERANGE, 0),
+    };
+    if need > bufsize {
+        return invalid(ERANGE, 0);
+    }
+    // SAFETY: caller's buffer of need bytes.
+    let out = unsafe { core::slice::from_raw_parts_mut(buf, need) };
+    read_nolock(out, file(f)) / size
+}
+
+extern "win64" fn _fwrite_nolock(buf: *const u8, size: usize, count: usize, f: *mut File) -> usize {
+    if size == 0 || count == 0 {
+        return 0;
+    }
+    validate!(!buf.is_null() && !f.is_null(), EINVAL, 0);
+    validate!(count <= usize::MAX / size, EINVAL, 0);
+    // SAFETY: caller's buffer of size * count bytes.
+    let data = unsafe { core::slice::from_raw_parts(buf, size * count) };
+    write_nolock(data, file(f)) / size
+}
+
+extern "win64" fn _fseeki64_nolock(f: *mut File, off: i64, whence: i32) -> i32 {
+    validate!(!f.is_null(), EINVAL, -1);
+    validate!((0..=2).contains(&whence), EINVAL, -1);
+    seek_nolock(file(f), off, whence)
+}
+
+extern "win64" fn _fseek_nolock(f: *mut File, off: i32, whence: i32) -> i32 {
+    _fseeki64_nolock(f, off as i64, whence)
+}
+
+extern "win64" fn _ftelli64_nolock(f: *mut File) -> i64 {
+    validate!(!f.is_null(), EINVAL, -1);
+    tell_nolock(file(f))
+}
+
+extern "win64" fn _ftell_nolock(f: *mut File) -> i32 {
+    let p = _ftelli64_nolock(f);
+    if p > i32::MAX as i64 {
+        set_errno(EINVAL);
+        return -1;
+    }
+    p as i32
+}
+
+extern "win64" fn _fclose_nolock(f: *mut File) -> i32 {
+    validate!(!f.is_null(), EINVAL, EOF);
+    let s = file(f);
+    let r = close_nolock(s);
+    if !is_std(f) {
+        unregister(f);
+        // SAFETY: a stream made by register, now closed and unlisted.
+        drop(unsafe { Box::from_raw(f) });
+    }
+    r
+}
+
+extern "win64" fn _fgetchar() -> i32 {
+    fgetc(__acrt_iob_func(0))
+}
+
+extern "win64" fn _fputchar(c: i32) -> i32 {
+    fputc(c, __acrt_iob_func(1))
+}
+
+extern "win64" fn getwchar() -> u16 {
+    fgetwc(__acrt_iob_func(0))
+}
+
+extern "win64" fn putwchar(c: u16) -> u16 {
+    fputwc(c, __acrt_iob_func(1))
+}
+
+extern "win64" fn _fgetwchar() -> u16 {
+    fgetwc(__acrt_iob_func(0))
+}
+
+extern "win64" fn _fputwchar(c: u16) -> u16 {
+    fputwc(c, __acrt_iob_func(1))
+}
+
+extern "win64" fn _getw(f: *mut File) -> i32 {
+    let mut b = [0u8; 4];
+    if fread(b.as_mut_ptr(), 1, 4, f) != 4 {
+        return EOF;
+    }
+    i32::from_le_bytes(b)
+}
+
+extern "win64" fn _putw(w: i32, f: *mut File) -> i32 {
+    let b = w.to_le_bytes();
+    if fwrite(b.as_ptr(), 1, 4, f) != 4 {
+        EOF
+    } else {
+        w
+    }
+}
+
+extern "win64" fn gets(buf: *mut u8) -> *mut u8 {
+    validate!(!buf.is_null(), EINVAL, core::ptr::null_mut());
+    let f = __acrt_iob_func(0);
+    let s = file(f);
+    s.lock();
+    let mut i = 0usize;
+    loop {
+        let c = getc_nolock(s);
+        if c == EOF {
+            if i == 0 {
+                s.unlock();
+                return core::ptr::null_mut();
+            }
+            break;
+        }
+        if c == b'\n' as i32 {
+            break;
+        }
+        // SAFETY: caller's buffer receives the line and a terminator.
+        unsafe { *buf.add(i) = c as u8 };
+        i += 1;
+    }
+    unsafe { *buf.add(i) = 0 };
+    s.unlock();
+    buf
+}
+
+extern "win64" fn gets_s(buf: *mut u8, size: usize) -> *mut u8 {
+    validate!(!buf.is_null() && size > 0, EINVAL, core::ptr::null_mut());
+    let f = __acrt_iob_func(0);
+    let s = file(f);
+    s.lock();
+    let mut i = 0usize;
+    let mut overflow = false;
+    loop {
+        let c = getc_nolock(s);
+        if c == EOF {
+            if i == 0 && !overflow {
+                s.unlock();
+                return core::ptr::null_mut();
+            }
+            break;
+        }
+        if c == b'\n' as i32 {
+            break;
+        }
+        if i + 1 >= size {
+            overflow = true;
+            continue;
+        }
+        // SAFETY: i + 1 < size.
+        unsafe { *buf.add(i) = c as u8 };
+        i += 1;
+    }
+    s.unlock();
+    if overflow {
+        // SAFETY: size > 0.
+        unsafe { *buf = 0 };
+        set_errno(ERANGE);
+        return core::ptr::null_mut();
+    }
+    // SAFETY: i + 1 <= size.
+    unsafe { *buf.add(i) = 0 };
+    buf
+}
+
+extern "win64" fn fread_s(buf: *mut u8, bufsize: usize, size: usize, count: usize, f: *mut File) -> usize {
+    if count == 0 || size == 0 {
+        return 0;
+    }
+    validate!(!buf.is_null() && !f.is_null(), EINVAL, 0);
+    let need = match size.checked_mul(count) {
+        Some(n) => n,
+        None => return invalid(ERANGE, 0),
+    };
+    if need > bufsize {
+        return invalid(ERANGE, 0);
+    }
+    fread(buf, size, count, f)
+}
+
+extern "win64" fn clearerr_s(f: *mut File) -> i32 {
+    validate!(!f.is_null(), EINVAL, EINVAL);
+    with(f, EINVAL, |s| {
+        s.flags &= !(EOF_FLAG | ERROR);
+        0
+    })
+}
+
+extern "win64" fn freopen_s(out: *mut *mut File, path: *const u8, mode: *const u8, f: *mut File) -> i32 {
+    validate!(!out.is_null(), EINVAL, EINVAL);
+    // SAFETY: validated output pointer.
+    unsafe { *out = core::ptr::null_mut() };
+    validate!(!path.is_null() && !mode.is_null() && !f.is_null(), EINVAL, EINVAL);
+    let r = reopen(narrow_arg(path), narrow_arg(mode), f);
+    if r.is_null() {
+        errno()
+    } else {
+        // SAFETY: validated output pointer.
+        unsafe { *out = r };
+        0
+    }
+}
+
+extern "win64" fn _wfreopen_s(out: *mut *mut File, path: *const u16, mode: *const u16, f: *mut File) -> i32 {
+    validate!(!out.is_null(), EINVAL, EINVAL);
+    // SAFETY: validated output pointer.
+    unsafe { *out = core::ptr::null_mut() };
+    validate!(!path.is_null() && !mode.is_null() && !f.is_null(), EINVAL, EINVAL);
+    let r = reopen(wide_arg(path), wide_arg(mode), f);
+    if r.is_null() {
+        errno()
+    } else {
+        // SAFETY: validated output pointer.
+        unsafe { *out = r };
+        0
+    }
+}
+
+// ---- temporary files and names -------------------------------------------------------
+
+k32fn!(fn get_temp_path_w = "GetTempPathW"(size: u32, buf: *mut u16) -> u32);
+
+fn temp_dir() -> Vec<u16> {
+    let need = get_temp_path_w(0, core::ptr::null_mut());
+    let mut buf = alloc::vec![0u16; need.max(2) as usize];
+    let n = get_temp_path_w(buf.len() as u32, buf.as_mut_ptr());
+    buf.truncate(n as usize);
+    if buf.last() != Some(&(b'\\' as u16)) && buf.last() != Some(&(b'/' as u16)) {
+        buf.push(b'\\' as u16);
+    }
+    buf
+}
+
+fn sanitized_prefix(p: Option<&[u8]>) -> Vec<u8> {
+    let mut out = Vec::new();
+    if let Some(p) = p {
+        for &b in p {
+            if b == 0 || out.len() >= 3 {
+                break;
+            }
+            if b.is_ascii_alphanumeric() {
+                out.push(b);
+            }
+        }
+    }
+    if out.is_empty() {
+        out.extend_from_slice(b"crt");
+    }
+    out
+}
+
+static TEMP_STATE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+fn temp_candidate(dir: Option<&[u16]>, prefix: Option<&[u8]>) -> Vec<u16> {
+    let base = match dir {
+        Some(d) if !d.is_empty() => {
+            let mut d = d.to_vec();
+            if d.last() != Some(&(b'\\' as u16)) && d.last() != Some(&(b'/' as u16)) {
+                d.push(b'\\' as u16);
+            }
+            d
+        }
+        _ => temp_dir(),
+    };
+    let n = TEMP_STATE.fetch_add(1, Ordering::Relaxed);
+    let pid = crate::kernel32::pid();
+    let name = sanitized_prefix(prefix);
+    let stem = alloc::format!("{}{:08X}{:04X}.TMP", String::from_utf8_lossy(&name), pid, n & 0xffff);
+    let mut out = base;
+    out.extend(stem.encode_utf16());
+    out
+}
+
+fn temp_candidate_exists(path: &[u16]) -> bool {
+    let mut p = path.to_vec();
+    p.push(0);
+    super::fs::get_file_attributes(p.as_ptr()) != u32::MAX
+}
+
+fn unique_temp_path(dir: Option<&[u16]>, prefix: Option<&[u8]>) -> Option<Vec<u16>> {
+    for _ in 0..4096 {
+        let candidate = temp_candidate(dir, prefix);
+        if !temp_candidate_exists(&candidate) {
+            return Some(candidate);
+        }
+    }
+    set_errno(EEXIST);
+    None
+}
+
+fn open_temp_stream() -> *mut File {
+    let dir = temp_dir();
+    for _ in 0..4096 {
+        let mut path = temp_candidate(Some(&dir), None);
+        path.push(0);
+        match lowio::open(&path, O_RDWR | O_CREAT | O_EXCL | O_BINARY | lowio::O_TEMPORARY, lowio::SH_DENYNO, 0x180) {
+            Ok(fd) => {
+                let mut f = Box::new(File::new());
+                f.fd = fd;
+                f.flags = ALLOCATED | UPDATE;
+                return register(f);
+            }
+            Err(EEXIST) => continue,
+            Err(e) => {
+                set_errno(e);
+                return core::ptr::null_mut();
+            }
+        }
+    }
+    set_errno(EEXIST);
+    core::ptr::null_mut()
+}
+
+extern "win64" fn tmpfile() -> *mut File {
+    open_temp_stream()
+}
+
+extern "win64" fn tmpfile_s(out: *mut *mut File) -> i32 {
+    validate!(!out.is_null(), EINVAL, EINVAL);
+    // SAFETY: validated output.
+    unsafe { *out = core::ptr::null_mut() };
+    let f = open_temp_stream();
+    if f.is_null() {
+        return errno().max(1);
+    }
+    // SAFETY: validated output.
+    unsafe { *out = f };
+    0
+}
+
+fn fill_tmpnam<T: Copy + From<u8>>(dst: *mut T, cap: usize, path: &[u16]) -> i32 {
+    let text: Vec<u8> = String::from_utf16_lossy(path).into_bytes();
+    if dst.is_null() || cap == 0 {
+        return invalid(EINVAL, EINVAL);
+    }
+    if text.len() + 1 > cap {
+        set_errno(ERANGE);
+        return ERANGE;
+    }
+    for (i, &b) in text.iter().enumerate() {
+        // SAFETY: checked capacity.
+        unsafe { *dst.add(i) = T::from(b) };
+    }
+    unsafe { *dst.add(text.len()) = T::from(0) };
+    0
+}
+
+extern "win64" fn tmpnam(buf: *mut u8) -> *mut u8 {
+    let Some(path) = unique_temp_path(None, None) else { return core::ptr::null_mut() };
+    let text = String::from_utf16_lossy(&path).into_bytes();
+    if buf.is_null() {
+        let p = &mut ptd().temp_text;
+        p.clear();
+        p.extend_from_slice(&text);
+        p.push(0);
+        p.as_mut_ptr()
+    } else {
+        // SAFETY: caller's buffer (standard contract: at least L_tmpnam).
+        unsafe {
+            core::ptr::copy_nonoverlapping(text.as_ptr(), buf, text.len());
+            *buf.add(text.len()) = 0;
+        }
+        buf
+    }
+}
+
+extern "win64" fn tmpnam_s(buf: *mut u8, size: usize) -> i32 {
+    let Some(path) = unique_temp_path(None, None) else { return errno().max(1) };
+    fill_tmpnam(buf, size, &path)
+}
+
+extern "win64" fn _wtmpnam(buf: *mut u16) -> *mut u16 {
+    let Some(path) = unique_temp_path(None, None) else { return core::ptr::null_mut() };
+    if buf.is_null() {
+        let p = &mut ptd().wide_temp_text;
+        p.clear();
+        p.extend_from_slice(&path);
+        p.push(0);
+        p.as_mut_ptr()
+    } else {
+        // SAFETY: caller's buffer.
+        unsafe {
+            core::ptr::copy_nonoverlapping(path.as_ptr(), buf, path.len());
+            *buf.add(path.len()) = 0;
+        }
+        buf
+    }
+}
+
+extern "win64" fn _wtmpnam_s(buf: *mut u16, size: usize) -> i32 {
+    let Some(path) = unique_temp_path(None, None) else { return errno().max(1) };
+    if buf.is_null() || size == 0 {
+        return invalid(EINVAL, EINVAL);
+    }
+    if path.len() + 1 > size {
+        set_errno(ERANGE);
+        return ERANGE;
+    }
+    // SAFETY: checked capacity.
+    unsafe {
+        core::ptr::copy_nonoverlapping(path.as_ptr(), buf, path.len());
+        *buf.add(path.len()) = 0;
+    }
+    0
+}
+
+extern "win64" fn _tempnam(dir: *const u8, prefix: *const u8) -> *mut u8 {
+    let dir_w = if dir.is_null() {
+        None
+    } else {
+        // SAFETY: NUL-terminated path.
+        Some(String::from_utf8_lossy(unsafe { cstr(dir) }).encode_utf16().collect::<Vec<u16>>())
+    };
+    let pref = if prefix.is_null() {
+        None
+    } else {
+        // SAFETY: NUL-terminated prefix.
+        Some(unsafe { cstr(prefix) })
+    };
+    let Some(path) = unique_temp_path(dir_w.as_deref(), pref) else { return core::ptr::null_mut() };
+    heap_cstr(String::from_utf16_lossy(&path).as_bytes())
+}
+
+extern "win64" fn _wtempnam(dir: *const u16, prefix: *const u16) -> *mut u16 {
+    let dir_w = if dir.is_null() { None } else { Some(unsafe { wstr(dir) }) };
+    let pref_buf;
+    let pref = if prefix.is_null() {
+        None
+    } else {
+        // SAFETY: NUL-terminated prefix.
+        pref_buf = String::from_utf16_lossy(unsafe { wstr(prefix) }).into_bytes();
+        Some(pref_buf.as_slice())
+    };
+    let Some(path) = unique_temp_path(dir_w, pref) else { return core::ptr::null_mut() };
+    heap_wstr(&path)
+}
+
+extern "win64" fn _rmtmp() -> i32 {
+    0
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     let mut v = export_table![
         __acrt_iob_func,
@@ -1228,6 +1882,48 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         __p__commode,
         _setmaxstdio,
         _getmaxstdio,
+        _fgetc_nolock,
+        _getc_nolock,
+        _fputc_nolock,
+        _putc_nolock,
+        _fgetwc_nolock,
+        _getwc_nolock,
+        _fputwc_nolock,
+        _putwc_nolock,
+        _ungetc_nolock,
+        _ungetwc_nolock,
+        _fflush_nolock,
+        _fread_nolock,
+        _fread_nolock_s,
+        _fwrite_nolock,
+        _fseeki64_nolock,
+        _fseek_nolock,
+        _ftelli64_nolock,
+        _ftell_nolock,
+        _fclose_nolock,
+        _fgetchar,
+        _fputchar,
+        getwchar,
+        putwchar,
+        _fgetwchar,
+        _fputwchar,
+        _getw,
+        _putw,
+        gets,
+        gets_s,
+        fread_s,
+        clearerr_s,
+        freopen_s,
+        _wfreopen_s,
+        tmpfile,
+        tmpfile_s,
+        tmpnam,
+        tmpnam_s,
+        _wtmpnam,
+        _wtmpnam_s,
+        _tempnam,
+        _wtempnam,
+        _rmtmp,
     ];
     v.extend([
         ("fopen_s", fopen_s_ as *const () as u64),

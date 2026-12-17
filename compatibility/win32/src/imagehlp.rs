@@ -8,8 +8,12 @@
 //! optional header's checksum, as Windows does.
 #![allow(non_snake_case)]
 
-use crate::{error::*, kernel32::fail};
-use alloc::vec::Vec;
+use crate::{
+    error::*,
+    kernel32::{self, fail},
+    path,
+};
+use alloc::{string::String, vec::Vec};
 
 const CERT_SECTION_TYPE_ANY: u16 = 0xFF;
 const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
@@ -280,6 +284,141 @@ extern "win64" fn ImageRemoveCertificate(h: u64, index: u32) -> i32 {
     }
 }
 
+// ---- image helper functions (also exported by imagehlp.dll) ------------------
+
+extern "win64" fn ImageNtHeader(base: *const u8) -> *mut u8 {
+    crate::rtl::RtlImageNtHeader(base)
+}
+
+extern "win64" fn ImageDirectoryEntryToData(
+    base: *mut u8,
+    mapped_as_image: u8,
+    directory: u16,
+    size: *mut u32,
+) -> *mut u8 {
+    crate::rtl::RtlImageDirectoryEntryToData(base, mapped_as_image, directory, size)
+}
+
+extern "win64" fn ImageRvaToSection(nt: *const u8, base: *const u8, rva: u32) -> *const u8 {
+    crate::rtl::RtlImageRvaToSection(nt, base, rva)
+}
+
+extern "win64" fn ImageRvaToVa(nt: *const u8, base: *mut u8, rva: u32, section: *mut *const u8) -> *mut u8 {
+    crate::rtl::RtlImageRvaToVa(nt, base, rva, section)
+}
+
+extern "win64" fn CheckSumMappedFile(
+    base: *const u8,
+    file_length: u32,
+    header_sum: *mut u32,
+    check_sum: *mut u32,
+) -> u32 {
+    if base.is_null() {
+        return fail(ERROR_BAD_EXE_FORMAT, 0);
+    }
+    // SAFETY: caller's mapped file of file_length bytes.
+    let data = unsafe { core::slice::from_raw_parts(base, file_length as usize) };
+    let Ok(l) = layout(data) else { return fail(ERROR_BAD_EXE_FORMAT, 0) };
+    let sum = checksum(data, l.checksum);
+    if !header_sum.is_null() {
+        // SAFETY: caller's out pointer.
+        unsafe { *header_sum = u32_at(data, l.checksum).unwrap_or(0) };
+    }
+    if !check_sum.is_null() {
+        // SAFETY: caller's out pointer.
+        unsafe { *check_sum = sum };
+    }
+    sum
+}
+
+fn map_and_check_sum(name: String, header_sum: *mut u32, check_sum: *mut u32) -> u32 {
+    let (h, _) = match kernel32::create_file(&name, 0x8000_0000, 7, 3, 0) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let data = read_all(h);
+    let mut result = 0u32;
+    match data {
+        Ok(d) => match layout(&d) {
+            Ok(l) => {
+                if !header_sum.is_null() {
+                    // SAFETY: caller's out pointer.
+                    unsafe { *header_sum = u32_at(&d, l.checksum).unwrap_or(0) };
+                }
+                let sum = checksum(&d, l.checksum);
+                if !check_sum.is_null() {
+                    // SAFETY: caller's out pointer.
+                    unsafe { *check_sum = sum };
+                }
+            }
+            Err(e) => result = e,
+        },
+        Err(e) => result = e,
+    }
+    crate::objects::close(h);
+    result
+}
+
+extern "win64" fn MapFileAndCheckSumA(name: *const u8, header_sum: *mut u32, check_sum: *mut u32) -> u32 {
+    // SAFETY: caller's NUL-terminated name.
+    let Some(n) = (unsafe { path::ansi_to_string(name) }) else { return ERROR_INVALID_PARAMETER };
+    map_and_check_sum(n, header_sum, check_sum)
+}
+
+extern "win64" fn MapFileAndCheckSumW(name: *const u16, header_sum: *mut u32, check_sum: *mut u32) -> u32 {
+    // SAFETY: caller's NUL-terminated name.
+    let Some(n) = (unsafe { path::wide_to_string(name) }) else { return ERROR_INVALID_PARAMETER };
+    map_and_check_sum(n, header_sum, check_sum)
+}
+
+extern "win64" fn MakeSureDirectoryPathExists(dir_path: *const u8) -> i32 {
+    // SAFETY: caller's NUL-terminated path.
+    let Some(win) = (unsafe { path::ansi_to_string(dir_path) }) else { return 0 };
+    let win = win.replace('/', "\\");
+    let full = match kernel32::full_path(Some(win)) {
+        Ok(p) => p,
+        Err(_) => return 0,
+    };
+    // Create every prefix after the drive delimiter.
+    let bytes = full.as_bytes();
+    let mut i = 2usize;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i] == b'\\' {
+            i += 1;
+        }
+        let start = i;
+        while i < bytes.len() && bytes[i] != b'\\' {
+            i += 1;
+        }
+        if start == i {
+            break;
+        }
+        let prefix = &full[..i];
+        if let Ok((fernt, exists)) = kernel32::locate(prefix) {
+            if !exists {
+                let _ = os_sys::mkdir(&fernt, 0o755);
+            }
+        }
+    }
+    1
+}
+
+static API_VERSION: [u16; 4] = [10, 0, 19041, 0];
+
+extern "win64" fn ImagehlpApiVersion() -> *mut u16 {
+    API_VERSION.as_ptr() as *mut u16
+}
+
+extern "win64" fn ImagehlpApiVersionEx(version: *mut u16) -> *mut u16 {
+    if !version.is_null() {
+        // SAFETY: caller's API_VERSION (4 WORDs).
+        unsafe {
+            core::ptr::copy_nonoverlapping(API_VERSION.as_ptr(), version, 4);
+        }
+    }
+    version
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     let mut e = crate::dbghelp::exports();
     e.extend(export_table![
@@ -288,6 +427,16 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         ImageGetCertificateData,
         ImageAddCertificate,
         ImageRemoveCertificate,
+        ImageNtHeader,
+        ImageDirectoryEntryToData,
+        ImageRvaToSection,
+        ImageRvaToVa,
+        CheckSumMappedFile,
+        MapFileAndCheckSumA,
+        MapFileAndCheckSumW,
+        MakeSureDirectoryPathExists,
+        ImagehlpApiVersion,
+        ImagehlpApiVersionEx,
     ]);
     e
 }

@@ -259,16 +259,9 @@ fn int_body(mut v: u64, radix: u64, upper: bool, prec: Option<usize>) -> Vec<u8>
 
 // ---- floating point ----------------------------------------------------------------------
 
-// TEMP: how often printf does an exact (767-digit) float conversion.
-static EXACT_CALLS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-
 /// The exact decimal expansion of |x| (finite, nonzero): digits d1 d2 ...
 /// and E with |x| = d1.d2d3... * 10^E.
 fn exact(x: f64) -> (Vec<u8>, i32) {
-    let c = EXACT_CALLS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
-    if c.is_multiple_of(2_000) {
-        os_std::eprintln!("winrun: exct n={c} x={x:e} tid={}", os_sys::gettid());
-    }
     // 767 fractional digits hold every double exactly.
     let s = alloc::format!("{:.767e}", if x < 0.0 { -x } else { x });
     let (m, e) = s.split_once('e').unwrap_or((&s, "0"));
@@ -746,10 +739,6 @@ fn format<C: Ch>(opts: u64, fmt: &[C], args: *const u64, secure: bool, pe32: boo
                 if matches!(size, Size::Char | Size::Short | Size::LongLong | Size::Ptr | Size::I32 | Size::Wide) {
                     return Err(invalid());
                 }
-                let c = EXACT_CALLS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
-                if c.is_multiple_of(2_000) {
-                    os_std::eprintln!("winrun: pfct n={c} conv={} tid={}", { ty }, os_sys::gettid());
-                }
                 let x = a.float();
                 let upper = ty.is_ascii_uppercase();
                 let mut prefix: Vec<u8> = Vec::new();
@@ -1042,7 +1031,8 @@ fn vfprintf<C: Ch>(opts: u64, f: *mut File, fmt: *const C, args: *const u64, sec
     let file = unsafe { &mut *f };
     file.lock();
     let ok = if C::WIDE {
-        s.iter().all(|&u| stdio::putwc_nolock(u.code() as u16, file) != 0xFFFF)
+        let w: Vec<u16> = s.iter().map(|&c| c.code() as u16).collect();
+        stdio::write_wide_nolock(&w, file)
     } else {
         let b: Vec<u8> = s.iter().map(|&c| c.code() as u8).collect();
         stdio::write_nolock(&b, file) == b.len()
@@ -1091,6 +1081,86 @@ pub(crate) fn win32_narrow32(fmt: &[u8], args: *const u32) -> Option<Vec<u8>> {
     format(0, fmt, args.cast(), false, true).ok()
 }
 
+extern "win64" fn __stdio_common_vsprintf_p(o: u64, b: *mut u8, n: usize, f: *const u8, _l: u64, a: *const u64) -> i32 {
+    vsprintf(o, b, n, f, a, false)
+}
+extern "win64" fn __stdio_common_vswprintf_p(
+    o: u64,
+    b: *mut u16,
+    n: usize,
+    f: *const u16,
+    _l: u64,
+    a: *const u64,
+) -> i32 {
+    vsprintf(o, b, n, f, a, false)
+}
+extern "win64" fn __stdio_common_vfprintf_p(o: u64, f: *mut File, fmt: *const u8, _l: u64, a: *const u64) -> i32 {
+    vfprintf(o, f, fmt, a, false)
+}
+extern "win64" fn __stdio_common_vfwprintf_p(o: u64, f: *mut File, fmt: *const u16, _l: u64, a: *const u64) -> i32 {
+    vfprintf(o, f, fmt, a, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fmt(opts: u64, f: &[u8], args: &[u64]) -> String {
+        let mut v = f.to_vec();
+        v.push(0);
+        format_narrow(opts, f, args).unwrap_or_else(|| panic!("format failed after {:?}", v))
+    }
+
+    #[test]
+    fn integer_and_string_formatting() {
+        let s = b"hi\0".as_ptr() as u64;
+        assert_eq!(fmt(0, b"%d:%s:%#x:%.0d", &[(-42i32) as u64, s, 255, 0]), "-42:hi:0xff:");
+        assert_eq!(fmt(0, b"%-5d|%05d|%+d", &[42, 42, 42]), "42   |00042|+42");
+        assert_eq!(fmt(0, b"%p", &[0x1234]), "0000000000001234");
+        let w = [b'w' as u16, 0];
+        assert_eq!(fmt(0, b"[%ls]", &[w.as_ptr() as u64]), "[w]");
+    }
+
+    #[test]
+    fn floating_formatting() {
+        let d = |x: f64| x.to_bits();
+        assert_eq!(
+            fmt(0, b"%.3e|%g|%a", &[d(1234.5678), d(9.9999999), d(1.0 / 3.0)]),
+            "1.235e+03|10|0x1.5555555555555p-2"
+        );
+        assert_eq!(
+            fmt(0, b"%f|%e|%.0e|%#.0e", &[d(1.5), d(0.0), d(15.0), d(15.0)]),
+            "1.500000|0.000000e+00|2e+01|2.e+01"
+        );
+        assert_eq!(fmt(0, b"%g|%g|%#.3g", &[d(123456.0), d(0.0001), d(1.0)]), "123456|0.0001|1.00");
+        assert_eq!(fmt(0, b"%f|%a", &[d(f64::INFINITY), d(f64::from_bits(0xFFF8_0000_0000_0000))]), "inf|-nan(ind)");
+    }
+
+    #[test]
+    fn legacy_truncation_and_star_width() {
+        let s = b"hello\0".as_ptr() as u64;
+        let args = [s];
+        let mut b = [b'X'; 6];
+        let r = legacy_snprintf(b.as_mut_ptr(), 4, b"%s\0".as_ptr(), args.as_ptr());
+        assert_eq!(r, -1);
+        assert_eq!(&b[..5], b"hellX");
+        let args = [8u64, s];
+        assert_eq!(fmt(0, b"%*s", &args), "   hello");
+        let args = [(-8i32) as u64, s];
+        assert_eq!(fmt(0, b"%*s", &args), "hello   ");
+    }
+
+    #[test]
+    fn count_output_toggle() {
+        let mut n = 0i32;
+        let args = [42u64, &mut n as *mut i32 as u64];
+        _set_printf_count_output(1);
+        assert_eq!(fmt(0, b"abc%d%n", &args), "abc42");
+        assert_eq!(n, 5);
+        _set_printf_count_output(0);
+    }
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         _set_printf_count_output,
@@ -1107,5 +1177,9 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         __stdio_common_vfprintf_s,
         __stdio_common_vfwprintf,
         __stdio_common_vfwprintf_s,
+        __stdio_common_vsprintf_p,
+        __stdio_common_vswprintf_p,
+        __stdio_common_vfprintf_p,
+        __stdio_common_vfwprintf_p,
     ]
 }

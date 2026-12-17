@@ -219,7 +219,7 @@ pub fn links_cwd_perms() -> TestResult {
         vfs::walk(&ci_root, "/TEMP/Lk/CASEFILE.TXT", true).map(|n| n.path).as_deref() == Ok("/Temp/lk/CaseFile.Txt"),
         "canonical spelling"
     );
-    ensure!(vfs::statfs(&ci_root, "/TMP").map(|s| s.fstype[0]) == Ok(b't'), "mount point found case-insensitively");
+    ensure!(vfs::statfs(&ci_root, "/TEMP").map(|s| s.fstype[0]) == Ok(b't'), "mount point found case-insensitively");
     // Permissions.
     let u = user(1000);
     let other = user(1001);
@@ -490,7 +490,7 @@ pub fn ntfs_root() -> TestResult {
         vfs::open(&user(1000), "/fernt-seed/secret", OPEN_READ, 0).err() == Some(Errno::PermissionDenied),
         "NTFS permissions"
     );
-    ensure!(vfs::stat(&cx, "/home/user").map(|s| s.uid) == Ok(1000), "home directory owner");
+    ensure!(vfs::stat(&cx, "/Users/user").map(|s| s.uid) == Ok(1000), "home directory owner");
     ensure!(vfs::readlink(&cx, "/fernt-seed/link").as_deref() == Ok("hello.txt"), "NTFS symlink");
     ensure!(vfs::stat(&cx, "/fernt-seed/sparse.bin").map(|s| s.size) == Ok((5 << 30) + 3), "large sparse file");
     let d = "/kselftest-ntfs";
@@ -846,7 +846,7 @@ pub fn program_loader() -> TestResult {
         ensure!(Script::parse(b"\x7fELF") == Ok(None), "ELF taken for a script");
         ensure!(
             Script::parse(b"#! /bin/axis \t-x  y \r\necho")
-                == Ok(Some(Script { interpreter: "/FerNT/System32/axis", argument: Some("-x  y") })),
+                == Ok(Some(Script { interpreter: "/bin/axis", argument: Some("-x  y") })),
             "interpreter line with an argument"
         );
         ensure!(

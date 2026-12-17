@@ -21,8 +21,9 @@ use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, AtomicUsize, Ordering};
 
 const PAGE: usize = PAGE_SIZE as usize;
-/// Bounce buffer size: 64 KiB per request.
-const MAX_DATA_PAGES: usize = 16;
+/// Bounce buffer size: 256 KiB per request (clamped by the controller's
+/// reported MDTS in `Inner::max_pages`).
+const MAX_DATA_PAGES: usize = 64;
 const QUEUE_ENTRIES: usize = 32;
 const COMMAND_TIMEOUT_MS: u64 = 2000;
 const CONTROLLER_TIMEOUT_MS: u64 = 1000;
@@ -161,6 +162,8 @@ struct Inner {
     failed: bool,
     can_flush: bool,
     failures: u32,
+    /// Largest transfer in pages accepted by this controller (MDTS).
+    max_pages: usize,
 }
 
 pub struct Nvme {
@@ -176,6 +179,7 @@ pub struct Namespace {
     name: String,
     what: String,
     sectors: u64,
+    max_pages: usize,
 }
 
 fn text(frame: u64, off: usize, len: usize) -> String {
@@ -307,11 +311,12 @@ fn start(dev: &pci::Device, index: usize) -> Result<Vec<Arc<dyn BlockDev>>, Nvme
             failed: false,
             can_flush: false,
             failures: 0,
+            max_pages: MAX_DATA_PAGES,
         }),
     });
 
     let ident = alloc_frame().ok_or(NvmeError::NoMemory)?;
-    let (model, serial, firmware, nn, vwc) = {
+    let (model, serial, firmware, nn, vwc, max_pages) = {
         let mut g = ctrl.inner.lock();
         identify(&ctrl, &mut g, 0, 1, ident)?;
         let model = text(ident, 24, 40);
@@ -319,8 +324,13 @@ fn start(dev: &pci::Device, index: usize) -> Result<Vec<Arc<dyn BlockDev>>, Nvme
         let firmware = text(ident, 64, 8);
         let nn = u32_at(ident, 316);
         let vwc = u8_at(ident, 325) & 1 != 0;
+        // MDTS (byte 77) is in minimum memory pages (4 KiB here); zero means
+        // no controller limit.
+        let mdts = u8_at(ident, 77);
+        let max_pages = if mdts == 0 { MAX_DATA_PAGES } else { (1usize << mdts.min(16)).min(MAX_DATA_PAGES) };
         g.can_flush = vwc;
-        (model, serial, firmware, nn, vwc)
+        g.max_pages = max_pages;
+        (model, serial, firmware, nn, vwc, max_pages)
     };
     let what = format!("\"{}\" serial \"{}\"", model, serial);
     crate::kprintln!(
@@ -412,6 +422,7 @@ fn start(dev: &pci::Device, index: usize) -> Result<Vec<Arc<dyn BlockDev>>, Nvme
                 name: name.clone(),
                 what: what.clone(),
                 sectors: nsze,
+                max_pages,
             }) as Arc<dyn BlockDev>);
         }
     }
@@ -515,6 +526,9 @@ impl Nvme {
             return Err(BlockError::Io);
         }
         let pages = buf.len().div_ceil(PAGE);
+        if pages > g.max_pages {
+            return Err(BlockError::InvalidRequest);
+        }
         if write {
             for (i, chunk) in buf.chunks(PAGE).enumerate() {
                 // SAFETY: `g.data[i]` is a whole DMA frame owned by this driver.
@@ -620,7 +634,7 @@ impl BlockDev for Namespace {
     }
 
     fn max_sectors(&self) -> usize {
-        MAX_DATA_PAGES * PAGE / SECTOR_SIZE
+        self.max_pages * PAGE / SECTOR_SIZE
     }
 
     fn read_blocks(&self, lba: u64, buf: &mut [u8]) -> Result<(), BlockError> {

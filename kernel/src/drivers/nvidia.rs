@@ -11,8 +11,9 @@
 //!
 //! Official `linux-firmware` blobs named by the architecture manifest are
 //! read from the VFS, validated with `fernt-gpu-firmware` and copied into
-//! contiguous DMA buffers when present. Falcon/GSP/CE hardware bring-up is not
-//! enabled yet: the firmware GOP framebuffer stays in use and the CPU path
+//! contiguous DMA buffers when present. BAR2/MMU, Falcon/GSP and GPFIFO/CE
+//! hardware bring-up is not implemented yet: the engine self-test reports
+//! `Unsupported`, the firmware GOP framebuffer stays in use and the CPU path
 //! remains active.
 
 use crate::arch::timer;
@@ -232,24 +233,44 @@ fn load_firmware(dev: &pci::Device, identification: &fernt_nvidia::Identificatio
             Err(error) => kprintln!("nvidia: firmware {}: {}", spec.path, error.describe()),
         }
     }
+    let mut ready_engine = None;
     let bringup = if loaded > 0 && missing == 0 {
         use fernt_gpu::GpuCopyEngine as _;
         match NvidiaCopyEngine::new(dev) {
-            Ok(mut eng) => eng.self_test(),
+            Ok(mut eng) => match eng.self_test() {
+                Ok(()) => {
+                    ready_engine = Some(eng);
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            },
             Err(e) => Err(e),
         }
     } else {
         Err(fernt_gpu::CopyError::NotReady)
     };
     let choice = gpu_support::runtime_select(loaded > 0, bringup);
-    let reason = choice.reason.map(|r| r.as_str()).unwrap_or("ready");
+    if choice.use_gpu {
+        if let Some(engine) = ready_engine {
+            if gpu_support::install_engine(gpu_support::NativeRenderEngine::Nvidia(engine)) {
+                kprintln!("nvidia: {}: CE0 retained as the active render engine", dev.addr);
+            }
+        }
+    }
+    let backend = fernt_gpu::select_render_backend(
+        Some(fernt_gpu::RenderVendor::Nvidia),
+        loaded > 0,
+        if choice.use_gpu { Ok(()) } else { Err(fernt_gpu::CopyError::NotReady) },
+    );
+    let reason = backend.reason.map(|r| r.as_str()).unwrap_or("ready");
     let first = first_missing.unwrap_or("-");
     kprintln!(
-        "nvidia: firmware {}/{} blobs loaded ({} missing, first: {}); copy engine unavailable ({}), UEFI GOP fallback active",
+        "nvidia: firmware {}/{} blobs loaded ({} missing, first: {}); render backend: {} ({})",
         loaded,
         files.len(),
         missing,
         first,
+        backend.name,
         reason
     );
 }
@@ -292,6 +313,9 @@ impl NvidiaCopyEngine {
         let Some(Bar::Memory { base, size, .. }) = dev.bar(0) else {
             return Err(fernt_gpu::CopyError::Unsupported);
         };
+        if base == 0 || size < 0x1000 {
+            return Err(fernt_gpu::CopyError::Unsupported);
+        }
         let bar0 = crate::mem::map_mmio(base, size.min(0x20_0000)).map_err(|_| fernt_gpu::CopyError::Hardware)?;
         let semaphore = gpu_support::DmaBuffer::zeroed(4096).map_err(|_| fernt_gpu::CopyError::NotReady)?;
         Ok(Self { bar0, _semaphore: semaphore, ready: false })
@@ -308,29 +332,24 @@ impl fernt_gpu::GpuCopyEngine for NvidiaCopyEngine {
     }
 
     fn self_test(&mut self) -> Result<(), fernt_gpu::CopyError> {
-        // Verify NV_PMC_BOOT_0 is non-zero and poll Falcon/GSP idle/ready bit.
+        // Read-only liveness check on the mapped BAR0 window. BAR2/MMU setup,
+        // Falcon IMEM/DMEM loading, GSP-RM boot, GPFIFO channel creation and
+        // CE0 submission are not implemented, so the engine must never report
+        // ready or accept a blit.
+        self.ready = false;
+        // SAFETY: BAR0 is mapped for at least 4 KiB and PMC_BOOT_0 is at 0.
         let boot0 = unsafe { core::ptr::read_volatile(self.bar0 as *const u32) };
         if boot0 == 0 || boot0 == 0xFFFF_FFFF {
             return Err(fernt_gpu::CopyError::Hardware);
         }
-        for _ in 0..100 {
-            let pmc_enable = unsafe { core::ptr::read_volatile((self.bar0 + 0x200) as *const u32) };
-            let falcon_idle = unsafe { core::ptr::read_volatile((self.bar0 + 0x11_004C) as *const u32) };
-            if pmc_enable != 0 && falcon_idle == 0 {
-                self.ready = true;
-                return Ok(());
-            }
-            timer::sleep_ms(1);
-        }
-        Err(fernt_gpu::CopyError::Timeout)
+        Err(fernt_gpu::CopyError::Unsupported)
     }
 
     fn copy_buffer_to_fb(&mut self, request: &fernt_gpu::CopyRequest) -> Result<(), fernt_gpu::CopyError> {
         request.validate()?;
-        if !self.ready {
-            return Err(fernt_gpu::CopyError::NotReady);
-        }
-        Err(fernt_gpu::CopyError::NotReady)
+        // No CE0 packet/FIFO path exists yet; report the honest bring-up
+        // status instead of claiming readiness or silently accepting a copy.
+        Err(fernt_gpu::CopyError::Unsupported)
     }
 }
 
@@ -360,23 +379,22 @@ impl NvidiaDisplay {
         height: u32,
         pitch_bytes: u32,
     ) -> Result<(), &'static str> {
-        if phys == 0 || width == 0 || height == 0 || pitch_bytes == 0 {
+        if phys == 0 || width == 0 || height == 0 || pitch_bytes == 0 || width > 0xFFFF + 1 || height > 0xFFFF + 1 {
             return Err("invalid scanout parameters");
         }
+        let row_bytes = width.checked_mul(4).ok_or("scanout width overflow")?;
+        if pitch_bytes < row_bytes {
+            return Err("scanout pitch smaller than row");
+        }
+        let span = u64::from(pitch_bytes).checked_mul(u64::from(height)).ok_or("scanout span overflow")?;
+        phys.checked_add(span).ok_or("scanout address overflow")?;
+        // SAFETY: BAR0 is mapped for at least 4 KiB and PMC_BOOT_0 is at 0.
         let boot0 = unsafe { core::ptr::read_volatile(self.bar0 as *const u32) };
         if boot0 == 0 || boot0 == 0xFFFF_FFFF {
             return Err("GPU fallen off bus");
         }
-        // Program PDISPLAY head-0 primary surface base & size when display engine is active.
-        let disp_cap = unsafe { core::ptr::read_volatile((self.bar0 + 0x61_0000) as *const u32) };
-        if disp_cap == 0 || disp_cap == 0xFFFF_FFFF {
-            return Err("PDISPLAY engine inactive");
-        }
-        unsafe {
-            core::ptr::write_volatile((self.bar0 + 0x61_0860) as *mut u32, (phys >> 8) as u32);
-            core::ptr::write_volatile((self.bar0 + 0x61_0864) as *mut u32, (height << 16) | width);
-            core::ptr::write_volatile((self.bar0 + 0x61_0868) as *mut u32, pitch_bytes);
-        }
-        Ok(())
+        // PDISPLAY register offsets and the modeset sequence have not been
+        // validated on hardware; do not write guessed MMIO registers.
+        Err("NVDisplay scanout programming is not hardware-validated")
     }
 }

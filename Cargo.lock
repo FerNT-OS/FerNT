@@ -926,6 +926,7 @@ version = "0.1.0"
 dependencies = [
  "fernt-7z",
  "fernt-crypto",
+ "fernt-filekit",
  "fernt-update",
  "getrandom 0.2.17",
  "os-std",
@@ -934,6 +935,14 @@ dependencies = [
  "sha1 0.10.7",
  "sha2 0.10.9",
  "webpki-roots",
+]
+
+[[package]]
+name = "fernt-win-sysdrv"
+version = "0.1.0"
+dependencies = [
+ "fernt-pe",
+ "fernt-pe-loader",
 ]
 
 [[package]]
@@ -948,6 +957,7 @@ dependencies = [
  "fernt-pe",
  "fernt-pe-loader",
  "fernt-ui",
+ "fernt-win-sysdrv",
  "getrandom 0.2.17",
  "os-std",
  "os-sys",

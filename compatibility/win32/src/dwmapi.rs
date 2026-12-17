@@ -34,13 +34,38 @@ const E_HANDLE: u32 = 0x8007_0006;
 const DWM_E_BAD_TIMING_SIZE: u32 = 0x8898_0090;
 
 const DWMWA_NCRENDERING_ENABLED: u32 = 1;
+const DWMWA_CAPTION_BUTTON_BOUNDS: u32 = 5;
 const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
 const DWMWA_CLOAK: u32 = 13;
 const DWMWA_CLOAKED: u32 = 14;
+const DWMWA_USE_IMMERSIVE_DARK_MODE_OLD: u32 = 19;
+const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+const DWMWA_BORDER_COLOR: u32 = 34;
+const DWMWA_CAPTION_COLOR: u32 = 35;
+const DWMWA_TEXT_COLOR: u32 = 36;
 const DWMWA_VISIBLE_FRAME_BORDER_THICKNESS: u32 = 37;
 const DWM_CLOAKED_APP: u32 = 1;
-/// Attributes a program can set (each a DWORD or BOOL).
+const DWMWA_COLOR_DEFAULT: u32 = 0xFFFF_FFFF;
+/// Attributes a program can set (each a DWORD or BOOL). 19 and 20 are the
+/// two spellings of DWMWA_USE_IMMERSIVE_DARK_MODE Windows accepts.
 const SETTABLE: &[u32] = &[2, 3, 4, 6, 7, 8, 10, 11, 12, DWMWA_CLOAK, 15, 16, 17, 19, 20, 33, 34, 35, 36, 38];
+
+/// Defaults for attributes a program has not set.
+fn attr_default(attr: u32) -> Option<u32> {
+    Some(match attr {
+        1 => 1,
+        2..=4
+        | 6..=8
+        | 10..=12
+        | 15..=17
+        | DWMWA_USE_IMMERSIVE_DARK_MODE_OLD
+        | DWMWA_USE_IMMERSIVE_DARK_MODE
+        | 33
+        | 38 => 0,
+        DWMWA_BORDER_COLOR | DWMWA_CAPTION_COLOR | DWMWA_TEXT_COLOR => DWMWA_COLOR_DEFAULT,
+        _ => return None,
+    })
+}
 
 /// (HWND, attribute) → the value last set.
 static ATTRS: Mutex<BTreeMap<(u64, u32), u32>> = Mutex::new(BTreeMap::new());
@@ -81,6 +106,16 @@ extern "win64" fn DwmSetWindowAttribute(hwnd: u64, attr: u32, value: *const u8, 
     let mut attrs = ATTRS.lock().unwrap();
     attrs.retain(|&(w, _), _| crate::user32::is_window(w));
     attrs.insert((hwnd, attr), v);
+    // IDWrite/Windows accept both the old (19) and current (20) spellings
+    // of DWMWA_USE_IMMERSIVE_DARK_MODE; keep them in sync.
+    if attr == DWMWA_USE_IMMERSIVE_DARK_MODE_OLD || attr == DWMWA_USE_IMMERSIVE_DARK_MODE {
+        let other = if attr == DWMWA_USE_IMMERSIVE_DARK_MODE_OLD {
+            DWMWA_USE_IMMERSIVE_DARK_MODE
+        } else {
+            DWMWA_USE_IMMERSIVE_DARK_MODE_OLD
+        };
+        attrs.insert((hwnd, other), v);
+    }
     S_OK
 }
 
@@ -106,6 +141,7 @@ extern "win64" fn DwmGetWindowAttribute(hwnd: u64, attr: u32, out: *mut u8, size
             dword(if cloaked { DWM_CLOAKED_APP } else { 0 })
         }
         DWMWA_VISIBLE_FRAME_BORDER_THICKNESS => dword(0),
+        DWMWA_CLOAK => E_INVALIDARG,
         DWMWA_EXTENDED_FRAME_BOUNDS => {
             if size != 16 {
                 return E_INVALIDARG;
@@ -119,17 +155,65 @@ extern "win64" fn DwmGetWindowAttribute(hwnd: u64, attr: u32, out: *mut u8, size
                 None => E_HANDLE,
             }
         }
-        _ => E_INVALIDARG,
+        DWMWA_CAPTION_BUTTON_BOUNDS => {
+            if size != 16 {
+                return E_INVALIDARG;
+            }
+            // The compositor draws no caption buttons; Windows reports the
+            // rectangle where they would be (empty at the top right).
+            // SAFETY: the caller's RECT.
+            unsafe { core::ptr::write_bytes(out, 0, 16) };
+            S_OK
+        }
+        _ => {
+            if let Some(&v) = ATTRS.lock().unwrap().get(&(hwnd, attr)) {
+                if size != 4 {
+                    return E_INVALIDARG;
+                }
+                // SAFETY: the caller's 4-byte buffer.
+                unsafe { teb::put(out as u64, 0, v) };
+                return S_OK;
+            }
+            match attr_default(attr) {
+                Some(v) => dword(v),
+                None => E_INVALIDARG,
+            }
+        }
     }
 }
 
 /// The frame already is the whole client area: nothing to extend.
-extern "win64" fn DwmExtendFrameIntoClientArea(hwnd: u64, _margins: *const i32) -> u32 {
-    if crate::user32::is_window(hwnd) {
+extern "win64" fn DwmExtendFrameIntoClientArea(hwnd: u64, margins: *const i32) -> u32 {
+    if crate::user32::is_window(hwnd) && !margins.is_null() {
         S_OK
     } else {
         E_INVALIDARG
     }
+}
+
+extern "win64" fn DwmEnableComposition(action: u32) -> u32 {
+    if action <= 1 {
+        S_OK
+    } else {
+        E_INVALIDARG
+    }
+}
+
+extern "win64" fn DwmEnableMMCSS(_enable: i32) -> u32 {
+    S_OK
+}
+
+/// The accent colour: DWM's default blue, opaque over the desktop.
+extern "win64" fn DwmGetColorizationColor(color: *mut u32, opaque: *mut i32) -> u32 {
+    if color.is_null() || opaque.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: the caller's out values.
+    unsafe {
+        *color = 0xC400_78D7;
+        *opaque = 1;
+    }
+    S_OK
 }
 
 /// Waits for the next tick of the composition clock.
@@ -220,10 +304,289 @@ extern "win64" fn DwmDefWindowProc(_wnd: u64, _msg: u32, _wparam: u64, _lparam: 
     FALSE
 }
 
+// ---- thumbnails and the other DWM entry points ------------------------------------------
+
+const E_NOTIMPL: u32 = 0x8000_4001;
+const S_FALSE: u32 = 1;
+const CLASS_E_CLASSNOTAVAILABLE: u32 = 0x8004_0111;
+const DWM_TNP_RECTDESTINATION: u32 = 0x1;
+const DWM_TNP_RECTSOURCE: u32 = 0x2;
+const DWM_TNP_OPACITY: u32 = 0x4;
+const DWM_TNP_VISIBLE: u32 = 0x8;
+const DWM_TNP_SOURCECLIENTAREAONLY: u32 = 0x10;
+
+/// HTHUMBNAIL -> 48-byte DWM_THUMBNAIL_PROPERTIES and source window.
+static THUMBNAILS: Mutex<BTreeMap<u64, (u64, [u8; 48])>> = Mutex::new(BTreeMap::new());
+static NEXT_THUMBNAIL: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0x7000_0001);
+
+extern "win64" fn DwmRegisterThumbnail(dest: u64, src: u64, out: *mut u64) -> u32 {
+    if out.is_null() || !crate::user32::is_window(dest) || !crate::user32::is_window(src) {
+        return E_INVALIDARG;
+    }
+    let id = NEXT_THUMBNAIL.fetch_add(0x10, core::sync::atomic::Ordering::Relaxed);
+    let mut props = [0u8; 48];
+    if let Some(r) = crate::user32::window_rect(src) {
+        for (i, v) in r.iter().enumerate() {
+            props[4 + i * 4..8 + i * 4].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+    props[36] = 255; // opacity
+    props[40..44].copy_from_slice(&1u32.to_le_bytes()); // fVisible
+    THUMBNAILS.lock().unwrap().insert(id, (src, props));
+    // SAFETY: the caller's HTHUMBNAIL out pointer.
+    unsafe { *out = id };
+    S_OK
+}
+
+extern "win64" fn DwmUnregisterThumbnail(id: u64) -> u32 {
+    if THUMBNAILS.lock().unwrap().remove(&id).is_some() {
+        S_OK
+    } else {
+        E_HANDLE
+    }
+}
+
+extern "win64" fn DwmUpdateThumbnailProperties(id: u64, props: *const u8) -> u32 {
+    if props.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: the caller's DWM_THUMBNAIL_PROPERTIES.
+    let flags = unsafe { teb::get::<u32>(props as u64, 0) };
+    if flags & !0x1F != 0 {
+        return E_INVALIDARG;
+    }
+    let mut map = THUMBNAILS.lock().unwrap();
+    let Some((_, stored)) = map.get_mut(&id) else { return E_HANDLE };
+    // SAFETY: the caller's 48-byte DWM_THUMBNAIL_PROPERTIES.
+    let src = unsafe { core::slice::from_raw_parts(props, 48) };
+    if flags & DWM_TNP_RECTDESTINATION != 0 {
+        stored[4..20].copy_from_slice(&src[4..20]);
+    }
+    if flags & DWM_TNP_RECTSOURCE != 0 {
+        stored[20..36].copy_from_slice(&src[20..36]);
+    }
+    if flags & DWM_TNP_OPACITY != 0 {
+        stored[36] = src[36];
+    }
+    if flags & DWM_TNP_VISIBLE != 0 {
+        stored[40..44].copy_from_slice(&src[40..44]);
+    }
+    if flags & DWM_TNP_SOURCECLIENTAREAONLY != 0 {
+        stored[44..48].copy_from_slice(&src[44..48]);
+    }
+    S_OK
+}
+
+/// SIZE { cx, cy }: the source window's size.
+extern "win64" fn DwmQueryThumbnailSourceSize(id: u64, size: *mut u8) -> u32 {
+    if size.is_null() {
+        return E_INVALIDARG;
+    }
+    let map = THUMBNAILS.lock().unwrap();
+    let Some(&(src, _)) = map.get(&id) else { return E_HANDLE };
+    let Some(r) = crate::user32::window_rect(src) else { return E_HANDLE };
+    // SAFETY: the caller's SIZE { cx, cy }.
+    unsafe {
+        core::ptr::write_unaligned(size as *mut i32, r[2] - r[0]);
+        core::ptr::write_unaligned(size.add(4) as *mut i32, r[3] - r[1]);
+    }
+    S_OK
+}
+
+extern "win64" fn DwmGetTransportAttributes(remoting: *mut i32, connected: *mut i32, generation: *mut u32) -> u32 {
+    if remoting.is_null() || connected.is_null() || generation.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: the caller's out values.
+    unsafe {
+        *remoting = 0;
+        *connected = 1;
+        *generation = 0;
+    }
+    S_OK
+}
+
+extern "win64" fn DwmGetGraphicsStreamClient(index: u32, uuid: *mut u8) -> u32 {
+    if index != 0 || uuid.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: the caller's UUID.
+    unsafe { core::ptr::write_bytes(uuid, 0, 16) };
+    S_OK
+}
+
+extern "win64" fn DwmGetGraphicsStreamTransformHint(index: u32, out: *mut u8) -> u32 {
+    if index != 0 || out.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: the caller's MilMatrix3x2D (6 doubles): identity.
+    unsafe {
+        core::ptr::write_bytes(out, 0, 48);
+        let p = out as *mut f64;
+        *p = 1.0;
+        *p.add(3) = 1.0;
+    }
+    S_OK
+}
+
+extern "win64" fn DwmSetPresentParameters(hwnd: u64, params: *const u8) -> u32 {
+    if !crate::user32::is_window(hwnd) {
+        return E_HANDLE;
+    }
+    if params.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: the caller's DWM_PRESENT_PARAMETERS starts with cbSize.
+    let size = unsafe { teb::get::<u32>(params as u64, 0) };
+    if size != 40 {
+        return E_INVALIDARG;
+    }
+    S_OK
+}
+
+extern "win64" fn DwmModifyPreviousDxFrameDuration(hwnd: u64, _refreshes: i32, _relative: i32) -> u32 {
+    if crate::user32::is_window(hwnd) {
+        S_OK
+    } else {
+        E_HANDLE
+    }
+}
+
+extern "win64" fn DwmSetDxFrameDuration(hwnd: u64, _refreshes: i32) -> u32 {
+    if crate::user32::is_window(hwnd) {
+        S_OK
+    } else {
+        E_HANDLE
+    }
+}
+
+extern "win64" fn DwmAttachMilContent(hwnd: u64) -> u32 {
+    if crate::user32::is_window(hwnd) {
+        E_NOTIMPL
+    } else {
+        E_HANDLE
+    }
+}
+
+extern "win64" fn DwmDetachMilContent(hwnd: u64) -> u32 {
+    if crate::user32::is_window(hwnd) {
+        E_NOTIMPL
+    } else {
+        E_HANDLE
+    }
+}
+
+extern "win64" fn DwmTransitionOwnedWindow(hwnd: u64, target: i32) -> u32 {
+    if !crate::user32::is_window(hwnd) {
+        return E_HANDLE;
+    }
+    if target == -1 || target == 0 {
+        S_OK
+    } else {
+        E_INVALIDARG
+    }
+}
+
+extern "win64" fn DwmGetUnmetTabRequirements(hwnd: u64, out: *mut u32) -> u32 {
+    if !crate::user32::is_window(hwnd) || out.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: the caller's DWM_TAB_WINDOW_REQUIREMENTS.
+    unsafe { *out = 0 };
+    S_OK
+}
+
+extern "win64" fn DwmRenderGesture(_kind: u32, _contacts: u32, _pointers: *const u32, _points: *const u8) -> u32 {
+    E_NOTIMPL
+}
+
+extern "win64" fn DwmTetherContact(_pointer: u32, _enable: i32, _point: i64) -> u32 {
+    E_NOTIMPL
+}
+
+extern "win64" fn DwmShowContact(_pointer: u32, _show: u32) -> u32 {
+    E_NOTIMPL
+}
+
+extern "win64" fn DllCanUnloadNow() -> u32 {
+    S_FALSE
+}
+
+extern "win64" fn DllGetClassObject(_clsid: *const u8, _iid: *const u8, _out: *mut u64) -> u32 {
+    CLASS_E_CLASSNOTAVAILABLE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attributes_round_trip_and_defaults() {
+        let hwnd = 0x100;
+        assert_eq!(DwmSetWindowAttribute(hwnd, 20, [1u8, 0, 0, 0].as_ptr(), 4), S_OK);
+        let mut v = 0u32;
+        assert_eq!(DwmGetWindowAttribute(hwnd, 20, &mut v as *mut u32 as *mut u8, 4), S_OK);
+        assert_eq!(v, 1);
+        // The old DWMWA_USE_IMMERSIVE_DARK_MODE spelling is the same value.
+        assert_eq!(DwmGetWindowAttribute(hwnd, 19, &mut v as *mut u32 as *mut u8, 4), S_OK);
+        assert_eq!(v, 1);
+        assert_eq!(DwmGetWindowAttribute(hwnd, DWMWA_CLOAK, &mut v as *mut u32 as *mut u8, 4), E_INVALIDARG);
+        assert_eq!(DwmGetWindowAttribute(hwnd, 999, &mut v as *mut u32 as *mut u8, 4), E_INVALIDARG);
+        assert_eq!(DwmGetWindowAttribute(hwnd, DWMWA_NCRENDERING_ENABLED, &mut v as *mut u32 as *mut u8, 4), S_OK);
+        assert_eq!(v, 1);
+        assert_eq!(DwmGetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &mut v as *mut u32 as *mut u8, 4), S_OK);
+        assert_eq!(v, DWMWA_COLOR_DEFAULT);
+        assert_eq!(DwmGetWindowAttribute(0x999, 1, &mut v as *mut u32 as *mut u8, 4), E_HANDLE);
+    }
+
+    #[test]
+    fn thumbnails_track_source_size_and_properties() {
+        let mut id = 0u64;
+        assert_eq!(DwmRegisterThumbnail(0x100, 0x200, &mut id), S_OK);
+        assert_ne!(id, 0);
+        let mut size = [0u8; 8];
+        assert_eq!(DwmQueryThumbnailSourceSize(id, size.as_mut_ptr()), S_OK);
+        assert_eq!(i32::from_le_bytes(size[0..4].try_into().unwrap()), 300);
+        assert_eq!(i32::from_le_bytes(size[4..8].try_into().unwrap()), 140);
+        let mut props = [0u8; 48];
+        props[0..4].copy_from_slice(&0x1Fu32.to_le_bytes()); // all flags
+        props[36] = 128; // opacity
+        props[40..44].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(DwmUpdateThumbnailProperties(id, props.as_ptr()), S_OK);
+        let mut props_bad = [0u8; 48];
+        props_bad[0..4].copy_from_slice(&0x40u32.to_le_bytes());
+        assert_eq!(DwmUpdateThumbnailProperties(id, props_bad.as_ptr()), E_INVALIDARG);
+        assert_eq!(DwmUnregisterThumbnail(id), S_OK);
+        assert_eq!(DwmUnregisterThumbnail(id), E_HANDLE);
+    }
+}
+
+#[cfg(test)]
+mod attr_tests {
+    use super::*;
+
+    #[test]
+    fn attribute_defaults_and_settable_values() {
+        assert_eq!(attr_default(DWMWA_NCRENDERING_ENABLED), Some(1));
+        assert_eq!(attr_default(DWMWA_USE_IMMERSIVE_DARK_MODE), Some(0));
+        assert_eq!(attr_default(DWMWA_USE_IMMERSIVE_DARK_MODE_OLD), Some(0));
+        assert_eq!(attr_default(DWMWA_BORDER_COLOR), Some(DWMWA_COLOR_DEFAULT));
+        assert_eq!(attr_default(DWMWA_CAPTION_COLOR), Some(DWMWA_COLOR_DEFAULT));
+        assert_eq!(attr_default(DWMWA_TEXT_COLOR), Some(DWMWA_COLOR_DEFAULT));
+        assert_eq!(attr_default(DWMWA_CLOAK), None);
+        assert_eq!(attr_default(999), None);
+        assert!(SETTABLE.contains(&20) && !SETTABLE.contains(&14) && !SETTABLE.contains(&9));
+    }
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
+        DllCanUnloadNow,
+        DllGetClassObject,
         DwmDefWindowProc,
         DwmEnableBlurBehindWindow,
+        DwmEnableComposition,
+        DwmEnableMMCSS,
         DwmIsCompositionEnabled,
         DwmSetWindowAttribute,
         DwmGetWindowAttribute,
@@ -233,6 +596,24 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         DwmSetIconicThumbnail,
         DwmSetIconicLivePreviewBitmap,
         DwmInvalidateIconicBitmaps,
+        DwmRegisterThumbnail,
+        DwmUnregisterThumbnail,
+        DwmUpdateThumbnailProperties,
+        DwmQueryThumbnailSourceSize,
+        DwmGetColorizationColor,
+        DwmGetTransportAttributes,
+        DwmGetGraphicsStreamClient,
+        DwmGetGraphicsStreamTransformHint,
+        DwmSetPresentParameters,
+        DwmModifyPreviousDxFrameDuration,
+        DwmSetDxFrameDuration,
+        DwmAttachMilContent,
+        DwmDetachMilContent,
+        DwmTransitionOwnedWindow,
+        DwmGetUnmetTabRequirements,
+        DwmRenderGesture,
+        DwmTetherContact,
+        DwmShowContact,
     ]
 }
 
@@ -610,80 +991,6 @@ pub fn imm32_exports() -> Vec<(&'static str, u64)> {
         ImmGetCompositionFontW,
         ImmSetCompositionFontW,
     ]
-}
-
-// ---- d3d11, dxgi, d3dcompiler ----------------------------------------------------------------
-
-const DXGI_ERROR_UNSUPPORTED: u32 = 0x887A_0004;
-const E_FAIL: u32 = 0x8000_4005;
-
-fn clear_out(p: *mut u64) {
-    if !p.is_null() {
-        // SAFETY: the caller's interface out pointer.
-        unsafe { *p = 0 };
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-extern "win64" fn D3D11CreateDevice(
-    _adapter: u64,
-    _driver: u32,
-    _software: u64,
-    _flags: u32,
-    _levels: *const u32,
-    _n: u32,
-    _sdk: u32,
-    device: *mut u64,
-    level: *mut u32,
-    context: *mut u64,
-) -> u32 {
-    clear_out(device);
-    clear_out(context);
-    if !level.is_null() {
-        // SAFETY: the caller's D3D_FEATURE_LEVEL.
-        unsafe { *level = 0 };
-    }
-    DXGI_ERROR_UNSUPPORTED
-}
-
-extern "win64" fn CreateDXGIFactory1(_riid: *const u8, out: *mut u64) -> u32 {
-    clear_out(out);
-    DXGI_ERROR_UNSUPPORTED
-}
-
-extern "win64" fn CreateDXGIFactory(riid: *const u8, out: *mut u64) -> u32 {
-    CreateDXGIFactory1(riid, out)
-}
-
-#[allow(clippy::too_many_arguments)]
-extern "win64" fn D3DCompile(
-    _src: *const u8,
-    _len: usize,
-    _name: *const u8,
-    _defines: *const u8,
-    _include: u64,
-    _entry: *const u8,
-    _target: *const u8,
-    _flags1: u32,
-    _flags2: u32,
-    code: *mut u64,
-    errors: *mut u64,
-) -> u32 {
-    clear_out(code);
-    clear_out(errors);
-    E_FAIL
-}
-
-pub fn d3d11_exports() -> Vec<(&'static str, u64)> {
-    export_table![D3D11CreateDevice]
-}
-
-pub fn dxgi_exports() -> Vec<(&'static str, u64)> {
-    export_table![CreateDXGIFactory1, CreateDXGIFactory]
-}
-
-pub fn d3dcompiler_exports() -> Vec<(&'static str, u64)> {
-    export_table![D3DCompile]
 }
 
 // ---- dnsapi ------------------------------------------------------------------------------------

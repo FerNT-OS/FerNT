@@ -77,6 +77,38 @@ are not implemented. Custom security descriptors/inheritable handles in
 Win32 file/directory/thread/event/mutex/semaphore creation fail explicitly;
 default attributes with a null descriptor and no inheritance are accepted.
 
+### Kernel driver services (foundation)
+
+Windows `.sys` kernel drivers are PE32+ x86-64 images with subsystem
+`IMAGE_SUBSYSTEM_NATIVE` (1). FerNT validates those images (machine type,
+subsystem, executable image flag, non-zero entry point in an executable
+section, W^X sections, only DIR64 relocations, import table, no
+delay-imports), maps and relocates them in `winrun` with the Windows x64
+`DRIVER_OBJECT`/`DEVICE_OBJECT`/`IRP` layouts, resolves their imports only
+against an explicit shim table, and calls `DriverEntry(DriverObject,
+RegistryPath)` on a dedicated Windows ABI stack. The shims are the small
+set `DbgPrint`, `DbgPrintEx`, `IoCreateDevice`, `IoDeleteDevice`,
+`IoCallDriver`, `IofCompleteRequest`, `IoCreateSymbolicLink`,
+`IoDeleteSymbolicLink`, `ExAllocatePoolWithTag`, `ExAllocatePool2`,
+`ExFreePool`, `ExFreePoolWithTag`, `RtlZeroMemory`, `RtlCopyMemory`,
+`RtlMoveMemory`, `RtlFillMemory`, `RtlInitUnicodeString`,
+`RtlInitAnsiString` and `KeGetCurrentIrql` from `ntoskrnl.exe`. Device
+objects, extensions, symbolic links, pool memory and synchronous
+`IRP_MJ_DEVICE_CONTROL` dispatch exist only in the `winrun` driver host;
+pool allocations are zeroed page mappings (pool type and tag ignored) and
+asynchronous IRP completion is not supported. They do not create real
+kernel devices, attach hardware or run at ring 0.
+Real `ntoskrnl` exports outside that list fail with an explicit missing
+import, and WDF/KMDF imports report unsupported before any driver code runs.
+The SCM stores `SERVICE_KERNEL_DRIVER` services in
+`HKLM\SYSTEM\CurrentControlSet\Services\<name>` with `ImagePath`,
+`Type`, `Start`, `ErrorControl` and `DisplayName`; starting/stopping one
+requires the administrator token's `SeLoadDriverPrivilege` and calls
+`DriverEntry`/`DriverUnload`. A real driver that needs unsupported kernel
+APIs, hardware, interrupts, DMA, kernel threads or asynchronous I/O is
+rejected or fails honestly; this is a foundation, not full Windows kernel
+driver compatibility.
+
 ## Software GDI surfaces
 
 `user32/gdi.rs` supplies display/information DCs and memory DCs. Selected

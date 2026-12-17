@@ -42,6 +42,22 @@ pub enum Icon {
     Lock,
     /// An application's own picture, see [`register_bitmap`].
     Bitmap(u16),
+    Back,
+    Forward,
+    Cut,
+    Copy,
+    Paste,
+    ChevronRight,
+    ChevronDown,
+    ChevronUp,
+    Download,
+    Picture,
+    Music,
+    Video,
+    Computer,
+    Share,
+    Sort,
+    View,
 }
 
 /// Unit directions (x, y in 1/100, y down) every 15 degrees from straight
@@ -62,8 +78,8 @@ const DIRS: [(i32, i32); 13] = [
     (-100, 0),
 ];
 
-const FOLDER_BACK: Color = rgb(58, 104, 196);
-const FOLDER_FRONT: Color = rgb(86, 142, 240);
+const FOLDER_BACK: Color = rgb(196, 142, 38);
+const FOLDER_FRONT: Color = rgb(255, 202, 74);
 const PAPER: Color = rgb(196, 205, 222);
 const PAPER_FOLD: Color = rgb(140, 152, 176);
 
@@ -282,6 +298,123 @@ pub fn draw(p: &mut Painter, icon: Icon, r: Rect, c: Color) {
                 let b = pt(50 + 44 * dx / 100, 50 + 44 * dy / 100);
                 p.segment(a, b, stroke * 3 / 2, c, 255);
             }
+        }
+        Icon::Back => {
+            p.segment(pt(76, 50), pt(24, 50), stroke, c, 255);
+            p.segment(pt(24, 50), pt(46, 28), stroke, c, 255);
+            p.segment(pt(24, 50), pt(46, 72), stroke, c, 255);
+        }
+        Icon::Forward => {
+            p.segment(pt(24, 50), pt(76, 50), stroke, c, 255);
+            p.segment(pt(76, 50), pt(54, 28), stroke, c, 255);
+            p.segment(pt(76, 50), pt(54, 72), stroke, c, 255);
+        }
+        Icon::ChevronRight => {
+            p.segment(pt(36, 24), pt(64, 50), stroke, c, 255);
+            p.segment(pt(64, 50), pt(36, 76), stroke, c, 255);
+        }
+        Icon::ChevronDown => {
+            p.segment(pt(24, 38), pt(50, 66), stroke, c, 255);
+            p.segment(pt(50, 66), pt(76, 38), stroke, c, 255);
+        }
+        Icon::ChevronUp => {
+            p.segment(pt(24, 62), pt(50, 34), stroke, c, 255);
+            p.segment(pt(50, 34), pt(76, 62), stroke, c, 255);
+        }
+        Icon::Cut => {
+            p.ring(x0 + px(30), y0 + px(30), px(15) as u32, (s / 14).max(1) as u32, c, 255, false);
+            p.ring(x0 + px(30), y0 + px(70), px(15) as u32, (s / 14).max(1) as u32, c, 255, false);
+            p.segment(pt(41, 39), pt(80, 78), stroke, c, 255);
+            p.segment(pt(41, 61), pt(80, 22), stroke, c, 255);
+        }
+        Icon::Copy => {
+            let outline = |p: &mut Painter, ax: i32, ay: i32, bw: i32, bh: i32| {
+                let a = pt(ax, ay);
+                let b = pt(ax + bw, ay);
+                let cc = pt(ax + bw, ay + bh);
+                let d = pt(ax, ay + bh);
+                p.segment(a, b, stroke, c, 255);
+                p.segment(b, cc, stroke, c, 255);
+                p.segment(cc, d, stroke, c, 255);
+                p.segment(d, a, stroke, c, 255);
+            };
+            outline(p, 12, 20, 50, 58);
+            outline(p, 38, 30, 50, 62);
+        }
+        Icon::Paste => {
+            p.segment(pt(22, 24), pt(78, 24), stroke, c, 255);
+            p.segment(pt(22, 24), pt(22, 88), stroke, c, 255);
+            p.segment(pt(78, 24), pt(78, 88), stroke, c, 255);
+            p.segment(pt(22, 88), pt(78, 88), stroke, c, 255);
+            p.rounded(sub(36, 8, 28, 22), (s / 12) as u32, c, 255);
+            p.segment(pt(34, 48), pt(66, 48), stroke, c, 255);
+            p.segment(pt(34, 64), pt(62, 64), stroke, c, 255);
+        }
+        Icon::Download => {
+            p.segment(pt(50, 12), pt(50, 64), stroke, c, 255);
+            p.segment(pt(50, 64), pt(28, 42), stroke, c, 255);
+            p.segment(pt(50, 64), pt(72, 42), stroke, c, 255);
+            p.segment(pt(18, 82), pt(82, 82), stroke, c, 255);
+        }
+        Icon::Picture => {
+            p.segment(pt(12, 18), pt(88, 18), stroke, c, 255);
+            p.segment(pt(12, 18), pt(12, 82), stroke, c, 255);
+            p.segment(pt(88, 18), pt(88, 82), stroke, c, 255);
+            p.segment(pt(12, 82), pt(88, 82), stroke, c, 255);
+            p.segment(pt(22, 92), pt(46, 60), stroke, c, 255);
+            p.segment(pt(46, 60), pt(62, 78), stroke, c, 255);
+            p.segment(pt(62, 78), pt(76, 62), stroke, c, 255);
+            p.disc(x0 + px(66), y0 + px(36), (s / 13).max(1) as u32, c, 255);
+        }
+        Icon::Music => {
+            p.segment(pt(40, 76), pt(40, 20), stroke, c, 255);
+            p.segment(pt(40, 20), pt(78, 12), stroke, c, 255);
+            p.segment(pt(78, 12), pt(78, 66), stroke, c, 255);
+            p.disc(x0 + px(28), y0 + px(78), (s / 8).max(1) as u32, c, 255);
+            p.disc(x0 + px(66), y0 + px(68), (s / 8).max(1) as u32, c, 255);
+        }
+        Icon::Video => {
+            p.segment(pt(10, 24), pt(64, 24), stroke, c, 255);
+            p.segment(pt(10, 24), pt(10, 76), stroke, c, 255);
+            p.segment(pt(10, 76), pt(64, 76), stroke, c, 255);
+            p.segment(pt(64, 24), pt(64, 76), stroke, c, 255);
+            p.segment(pt(64, 40), pt(90, 26), stroke, c, 255);
+            p.segment(pt(90, 26), pt(90, 74), stroke, c, 255);
+            p.segment(pt(90, 74), pt(64, 60), stroke, c, 255);
+        }
+        Icon::Computer => {
+            p.segment(pt(12, 18), pt(88, 18), stroke, c, 255);
+            p.segment(pt(12, 18), pt(12, 66), stroke, c, 255);
+            p.segment(pt(12, 66), pt(88, 66), stroke, c, 255);
+            p.segment(pt(88, 18), pt(88, 66), stroke, c, 255);
+            p.segment(pt(40, 74), pt(60, 74), stroke, c, 255);
+            p.segment(pt(50, 66), pt(50, 86), stroke, c, 255);
+            p.segment(pt(32, 86), pt(68, 86), stroke, c, 255);
+        }
+        Icon::Share => {
+            let nodes = [(72, 22, 11), (26, 50, 11), (72, 78, 11)];
+            for (nx, ny, nr) in nodes {
+                p.disc(x0 + px(nx), y0 + px(ny), px(nr) as u32, c, 255);
+            }
+            p.segment(pt(72, 32), pt(33, 44), stroke, c, 255);
+            p.segment(pt(33, 56), pt(72, 68), stroke, c, 255);
+        }
+        Icon::Sort => {
+            p.segment(pt(22, 28), pt(78, 28), stroke, c, 255);
+            p.segment(pt(22, 48), pt(64, 48), stroke, c, 255);
+            p.segment(pt(22, 68), pt(50, 68), stroke, c, 255);
+            p.segment(pt(72, 76), pt(72, 16), stroke, c, 255);
+            p.segment(pt(72, 16), pt(58, 30), stroke, c, 255);
+            p.segment(pt(72, 16), pt(86, 30), stroke, c, 255);
+        }
+        Icon::View => {
+            for y in [28, 50, 72] {
+                p.segment(pt(14, y), pt(20, y), stroke * 3 / 2, c, 255);
+                p.segment(pt(34, y), pt(88, y), stroke, c, 255);
+            }
+            p.segment(pt(14, 22), pt(14, 34), stroke, c, 255);
+            p.segment(pt(14, 44), pt(14, 56), stroke, c, 255);
+            p.segment(pt(14, 66), pt(14, 78), stroke, c, 255);
         }
     }
 }

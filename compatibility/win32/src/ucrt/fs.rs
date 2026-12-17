@@ -224,9 +224,19 @@ extern "win64" fn _fullpath(buf: *mut u8, path: *const u8, max: usize) -> *mut u
     dst
 }
 
+extern "win64" fn _wunlink(p: *const u16) -> i32 {
+    validate!(!p.is_null(), EINVAL, -1);
+    win(delete_file(wide_path(p).as_ptr()))
+}
+
+extern "win64" fn _unlink(p: *const u8) -> i32 {
+    validate!(!p.is_null(), EINVAL, -1);
+    win(delete_file(widen_path(p).as_ptr()))
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         _wchdir, _chdir, _wremove, remove, _wrename, rename, _wrmdir, _rmdir, _wmkdir, _mkdir, _waccess_s, _access_s,
-        _waccess, _access, _wfullpath, _fullpath,
+        _waccess, _access, _wfullpath, _fullpath, _wunlink, _unlink,
     ]
 }

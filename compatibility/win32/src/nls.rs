@@ -70,6 +70,444 @@ fn out_count_a(s: &str, buf: *mut u8, size: i32) -> i32 {
     n
 }
 
+// ---- code pages --------------------------------------------------------------------
+
+const ERROR_NO_UNICODE_TRANSLATION: u32 = 1113;
+
+const CP1252_HIGH: [u16; 128] = [
+    0x20AC, 0xFFFD, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0xFFFD,
+    0x017D, 0xFFFD, 0xFFFD, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A,
+    0x0153, 0xFFFD, 0x017E, 0x0178, 0x00A0, 0x00A1, 0x00A2, 0x00A3, 0x00A4, 0x00A5, 0x00A6, 0x00A7, 0x00A8, 0x00A9,
+    0x00AA, 0x00AB, 0x00AC, 0x00AD, 0x00AE, 0x00AF, 0x00B0, 0x00B1, 0x00B2, 0x00B3, 0x00B4, 0x00B5, 0x00B6, 0x00B7,
+    0x00B8, 0x00B9, 0x00BA, 0x00BB, 0x00BC, 0x00BD, 0x00BE, 0x00BF, 0x00C0, 0x00C1, 0x00C2, 0x00C3, 0x00C4, 0x00C5,
+    0x00C6, 0x00C7, 0x00C8, 0x00C9, 0x00CA, 0x00CB, 0x00CC, 0x00CD, 0x00CE, 0x00CF, 0x00D0, 0x00D1, 0x00D2, 0x00D3,
+    0x00D4, 0x00D5, 0x00D6, 0x00D7, 0x00D8, 0x00D9, 0x00DA, 0x00DB, 0x00DC, 0x00DD, 0x00DE, 0x00DF, 0x00E0, 0x00E1,
+    0x00E2, 0x00E3, 0x00E4, 0x00E5, 0x00E6, 0x00E7, 0x00E8, 0x00E9, 0x00EA, 0x00EB, 0x00EC, 0x00ED, 0x00EE, 0x00EF,
+    0x00F0, 0x00F1, 0x00F2, 0x00F3, 0x00F4, 0x00F5, 0x00F6, 0x00F7, 0x00F8, 0x00F9, 0x00FA, 0x00FB, 0x00FC, 0x00FD,
+    0x00FE, 0x00FF,
+];
+const CP437_HIGH: [u16; 128] = [
+    0x00C7, 0x00FC, 0x00E9, 0x00E2, 0x00E4, 0x00E0, 0x00E5, 0x00E7, 0x00EA, 0x00EB, 0x00E8, 0x00EF, 0x00EE, 0x00EC,
+    0x00C4, 0x00C5, 0x00C9, 0x00E6, 0x00C6, 0x00F4, 0x00F6, 0x00F2, 0x00FB, 0x00F9, 0x00FF, 0x00D6, 0x00DC, 0x00A2,
+    0x00A3, 0x00A5, 0x20A7, 0x0192, 0x00E1, 0x00ED, 0x00F3, 0x00FA, 0x00F1, 0x00D1, 0x00AA, 0x00BA, 0x00BF, 0x2310,
+    0x00AC, 0x00BD, 0x00BC, 0x00A1, 0x00AB, 0x00BB, 0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x2561, 0x2562, 0x2556,
+    0x2555, 0x2563, 0x2551, 0x2557, 0x255D, 0x255C, 0x255B, 0x2510, 0x2514, 0x2534, 0x252C, 0x251C, 0x2500, 0x253C,
+    0x255E, 0x255F, 0x255A, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256C, 0x2567, 0x2568, 0x2564, 0x2565, 0x2559,
+    0x2558, 0x2552, 0x2553, 0x256B, 0x256A, 0x2518, 0x250C, 0x2588, 0x2584, 0x258C, 0x2590, 0x2580, 0x03B1, 0x00DF,
+    0x0393, 0x03C0, 0x03A3, 0x03C3, 0x00B5, 0x03C4, 0x03A6, 0x0398, 0x03A9, 0x03B4, 0x221E, 0x03C6, 0x03B5, 0x2229,
+    0x2261, 0x00B1, 0x2265, 0x2264, 0x2320, 0x2321, 0x00F7, 0x2248, 0x00B0, 0x2219, 0x00B7, 0x221A, 0x207F, 0x00B2,
+    0x25A0, 0x00A0,
+];
+const CP850_HIGH: [u16; 128] = [
+    0x00C7, 0x00FC, 0x00E9, 0x00E2, 0x00E4, 0x00E0, 0x00E5, 0x00E7, 0x00EA, 0x00EB, 0x00E8, 0x00EF, 0x00EE, 0x00EC,
+    0x00C4, 0x00C5, 0x00C9, 0x00E6, 0x00C6, 0x00F4, 0x00F6, 0x00F2, 0x00FB, 0x00F9, 0x00FF, 0x00D6, 0x00DC, 0x00F8,
+    0x00A3, 0x00D8, 0x00D7, 0x0192, 0x00E1, 0x00ED, 0x00F3, 0x00FA, 0x00F1, 0x00D1, 0x00AA, 0x00BA, 0x00BF, 0x00AE,
+    0x00AC, 0x00BD, 0x00BC, 0x00A1, 0x00AB, 0x00BB, 0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x00C1, 0x00C2, 0x00C0,
+    0x00A9, 0x2563, 0x2551, 0x2557, 0x255D, 0x00A2, 0x00A5, 0x2510, 0x2514, 0x2534, 0x252C, 0x251C, 0x2500, 0x253C,
+    0x00E3, 0x00C3, 0x255A, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256C, 0x00A4, 0x00F0, 0x00D0, 0x00CA, 0x00CB,
+    0x00C8, 0x0131, 0x00CD, 0x00CE, 0x00CF, 0x2518, 0x250C, 0x2588, 0x2584, 0x00A6, 0x00CC, 0x2580, 0x00D3, 0x00DF,
+    0x00D4, 0x00D2, 0x00F5, 0x00D5, 0x00B5, 0x00FE, 0x00DE, 0x00DA, 0x00DB, 0x00D9, 0x00FD, 0x00DD, 0x00AF, 0x00B4,
+    0x00AD, 0x00B1, 0x2017, 0x00BE, 0x00B6, 0x00A7, 0x00F7, 0x00B8, 0x00B0, 0x00A8, 0x00B7, 0x00B9, 0x00B3, 0x00B2,
+    0x25A0, 0x00A0,
+];
+
+fn resolve_cp(cp: u32) -> Option<u32> {
+    match cp {
+        0 | 1 | 3 | 65001 => Some(65001),
+        1200 | 1201 | 20127 | 28591 | 1252 | 437 | 850 => Some(cp),
+        _ => None,
+    }
+}
+
+fn cp_max_char(cp: u32) -> usize {
+    match cp {
+        65001 => 4,
+        1200 | 1201 => 2,
+        _ => 1,
+    }
+}
+
+fn cp_name(cp: u32) -> &'static str {
+    match cp {
+        65001 => "UTF-8",
+        1200 => "Unicode (UTF-16LE)",
+        1201 => "Unicode (UTF-16BE)",
+        20127 => "US-ASCII",
+        28591 => "Latin 1",
+        1252 => "Western European (Windows)",
+        437 => "OEM United States",
+        850 => "OEM Multilingual Latin 1",
+        _ => "",
+    }
+}
+
+fn cp_high(cp: u32) -> Option<&'static [u16; 128]> {
+    match cp {
+        1252 => Some(&CP1252_HIGH),
+        437 => Some(&CP437_HIGH),
+        850 => Some(&CP850_HIGH),
+        _ => None,
+    }
+}
+
+fn cp_table_byte(cp: u32, b: u8) -> u16 {
+    if b < 0x80 {
+        return b as u16;
+    }
+    match cp {
+        20127 => 0x3f,
+        28591 => b as u16,
+        _ => match cp_high(cp) {
+            Some(t) => {
+                let u = t[(b - 0x80) as usize];
+                if u == 0xFFFD {
+                    b as u16
+                } else {
+                    u
+                }
+            }
+            None => b as u16,
+        },
+    }
+}
+
+fn cp_encode_char(cp: u32, c: char) -> Option<u8> {
+    let v = c as u32;
+    if v <= 0x7f {
+        return Some(v as u8);
+    }
+    match cp {
+        20127 => None,
+        28591 => (v <= 0xff).then_some(v as u8),
+        _ => {
+            if let Some(t) = cp_high(cp) {
+                t.iter().position(|&u| u as u32 == v).map(|i| 0x80 + i as u8)
+            } else {
+                (v <= 0xff).then_some(v as u8)
+            }
+        }
+    }
+}
+
+fn read_ansi_source(src: *const u8, len: i32, wide: bool) -> Option<Vec<u8>> {
+    if src.is_null() || len < -1 {
+        return None;
+    }
+    if len < 0 {
+        let mut out = Vec::new();
+        if wide {
+            let mut i = 0usize;
+            loop {
+                // SAFETY: a NUL-terminated 16-bit string.
+                let lo = unsafe { *src.add(i) };
+                let hi = unsafe { *src.add(i + 1) };
+                out.push(lo);
+                out.push(hi);
+                if lo == 0 && hi == 0 {
+                    break;
+                }
+                i += 2;
+            }
+        } else {
+            loop {
+                // SAFETY: a NUL-terminated string.
+                let b = unsafe { *src.add(out.len()) };
+                out.push(b);
+                if b == 0 {
+                    break;
+                }
+            }
+        }
+        Some(out)
+    } else {
+        // SAFETY: the caller's buffer of len bytes.
+        Some(unsafe { core::slice::from_raw_parts(src, len as usize) }.to_vec())
+    }
+}
+
+pub(crate) fn mb_to_wide(cp: u32, flags: u32, src: *const u8, len: i32, dst: *mut u16, cap: i32) -> i32 {
+    let Some(cp) = resolve_cp(cp) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    if len < -1 || cap < 0 || src.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let err_invalid = flags & 0x8 != 0;
+    let units: Vec<u16> = if cp == 1200 || cp == 1201 {
+        let Some(raw) = read_ansi_source(src, len, true) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+        if raw.len() % 2 != 0 {
+            return fail(if err_invalid { ERROR_NO_UNICODE_TRANSLATION } else { ERROR_INVALID_PARAMETER }, 0);
+        }
+        raw.chunks_exact(2)
+            .map(|p| if cp == 1200 { u16::from_le_bytes([p[0], p[1]]) } else { u16::from_be_bytes([p[0], p[1]]) })
+            .collect()
+    } else {
+        let Some(bytes) = read_ansi_source(src, len, false) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+        if cp == 65001 {
+            if err_invalid && core::str::from_utf8(&bytes).is_err() {
+                return fail(ERROR_NO_UNICODE_TRANSLATION, 0);
+            }
+            let text = String::from_utf8_lossy(&bytes);
+            text.encode_utf16().collect()
+        } else {
+            let mut out = Vec::with_capacity(bytes.len());
+            for &b in &bytes {
+                if cp == 20127 && b >= 0x80 {
+                    if err_invalid {
+                        return fail(ERROR_NO_UNICODE_TRANSLATION, 0);
+                    }
+                    out.push(0x3f);
+                } else {
+                    out.push(cp_table_byte(cp, b));
+                }
+            }
+            out
+        }
+    };
+    if cap == 0 {
+        return units.len() as i32;
+    }
+    if dst.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if (cap as usize) < units.len() {
+        return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+    }
+    // SAFETY: the caller's buffer of cap units.
+    unsafe { core::ptr::copy_nonoverlapping(units.as_ptr(), dst, units.len()) };
+    units.len() as i32
+}
+
+pub(crate) fn wide_to_mb(
+    cp: u32,
+    flags: u32,
+    src: *const u16,
+    len: i32,
+    dst: *mut u8,
+    cap: i32,
+    def: *const u8,
+    used_def: *mut i32,
+) -> i32 {
+    let Some(cp) = resolve_cp(cp) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    if src.is_null() || len < -1 || cap < 0 || (cap > 0 && dst.is_null()) {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if !used_def.is_null() {
+        // SAFETY: the caller's out pointer.
+        unsafe { *used_def = 0 };
+    }
+    let units: Vec<u16> = if len < 0 {
+        let mut out = Vec::new();
+        let mut i = 0usize;
+        loop {
+            // SAFETY: a NUL-terminated UTF-16 string.
+            let u = unsafe { *src.add(i) };
+            out.push(u);
+            if u == 0 {
+                break;
+            }
+            i += 1;
+        }
+        out
+    } else {
+        // SAFETY: the caller's buffer of len units.
+        unsafe { core::slice::from_raw_parts(src, len as usize) }.to_vec()
+    };
+    let bytes: Vec<u8> = if cp == 1200 || cp == 1201 {
+        let mut out = Vec::with_capacity(units.len() * 2);
+        for u in &units {
+            let b = if cp == 1200 { u.to_le_bytes() } else { u.to_be_bytes() };
+            out.extend_from_slice(&b);
+        }
+        out
+    } else if cp == 65001 {
+        let err_invalid = flags & 0x80 != 0;
+        let mut out = Vec::new();
+        for c in char::decode_utf16(units.iter().copied()) {
+            match c {
+                Ok(ch) => {
+                    let mut buf = [0u8; 4];
+                    out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                }
+                Err(_) => {
+                    if err_invalid {
+                        return fail(ERROR_NO_UNICODE_TRANSLATION, 0);
+                    }
+                    if !used_def.is_null() {
+                        // SAFETY: the caller's out pointer.
+                        unsafe { *used_def = 1 };
+                    }
+                    out.extend_from_slice("\u{fffd}".as_bytes());
+                }
+            }
+        }
+        out
+    } else {
+        let err_invalid = flags & 0x80 != 0;
+        let default_byte = if def.is_null() {
+            b'?'
+        } else {
+            // SAFETY: optional caller's single default char.
+            unsafe { *def }
+        };
+        let mut out = Vec::with_capacity(units.len());
+        for c in char::decode_utf16(units.iter().copied()) {
+            match c.ok().and_then(|ch| cp_encode_char(cp, ch)) {
+                Some(b) => out.push(b),
+                None => {
+                    if err_invalid {
+                        return fail(ERROR_NO_UNICODE_TRANSLATION, 0);
+                    }
+                    if !used_def.is_null() {
+                        // SAFETY: the caller's out pointer.
+                        unsafe { *used_def = 1 };
+                    }
+                    out.push(default_byte);
+                }
+            }
+        }
+        out
+    };
+    if cap == 0 {
+        return bytes.len() as i32;
+    }
+    if (cap as usize) < bytes.len() {
+        return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+    }
+    // SAFETY: the caller's buffer of cap bytes.
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len()) };
+    bytes.len() as i32
+}
+
+/// Fills the 20-byte CPINFO of code page cp; None if cp is unsupported.
+pub(crate) fn cp_info(cp: u32, out: &mut [u8; 20]) -> Option<u32> {
+    let cp = resolve_cp(cp)?;
+    out.fill(0);
+    out[0..4].copy_from_slice(&(cp_max_char(cp) as u32).to_le_bytes());
+    out[4] = b'?';
+    Some(cp)
+}
+
+extern "win64" fn GetCPInfoExW(cp: u32, flags: u32, out: *mut u8) -> i32 {
+    if out.is_null() || flags != 0 {
+        return fail(if out.is_null() { ERROR_INVALID_PARAMETER } else { ERROR_INVALID_FLAGS }, 0);
+    }
+    let Some(cp) = resolve_cp(cp) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    // SAFETY: the caller's 544-byte CPINFOEXW.
+    unsafe {
+        core::ptr::write_bytes(out, 0, 544);
+        teb::put(out as u64, 0, cp_max_char(cp) as u32);
+        *out.add(4) = b'?';
+        let udef: u16 = if cp == 65001 {
+            0xfffd
+        } else if cp == 1200 || cp == 1201 {
+            0
+        } else {
+            b'?' as u16
+        };
+        teb::put(out as u64, 18, udef);
+        teb::put(out as u64, 20, cp);
+        for (i, u) in cp_name(cp).encode_utf16().enumerate() {
+            teb::put(out as u64, 24 + i * 2, u);
+        }
+    }
+    1
+}
+
+extern "win64" fn GetCPInfoExA(cp: u32, flags: u32, out: *mut u8) -> i32 {
+    if out.is_null() || flags != 0 {
+        return fail(if out.is_null() { ERROR_INVALID_PARAMETER } else { ERROR_INVALID_FLAGS }, 0);
+    }
+    let Some(cp) = resolve_cp(cp) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    // SAFETY: the caller's 284-byte CPINFOEXA.
+    unsafe {
+        core::ptr::write_bytes(out, 0, 284);
+        teb::put(out as u64, 0, cp_max_char(cp) as u32);
+        *out.add(4) = b'?';
+        let udef: u16 = if cp == 65001 {
+            0xfffd
+        } else if cp == 1200 || cp == 1201 {
+            0
+        } else {
+            b'?' as u16
+        };
+        teb::put(out as u64, 18, udef);
+        teb::put(out as u64, 20, cp);
+        let name = cp_name(cp).as_bytes();
+        for (i, &b) in name.iter().take(259).enumerate() {
+            *out.add(24 + i) = b;
+        }
+    }
+    1
+}
+
+extern "win64" fn EnumSystemCodePagesW(proc_: u64, flags: u32) -> i32 {
+    const CP_INSTALLED: u32 = 1;
+    const CP_SUPPORTED: u32 = 2;
+    if proc_ == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if flags & !(CP_INSTALLED | CP_SUPPORTED) != 0 {
+        return fail(ERROR_INVALID_FLAGS, 0);
+    }
+    for cp in [437u32, 850, 1200, 1201, 1252, 20127, 28591, 65001] {
+        let text: Vec<u16> = alloc::format!("{cp}").encode_utf16().chain(core::iter::once(0)).collect();
+        if crate::wow64::callback(proc_, &[text.as_ptr() as u64]) as u32 == 0 {
+            break;
+        }
+    }
+    1
+}
+
+extern "win64" fn EnumSystemCodePagesA(proc_: u64, flags: u32) -> i32 {
+    const CP_INSTALLED: u32 = 1;
+    const CP_SUPPORTED: u32 = 2;
+    if proc_ == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if flags & !(CP_INSTALLED | CP_SUPPORTED) != 0 {
+        return fail(ERROR_INVALID_FLAGS, 0);
+    }
+    for cp in [437u32, 850, 1200, 1201, 1252, 20127, 28591, 65001] {
+        let text: Vec<u8> = alloc::format!("{cp}").bytes().chain(core::iter::once(0)).collect();
+        if crate::wow64::callback(proc_, &[text.as_ptr() as u64]) as u32 == 0 {
+            break;
+        }
+    }
+    1
+}
+
+extern "win64" fn FoldStringA(flags: u32, src: *const u8, n: i32, dst: *mut u8, cap: i32) -> i32 {
+    if src.is_null() || n < -1 || cap < 0 || (cap > 0 && dst.is_null()) {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: NULL or NUL-terminated ANSI string.
+    let text = unsafe { path::ansi_to_string(src) }.unwrap_or_default();
+    let mut input: Vec<u16> = text.as_bytes().iter().map(|&b| b as u16).collect();
+    let len = if n < 0 { input.len() } else { (n as usize).min(input.len()) };
+    input.truncate(len);
+    let mut wide_out = alloc::vec![0u16; input.len() * 2 + 8];
+    let got = FoldStringW(flags, input.as_ptr(), input.len() as i32, wide_out.as_mut_ptr(), wide_out.len() as i32);
+    if got < 0 {
+        return got;
+    }
+    let s = String::from_utf16_lossy(&wide_out[..got as usize]);
+    let bytes = s.as_bytes();
+    let need = bytes.len() + usize::from(n < 0);
+    if cap == 0 {
+        return need as i32;
+    }
+    if (cap as usize) < need {
+        return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+    }
+    // SAFETY: the caller's buffer of cap bytes.
+    unsafe {
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
+        if n < 0 {
+            *dst.add(bytes.len()) = 0;
+        }
+    }
+    need as i32
+}
+
 // ---- identifiers ------------------------------------------------------------------
 
 extern "win64" fn GetLocaleInfoW(lcid: u32, lctype: u32, buf: *mut u16, size: i32) -> i32 {
@@ -375,7 +813,7 @@ const COMPOSED: &[(u32, char, u16)] = &[
 ];
 
 /// MAP_COMPOSITE: a precomposed letter as base letter and combining mark.
-fn decompose(c: char) -> Option<(char, u16)> {
+pub(crate) fn decompose(c: char) -> Option<(char, u16)> {
     COMPOSED.iter().find(|e| e.0 == c as u32).map(|e| (e.1, e.2))
 }
 
@@ -963,7 +1401,7 @@ fn default_number(en_us: bool) -> NumFmt {
     }
 }
 
-extern "win64" fn GetNumberFormatEx(
+pub(crate) extern "win64" fn GetNumberFormatEx(
     name: *const u16,
     flags: u32,
     value: *const u16,
@@ -995,7 +1433,7 @@ extern "win64" fn GetNumberFormatEx(
     out_count(&s, buf, size)
 }
 
-extern "win64" fn GetCurrencyFormatEx(
+pub(crate) extern "win64" fn GetCurrencyFormatEx(
     name: *const u16,
     flags: u32,
     value: *const u16,
@@ -1056,10 +1494,30 @@ extern "win64" fn GetCurrencyFormatEx(
     out_count(&s, buf, size)
 }
 
+extern "win64" fn EnumSystemLocalesA(proc_: u64, flags: u32) -> i32 {
+    if proc_ == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if flags & 7 == 0 || flags & !7 != 0 {
+        if flags & !7 != 0 {
+            return fail(ERROR_INVALID_FLAGS, 0);
+        }
+    }
+    let text: Vec<u8> = b"00000409\0".to_vec();
+    crate::wow64::callback(proc_, &[text.as_ptr() as u64]);
+    1
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         GetLocaleInfoW,
         GetLocaleInfoA,
+        EnumSystemLocalesA,
+        GetCPInfoExW,
+        GetCPInfoExA,
+        EnumSystemCodePagesW,
+        EnumSystemCodePagesA,
+        FoldStringA,
         IsValidLocale,
         EnumSystemLocalesW,
         FoldStringW,

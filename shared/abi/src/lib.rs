@@ -450,6 +450,18 @@ pub mod nr {
     /// mounts fail with `ReadOnly`, file systems without attributes with
     /// `NotSupported`.
     pub const SET_ATTRIBUTES: u64 = 112;
+    /// display_gpu_fill(x, y, w, h, color) -> 0: the display owner fills a
+    /// rectangle of the linear scanout surface with one canonical 0x00RRGGBB
+    /// color through the native GPU render backend. Returns NotSupported when
+    /// the CPU/GOP fallback is active (or the output is not a linear
+    /// framebuffer); the caller keeps drawing with the CPU path.
+    pub const DISPLAY_GPU_FILL: u64 = 113;
+    /// display_gpu_blit(src, src_stride, x, y, w, h) -> 0: the display owner
+    /// copies rectangle (x, y, w, h) of its canonical 0x00RRGGBB source buffer
+    /// (src_stride pixels per row) to the linear scanout surface through the
+    /// native GPU render backend. Returns NotSupported when the CPU/GOP
+    /// fallback is active; the caller then presents with the CPU path.
+    pub const DISPLAY_GPU_BLIT: u64 = 114;
 }
 
 /// The state entry of `nr::THREAD_STATE`.

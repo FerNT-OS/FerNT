@@ -698,6 +698,580 @@ extern "win64" fn wcsftime(buf: *mut u16, max: usize, fmt: *const u16, tm: *cons
     _Wcsftime(buf, max, fmt, tm, 0)
 }
 
+// ---- additional time functions -------------------------------------------------------
+
+fn time32_valid(t: i32) -> Option<i64> {
+    (t >= 0).then_some(t as i64)
+}
+
+extern "win64" fn _gmtime32_s(out: *mut Tm, t: *const i32) -> i32 {
+    validate!(!out.is_null(), EINVAL, EINVAL);
+    // SAFETY: validated destination.
+    unsafe { core::ptr::write_bytes(out as *mut u8, 0xFF, core::mem::size_of::<Tm>()) };
+    validate!(!t.is_null(), EINVAL, EINVAL);
+    let Some(v) = time32_valid(unsafe { *t }) else { return invalid(EINVAL, EINVAL) };
+    // SAFETY: validated destination.
+    unsafe { *out = to_tm(v) };
+    0
+}
+
+extern "win64" fn _gmtime32(t: *const i32) -> *mut Tm {
+    let out = &raw mut ptd().calendar;
+    if _gmtime32_s(out, t) != 0 {
+        core::ptr::null_mut()
+    } else {
+        out
+    }
+}
+
+extern "win64" fn _localtime32_s(out: *mut Tm, t: *const i32) -> i32 {
+    validate!(!out.is_null(), EINVAL, EINVAL);
+    unsafe { core::ptr::write_bytes(out as *mut u8, 0xFF, core::mem::size_of::<Tm>()) };
+    validate!(!t.is_null(), EINVAL, EINVAL);
+    let Some(v) = time32_valid(unsafe { *t }) else { return invalid(EINVAL, EINVAL) };
+    tzset_once();
+    unsafe { *out = local_tm(v) };
+    0
+}
+
+extern "win64" fn _localtime32(t: *const i32) -> *mut Tm {
+    let out = &raw mut ptd().calendar;
+    if _localtime32_s(out, t) != 0 {
+        core::ptr::null_mut()
+    } else {
+        out
+    }
+}
+
+extern "win64" fn _mktime32(tm: *mut Tm) -> i32 {
+    let r = _mktime64(tm);
+    if r < 0 || r > i32::MAX as i64 {
+        set_errno(EINVAL);
+        return -1;
+    }
+    r as i32
+}
+
+extern "win64" fn _mkgmtime32(tm: *mut Tm) -> i32 {
+    let r = _mkgmtime64(tm);
+    if r < 0 || r > i32::MAX as i64 {
+        set_errno(EINVAL);
+        return -1;
+    }
+    r as i32
+}
+
+extern "win64" fn _difftime32_soft(a: i32, b: i32) -> f64 {
+    (a as i64 - b as i64) as f64
+}
+
+// _utimbuf32's 32-bit time fields are in the second argument register;
+// the result is returned in xmm0.
+
+#[repr(C)]
+struct Timeb32 {
+    time: i32,
+    millitm: u16,
+    timezone: i16,
+    dstflag: i16,
+}
+
+fn timeb_parts() -> (i64, u16, i16, i16) {
+    tzset_once();
+    let ns = os_sys::clock(fernt_abi::CLOCK_REALTIME).unwrap_or(0);
+    let t = (ns / 1_000_000_000) as i64;
+    let tz = crate::tz::system();
+    let (off, _) = tz.offset_at(t);
+    (
+        t,
+        (ns / 1_000_000 % 1000) as u16,
+        (TIMEZONE.load(Ordering::SeqCst) / 60) as i16,
+        (tz.dst.is_some() && off != tz.std_offset) as i16,
+    )
+}
+
+extern "win64" fn _ftime32(out: *mut Timeb32) {
+    if out.is_null() {
+        invalid(EINVAL, ());
+        return;
+    }
+    let (t, ms, zone, dst) = timeb_parts();
+    // SAFETY: caller's structure.
+    unsafe { *out = Timeb32 { time: t as i32, millitm: ms, timezone: zone, dstflag: dst } };
+}
+
+extern "win64" fn _ftime32_s(out: *mut Timeb32) -> i32 {
+    validate!(!out.is_null(), EINVAL, EINVAL);
+    _ftime32(out);
+    0
+}
+
+extern "win64" fn _ftime64_s(out: *mut Timeb) -> i32 {
+    validate!(!out.is_null(), EINVAL, EINVAL);
+    _ftime64(out);
+    0
+}
+
+fn asctime_text(tm: &Tm) -> Option<String> {
+    if !(0..7).contains(&tm.wday) || !(0..12).contains(&tm.mon) || !(1..=31).contains(&tm.mday) {
+        return None;
+    }
+    if !(0..=23).contains(&tm.hour) || !(0..=59).contains(&tm.min) || !(0..=61).contains(&tm.sec) {
+        return None;
+    }
+    let year = tm.year as i64 + 1900;
+    Some(alloc::format!(
+        "{} {} {:2} {:02}:{:02}:{:02} {}\n",
+        &DAYS[tm.wday as usize][..3],
+        &MONTHS[tm.mon as usize][..3],
+        tm.mday,
+        tm.hour,
+        tm.min,
+        tm.sec,
+        year
+    ))
+}
+
+fn ctime_text(t: i64) -> Option<String> {
+    if !(0..=MAX_TIME64).contains(&t) {
+        return None;
+    }
+    tzset_once();
+    asctime_text(&local_tm(t))
+}
+
+extern "win64" fn _ctime64_s(buf: *mut u8, size: usize, t: *const i64) -> i32 {
+    validate!(!buf.is_null() && size > 0, EINVAL, EINVAL);
+    // SAFETY: validated buffer.
+    unsafe { *buf = 0 };
+    validate!(!t.is_null(), EINVAL, EINVAL);
+    let Some(text) = ctime_text(unsafe { *t }) else {
+        set_errno(EINVAL);
+        return EINVAL;
+    };
+    if text.len() + 1 > size {
+        set_errno(ERANGE);
+        return ERANGE;
+    }
+    // SAFETY: checked capacity.
+    unsafe {
+        core::ptr::copy_nonoverlapping(text.as_ptr(), buf, text.len());
+        *buf.add(text.len()) = 0;
+    }
+    0
+}
+
+extern "win64" fn _ctime32_s(buf: *mut u8, size: usize, t: *const i32) -> i32 {
+    validate!(!buf.is_null() && size > 0, EINVAL, EINVAL);
+    unsafe { *buf = 0 };
+    validate!(!t.is_null(), EINVAL, EINVAL);
+    let Some(v) = time32_valid(unsafe { *t }) else {
+        set_errno(EINVAL);
+        return EINVAL;
+    };
+    _ctime64_s(buf, size, &v)
+}
+
+extern "win64" fn _ctime64(t: *const i64) -> *mut u8 {
+    validate!(!t.is_null(), EINVAL, core::ptr::null_mut());
+    let Some(text) = ctime_text(unsafe { *t }) else {
+        set_errno(EINVAL);
+        return core::ptr::null_mut();
+    };
+    let b = &mut ptd().ctime_text;
+    b.clear();
+    b.extend_from_slice(text.as_bytes());
+    b.push(0);
+    b.as_mut_ptr()
+}
+
+extern "win64" fn _ctime32(t: *const i32) -> *mut u8 {
+    validate!(!t.is_null(), EINVAL, core::ptr::null_mut());
+    let Some(v) = time32_valid(unsafe { *t }) else {
+        set_errno(EINVAL);
+        return core::ptr::null_mut();
+    };
+    _ctime64(&v)
+}
+
+extern "win64" fn _wctime64_s(buf: *mut u16, size: usize, t: *const i64) -> i32 {
+    validate!(!buf.is_null() && size > 0, EINVAL, EINVAL);
+    unsafe { *buf = 0 };
+    validate!(!t.is_null(), EINVAL, EINVAL);
+    let Some(text) = ctime_text(unsafe { *t }) else {
+        set_errno(EINVAL);
+        return EINVAL;
+    };
+    let units: Vec<u16> = text.encode_utf16().collect();
+    if units.len() + 1 > size {
+        set_errno(ERANGE);
+        return ERANGE;
+    }
+    // SAFETY: checked capacity.
+    unsafe {
+        core::ptr::copy_nonoverlapping(units.as_ptr(), buf, units.len());
+        *buf.add(units.len()) = 0;
+    }
+    0
+}
+
+extern "win64" fn _wctime32_s(buf: *mut u16, size: usize, t: *const i32) -> i32 {
+    validate!(!buf.is_null() && size > 0, EINVAL, EINVAL);
+    unsafe { *buf = 0 };
+    validate!(!t.is_null(), EINVAL, EINVAL);
+    let Some(v) = time32_valid(unsafe { *t }) else {
+        set_errno(EINVAL);
+        return EINVAL;
+    };
+    _wctime64_s(buf, size, &v)
+}
+
+extern "win64" fn _wctime64(t: *const i64) -> *mut u16 {
+    validate!(!t.is_null(), EINVAL, core::ptr::null_mut());
+    let Some(text) = ctime_text(unsafe { *t }) else {
+        set_errno(EINVAL);
+        return core::ptr::null_mut();
+    };
+    let b = &mut ptd().wide_ctime_text;
+    b.clear();
+    b.extend(text.encode_utf16());
+    b.push(0);
+    b.as_mut_ptr()
+}
+
+extern "win64" fn _wctime32(t: *const i32) -> *mut u16 {
+    validate!(!t.is_null(), EINVAL, core::ptr::null_mut());
+    let Some(v) = time32_valid(unsafe { *t }) else {
+        set_errno(EINVAL);
+        return core::ptr::null_mut();
+    };
+    _wctime64(&v)
+}
+
+extern "win64" fn asctime(tm: *const Tm) -> *mut u8 {
+    validate!(!tm.is_null(), EINVAL, core::ptr::null_mut());
+    // SAFETY: caller's struct tm.
+    let Some(text) = asctime_text(unsafe { &*tm }) else {
+        set_errno(EINVAL);
+        return core::ptr::null_mut();
+    };
+    let b = &mut ptd().ctime_text;
+    b.clear();
+    b.extend_from_slice(text.as_bytes());
+    b.push(0);
+    b.as_mut_ptr()
+}
+
+extern "win64" fn _wasctime(tm: *const Tm) -> *mut u16 {
+    validate!(!tm.is_null(), EINVAL, core::ptr::null_mut());
+    let Some(text) = asctime_text(unsafe { &*tm }) else {
+        set_errno(EINVAL);
+        return core::ptr::null_mut();
+    };
+    let b = &mut ptd().wide_ctime_text;
+    b.clear();
+    b.extend(text.encode_utf16());
+    b.push(0);
+    b.as_mut_ptr()
+}
+
+extern "win64" fn asctime_s(buf: *mut u8, size: usize, tm: *const Tm) -> i32 {
+    validate!(!buf.is_null() && size > 0, EINVAL, EINVAL);
+    // SAFETY: validated buffer.
+    unsafe { *buf = 0 };
+    validate!(!tm.is_null(), EINVAL, EINVAL);
+    let Some(text) = asctime_text(unsafe { &*tm }) else {
+        set_errno(EINVAL);
+        return EINVAL;
+    };
+    if text.len() + 1 > size {
+        set_errno(ERANGE);
+        return ERANGE;
+    }
+    // SAFETY: checked capacity.
+    unsafe {
+        core::ptr::copy_nonoverlapping(text.as_ptr(), buf, text.len());
+        *buf.add(text.len()) = 0;
+    }
+    0
+}
+
+extern "win64" fn _wasctime_s(buf: *mut u16, size: usize, tm: *const Tm) -> i32 {
+    validate!(!buf.is_null() && size > 0, EINVAL, EINVAL);
+    unsafe { *buf = 0 };
+    validate!(!tm.is_null(), EINVAL, EINVAL);
+    let Some(text) = asctime_text(unsafe { &*tm }) else {
+        set_errno(EINVAL);
+        return EINVAL;
+    };
+    let units: Vec<u16> = text.encode_utf16().collect();
+    if units.len() + 1 > size {
+        set_errno(ERANGE);
+        return ERANGE;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(units.as_ptr(), buf, units.len());
+        *buf.add(units.len()) = 0;
+    }
+    0
+}
+
+k32fn!(fn get_process_times = "GetProcessTimes"(p: u64, c: *mut u64, e: *mut u64, k: *mut u64, u: *mut u64) -> i32);
+
+extern "win64" fn clock() -> i32 {
+    let (mut c, mut e, mut k, mut u) = (0u64, 0u64, 0u64, 0u64);
+    if get_process_times(crate::objects::CURRENT_PROCESS, &mut c, &mut e, &mut k, &mut u) == 0 {
+        return -1;
+    }
+    let ticks = (u / 10_000) as u64;
+    ticks.min(i32::MAX as u64) as i32
+}
+
+#[repr(C)]
+struct Timespec64 {
+    tv_sec: i64,
+    tv_nsec: i32,
+    _pad: i32,
+}
+
+#[repr(C)]
+struct Timespec32 {
+    tv_sec: i32,
+    tv_nsec: i32,
+}
+
+const TIME_UTC: i32 = 1;
+
+extern "win64" fn _timespec64_get(out: *mut Timespec64, base: i32) -> i32 {
+    validate!(!out.is_null(), EINVAL, 0);
+    if base != TIME_UTC {
+        set_errno(EINVAL);
+        return 0;
+    }
+    let Ok(ns) = os_sys::clock(fernt_abi::CLOCK_REALTIME) else {
+        set_errno(EINVAL);
+        return 0;
+    };
+    // SAFETY: validated output.
+    unsafe {
+        *out = Timespec64 { tv_sec: (ns / 1_000_000_000) as i64, tv_nsec: (ns % 1_000_000_000) as i32, _pad: 0 };
+    }
+    base
+}
+
+extern "win64" fn _timespec32_get(out: *mut Timespec32, base: i32) -> i32 {
+    validate!(!out.is_null(), EINVAL, 0);
+    let mut ts = Timespec64 { tv_sec: 0, tv_nsec: 0, _pad: 0 };
+    if _timespec64_get(&mut ts, base) != base {
+        return 0;
+    }
+    let Ok(sec) = i32::try_from(ts.tv_sec) else {
+        set_errno(EOVERFLOW);
+        return 0;
+    };
+    // SAFETY: validated output.
+    unsafe { *out = Timespec32 { tv_sec: sec, tv_nsec: ts.tv_nsec } };
+    base
+}
+
+extern "win64" fn _get_tzname(ret: *mut usize, buf: *mut u8, size: usize, index: i32) -> i32 {
+    validate!((0..=1).contains(&index), EINVAL, EINVAL);
+    tzset_once();
+    let tz = crate::tz::crt();
+    let name: &str = match index {
+        0 => &tz.std_name,
+        _ => tz.dst.as_ref().map_or("", |d| &d.0),
+    };
+    let bytes = name.as_bytes();
+    if !ret.is_null() {
+        // SAFETY: caller's required-size output.
+        unsafe { *ret = bytes.len() + 1 };
+    }
+    if buf.is_null() || size == 0 {
+        return 0;
+    }
+    if bytes.len() + 1 > size {
+        // SAFETY: size > 0.
+        unsafe { *buf = 0 };
+        set_errno(ERANGE);
+        return ERANGE;
+    }
+    // SAFETY: checked capacity.
+    unsafe {
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, bytes.len());
+        *buf.add(bytes.len()) = 0;
+    }
+    0
+}
+
+extern "win64" fn _strftime_l(buf: *mut u8, max: usize, fmt: *const u8, tm: *const Tm, _loc: u64) -> usize {
+    let Some(f) = narrow_fmt(fmt) else { return invalid(EINVAL, 0) };
+    strftime_common(buf, max, f, tm, 0, enc_narrow)
+}
+
+extern "win64" fn _wcsftime_l(buf: *mut u16, max: usize, fmt: *const u16, tm: *const Tm, _loc: u64) -> usize {
+    let Some(f) = wide_fmt(fmt) else { return invalid(EINVAL, 0) };
+    strftime_common(buf, max, f, tm, 0, enc_wide)
+}
+
+fn local_date_time() -> (String, String) {
+    let t = now_secs();
+    tzset_once();
+    let tm = local_tm(t);
+    (
+        alloc::format!("{:02}/{:02}/{:02}", tm.mon + 1, tm.mday, (tm.year + 1900).rem_euclid(100)),
+        alloc::format!("{:02}:{:02}:{:02}", tm.hour, tm.min, tm.sec),
+    )
+}
+
+extern "win64" fn _strdate(buf: *mut u8) -> *mut u8 {
+    let (date, _) = local_date_time();
+    if buf.is_null() {
+        let b = &mut ptd().temp_text;
+        b.clear();
+        b.extend_from_slice(date.as_bytes());
+        b.push(0);
+        b.as_mut_ptr()
+    } else {
+        unsafe {
+            core::ptr::copy_nonoverlapping(date.as_ptr(), buf, date.len());
+            *buf.add(date.len()) = 0;
+        }
+        buf
+    }
+}
+
+extern "win64" fn _strtime(buf: *mut u8) -> *mut u8 {
+    let (_, time) = local_date_time();
+    if buf.is_null() {
+        let b = &mut ptd().temp_text;
+        b.clear();
+        b.extend_from_slice(time.as_bytes());
+        b.push(0);
+        b.as_mut_ptr()
+    } else {
+        unsafe {
+            core::ptr::copy_nonoverlapping(time.as_ptr(), buf, time.len());
+            *buf.add(time.len()) = 0;
+        }
+        buf
+    }
+}
+
+extern "win64" fn _strdate_s(buf: *mut u8, size: usize) -> i32 {
+    validate!(!buf.is_null() && size > 0, EINVAL, EINVAL);
+    let (date, _) = local_date_time();
+    if date.len() + 1 > size {
+        unsafe { *buf = 0 };
+        set_errno(ERANGE);
+        return ERANGE;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(date.as_ptr(), buf, date.len());
+        *buf.add(date.len()) = 0;
+    }
+    0
+}
+
+extern "win64" fn _strtime_s(buf: *mut u8, size: usize) -> i32 {
+    validate!(!buf.is_null() && size > 0, EINVAL, EINVAL);
+    let (_, time) = local_date_time();
+    if time.len() + 1 > size {
+        unsafe { *buf = 0 };
+        set_errno(ERANGE);
+        return ERANGE;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(time.as_ptr(), buf, time.len());
+        *buf.add(time.len()) = 0;
+    }
+    0
+}
+
+extern "win64" fn _wstrdate(buf: *mut u16) -> *mut u16 {
+    let (date, _) = local_date_time();
+    let units: Vec<u16> = date.encode_utf16().collect();
+    if buf.is_null() {
+        let b = &mut ptd().wide_temp_text;
+        b.clear();
+        b.extend_from_slice(&units);
+        b.push(0);
+        b.as_mut_ptr()
+    } else {
+        unsafe {
+            core::ptr::copy_nonoverlapping(units.as_ptr(), buf, units.len());
+            *buf.add(units.len()) = 0;
+        }
+        buf
+    }
+}
+
+extern "win64" fn _wstrtime(buf: *mut u16) -> *mut u16 {
+    let (_, time) = local_date_time();
+    let units: Vec<u16> = time.encode_utf16().collect();
+    if buf.is_null() {
+        let b = &mut ptd().wide_temp_text;
+        b.clear();
+        b.extend_from_slice(&units);
+        b.push(0);
+        b.as_mut_ptr()
+    } else {
+        unsafe {
+            core::ptr::copy_nonoverlapping(units.as_ptr(), buf, units.len());
+            *buf.add(units.len()) = 0;
+        }
+        buf
+    }
+}
+
+extern "win64" fn _wstrdate_s(buf: *mut u16, size: usize) -> i32 {
+    validate!(!buf.is_null() && size > 0, EINVAL, EINVAL);
+    let (date, _) = local_date_time();
+    let units: Vec<u16> = date.encode_utf16().collect();
+    if units.len() + 1 > size {
+        unsafe { *buf = 0 };
+        set_errno(ERANGE);
+        return ERANGE;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(units.as_ptr(), buf, units.len());
+        *buf.add(units.len()) = 0;
+    }
+    0
+}
+
+extern "win64" fn _wstrtime_s(buf: *mut u16, size: usize) -> i32 {
+    validate!(!buf.is_null() && size > 0, EINVAL, EINVAL);
+    let (_, time) = local_date_time();
+    let units: Vec<u16> = time.encode_utf16().collect();
+    if units.len() + 1 > size {
+        unsafe { *buf = 0 };
+        set_errno(ERANGE);
+        return ERANGE;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(units.as_ptr(), buf, units.len());
+        *buf.add(units.len()) = 0;
+    }
+    0
+}
+
+k32fn!(fn get_local_time = "GetLocalTime"(out: *mut [u16; 8]) -> ());
+
+extern "win64" fn _getsystime(out: *mut [u16; 8]) -> u32 {
+    if out.is_null() {
+        return 0;
+    }
+    get_local_time(out);
+    // SAFETY: validated destination (SYSTEMTIME layout).
+    unsafe { (*out)[7] as u32 }
+}
+
+extern "win64" fn _setsystime(_out: *const [u16; 8], _count: u32) -> i32 {
+    set_errno(EACCES);
+    -1
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         _time64,
@@ -729,9 +1303,48 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         _Wcsftime,
         strftime,
         wcsftime,
+        _gmtime32_s,
+        _gmtime32,
+        _localtime32_s,
+        _localtime32,
+        _mktime32,
+        _mkgmtime32,
+        _difftime32,
+        _ftime32,
+        _ftime32_s,
+        _ftime64_s,
+        _ctime64_s,
+        _ctime32_s,
+        _ctime64,
+        _ctime32,
+        _wctime64_s,
+        _wctime32_s,
+        _wctime64,
+        _wctime32,
+        asctime,
+        _wasctime,
+        asctime_s,
+        _wasctime_s,
+        clock,
+        _timespec64_get,
+        _timespec32_get,
+        _get_tzname,
+        _strftime_l,
+        _wcsftime_l,
+        _strdate,
+        _strtime,
+        _strdate_s,
+        _strtime_s,
+        _wstrdate,
+        _wstrtime,
+        _wstrdate_s,
+        _wstrtime_s,
+        _getsystime,
+        _setsystime,
     ]
 }
 
 xmm_abi! {
     _difftime64 => _difftime64_soft [] "movq xmm0, rax";
+    _difftime32 => _difftime32_soft [] "movq xmm0, rax";
 }

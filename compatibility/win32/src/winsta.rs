@@ -224,6 +224,152 @@ extern "win64" fn OpenInputDesktop(flags: u32, _inherit: i32, _access: u32) -> u
     objects::insert(Object::Desktop(desktop))
 }
 
+/// OpenWindowStationW: an existing window station by name ("WinSta0" or
+/// one made by CreateWindowStationW). Access is checked by the caller's
+/// token on Windows; FerNT's stations are per process.
+extern "win64" fn OpenWindowStationW(name: *const u16, inherit: i32, _access: u32) -> u64 {
+    // SAFETY: a NUL-terminated name.
+    let Some(name) = (unsafe { path::wide_to_string(name) }).filter(|n| !n.is_empty()) else {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    };
+    interactive();
+    let stations = STATIONS.lock().unwrap();
+    let Some(w) = stations.iter().find(|w| w.name.eq_ignore_ascii_case(&name)).cloned() else {
+        return fail(ERROR_FILE_NOT_FOUND, 0);
+    };
+    drop(stations);
+    let h = objects::insert(Object::WindowStation(w));
+    if inherit != 0 {
+        objects::set_inheritable(h, true);
+    }
+    h
+}
+
+extern "win64" fn OpenWindowStationA(name: *const u8, inherit: i32, access: u32) -> u64 {
+    // SAFETY: a NUL-terminated name.
+    let w = unsafe { path::ansi_to_wide(name) };
+    OpenWindowStationW(w.as_ref().map_or(core::ptr::null(), |w| w.as_ptr()), inherit, access)
+}
+
+/// Allocates a copy of `s` as NUL-terminated UTF-16 in memory 32-bit code
+/// can address, for an enumeration callback.
+fn low_wide(s: &str) -> Option<u64> {
+    let units: Vec<u16> = s.encode_utf16().chain(core::iter::once(0)).collect();
+    let p = kernel32::heap_alloc(units.len() * 2, false)?;
+    // SAFETY: a fresh block of units.len() u16s.
+    unsafe { core::ptr::copy_nonoverlapping(units.as_ptr(), p as *mut u16, units.len()) };
+    Some(p)
+}
+
+fn low_ansi(s: &str) -> Option<u64> {
+    let p = kernel32::heap_alloc(s.len() + 1, false)?;
+    // SAFETY: a fresh block of s.len() + 1 bytes.
+    unsafe {
+        core::ptr::copy_nonoverlapping(s.as_ptr(), p as *mut u8, s.len());
+        *((p as *mut u8).add(s.len())) = 0;
+    }
+    Some(p)
+}
+
+/// EnumWindowStationsW: calls `proc` with each station name until it
+/// returns FALSE.
+extern "win64" fn EnumWindowStationsW(proc: u64, lparam: u64) -> i32 {
+    if proc == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    interactive();
+    let names: Vec<String> = STATIONS.lock().unwrap().iter().map(|w| w.name.clone()).collect();
+    for name in names {
+        let Some(p) = low_wide(&name) else { return fail(ERROR_NOT_ENOUGH_MEMORY, 0) };
+        let r = crate::wow64::callback(proc, &[p, lparam]) as u32;
+        let _ = kernel32::heap_free(p);
+        if r == 0 {
+            return 0;
+        }
+    }
+    1
+}
+
+extern "win64" fn EnumWindowStationsA(proc: u64, lparam: u64) -> i32 {
+    if proc == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    interactive();
+    let names: Vec<String> = STATIONS.lock().unwrap().iter().map(|w| w.name.clone()).collect();
+    for name in names {
+        let Some(p) = low_ansi(&name) else { return fail(ERROR_NOT_ENOUGH_MEMORY, 0) };
+        let r = crate::wow64::callback(proc, &[p, lparam]) as u32;
+        let _ = kernel32::heap_free(p);
+        if r == 0 {
+            return 0;
+        }
+    }
+    1
+}
+
+/// EnumDesktopsW: calls `proc` with each desktop name of `station`.
+extern "win64" fn EnumDesktopsW(station_h: u64, proc: u64, lparam: u64) -> i32 {
+    if proc == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let st = match station(station_h) {
+        Ok(s) => s,
+        Err(e) => return fail(e, 0),
+    };
+    let names: Vec<String> = st.desktops.lock().unwrap().iter().map(|d| d.name.clone()).collect();
+    for name in names {
+        let Some(p) = low_wide(&name) else { return fail(ERROR_NOT_ENOUGH_MEMORY, 0) };
+        let r = crate::wow64::callback(proc, &[p, lparam]) as u32;
+        let _ = kernel32::heap_free(p);
+        if r == 0 {
+            return 0;
+        }
+    }
+    1
+}
+
+extern "win64" fn EnumDesktopsA(station_h: u64, proc: u64, lparam: u64) -> i32 {
+    if proc == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let st = match station(station_h) {
+        Ok(s) => s,
+        Err(e) => return fail(e, 0),
+    };
+    let names: Vec<String> = st.desktops.lock().unwrap().iter().map(|d| d.name.clone()).collect();
+    for name in names {
+        let Some(p) = low_ansi(&name) else { return fail(ERROR_NOT_ENOUGH_MEMORY, 0) };
+        let r = crate::wow64::callback(proc, &[p, lparam]) as u32;
+        let _ = kernel32::heap_free(p);
+        if r == 0 {
+            return 0;
+        }
+    }
+    1
+}
+
+/// GetUserObjectSecurity: the descriptor of a window station or desktop.
+/// Unlike the kernel-object call, SECURITY_INFORMATION is passed by pointer.
+extern "win64" fn GetUserObjectSecurity(h: u64, info: *const u32, out: *mut u8, size: u32, needed: *mut u32) -> i32 {
+    if info.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: the caller's SECURITY_INFORMATION.
+    let info = unsafe { core::ptr::read_unaligned(info) };
+    crate::objsec::GetKernelObjectSecurity(h, info, out, size, needed)
+}
+
+/// SetUserObjectSecurity: replaces parts of a window station or desktop
+/// descriptor. SECURITY_INFORMATION is passed by pointer.
+extern "win64" fn SetUserObjectSecurity(h: u64, info: *const u32, sd: *const u8) -> i32 {
+    if info.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: the caller's SECURITY_INFORMATION.
+    let info = unsafe { core::ptr::read_unaligned(info) };
+    crate::objsec::SetKernelObjectSecurity(h, info, sd)
+}
+
 /// OpenDesktopW: a desktop of the process's window station by name
 /// (the interactive one is "Default"); others are ERROR_FILE_NOT_FOUND.
 extern "win64" fn OpenDesktopW(name: *const u16, flags: u32, _inherit: i32, _access: u32) -> u64 {
@@ -313,8 +459,27 @@ extern "win64" fn GetUserObjectInformationW(h: u64, index: u32, out: *mut u8, si
         UOI_FLAGS => [0u32, 0, flags].iter().flat_map(|v| v.to_le_bytes()).collect(), // fInherit, fReserved, dwFlags
         UOI_NAME => wide(&name),
         UOI_TYPE => wide(kind),
-        // FerNT tokens have no logon SID, so no object is tied to one.
-        UOI_USER_SID => Vec::new(),
+        UOI_USER_SID => crate::tokens::user_sid(crate::tokens::effective().uid),
+        UOI_HEAPSIZE if desktop => HEAP_KB.to_le_bytes().to_vec(),
+        UOI_IO => (io as u32).to_le_bytes().to_vec(),
+        _ => return fail(ERROR_INVALID_PARAMETER, 0),
+    };
+    put_info(out, size, needed, &data)
+}
+
+extern "win64" fn GetUserObjectInformationA(h: u64, index: u32, out: *mut u8, size: u32, needed: *mut u32) -> i32 {
+    let (name, kind, flags, io, desktop) = match objects::get(h) {
+        Some(Object::WindowStation(w)) => {
+            (w.name.clone(), "WindowStation", if w.interactive { WSF_VISIBLE } else { 0 }, w.interactive, false)
+        }
+        Some(Object::Desktop(d)) => (d.name.clone(), "Desktop", d.flags, d.interactive && d.station.interactive, true),
+        _ => return fail(ERROR_INVALID_HANDLE, 0),
+    };
+    let data: Vec<u8> = match index {
+        UOI_FLAGS => [0u32, 0, flags].iter().flat_map(|v| v.to_le_bytes()).collect(),
+        UOI_NAME => name.bytes().chain(core::iter::once(0)).collect(),
+        UOI_TYPE => kind.bytes().chain(core::iter::once(0)).collect(),
+        UOI_USER_SID => crate::tokens::user_sid(crate::tokens::effective().uid),
         UOI_HEAPSIZE if desktop => HEAP_KB.to_le_bytes().to_vec(),
         UOI_IO => (io as u32).to_le_bytes().to_vec(),
         _ => return fail(ERROR_INVALID_PARAMETER, 0),
@@ -395,6 +560,14 @@ extern "win64" fn WaitForInputIdle(h: u64, timeout: u32) -> u32 {
 
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
+        OpenWindowStationW,
+        OpenWindowStationA,
+        EnumWindowStationsW,
+        EnumWindowStationsA,
+        EnumDesktopsW,
+        EnumDesktopsA,
+        GetUserObjectSecurity,
+        SetUserObjectSecurity,
         OpenDesktopW,
         OpenDesktopA,
         OpenInputDesktop,
@@ -407,6 +580,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         CloseWindowStation,
         CloseDesktop,
         GetUserObjectInformationW,
+        GetUserObjectInformationA,
         WaitForInputIdle,
     ]
 }

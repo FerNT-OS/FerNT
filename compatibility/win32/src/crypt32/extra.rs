@@ -65,6 +65,14 @@ pub(super) fn open_system(name: &str, flags: u32) -> u64 {
     id
 }
 
+/// The certificates of a system store, for chain building's implicit
+/// trust and intermediate pools.
+pub(super) fn system_certs(name: &str) -> Vec<Vec<u8>> {
+    let key = name.to_uppercase();
+    let store = SYSTEM.lock().unwrap().get(&key).cloned();
+    store.map(|s| all_certs(&s)).unwrap_or_default()
+}
+
 extern "win64" fn CertOpenSystemStoreW(_prov: u64, name: *const u16) -> u64 {
     // SAFETY: NULL or the caller's NUL-terminated name.
     let name = unsafe { path::wide_to_string(name) }.unwrap_or_default();
@@ -285,7 +293,7 @@ extern "win64" fn CertGetNameStringA(ctx: u64, kind: u32, flags: u32, para: *con
         core::ptr::copy_nonoverlapping(bytes.as_ptr(), out, n);
         *out.add(n) = 0;
     }
-    n as u32 + 1
+    bytes.len() as u32 + 1
 }
 
 // ---- signature checks ----------------------------------------------------------------------
@@ -421,6 +429,9 @@ fn master_key(machine: bool) -> Result<[u8; 32], u32> {
             if !crate::ucrt::entropy(&mut k) {
                 return Err(NTE_BAD_DATA);
             }
+            if let Some((dir, _)) = file.rsplit_once('/') {
+                let _ = os_std::fs::create_dir_all(dir);
+            }
             // Exclusive creation: of two processes making the key at once,
             // one writes it and the other reads that one.
             let mode = if machine { 0o644 } else { 0o600 };
@@ -502,7 +513,7 @@ fn blob_keys(master: &[u8; 32], entropy: &[u8]) -> ([u8; 32], [u8; 32]) {
 
 /// Writes a DATA_BLOB of `data` in LocalAlloc memory to `out`.
 fn out_blob(out: u64, data: &[u8]) -> Result<(), u32> {
-    let p = kernel32::heap_alloc(data.len().max(1), false).ok_or(ERROR_NOT_ENOUGH_MEMORY)?;
+    let p = kernel32::heap_alloc(data.len().max(1), true).ok_or(ERROR_NOT_ENOUGH_MEMORY)?;
     // SAFETY: a fresh block of data.len() bytes; `out` is the caller's DATA_BLOB.
     unsafe {
         core::ptr::copy_nonoverlapping(data.as_ptr(), p as *mut u8, data.len());
@@ -530,12 +541,12 @@ extern "win64" fn CryptProtectData(
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
     let machine = flags & CRYPTPROTECT_LOCAL_MACHINE != 0;
-    let master = match master_key(machine) {
+    let mut master = match master_key(machine) {
         Ok(k) => k,
         Err(e) => return fail(e, 0),
     };
     // SAFETY: the caller's DATA_BLOBs and NUL-terminated description.
-    let (mut data, entropy, desc) = unsafe {
+    let (mut data, mut entropy, desc) = unsafe {
         let d: Vec<u8> =
             path::wide_to_string(desc).unwrap_or_default().encode_utf16().flat_map(u16::to_le_bytes).collect();
         (blob_at(input), if entropy == 0 { Vec::new() } else { blob_at(entropy) }, d)
@@ -547,7 +558,7 @@ extern "win64" fn CryptProtectData(
     if !crate::ucrt::entropy(&mut nonce) {
         return fail(NTE_BAD_DATA, 0);
     }
-    let (enc, mac) = blob_keys(&master, &entropy);
+    let (mut enc, mut mac) = blob_keys(&master, &entropy);
     chacha20(&enc, &nonce, &mut data);
     let mut b = Vec::with_capacity(20 + desc.len() + data.len() + 32);
     b.extend_from_slice(MAGIC);
@@ -559,9 +570,17 @@ extern "win64" fn CryptProtectData(
     b.extend_from_slice(&data);
     let tag = hmac(&mac, &[&b]);
     b.extend_from_slice(&tag);
+    crate::bcrypt::zeroize(&mut master);
+    crate::bcrypt::zeroize(&mut entropy);
+    crate::bcrypt::zeroize(&mut enc);
+    crate::bcrypt::zeroize(&mut mac);
+    crate::bcrypt::zeroize(&mut data);
     match out_blob(out, &b) {
         Ok(()) => 1,
-        Err(e) => fail(e, 0),
+        Err(e) => {
+            crate::bcrypt::zeroize(&mut b);
+            fail(e, 0)
+        }
     }
 }
 
@@ -578,7 +597,7 @@ extern "win64" fn CryptUnprotectData(
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
     // SAFETY: the caller's DATA_BLOBs.
-    let (b, entropy) = unsafe { (blob_at(input), if entropy == 0 { Vec::new() } else { blob_at(entropy) }) };
+    let (b, mut entropy) = unsafe { (blob_at(input), if entropy == 0 { Vec::new() } else { blob_at(entropy) }) };
     if b.len() < 20 + 32 || &b[..4] != MAGIC || b[4] != 1 {
         return fail(ERROR_INVALID_DATA, 0);
     }
@@ -586,30 +605,43 @@ extern "win64" fn CryptUnprotectData(
     if 20 + desc_len + 32 > b.len() {
         return fail(ERROR_INVALID_DATA, 0);
     }
-    let master = match master_key(b[5] != 0) {
+    let mut master = match master_key(b[5] != 0) {
         Ok(k) => k,
         Err(e) => return fail(e, 0),
     };
-    let (enc, mac) = blob_keys(&master, &entropy);
+    let (mut enc, mut mac) = blob_keys(&master, &entropy);
     let (body, tag) = b.split_at(b.len() - 32);
     // Compared in constant time.
-    if hmac(&mac, &[body]).iter().zip(tag).fold(0u8, |d, (x, y)| d | (x ^ y)) != 0 {
+    let mac_ok = hmac(&mac, &[body]).iter().zip(tag).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0;
+    crate::bcrypt::zeroize(&mut master);
+    crate::bcrypt::zeroize(&mut entropy);
+    crate::bcrypt::zeroize(&mut enc);
+    if !mac_ok {
+        crate::bcrypt::zeroize(&mut mac);
         return fail(NTE_BAD_DATA, 0);
     }
     let nonce: [u8; 12] = body[8..20].try_into().unwrap();
     let mut data = body[20 + desc_len..].to_vec();
     chacha20(&enc, &nonce, &mut data);
-    if let Err(e) = out_blob(out, &data) {
+    let saved = out_blob(out, &data);
+    crate::bcrypt::zeroize(&mut data);
+    crate::bcrypt::zeroize(&mut mac);
+    if let Err(e) = saved {
         return fail(e, 0);
     }
     if !desc.is_null() {
-        let mut units: Vec<u8> = body[20..20 + desc_len].to_vec();
-        units.extend_from_slice(&[0, 0]);
-        let Some(p) = kernel32::heap_alloc(units.len(), false) else { return fail(ERROR_NOT_ENOUGH_MEMORY, 0) };
-        // SAFETY: a fresh block; the caller's out pointer.
-        unsafe {
-            core::ptr::copy_nonoverlapping(units.as_ptr(), p as *mut u8, units.len());
-            *desc = p;
+        if desc_len == 0 {
+            // SAFETY: the caller's out pointer.
+            unsafe { *desc = 0 };
+        } else {
+            let mut units: Vec<u8> = body[20..20 + desc_len].to_vec();
+            units.extend_from_slice(&[0, 0]);
+            let Some(p) = kernel32::heap_alloc(units.len(), false) else { return fail(ERROR_NOT_ENOUGH_MEMORY, 0) };
+            // SAFETY: a fresh block; the caller's out pointer.
+            unsafe {
+                core::ptr::copy_nonoverlapping(units.as_ptr(), p as *mut u8, units.len());
+                *desc = p;
+            }
         }
     }
     1
@@ -648,12 +680,13 @@ fn protect_memory(data: *mut u8, size: u32, flags: u32) -> i32 {
     if data.is_null() || size % CRYPTPROTECTMEMORY_BLOCK_SIZE != 0 {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
-    let key = match memory_key(flags) {
+    let mut key = match memory_key(flags) {
         Ok(k) => k,
         Err(e) => return fail(e, 0),
     };
     // SAFETY: the caller's `size` bytes.
     chacha20(&key, b"fernt-memory", unsafe { core::slice::from_raw_parts_mut(data, size as usize) });
+    crate::bcrypt::zeroize(&mut key);
     1
 }
 
@@ -663,6 +696,175 @@ extern "win64" fn CryptProtectMemory(data: *mut u8, size: u32, flags: u32) -> i3
 
 extern "win64" fn CryptUnprotectMemory(data: *mut u8, size: u32, flags: u32) -> i32 {
     protect_memory(data, size, flags)
+}
+
+/// Reads a pointer-width field at `at` in the caller's chain structure.
+unsafe fn chain_ptr(base: u64, at: usize, narrow: bool) -> u64 {
+    // SAFETY: the caller's structure has the field.
+    unsafe {
+        if narrow {
+            core::ptr::read_unaligned((base + at as u64) as *const u32) as u64
+        } else {
+            core::ptr::read_unaligned((base + at as u64) as *const u64)
+        }
+    }
+}
+
+fn chain_failure(error: u32, flags: u32) -> u32 {
+    let ignore = (if flags & 1 != 0 { 0x7 } else { 0 })
+        | (flags & 8)
+        | (flags & 32)
+        | (flags & 64)
+        | (flags & 128)
+        | (flags & 0xF00)
+        | (flags & 0x2000);
+    let e = error & !ignore;
+    if e == 0 {
+        return 0;
+    }
+    if e & 0x20 != 0 {
+        0x800B_0109 // CERT_E_UNTRUSTEDROOT
+    } else if e & 0x1_0000 != 0 {
+        0x800B_0112 // CERT_E_UNTRUSTEDCA (partial chain)
+    } else if e & 0x1 != 0 {
+        0x800B_0101 // CERT_E_EXPIRED
+    } else if e & 0x800 != 0 {
+        0x800B_0114 // CERT_E_INVALID_NAME
+    } else if e & 0x10 != 0 {
+        0x800B_0110 // CERT_E_WRONG_USAGE
+    } else if e & 0x400 != 0 || e & 0x100 != 0 {
+        0x8009_60F0 // CERT_E_INVALID_EXTENSION
+    } else if e & 0x8 != 0 {
+        0x8009_6010 // TRUST_E_BAD_DIGEST
+    } else if e & 0x4_000_000 != 0 {
+        0x800B_010C // CERT_E_REVOKED
+    } else if e & 0x40 != 0 {
+        0x800B_010E // CERT_E_REVOCATION_FAILURE
+    } else {
+        0x800B_0109
+    }
+}
+
+fn dns_match(pattern: &str, host: &str) -> bool {
+    let pattern = pattern.trim_end_matches('.').to_ascii_lowercase();
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if pattern == host {
+        return true;
+    }
+    match pattern.strip_prefix("*.") {
+        Some(rest) => {
+            let mut parts = host.splitn(2, '.');
+            let _first = parts.next();
+            parts.next().is_some_and(|suffix| suffix == rest && !suffix.is_empty())
+        }
+        None => false,
+    }
+}
+
+/// CertVerifyCertificateChainPolicy: maps the chain's trust status to the
+/// CERT_CHAIN_POLICY_STATUS error and, for the SSL policy, checks the server
+/// name against the end certificate's DNS names.
+extern "win64" fn CertVerifyCertificateChainPolicy(
+    policy: *const u8,
+    chain: u64,
+    para: *const u8,
+    status: *mut u8,
+) -> i32 {
+    if chain == 0 || status.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let narrow = crate::wow64::is_active();
+    let w = if narrow { 4 } else { 8 };
+    // SAFETY: the caller's CERT_CHAIN_POLICY_STATUS; preserve cbSize.
+    let status_size = unsafe { core::ptr::read_unaligned(status as *const u32) };
+    if status_size != 0 && status_size < (if narrow { 20 } else { 24 }) {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let policy_id = {
+        // Predefined policy OIDs are small integer constants cast to PCSTR.
+        let p = policy as u64;
+        if p != 0 && p <= 12 {
+            p
+        } else if p != 0 {
+            // Support the dotted SSL policy OID string form.
+            let s = c_string(p);
+            if s == "1.3.6.1.4.1.311.60.2.1" || s == "2.5.29.32.0" {
+                1
+            } else {
+                return fail(ERROR_INVALID_PARAMETER, 0);
+            }
+        } else {
+            return fail(ERROR_INVALID_PARAMETER, 0);
+        }
+    };
+    let flags = if para.is_null() {
+        0u32
+    } else {
+        // SAFETY: CERT_CHAIN_POLICY_PARA starts with cbSize, dwFlags.
+        unsafe {
+            let cb = core::ptr::read_unaligned(para as *const u32);
+            if cb >= 8 {
+                core::ptr::read_unaligned(para.add(4) as *const u32)
+            } else {
+                0
+            }
+        }
+    };
+    // SAFETY: the chain context has TrustStatus at offsets 4 and 8.
+    let chain_error = unsafe { core::ptr::read_unaligned((chain + 4) as *const u32) };
+    let mut error = chain_failure(chain_error, flags);
+    if policy_id == 4 && error == 0 && !para.is_null() {
+        // SAFETY: CERT_CHAIN_POLICY_PARA's pvExtraPolicyPara.
+        let extra = unsafe { chain_ptr(para as u64, 8, narrow) };
+        if extra != 0 {
+            // HTTPSPolicyCallbackData/SSL_EXTRA_*: cbSize (0), dwAuthType (4),
+            // fdwChecks (8), pwszServerName pointer (16 on x64).
+            let server_ptr = unsafe {
+                if narrow {
+                    chain_ptr(extra, 12, narrow)
+                } else {
+                    chain_ptr(extra, 16, narrow)
+                }
+            };
+            if server_ptr != 0 {
+                // SAFETY: a NUL-terminated server name.
+                let server = unsafe { path::wide_to_string(server_ptr as *const u16) }.unwrap_or_default();
+                if !server.is_empty() {
+                    // End certificate context: rgpChain[0]->rgpElement[0]->pCertContext.
+                    let chains = unsafe { chain_ptr(chain, 16, narrow) };
+                    let simple = if chains != 0 { unsafe { chain_ptr(chains, 0, narrow) } } else { 0 };
+                    let elements = if simple != 0 { unsafe { chain_ptr(simple, 16, narrow) } } else { 0 };
+                    let element = if elements != 0 { unsafe { chain_ptr(elements, 0, narrow) } } else { 0 };
+                    let cert = if element != 0 { unsafe { chain_ptr(element, w, narrow) } } else { 0 };
+                    if let Some(der) = (cert != 0).then(|| context_der(cert)).flatten() {
+                        if let Ok(c) = parse_cert(&der) {
+                            let names = alt_names(&c, 2);
+                            let names = if names.is_empty() {
+                                let cn = cert_name(&c, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, core::ptr::null());
+                                if cn.is_empty() {
+                                    Vec::new()
+                                } else {
+                                    alloc::vec![cn]
+                                }
+                            } else {
+                                names
+                            };
+                            if !names.is_empty() && !names.iter().any(|n| dns_match(n, &server)) {
+                                error = 0x800B_010F; // CERT_E_CN_NO_MATCH
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // SAFETY: write dwError/lChainIndex/lElementIndex; leave pvExtra as-is.
+    unsafe {
+        core::ptr::write_unaligned((status as *mut u32).add(1), error);
+        core::ptr::write_unaligned((status as *mut i32).add(2), 0);
+        core::ptr::write_unaligned((status as *mut i32).add(3), if error == 0 { -1 } else { 0 });
+    }
+    1
 }
 
 pub(super) fn exports() -> Vec<(&'static str, u64)> {
@@ -682,5 +884,6 @@ pub(super) fn exports() -> Vec<(&'static str, u64)> {
         CryptUnprotectData,
         CryptProtectMemory,
         CryptUnprotectMemory,
+        CertVerifyCertificateChainPolicy,
     ]
 }

@@ -1352,6 +1352,100 @@ extern "win64" fn GetSystemWindowsDirectoryW(buf: *mut u16, size: u32) -> u32 {
     GetWindowsDirectoryW(buf, size)
 }
 
+extern "win64" fn GetSystemWindowsDirectoryA(buf: *mut u8, size: u32) -> u32 {
+    kernel32::out_a("C:\\FerNT", buf, size)
+}
+
+extern "win64" fn GetSystemWow64DirectoryW(buf: *mut u16, size: u32) -> u32 {
+    kernel32::out_w("C:\\FerNT\\SysWOW64", buf, size)
+}
+
+extern "win64" fn GetSystemWow64DirectoryA(buf: *mut u8, size: u32) -> u32 {
+    kernel32::out_a("C:\\FerNT\\SysWOW64", buf, size)
+}
+
+/// Per-thread WOW64 file system redirection state. FerNT has one System32
+/// (and a SysWOW64 directory for 32-bit installers), so toggling the flag
+/// is accepted and kept, without changing path lookup.
+static FS_REDIRECT_DISABLED: Mutex<alloc::collections::BTreeMap<u32, bool>> =
+    Mutex::new(alloc::collections::BTreeMap::new());
+
+extern "win64" fn Wow64DisableWow64FsRedirection(old: *mut u8) -> i32 {
+    if old.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let tid = teb::current_tid() as u32;
+    let mut g = FS_REDIRECT_DISABLED.lock().unwrap();
+    let prev = *g.get(&tid).unwrap_or(&false);
+    g.insert(tid, true);
+    drop(g);
+    // SAFETY: the caller passes a pointer for BOOL/PVOID-sized old state.
+    unsafe {
+        if crate::wow64::is_active() {
+            *(old as *mut u32) = prev as u32;
+        } else {
+            *(old as *mut u64) = prev as u64;
+        }
+    }
+    1
+}
+
+extern "win64" fn Wow64RevertWow64FsRedirection(old: u64) -> i32 {
+    let tid = teb::current_tid() as u32;
+    let mut g = FS_REDIRECT_DISABLED.lock().unwrap();
+    if old != 0 {
+        g.insert(tid, true);
+    } else {
+        g.remove(&tid);
+    }
+    1
+}
+
+extern "win64" fn Wow64EnableWow64FsRedirection(enable: u8) -> i32 {
+    let tid = teb::current_tid() as u32;
+    let mut g = FS_REDIRECT_DISABLED.lock().unwrap();
+    if enable != 0 {
+        g.remove(&tid);
+    } else {
+        g.insert(tid, true);
+    }
+    1
+}
+
+extern "win64" fn SearchPathA(
+    dirs: *const u8,
+    file: *const u8,
+    ext: *const u8,
+    size: u32,
+    buf: *mut u8,
+    part: *mut *mut u8,
+) -> u32 {
+    // SAFETY: NULL or NUL-terminated strings from the caller.
+    let (d, f, e) = unsafe { (path::ansi_to_wide(dirs), path::ansi_to_wide(file), path::ansi_to_wide(ext)) };
+    let ptr = |x: &Option<Vec<u16>>| x.as_ref().map_or(core::ptr::null(), |v| v.as_ptr());
+    let mut w = alloc::vec![0u16; 4096];
+    let n = SearchPathW(ptr(&d), ptr(&f), ptr(&e), w.len() as u32, w.as_mut_ptr(), core::ptr::null_mut());
+    if n == 0 {
+        return 0;
+    }
+    let full = String::from_utf16_lossy(&w[..n as usize]);
+    let bytes = full.as_bytes();
+    if buf.is_null() || (size as usize) <= bytes.len() {
+        return bytes.len() as u32 + 1;
+    }
+    // SAFETY: the caller's buffer of size bytes.
+    unsafe {
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, bytes.len());
+        *buf.add(bytes.len()) = 0;
+        if !part.is_null() {
+            let at = bytes.iter().rposition(|&c| c == b'\\').map_or(0, |i| i + 1);
+            *part = buf.add(at);
+        }
+    }
+    teb::set_last_error(ERROR_SUCCESS);
+    bytes.len() as u32
+}
+
 pub(crate) extern "win64" fn ExpandEnvironmentStringsW(src: *const u16, dst: *mut u16, size: u32) -> u32 {
     // SAFETY: a NUL-terminated string.
     let Some(s) = (unsafe { path::wide_to_string(src) }) else { return fail(ERROR_INVALID_PARAMETER, 0) };
@@ -1528,7 +1622,7 @@ pub fn ntdll_exports() -> Vec<(&'static str, u64)> {
 }
 
 pub fn exports() -> Vec<(&'static str, u64)> {
-    export_table![
+    let mut e = export_table![
         GetSystemTime,
         SystemTimeToFileTime,
         QueryUnbiasedInterruptTime,
@@ -1577,6 +1671,13 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         GetWindowsDirectoryW,
         GetWindowsDirectoryA,
         GetSystemWindowsDirectoryW,
+        GetSystemWindowsDirectoryA,
+        GetSystemWow64DirectoryW,
+        GetSystemWow64DirectoryA,
+        Wow64DisableWow64FsRedirection,
+        Wow64RevertWow64FsRedirection,
+        Wow64EnableWow64FsRedirection,
+        SearchPathA,
         ExpandEnvironmentStringsW,
         DebugBreak,
         AttachConsole,
@@ -1584,5 +1685,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         SetDllDirectoryW,
         SetDllDirectoryA,
         CreateSemaphoreExW,
-    ]
+    ];
+    e.extend(crate::ini::extra_exports());
+    e
 }

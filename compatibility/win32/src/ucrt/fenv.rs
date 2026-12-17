@@ -111,6 +111,197 @@ extern "win64" fn _fpreset() {
     set_mxcsr(0x1f80);
 }
 
+// ---- C99 fenv interface --------------------------------------------------------------
+
+#[repr(C)]
+struct Fenv {
+    ctl: u32,
+    stat: u32,
+}
+
+fn fe_to_mx(bits: u32) -> u32 {
+    let mut m = 0u32;
+    for (public, bit) in MAP {
+        if bits & public != 0 {
+            m |= 1 << bit;
+        }
+    }
+    m
+}
+
+fn mx_to_fe(bits: u32) -> u32 {
+    let mut f = 0u32;
+    for (public, bit) in MAP {
+        if bits & (1 << bit) != 0 {
+            f |= public;
+        }
+    }
+    f
+}
+
+fn read_env(p: *const Fenv) -> Option<(u32, u32)> {
+    if p.is_null() {
+        return None;
+    }
+    // SAFETY: caller's fenv_t.
+    let e = unsafe { core::ptr::read_unaligned(p) };
+    Some((e.ctl, e.stat))
+}
+
+extern "win64" fn fetestexcept(except: i32) -> i32 {
+    let fl = mx_to_fe(mxcsr() & 0x3f);
+    (fl & except as u32) as i32
+}
+
+extern "win64" fn feclearexcept(except: i32) -> i32 {
+    let clear = fe_to_mx(except as u32) & 0x3f;
+    set_mxcsr(mxcsr() & !clear);
+    0
+}
+
+extern "win64" fn feraiseexcept(except: i32) -> i32 {
+    let set = fe_to_mx(except as u32) & 0x3f;
+    set_mxcsr(mxcsr() | set);
+    0
+}
+
+extern "win64" fn fegetexceptflag(out: *mut u32, except: i32) -> i32 {
+    if out.is_null() {
+        return -1;
+    }
+    let fl = mx_to_fe(mxcsr() & 0x3f) & except as u32;
+    // SAFETY: caller's flag output.
+    unsafe { core::ptr::write_unaligned(out, fl) };
+    0
+}
+
+extern "win64" fn fesetexceptflag(flags: *const u32, except: i32) -> i32 {
+    if flags.is_null() {
+        return -1;
+    }
+    // SAFETY: caller's flag input.
+    let v = unsafe { core::ptr::read_unaligned(flags) };
+    let mask = fe_to_mx(except as u32) & 0x3f;
+    let bits = fe_to_mx(v) & mask;
+    set_mxcsr((mxcsr() & !mask) | bits);
+    0
+}
+
+extern "win64" fn fegetenv(out: *mut Fenv) -> i32 {
+    if out.is_null() {
+        return -1;
+    }
+    let v = mxcsr();
+    // SAFETY: caller's fenv_t.
+    unsafe { core::ptr::write_unaligned(out, Fenv { ctl: v & !0x3f, stat: v & 0x3f }) };
+    0
+}
+
+extern "win64" fn fesetenv(env: *const Fenv) -> i32 {
+    match read_env(env) {
+        None => set_mxcsr(0x1f80),
+        Some((ctl, stat)) => set_mxcsr((ctl & !0x3f) | (stat & 0x3f)),
+    }
+    0
+}
+
+extern "win64" fn feholdexcept(out: *mut Fenv) -> i32 {
+    if out.is_null() {
+        return -1;
+    }
+    let v = mxcsr();
+    // SAFETY: caller's fenv_t.
+    unsafe { core::ptr::write_unaligned(out, Fenv { ctl: v & !0x3f, stat: v & 0x3f }) };
+    // Mask all exceptions and clear the raised flags, keeping rounding and
+    // flush-to-zero controls.
+    set_mxcsr((v & !0x3f) | 0x1f80);
+    0
+}
+
+extern "win64" fn feupdateenv(env: *const Fenv) -> i32 {
+    let raised = mxcsr() & 0x3f;
+    match read_env(env) {
+        None => set_mxcsr(0x1f80 | raised),
+        Some((ctl, stat)) => set_mxcsr((ctl & !0x3f) | ((stat & 0x3f) | raised)),
+    }
+    0
+}
+
+static FMA3_ENABLE: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(0);
+
+extern "win64" fn _get_FMA3_enable() -> i32 {
+    FMA3_ENABLE.load(Ordering::SeqCst)
+}
+
+extern "win64" fn _set_FMA3_enable(enable: i32) -> i32 {
+    FMA3_ENABLE.swap((enable != 0) as i32, Ordering::SeqCst)
+}
+
+extern "win64" fn _set_controlfp(new: u32, mask: u32) {
+    let _ = _controlfp(new, mask);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounding_and_exception_flags() {
+        _fpreset();
+        assert_eq!(fegetround(), 0);
+        assert_eq!(fesetround(0x200), 0);
+        assert_eq!(fegetround(), 0x200);
+        assert_ne!(fesetround(1), 0);
+        assert_eq!(fegetround(), 0x200);
+        _fpreset();
+
+        set_mxcsr(mxcsr() | 0x1);
+        assert_eq!(fetestexcept(0x10), 0x10);
+        assert_eq!(feclearexcept(0x10), 0);
+        assert_eq!(fetestexcept(0x10), 0);
+
+        let mut fl = 0u32;
+        set_mxcsr(mxcsr() | 0x4); // divide by zero
+        assert_eq!(fegetexceptflag(&mut fl, 0xffff), 0);
+        assert_ne!(fl & 0x8, 0);
+        assert_eq!(feclearexcept(0xffff), 0);
+        assert_eq!(fesetexceptflag(&fl, 0xffff), 0);
+        assert_ne!(fetestexcept(0x8), 0);
+        _fpreset();
+
+        let mut env = Fenv { ctl: 0, stat: 0 };
+        assert_eq!(fegetenv(&mut env), 0);
+        assert_eq!(feholdexcept(&mut env), 0);
+        set_mxcsr(mxcsr() | (1 << 4)); // underflow status bit
+        assert_eq!(feupdateenv(&env), 0);
+        assert_ne!(fetestexcept(0x2), 0);
+        assert_eq!(fesetenv(core::ptr::null()), 0);
+        assert_eq!(fetestexcept(0xffff), 0);
+        _fpreset();
+    }
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
-    export_table![_control87, _controlfp, _controlfp_s, fegetround, fesetround, _statusfp, _clearfp, _fpreset]
+    export_table![
+        _control87,
+        _controlfp,
+        _controlfp_s,
+        fegetround,
+        fesetround,
+        _statusfp,
+        _clearfp,
+        _fpreset,
+        fetestexcept,
+        feclearexcept,
+        feraiseexcept,
+        fegetexceptflag,
+        fesetexceptflag,
+        fegetenv,
+        fesetenv,
+        feholdexcept,
+        feupdateenv,
+        _set_controlfp,
+        _get_FMA3_enable,
+        _set_FMA3_enable,
+    ]
 }

@@ -814,10 +814,18 @@ impl Xhci {
     }
 
     /// Stops a command the controller did not complete (xHCI 4.6.1.2).
+    /// The abort request is written back with the ring pointer and flags
+    /// preserved: writing only CA would clear CRCR's ring address.
     fn abort_command(&mut self) {
         let crcr = self.op(op::CRCR);
-        self.mmio.w64(crcr, regs::crcr::CA);
+        let v = self.mmio.r64(crcr);
+        self.mmio.w64(crcr, v | regs::crcr::CA);
         let stopped = self.poll_until(COMMAND_TIMEOUT_MS, |h| h.mmio.r64(crcr) & regs::crcr::CRR == 0);
+        if stopped {
+            // Clear the command abort request once the controller stopped.
+            let v = self.mmio.r64(crcr);
+            self.mmio.w64(crcr, v & !regs::crcr::CA);
+        }
         kprintln!("xhci{}: command timed out; ring {}", self.index, if stopped { "stopped" } else { "did not stop" });
         self.pump();
     }

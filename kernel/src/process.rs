@@ -1364,9 +1364,50 @@ pub fn shared_key(addr: u64) -> Option<(usize, u64)> {
         return None;
     }
     let pid = sched::current_pid();
+    let epoch = SHARED_KEY_EPOCH.load(Ordering::Acquire);
+    // Interrupts are disabled while the per-CPU slot is read or written:
+    // a preemption in between could migrate this thread and let another
+    // thread overwrite the slot it is still reading.
+    let were = cpu::interrupts_enabled();
+    cpu::disable_interrupts();
+    {
+        let cache = &SHARED_KEY_CACHE[crate::smp::index()];
+        if cache.epoch.load(Ordering::Acquire) == epoch && cache.pid.load(Ordering::Relaxed) == pid {
+            let base = cache.base.load(Ordering::Relaxed);
+            if addr >= base && addr < cache.end.load(Ordering::Relaxed) {
+                let object = cache.object.load(Ordering::Relaxed) as usize;
+                let offset = cache.offset.load(Ordering::Relaxed);
+                if were {
+                    cpu::enable_interrupts();
+                }
+                return Some((object, offset + (addr - base)));
+            }
+        }
+    }
+    if were {
+        cpu::enable_interrupts();
+    }
     let index = SHARED_KEYS.lock();
     let (&(_, base), &(object, offset, pages)) = index.range((pid, 0)..=(pid, addr)).next_back()?;
-    (addr < base + pages * PAGE_SIZE).then(|| (object, offset + (addr - base)))
+    let end = base + pages * PAGE_SIZE;
+    if addr >= end {
+        return None;
+    }
+    drop(index);
+    // The epoch captured before the index lookup invalidates this entry if
+    // the mapping changed meanwhile; the current CPU slot is selected again.
+    cpu::disable_interrupts();
+    let cache = &SHARED_KEY_CACHE[crate::smp::index()];
+    cache.pid.store(pid, Ordering::Relaxed);
+    cache.base.store(base, Ordering::Relaxed);
+    cache.end.store(end, Ordering::Relaxed);
+    cache.object.store(object as u64, Ordering::Relaxed);
+    cache.offset.store(offset, Ordering::Relaxed);
+    cache.epoch.store(epoch, Ordering::Release);
+    if were {
+        cpu::enable_interrupts();
+    }
+    Some((object, offset + (addr - base)))
 }
 
 /// Every process's shared mappings as (pid, base) -> (object, offset of the
@@ -1377,15 +1418,56 @@ pub fn shared_key(addr: u64) -> Option<(usize, u64)> {
 /// Zen profile). Lock order: process memory, then this index.
 static SHARED_KEYS: IrqSpinLock<BTreeMap<(Pid, u64), (usize, u64, u64)>> = IrqSpinLock::new(BTreeMap::new());
 static HAS_SHARED_KEYS: AtomicBool = AtomicBool::new(false);
+/// Bumped under the index lock on every mapping change.
+static SHARED_KEY_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+/// Last shared mapping looked up on a CPU, so a futex on the same view does
+/// not take the global index lock on every wait and wake. Shared mappings
+/// (Windows sections, SRW-lock words) stay mapped for long stretches and are
+/// polled far more often than the mapping set changes.
+#[repr(align(64))]
+struct SharedKeyCache {
+    pid: AtomicU64,
+    base: AtomicU64,
+    end: AtomicU64,
+    object: AtomicU64,
+    offset: AtomicU64,
+    epoch: AtomicU64,
+}
+
+impl SharedKeyCache {
+    const fn new() -> Self {
+        Self {
+            pid: AtomicU64::new(0),
+            base: AtomicU64::new(0),
+            end: AtomicU64::new(0),
+            object: AtomicU64::new(0),
+            offset: AtomicU64::new(0),
+            epoch: AtomicU64::new(0),
+        }
+    }
+}
+
+static SHARED_KEY_CACHE: [SharedKeyCache; crate::smp::MAX_CPUS] =
+    [const { SharedKeyCache::new() }; crate::smp::MAX_CPUS];
+
+fn shared_keys_changed() {
+    SHARED_KEY_EPOCH.fetch_add(1, Ordering::AcqRel);
+}
 
 fn shared_keys_add(pid: Pid, base: u64, shm: &SharedMemory, pages: u64) {
     let (object, offset) = shm.key(0);
-    SHARED_KEYS.lock().insert((pid, base), (object, offset, pages));
+    let mut index = SHARED_KEYS.lock();
+    index.insert((pid, base), (object, offset, pages));
+    shared_keys_changed();
+    drop(index);
     HAS_SHARED_KEYS.store(true, Ordering::Release);
 }
 
 fn shared_keys_remove(pid: Pid, base: u64) {
-    SHARED_KEYS.lock().remove(&(pid, base));
+    let mut index = SHARED_KEYS.lock();
+    index.remove(&(pid, base));
+    shared_keys_changed();
 }
 
 fn shared_keys_clear(pid: Pid) {
@@ -1394,6 +1476,7 @@ fn shared_keys_clear(pid: Pid) {
     for b in bases {
         index.remove(&(pid, b));
     }
+    shared_keys_changed();
 }
 
 /// Where views of shared memory and file sections start: on 64 KiB
@@ -2657,6 +2740,12 @@ pub fn current_identity() -> (Cred, String) {
     let pid = sched::current_pid();
     let t = TABLE.lock();
     t.procs.get(&pid).map_or((Cred::ROOT, String::from("/")), |p| (p.cred, p.cwd.clone()))
+}
+
+/// Credentials of the calling process without cloning its working directory.
+pub fn current_cred() -> Cred {
+    let pid = sched::current_pid();
+    TABLE.lock().procs.get(&pid).map_or(Cred::ROOT, |p| p.cred)
 }
 
 /// Takes one snapshot of the current process's identity and path policy.
