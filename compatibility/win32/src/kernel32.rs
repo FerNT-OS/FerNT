@@ -4135,8 +4135,7 @@ pub(crate) fn create_mutex(owned: bool, name: Option<String>) -> u64 {
         }
     }
     teb::set_last_error(ERROR_SUCCESS);
-    let owner = if owned { (teb::current_tid() as u32, 1) } else { (0, 0) };
-    let h = objects::insert(Object::Mutex(MutexObj::new(owner, name.clone())));
+    let h = objects::insert(Object::Mutex(MutexObj::new(owned, name.clone())));
     // Other processes find a named mutex through the namespace.
     if let Some(n) = name.as_deref() {
         crate::namespace::register(n, crate::namespace::Kind::Mutex, h);
@@ -4205,11 +4204,7 @@ pub(crate) extern "win64" fn CreateSemaphoreA(attributes: u64, initial: i32, max
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
     teb::set_last_error(ERROR_SUCCESS);
-    finish_sync(
-        objects::insert(Object::Semaphore(Arc::new(SemaphoreObj { count: Mutex::new(initial), max }))),
-        inherit,
-        sd,
-    )
+    finish_sync(objects::insert(Object::Semaphore(SemaphoreObj::new(initial, max))), inherit, sd)
 }
 
 extern "win64" fn CreateSemaphoreW(sa_: u64, initial: i32, max: i32, _name: *const u16) -> u64 {
@@ -4256,16 +4251,13 @@ fn CreateSemaphoreEx_common(attributes: u64, initial: i32, max: i32, flags: u32,
 
 extern "win64" fn ReleaseSemaphore(h: u64, n: i32, prev: *mut i32) -> Bool {
     let Some(Object::Semaphore(s)) = objects::get(h) else { return fail(ERROR_INVALID_HANDLE, FALSE) };
-    {
-        let mut c = s.count.lock().unwrap();
-        if n <= 0 || *c + n > s.max {
-            return fail(298, FALSE); // ERROR_TOO_MANY_POSTS
-        }
-        if !prev.is_null() {
-            // SAFETY: the caller's out pointer.
-            unsafe { *prev = *c };
-        }
-        *c += n;
+    let old = match s.release(n) {
+        Ok(old) => old,
+        Err(e) => return fail(e, FALSE), // ERROR_TOO_MANY_POSTS (298)
+    };
+    if !prev.is_null() {
+        // SAFETY: the caller's out pointer.
+        unsafe { *prev = old };
     }
     objects::signal_all();
     TRUE

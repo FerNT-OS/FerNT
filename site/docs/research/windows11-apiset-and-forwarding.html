@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#07111f">
+  <meta name="description" content="Windows 11: API set schema and export forwarding (loader inputs) — FerNT documentation">
+  <title>Windows 11: API set schema and export forwarding (loader inputs) · FerNT documentation</title>
+  <link rel="icon" type="image/png" href="../../assets/mark.png">
+  <script>
+    (() => {
+      const choice = localStorage.getItem('fernt.theme') || 'system';
+      document.documentElement.dataset.theme = choice === 'dark' || (choice === 'system' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+      document.documentElement.dataset.bsTheme = document.documentElement.dataset.theme;
+      const storedLang = localStorage.getItem('fernt.lang');
+      const lang = storedLang || ((navigator.language || '').toLowerCase().startsWith('pl') ? 'pl' : 'en');
+      document.documentElement.lang = lang;
+    })();
+  </script>
+  <link rel="stylesheet" href="../../style.css?v=fernt-7">
+  <script src="../../script.js?v=fernt-7" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="a11y.skip">Skip to content</a>
+<header class="topbar-wrap">
+    <div class="topbar">
+      <a class="topbar-brand" href="../../index.html" aria-label="FerNT home">
+        <img src="../../assets/mark.png" alt="" width="26" height="26">
+        <span>FerNT</span>
+      </a>
+      <button class="nav-toggle" id="nav-toggle" type="button" aria-controls="site-nav" aria-expanded="false" data-i18n="nav.menu">Menu</button>
+      <nav id="site-nav" class="site-nav" aria-label="Main navigation" data-i18n-aria="a11y.nav">
+        <div class="nav-primary">
+          <a href="../../index.html#about" data-i18n="nav.system">System</a>
+          <a href="../../index.html#winparity" data-i18n="nav.parity">Win Parity</a>
+          <a href="../../index.html#showcase" data-i18n="nav.showcase">Showcase</a>
+          <a href="../../index.html#download" data-i18n="nav.download">Download</a>
+          <a href="../../index.html#get-started" data-i18n="nav.start">Get started</a>
+        </div>
+        <div class="nav-secondary">
+          <a href="../../docs/roadmap.html" data-i18n="nav.roadmap">Roadmap</a>
+          <a href="../index.html" aria-current="page" data-i18n="nav.docs">Docs</a>
+        </div>
+      </nav>
+      <div class="topbar-controls">
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.theme">Theme</span>
+          <select id="theme-choice" aria-label="Theme">
+            <option value="system" data-i18n="theme.system">System</option>
+            <option value="light" data-i18n="theme.light">Light</option>
+            <option value="dark" data-i18n="theme.dark">Dark</option>
+          </select>
+        </label>
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.language">Language</span>
+          <select id="language-choice" aria-label="Language">
+            <option value="en" lang="en">EN</option>
+            <option value="pl" lang="pl">PL</option>
+          </select>
+        </label>
+      </div>
+      <a class="btn topbar-cta" href="https://github.com/sponsors/v3nn7" data-i18n="nav.support">Support</a>
+    </div>
+  </header>
+  <main id="main">
+<div class="site-width docs-layout">
+      <aside class="docs-sidebar" aria-label="Documentation">
+        <p class="docs-crumb"><a href="../../index.html">FerNT</a> · <a href="../index.html" data-i18n="nav.docs">Docs</a></p>
+        <h2 class="docs-side-title" data-i18n="docs.contents">Documentation</h2><ul class="docs-side-list"><li><a href="../overview.html">FerNT: detailed overview</a></li><li><a href="../architecture.html">Architecture</a></li><li><a href="../kernel.html">Kernel</a></li><li><a href="../boot-protocol.html">Boot protocol (BootInfo v3)</a></li><li><a href="../storage.html">Storage and file systems</a></li><li><a href="../memory.html">Memory management</a></li><li><a href="../process-memory-locks.html">Per-process mapping locks</a></li><li><a href="../syscall-abi.html">System call ABI (version 14)</a></li><li><a href="../user-exceptions.html">Resumable user exceptions</a></li><li><a href="../graphics.html">Graphics, input and the desktop</a></li><li><a href="../installer.html">FerNT Setup (installer)</a></li><li><a href="../packages.html">Packages</a></li><li><a href="../windows-compatibility.html">Windows compatibility</a></li><li><a href="../win-parity.html">Win Parity Check</a></li><li><a href="../pe-loader.html">PE32+ parser and loader</a></li><li><a href="../wow64.html">32-bit (PE32) Windows programs: plan and status</a></li><li><a href="../interrupts.html">Wired interrupts through the I/O APIC</a></li><li><a href="../i2c-hid.html">HID over I2C</a></li><li><a href="../lan-sharing.html">Local names and file sharing</a></li><li><a href="../rust-std.html">FerNT Std and Rust std</a></li><li><a href="../cpp-interop.html">C++23 interoperability</a></li><li><a href="../testing.html">Testing</a></li><li><a href="../roadmap.html">Roadmap</a></li></ul><h2 class="docs-side-title" data-i18n="docs.research">Research notes</h2><ul class="docs-side-list"><li><a href="amd-display.html">Native AMD DCN modesetting</a></li><li><a href="browser-sandbox-design.html">Browser content sandbox: implementation notes</a></li><li><a href="gpu-drivers.html">AMD and NVIDIA GPU drivers (firmware and bring-up status)</a></li><li><a href="performance-profile.html">Zen performance profile (2026-10-30)</a></li><li><a href="windows11-apiset-and-forwarding.html" aria-current="page">Windows 11: API set schema and export forwarding (loader inputs)</a></li><li><a href="zen-bringup.html">Zen Browser Windows x64 bring-up</a></li><li><a href="zen-ucrt-completion.html">Zen: extended UCRT imports</a></li></ul>
+      </aside>
+      <article class="doc-prose">
+        <p class="stack-step">Research</p>
+        <h1>Windows 11: API set schema and export forwarding (loader inputs)</h1>
+        <p class="doc-meta"><span data-i18n="docs.updated">Updated</span> 2026-12-15 · <a href="https://github.com/FerNT-OS/FerNT/blob/main/docs/research/windows11-apiset-and-forwarding.md"><span data-i18n="docs.source">Source on GitHub</span></a></p>
+        <nav class="doc-toc" aria-label="On this page" data-i18n-aria="docs.onThisPage"><h2 data-i18n="docs.onThisPage">On this page</h2><ul><li><a href="#api-set-schema">API set schema</a></li><li><a href="#export-forwarding">Export forwarding</a></li><li><a href="#consequences-for-the-fernt-pe-loader-design-not-yet-implemented">Consequences for the FerNT PE loader (design, not yet implemented)</a></li><li><a href="#not-covered">Not covered</a></li></ul></nav>
+        <p>First, light pass of the Windows 11 research that was deferred earlier. It answers two questions the future FerNT PE32+ loader depends on: how <code>api-ms-win-*</code> / <code>ext-ms-win-*</code> import names resolve to real DLLs, and how much of the Win32 surface kernel32 actually implements versus forwards.</p><p>Method: the host's own files were only <strong>read</strong> (never executed or copied into the repository). REA confirmed the identity of the schema file (<code>open_binary</code>: PE, x86-64, SHA-256 <code>568c72f6216d83a716d6fa9bec59ae8d93e6728062d969ac362013f3910c0007</code>); no native disassembler provider is configured on this host and none was needed. The data was decoded with FerNT's own PE parser and a format reader written for this purpose: <code>cargo run -p fernt-pe --example apiset-dump -- &lt;apisetschema.dll&gt; [dll...]</code>. No Microsoft code was decompiled or reproduced; what follows are facts about data formats and export tables.</p><p>Host: Windows 11 build 26300; <code>apisetschema.dll</code> and <code>kernel32.dll</code> file version 10.0.26100.9549.</p><h2 id="api-set-schema">API set schema</h2><p>Observed:</p><ul><li>The schema lives in the <code>.apiset</code> section of <code>apisetschema.dll</code> as a namespace with <strong>version 6</strong>, 171 272 bytes, <strong>985 API sets</strong> (364 <code>api-ms-*</code>, 621 <code>ext-ms-*</code>), hash factor 31.</li><li>Layout (offsets relative to the namespace start, little-endian): header (version, size, flags, count, entry offset, hash offset, hash factor); 24-byte entries (flags, name offset/length, hashed length, value offset, value count); 20-byte values (flags, importer-name offset/length, host-name offset/length); 8-byte hash records (hash, entry index). Names are UTF-16LE, stored without <code>.dll</code>.</li><li>The hashed length covers the name <strong>without its last version component</strong>: <code>api-ms-win-core-file-l1-2-5</code> hashes the 25 characters of <code>api-ms-win-core-file-l1-2</code>. Recomputing <code>h = h * 31 + c</code> over the lower-cased hashed part finds <strong>all 985</strong> entries in the hash table, so a loader can look up any minor revision of a contract by binary search on the hash.</li><li>Each set lists a default host (empty importer name) and optional importer-specific hosts. <strong>6</strong> sets have one: five <code>api-ms-win-core-*</code> contracts map to <code>kernel32.dll</code> by default but to <code>kernelbase.dll</code> when imported by kernel32 itself (which avoids kernel32 importing from itself), and <code>ext-ms-win-kernel32-errorhandling-l1-1-0</code> maps to <code>faultrep.dll</code> for kernel32.</li><li><strong>139</strong> sets have no host on this edition (<code>ext-ms-*</code> extensions for components that are not installed); imports through them must fail cleanly (or resolve to FerNT stubs that report the absence).</li><li>Most common default hosts among 285 distinct ones: kernelbase.dll 125, user32.dll 82, kernel32.dll 45, advapi32.dll 37, sechost.dll 25, gdi32full.dll 16, shcore.dll 16, kernel.appcore.dll 15, ucrtbase.dll 15 (all <code>api-ms-win-crt-*</code>), windows.storage.dll 15, win32kfull.sys 14, combase.dll 13.</li></ul><h2 id="export-forwarding">Export forwarding</h2><div class="table-wrap"><table><thead><tr><th style="text-align:left">DLL</th><th style="text-align:left">Exports</th><th style="text-align:left">Implemented in the DLL</th><th style="text-align:left">Forwarded</th><th style="text-align:left">Main forwarding targets</th></tr></thead><tbody><tr><td style="text-align:left">ntdll.dll</td><td style="text-align:left">2 523</td><td style="text-align:left">2 523</td><td style="text-align:left">0</td><td style="text-align:left">—</td></tr><tr><td style="text-align:left">kernelbase.dll</td><td style="text-align:left">2 037</td><td style="text-align:left">1 933</td><td style="text-align:left">104</td><td style="text-align:left">ntdll 104</td></tr><tr><td style="text-align:left">kernel32.dll</td><td style="text-align:left">1 698</td><td style="text-align:left">1 487</td><td style="text-align:left">211</td><td style="text-align:left">ntdll 77, kernelbase 52, API sets 82 (e.g. <code>api-ms-win-core-ioring-l1-1-0</code> 12, <code>…processthreads…</code> 20)</td></tr><tr><td style="text-align:left">advapi32.dll</td><td style="text-align:left">854</td><td style="text-align:left">758</td><td style="text-align:left">96</td><td style="text-align:left">ntdll 32, cryptsp 25, API sets, cryptbase 11, kernelbase 3, sechost 2</td></tr></tbody></table></div><p>Observed: kernel32 forwards not only to DLL names but also to <strong>API set names</strong>, so forwarder resolution has to go through the API set schema too. "Implemented in the DLL" only means the export points at an address inside that image; this pass did not look at code, so how much work those entry points do themselves is unknown.</p><h2 id="consequences-for-the-fernt-pe-loader-design-not-yet-implemented">Consequences for the FerNT PE loader (design, not yet implemented)</h2><ol><li>Import and forwarder names that start with <code>api-</code> or <code>ext-</code> are API set contracts: strip <code>.dll</code>, lower-case, cut at the last <code>-</code>, hash with factor 31, look up; pick the importer-specific host if one matches the importing module, else the default host; no host means "not present".</li><li>Forwarder chains (kernel32 → kernelbase/API set → ntdll) must be followed with a depth limit (cycle protection).</li><li>FerNT will ship its <strong>own</strong> schema (same lookup semantics, FerNT host DLL names) rather than reading Microsoft's file, and its own implementations of the contracts it supports.</li></ol><h2 id="not-covered">Not covered</h2><p>Delay-load descriptors, SxS/manifests, KnownDLLs, loader search order, TLS callback ordering, ARM64EC/CHPE variants, and the edition differences of the schema (only this host's file was read).</p>
+      </article>
+    </div>
+  </main>
+<footer class="site-footer">
+    <div class="site-width footer-grid">
+      <div class="footer-about">
+        <a class="footer-brand" href="../../index.html"><img src="../../assets/mark.png" alt="" width="22" height="22"><span>FerNT</span></a>
+        <p data-i18n="footer.tagline">An independent operating system.<br>Made for the curious.</p>
+      </div>
+      <div>
+        <h2 data-i18n="footer.explore">Explore</h2>
+        <a href="../../index.html">FerNT</a>
+        <a href="../../index.html#download" data-i18n="footer.releases">Downloads</a>
+        <a href="../../docs/roadmap.html" data-i18n="footer.roadmap">Roadmap</a>
+        <a href="../index.html" data-i18n="footer.docs">Documentation</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.project">Project</h2>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/CONTRIBUTING.md" data-i18n="footer.contribute">Contribute</a>
+        <a href="https://github.com/FerNT-OS/FerNT/issues" data-i18n="footer.issues">Issues</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE" data-i18n="footer.license">MPL-2.0 license</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/TRADEMARK.md" data-i18n="footer.trademark">Trademark &amp; assets</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.support">Support</h2>
+        <a href="https://github.com/sponsors/v3nn7">GitHub Sponsors</a>
+        <a href="https://ko-fi.com/v3nn7">Ko-fi</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/STATUS.md" data-i18n="footer.status">Project status</a>
+      </div>
+    </div>
+    <div class="site-width footer-bottom">
+      <span data-i18n="footer.copyright">© FerNT contributors · Assets All Rights Reserved</span>
+      <nav class="footer-legal" aria-label="Legal">
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE">MPL-2.0</a>
+        <a href="../../index.html" data-i18n="footer.top">Back to top</a>
+      </nav>
+    </div>
+    <div class="site-width footer-note">
+      <p data-i18n="footer.microsoft">Windows is a trademark of the Microsoft group of companies. FerNT is independent and is not affiliated with or endorsed by Microsoft.</p>
+    </div>
+  </footer>
+</body>
+</html>

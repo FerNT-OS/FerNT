@@ -2687,16 +2687,14 @@ extern "win64" fn NtOpenEvent(out: *mut u64, _access: u32, oa: u64) -> NtStatus 
 
 extern "win64" fn NtSetEvent(h: u64, prev: *mut i32) -> NtStatus {
     let Some(e) = event_of(h) else { return STATUS_INVALID_HANDLE };
-    let was = e.is_set();
-    e.set(true);
+    let was = e.set_ex(true);
     put_prev(prev, was);
     STATUS_SUCCESS
 }
 
 extern "win64" fn NtResetEvent(h: u64, prev: *mut i32) -> NtStatus {
     let Some(e) = event_of(h) else { return STATUS_INVALID_HANDLE };
-    let was = e.is_set();
-    e.set(false);
+    let was = e.set_ex(false);
     put_prev(prev, was);
     STATUS_SUCCESS
 }
@@ -2708,9 +2706,8 @@ extern "win64" fn NtClearEvent(h: u64, prev: *mut i32) -> NtStatus {
 
 extern "win64" fn NtPulseEvent(h: u64, prev: *mut i32) -> NtStatus {
     let Some(e) = event_of(h) else { return STATUS_INVALID_HANDLE };
-    let was = e.is_set();
-    e.set(true);
-    e.set(false);
+    let was = e.set_ex(true);
+    e.set_ex(false);
     put_prev(prev, was);
     STATUS_SUCCESS
 }
@@ -2765,18 +2762,16 @@ extern "win64" fn NtOpenMutant(out: *mut u64, _access: u32, oa: u64) -> NtStatus
 
 extern "win64" fn NtReleaseMutant(h: u64, previous: *mut i32) -> NtStatus {
     match objects::get(h) {
-        Some(Object::Mutex(m)) => {
-            let (_, old) = m.owner_count();
-            if m.release(teb::current_tid() as u32).is_ok() {
+        Some(Object::Mutex(m)) => match m.release(teb::current_tid() as u32) {
+            Ok(old) => {
                 if !previous.is_null() {
                     // SAFETY: the caller's optional out pointer.
                     unsafe { *previous = old as i32 };
                 }
                 STATUS_SUCCESS
-            } else {
-                STATUS_MUTANT_NOT_OWNED
             }
-        }
+            Err(()) => STATUS_MUTANT_NOT_OWNED,
+        },
         _ => STATUS_INVALID_HANDLE,
     }
 }
@@ -2829,7 +2824,7 @@ extern "win64" fn NtCreateSemaphore(out: *mut u64, _access: u32, oa: u64, initia
         if named.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
             return STATUS_OBJECT_NAME_COLLISION;
         }
-        let s = Arc::new(objects::SemaphoreObj { count: os_std::sync::Mutex::new(initial), max: maximum });
+        let s = objects::SemaphoreObj::new(initial, maximum);
         let h = objects::insert(Object::Semaphore(s.clone()));
         named.push((name.clone(), Arc::downgrade(&s)));
         // SAFETY: the caller's out pointer.
@@ -2874,16 +2869,14 @@ extern "win64" fn NtOpenSemaphore(out: *mut u64, _access: u32, oa: u64) -> NtSta
 
 extern "win64" fn NtReleaseSemaphore(h: u64, count: i32, previous: *mut i32) -> NtStatus {
     let Some(Object::Semaphore(s)) = objects::get(h) else { return STATUS_INVALID_HANDLE };
-    {
-        let mut c = s.count.lock().unwrap();
-        if count <= 0 || *c + count > s.max {
-            return STATUS_SEMAPHORE_LIMIT_EXCEEDED;
-        }
-        if !previous.is_null() {
-            // SAFETY: the caller's optional out pointer.
-            unsafe { *previous = *c };
-        }
-        *c += count;
+    let old = match s.release(count) {
+        Ok(old) => old,
+        Err(298) => return STATUS_SEMAPHORE_LIMIT_EXCEEDED,
+        Err(_) => return STATUS_INVALID_PARAMETER,
+    };
+    if !previous.is_null() {
+        // SAFETY: the caller's optional out pointer.
+        unsafe { *previous = old };
     }
     objects::signal_all();
     STATUS_SUCCESS
@@ -2903,7 +2896,7 @@ extern "win64" fn NtQuerySemaphore(h: u64, class: u32, out: *mut u8, len: u32, r
     }
     match objects::get(h) {
         Some(Object::Semaphore(s)) => {
-            let both = (*s.count.lock().unwrap() as u32 as u64) | ((s.max as u32 as u64) << 32);
+            let both = (s.count() as u32 as u64) | ((s.max as u32 as u64) << 32);
             // SAFETY: the caller's buffer holds the structure checked above.
             unsafe { teb::put(out as u64, 0, both) };
             STATUS_SUCCESS

@@ -13,14 +13,16 @@
 //!
 //! What a handle can carry to another process: sections backed by
 //! page-file memory (shared memory objects, which the kernel passes on a
-//! channel), events (their state moves to shared memory, see objects.rs),
-//! connected pipes (relayed, see pipes.rs) and process handles (the child
-//! opens the same process, see process_for_pid). Other objects live inside
-//! one winrun (mutexes, semaphores...), so CreateProcess refuses to inherit
-//! them with ERROR_NOT_SUPPORTED rather than start a child that would find
-//! nothing behind a handle it was promised. Regular files opened as
-//! inheritable are the exception: they are not passed, and the child starts
-//! without them (it can open the same path).
+//! channel), events, mutants, connected pipes (relayed, see pipes.rs) and
+//! process handles (the child opens the same process, see process_for_pid).
+//! Events and mutants are native kernel objects, so the kernel handle itself
+//! travels on the channel and both processes wait on the same kernel wait
+//! queue. Other objects live inside one winrun (semaphores...), so
+//! CreateProcess refuses to inherit them with ERROR_NOT_SUPPORTED rather
+//! than start a child that would find nothing behind a handle it was
+//! promised. Regular files opened as inheritable are the exception: they
+//! are not passed, and the child starts without them (it can open the same
+//! path).
 use crate::error::*;
 use crate::objects::{self, Object, SectionObj};
 use alloc::string::String;
@@ -122,7 +124,7 @@ fn item(h: u64) -> Result<Item, u32> {
         }
         Some(Object::Event(e)) => Ok(Item {
             handle: h,
-            kernel: Some(e.share()?),
+            kernel: Some(e.kernel_handle()),
             kind: KIND_EVENT,
             flags: if e.manual { EVENT_MANUAL } else { 0 },
             size: 0,
@@ -138,7 +140,9 @@ fn item(h: u64) -> Result<Item, u32> {
             })
         }
         Some(Object::Process(p)) => Ok(Item { handle: h, kernel: None, kind: KIND_PROCESS, flags: 0, size: p.pid }),
-        Some(Object::Mutex(m)) => Ok(Item { handle: h, kernel: Some(m.share()?), kind: KIND_MUTEX, flags: 0, size: 0 }),
+        Some(Object::Mutex(m)) => {
+            Ok(Item { handle: h, kernel: Some(m.kernel_handle()), kind: KIND_MUTEX, flags: 0, size: 0 })
+        }
         Some(Object::File(f)) if f.key.0 == objects::PIPE_DEV => Ok(Item {
             handle: h,
             kernel: Some(f.fd),
@@ -432,9 +436,9 @@ fn object(r: &[u8], kernel: Option<u64>, extra: &[u8], direct: bool) -> Option<O
             }
             o
         }
-        KIND_EVENT => crate::objects::EventObj::from_shared(kernel?, half(12) & EVENT_MANUAL != 0).map(Object::Event),
+        KIND_EVENT => crate::objects::EventObj::from_kernel(kernel?, half(12) & EVENT_MANUAL != 0).map(Object::Event),
         KIND_PROCESS => crate::process::process_for_pid(size).map(Object::Process),
-        KIND_MUTEX => crate::objects::MutexObj::from_shared(kernel?).map(Object::Mutex),
+        KIND_MUTEX => crate::objects::MutexObj::from_kernel(kernel?).map(Object::Mutex),
         KIND_ANON_PIPE => {
             let fd = kernel?;
             let access = (half(12) & FILE_READ != 0, half(12) & FILE_WRITE != 0, false);

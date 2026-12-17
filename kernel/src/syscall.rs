@@ -295,6 +295,59 @@ extern "C" fn fernt_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
                 }
             }
         }
+        // Native Windows synchronization waits and object mutations own
+        // their state, wait queues and process handle-table locks: like
+        // futexes they run without the global kernel entry lock. The handle
+        // array is checked as fully present before it is copied.
+        nr::WIN_WAIT => {
+            cpu::enable_interrupts();
+            let count = f.rsi;
+            let r = if count == 0 || count > fernt_abi::ipc::MAX_WAIT_ITEMS as u64 {
+                Some(Err(Errno::InvalidArgument))
+            } else if !crate::fixup::user_range_ok(f.rdi, count * 8) {
+                Some(Err(Errno::Fault))
+            } else if !user_read_ready(f.rdi, (count * 8) as usize) {
+                None
+            } else {
+                let mut handles = alloc::vec![0u64; count as usize];
+                let bytes =
+                    unsafe { core::slice::from_raw_parts_mut(handles.as_mut_ptr() as *mut u8, handles.len() * 8) };
+                match crate::fixup::copy_from_user(bytes, f.rdi) {
+                    Ok(()) => Some(crate::win::wait_objects(&handles, f.rdx, f.r10)),
+                    Err(e) => Some(Err(e)),
+                }
+            };
+            if let Some(r) = r {
+                if diag {
+                    let tid = crate::smp::cached_tid();
+                    crate::smp::note_syscall(f.rax);
+                    crate::smp::note_pid_syscall(crate::smp::cached_pid(), f.rax);
+                    crate::smp::note_tid_syscall(tid, f.rax);
+                    crate::smp::note_callsite(tid, f.rip, f.rax);
+                }
+                crate::smp::note_lock_free(f.rax);
+                fast_safe_point();
+                return fernt_abi::encode(r);
+            }
+        }
+        nr::WIN_OBJECT_SET | nr::WIN_OBJECT_QUERY => {
+            cpu::enable_interrupts();
+            let r = if f.rax == nr::WIN_OBJECT_SET {
+                crate::win::set(f.rdi, f.rsi, f.rdx, f.r10)
+            } else {
+                crate::win::query(f.rdi)
+            };
+            if diag {
+                let tid = crate::smp::cached_tid();
+                crate::smp::note_syscall(f.rax);
+                crate::smp::note_pid_syscall(crate::smp::cached_pid(), f.rax);
+                crate::smp::note_tid_syscall(tid, f.rax);
+                crate::smp::note_callsite(tid, f.rip, f.rax);
+            }
+            crate::smp::note_lock_free(f.rax);
+            fast_safe_point();
+            return fernt_abi::encode(r);
+        }
         // A regular file read touches only per-file state: the handle table,
         // the open file, the page cache and the volume have their own locks.
         // Databases issue thousands of small reads per second and the entry
@@ -610,6 +663,10 @@ extern "C" fn fernt_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
         nr::IMAGE_PUBLISH => sys_objects::image_publish(f.rdi, f.rsi, f.rdx),
         nr::IMAGE_QUERY => sys_objects::image_query(f.rdi),
         nr::SHM_SIZE => sys_objects::shm_size(f.rdi),
+        nr::WIN_OBJECT_CREATE => crate::win::create(f.rdi, f.rsi, f.rdx, f.r10),
+        nr::WIN_OBJECT_SET => crate::win::set(f.rdi, f.rsi, f.rdx, f.r10),
+        nr::WIN_OBJECT_QUERY => crate::win::query(f.rdi),
+        nr::WIN_WAIT => crate::win::sys_wait(f.rdi, f.rsi, f.rdx, f.r10),
         nr::WAIT_HANDLES => sys_objects::wait_handles(f.rdi, f.rsi, f.rdx),
         nr::DISPLAY_INFO => sys_objects::display_info(f.rdi),
         nr::DISPLAY_ACQUIRE => sys_objects::display_acquire(),

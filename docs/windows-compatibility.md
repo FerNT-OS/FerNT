@@ -29,6 +29,18 @@ holds each Windows thread's TEB and is switched by the kernel. FS remains
 available to the FerNT runtime. Supported exceptions may resume through a
 registered vectored handler; unhandled faults terminate the FerNT process.
 
+Native Windows synchronization: events, mutants, semaphores and waitable
+timers are first-class kernel objects (`kernel/src/win.rs`, syscalls
+115-118), not user-space emulation over futexes. Winrun's Win32 handles wrap
+kernel handles; WaitForSingleObject/WaitForMultipleObjects/WaitOnAddress
+style waits on these objects use the kernel wait queues, Windows auto-reset,
+recursion, wait-all and timer-deadline semantics, and an owning thread's
+exit abandons its mutants (`WAIT_ABANDONED`). Kernel objects also travel
+between processes in inherited handles and `DuplicateHandle`, so cross-process
+events and mutants wake waiters directly instead of polling shared memory.
+Waits mixing native objects with process-local objects (threads, processes,
+files) keep a bounded polling fallback for the non-native part.
+
 The built-in Win32 modules are real PE32+ forwarder DLLs in
 `C:\FerNT\System32` (`/FerNT/System32`). Each wrapper exports the module's
 public names and ordinals and forwards them to a hidden width-agnostic
@@ -51,7 +63,7 @@ from the same export scan used by `winparity.py`.
 | iphlpapi | GetAdaptersInfo, GetIfTable, GetNetworkParams and synchronous ICMP echo, backed by FerNT interface counters/configuration, DNS and PingSocket |
 | version | GetFileVersionInfoSizeW/GetFileVersionInfoW read actual PE RT_VERSION data; VerQueryValueW returns checked fixed, string and translation values |
 | kernel32 synchronization | Shared/exclusive SRW locks, serialized InitOnceExecuteOnce with failure retry, condition variables with lock reacquisition, aligned 32-bit WaitOnAddress and wake operations |
-| kernel32 waitable timers | Manual/automatic reset, relative/absolute deadlines, periodic timers, cancellation and object waits, using FerNT clocks/futexes |
+| kernel32 waitable timers | Manual/automatic reset, relative/absolute deadlines, periodic timers, cancellation and object waits, backed by native kernel waitable timer objects |
 | kernel32 / psapi | K32EnumProcessModules/Ex and EnumProcessModules/Ex report actual modules of the current process with byte-capacity checks |
 | advapi32 / security-base | SID construction/copy/equality, common well-known SIDs, bounded ACL/ACE building and validation, absolute security-descriptor setters and absolute/self-relative getters; query-only process identity tokens |
 | kernel32 / ntdll exception callbacks | Vectored hardware exceptions and continue handlers, top-level filter and continuable RaiseException; real Win64 CONTEXT integer/control/x87/SSE state over native CPU fault delivery |
@@ -314,14 +326,15 @@ Imports outside the implemented surface fail, and arbitrary application
 installers are unsupported. Anonymous memory is demand-zero;
 PAGE_NOACCESS currently has a read-only backing mapping (see `mem.rs`).
 File sharing and named synchronization lookup tables remain local to one
-winrun process. ANSI strings are UTF-8 with Latin-1 fallback, not a full
+winrun process (the underlying event and mutant objects are native kernel
+objects and can be inherited or duplicated between processes). ANSI strings are UTF-8 with Latin-1 fallback, not a full
 Windows code-page implementation.
 
 CreateProcess can inherit explicitly selected events, shared page-file
 sections and connected pipes; DuplicateHandle transfers these objects
-between Windows processes. File, mutex and semaphore inheritance is not
-implemented. Shared events use shared memory and kernel futexes keyed by
-the shared object, so a signal in one process wakes a waiter in another.
+between Windows processes. File and semaphore inheritance is not
+implemented. Events and mutants are native kernel objects, so a signal in
+one process wakes a waiter in another through the kernel wait queue.
 Gecko's Windows sandbox broker remains disabled through Mozilla's environment
 switches (restricted tokens, job objects and suspended-process patching are
 unsupported). The installed Zen launcher now enables remote content processes

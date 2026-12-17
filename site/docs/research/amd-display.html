@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#07111f">
+  <meta name="description" content="Native AMD DCN modesetting — FerNT documentation">
+  <title>Native AMD DCN modesetting · FerNT documentation</title>
+  <link rel="icon" type="image/png" href="../../assets/mark.png">
+  <script>
+    (() => {
+      const choice = localStorage.getItem('fernt.theme') || 'system';
+      document.documentElement.dataset.theme = choice === 'dark' || (choice === 'system' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+      document.documentElement.dataset.bsTheme = document.documentElement.dataset.theme;
+      const storedLang = localStorage.getItem('fernt.lang');
+      const lang = storedLang || ((navigator.language || '').toLowerCase().startsWith('pl') ? 'pl' : 'en');
+      document.documentElement.lang = lang;
+    })();
+  </script>
+  <link rel="stylesheet" href="../../style.css?v=fernt-7">
+  <script src="../../script.js?v=fernt-7" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="a11y.skip">Skip to content</a>
+<header class="topbar-wrap">
+    <div class="topbar">
+      <a class="topbar-brand" href="../../index.html" aria-label="FerNT home">
+        <img src="../../assets/mark.png" alt="" width="26" height="26">
+        <span>FerNT</span>
+      </a>
+      <button class="nav-toggle" id="nav-toggle" type="button" aria-controls="site-nav" aria-expanded="false" data-i18n="nav.menu">Menu</button>
+      <nav id="site-nav" class="site-nav" aria-label="Main navigation" data-i18n-aria="a11y.nav">
+        <div class="nav-primary">
+          <a href="../../index.html#about" data-i18n="nav.system">System</a>
+          <a href="../../index.html#winparity" data-i18n="nav.parity">Win Parity</a>
+          <a href="../../index.html#showcase" data-i18n="nav.showcase">Showcase</a>
+          <a href="../../index.html#download" data-i18n="nav.download">Download</a>
+          <a href="../../index.html#get-started" data-i18n="nav.start">Get started</a>
+        </div>
+        <div class="nav-secondary">
+          <a href="../../docs/roadmap.html" data-i18n="nav.roadmap">Roadmap</a>
+          <a href="../index.html" aria-current="page" data-i18n="nav.docs">Docs</a>
+        </div>
+      </nav>
+      <div class="topbar-controls">
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.theme">Theme</span>
+          <select id="theme-choice" aria-label="Theme">
+            <option value="system" data-i18n="theme.system">System</option>
+            <option value="light" data-i18n="theme.light">Light</option>
+            <option value="dark" data-i18n="theme.dark">Dark</option>
+          </select>
+        </label>
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.language">Language</span>
+          <select id="language-choice" aria-label="Language">
+            <option value="en" lang="en">EN</option>
+            <option value="pl" lang="pl">PL</option>
+          </select>
+        </label>
+      </div>
+      <a class="btn topbar-cta" href="https://github.com/sponsors/v3nn7" data-i18n="nav.support">Support</a>
+    </div>
+  </header>
+  <main id="main">
+<div class="site-width docs-layout">
+      <aside class="docs-sidebar" aria-label="Documentation">
+        <p class="docs-crumb"><a href="../../index.html">FerNT</a> · <a href="../index.html" data-i18n="nav.docs">Docs</a></p>
+        <h2 class="docs-side-title" data-i18n="docs.contents">Documentation</h2><ul class="docs-side-list"><li><a href="../overview.html">FerNT: detailed overview</a></li><li><a href="../architecture.html">Architecture</a></li><li><a href="../kernel.html">Kernel</a></li><li><a href="../boot-protocol.html">Boot protocol (BootInfo v3)</a></li><li><a href="../storage.html">Storage and file systems</a></li><li><a href="../memory.html">Memory management</a></li><li><a href="../process-memory-locks.html">Per-process mapping locks</a></li><li><a href="../syscall-abi.html">System call ABI (version 14)</a></li><li><a href="../user-exceptions.html">Resumable user exceptions</a></li><li><a href="../graphics.html">Graphics, input and the desktop</a></li><li><a href="../installer.html">FerNT Setup (installer)</a></li><li><a href="../packages.html">Packages</a></li><li><a href="../windows-compatibility.html">Windows compatibility</a></li><li><a href="../win-parity.html">Win Parity Check</a></li><li><a href="../pe-loader.html">PE32+ parser and loader</a></li><li><a href="../wow64.html">32-bit (PE32) Windows programs: plan and status</a></li><li><a href="../interrupts.html">Wired interrupts through the I/O APIC</a></li><li><a href="../i2c-hid.html">HID over I2C</a></li><li><a href="../lan-sharing.html">Local names and file sharing</a></li><li><a href="../rust-std.html">FerNT Std and Rust std</a></li><li><a href="../cpp-interop.html">C++23 interoperability</a></li><li><a href="../testing.html">Testing</a></li><li><a href="../roadmap.html">Roadmap</a></li></ul><h2 class="docs-side-title" data-i18n="docs.research">Research notes</h2><ul class="docs-side-list"><li><a href="amd-display.html" aria-current="page">Native AMD DCN modesetting</a></li><li><a href="browser-sandbox-design.html">Browser content sandbox: implementation notes</a></li><li><a href="gpu-drivers.html">AMD and NVIDIA GPU drivers (firmware and bring-up status)</a></li><li><a href="performance-profile.html">Zen performance profile (2026-10-30)</a></li><li><a href="windows11-apiset-and-forwarding.html">Windows 11: API set schema and export forwarding (loader inputs)</a></li><li><a href="zen-bringup.html">Zen Browser Windows x64 bring-up</a></li><li><a href="zen-ucrt-completion.html">Zen: extended UCRT imports</a></li></ul>
+      </aside>
+      <article class="doc-prose">
+        <p class="stack-step">Research</p>
+        <h1>Native AMD DCN modesetting</h1>
+        <p class="doc-meta"><span data-i18n="docs.updated">Updated</span> 2026-12-17 · <a href="https://github.com/FerNT-OS/FerNT/blob/main/docs/research/amd-display.md"><span data-i18n="docs.source">Source on GitHub</span></a></p>
+        <nav class="doc-toc" aria-label="On this page" data-i18n-aria="docs.onThisPage"><h2 data-i18n="docs.onThisPage">On this page</h2><ul><li><a href="#implemented">Implemented</a></li><li><a href="#what-a-dcn-10-mode-set-needs">What a DCN 1.0 mode set needs</a></li><li><a href="#validation-plan">Validation plan</a></li><li><a href="#deliberately-not-done">Deliberately not done</a></li></ul></nav>
+        <p>Status: EDID parsing and mode selection are implemented; AMD hardware identification, firmware validation/loading and host-tested DCN surface validation helpers are implemented. On AMD hardware the kernel still draws through the firmware GOP framebuffer. No DCN register is written by the boot path and no mode set has been hardware-validated.</p><p>The target is the display core of the ThinkPad T495 (Ryzen 7 PRO 3700U, Picasso, PCI <code>1002:15d8</code>, DCN 1.0). QEMU cannot emulate AMD DCN, so every step that programs the device needs hardware validation.</p><h2 id="implemented">Implemented</h2><ul><li><code>drivers/display</code> (host-tested <code>fernt-display</code>): EDID 1.3/1.4 base blocks and CEA-861 extension blocks, checksums, detailed timing descriptors, established and standard timings, CEA video descriptors, mode de-duplication and preferred-mode selection.</li><li>VirtIO-GPU (<code>kernel/src/display.rs</code>): the preferred EDID mode starts the scanout; the scanout's own size is retried if the device refuses it, and <code>display.mode=WxH</code> overrides both.</li><li><code>kernel/src/drivers/amdgpu.rs</code>: finds AMD display functions, logs the product/family from the host-tested <code>drivers/amdgpu</code> crate (<code>fernt-amdgpu</code>, ported from TrustOS; see <a href="gpu-drivers.html">gpu-drivers.md</a>), logs the PCIe link and BAR sizes, maps known device IDs to a DCN generation, and locates the matching VBIOS in ACPI <code>VFCT</code> or the PCI expansion ROM. It identifies the ATOM header through the pointer at offset <code>0x48</code> and logs its source; it does not change the display. VFCT matching requires the exact PCI address and vendor/device ID.</li><li>Firmware manifest loading: official <code>linux-firmware</code> blobs are validated with <code>fernt-gpu-firmware</code> and copied to contiguous DMA buffers when present; PSP/SMU/MC/GFX upload and engine bring-up are not implemented.</li><li><code>fernt_amdgpu::dcn</code> (host-tested): validates and encodes 32-bpp DCN HUBP primary-surface register values: geometry limits (16-bit minus-one size fields), 256-byte pitch alignment, 256-byte base-address alignment, stride and address overflow. <code>AmdDcnDisplay::set_primary_surface</code> uses this helper, but the boot path never calls it and DCN clocks, HUBP/OTG enable, watermarks and the panel link are not programmed. The pitch field keeps the existing FerNT convention (aligned pixel pitch minus one) and must be confirmed against the DCN 1.0 programming guide on hardware.</li><li>GPU memory plumbing preparation (<code>fernt-gpu</code>): host-tested aperture, leaf-PTE, GPUVM/GART and buffer-heap abstractions plus kernel window checks for SDMA staging/surfaces. These do not configure DCN memory arbitration or program GPU page tables for scanout.</li></ul><h2 id="what-a-dcn-10-mode-set-needs">What a DCN 1.0 mode set needs</h2><ol><li><strong>Register bases.</strong> DCN registers live in BAR0 behind a segment/bridge offset. The offsets come from the VBIOS IP discovery table; when the table is absent, per-ASIC constants are used. The ATOM header found at boot is the entry point to that table.</li><li><strong>GPU bring-up.</strong> Before display programming the driver needs stable frame-buffer (VRAM) and GTT access, at least the display-related clock and power state, and the display microcontroller firmware. Firmware blobs are loaded into DMA memory now, but PSP/SMU/MC hardware upload and GPU address-translation setup are still missing.</li><li><strong>DCN blocks in order.</strong> DCCG (display clock generator, DP DTO), HUBP/HUBB (surface fetch and address), DPP (format, scaler), MPC (blending, output), OPTC (timing generator), and the link encoder. The timing generator takes the values already produced by <code>fernt_display::Timing</code> (active, blank, front porch, sync width, totals).</li><li><strong>The link.</strong> On a laptop panel this is eDP: transmitter setup, link-rate and lane-count selection, link training over AUX, and backlight control. External outputs add HPD and DP/HDMI encoder selection.</li><li><strong>Display data.</strong> EDID over DDC (I2C), not through the GOP. The T495 panel path needs the AMD I2C/DDC controller; the host-tested I2C crate covers DesignWare controllers, which are not the AMD GPU controller.</li><li><strong>Framebuffer and scanout.</strong> A VRAM or GTT allocation with the pitch and format DCN expects (linear, tiled, or DCC), the surface address, and the watermarks for the selected mode.</li></ol><h2 id="validation-plan">Validation plan</h2><ul><li>Host tests: EDID and timing parsing (done), DCN surface register-value validation/encoding (done), DCN clock divider and watermark calculations once they exist.</li><li>QEMU: no DCN device; only the existing VirtIO-GPU path can be exercised there (<code>scripts/desktop-test.ps1</code> with <code>-Gpu</code>).</li><li>T495: boot with <code>log.screen</code>, check that the probe reports <code>DCN 1.0</code> and an ATOM header, then add one hardware-verified step at a time (register readback, framebuffer base, timing generator, panel link). Keep the GOP path as the fallback until the whole path has been tested, including hotplug and resume.</li></ul><h2 id="deliberately-not-done">Deliberately not done</h2><p>The probe does not interpret the IP discovery table or program anything. <code>AmdDcnDisplay</code> is a validated register-value helper, not an enabled modeset path. Claiming a mode set from register writes that were never run on hardware would not be verifiable.</p>
+      </article>
+    </div>
+  </main>
+<footer class="site-footer">
+    <div class="site-width footer-grid">
+      <div class="footer-about">
+        <a class="footer-brand" href="../../index.html"><img src="../../assets/mark.png" alt="" width="22" height="22"><span>FerNT</span></a>
+        <p data-i18n="footer.tagline">An independent operating system.<br>Made for the curious.</p>
+      </div>
+      <div>
+        <h2 data-i18n="footer.explore">Explore</h2>
+        <a href="../../index.html">FerNT</a>
+        <a href="../../index.html#download" data-i18n="footer.releases">Downloads</a>
+        <a href="../../docs/roadmap.html" data-i18n="footer.roadmap">Roadmap</a>
+        <a href="../index.html" data-i18n="footer.docs">Documentation</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.project">Project</h2>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/CONTRIBUTING.md" data-i18n="footer.contribute">Contribute</a>
+        <a href="https://github.com/FerNT-OS/FerNT/issues" data-i18n="footer.issues">Issues</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE" data-i18n="footer.license">MPL-2.0 license</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/TRADEMARK.md" data-i18n="footer.trademark">Trademark &amp; assets</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.support">Support</h2>
+        <a href="https://github.com/sponsors/v3nn7">GitHub Sponsors</a>
+        <a href="https://ko-fi.com/v3nn7">Ko-fi</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/STATUS.md" data-i18n="footer.status">Project status</a>
+      </div>
+    </div>
+    <div class="site-width footer-bottom">
+      <span data-i18n="footer.copyright">© FerNT contributors · Assets All Rights Reserved</span>
+      <nav class="footer-legal" aria-label="Legal">
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE">MPL-2.0</a>
+        <a href="../../index.html" data-i18n="footer.top">Back to top</a>
+      </nav>
+    </div>
+    <div class="site-width footer-note">
+      <p data-i18n="footer.microsoft">Windows is a trademark of the Microsoft group of companies. FerNT is independent and is not affiliated with or endorsed by Microsoft.</p>
+    </div>
+  </footer>
+</body>
+</html>

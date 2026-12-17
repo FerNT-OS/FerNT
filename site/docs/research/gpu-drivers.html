@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#07111f">
+  <meta name="description" content="AMD and NVIDIA GPU drivers (firmware and bring-up status) — FerNT documentation">
+  <title>AMD and NVIDIA GPU drivers (firmware and bring-up status) · FerNT documentation</title>
+  <link rel="icon" type="image/png" href="../../assets/mark.png">
+  <script>
+    (() => {
+      const choice = localStorage.getItem('fernt.theme') || 'system';
+      document.documentElement.dataset.theme = choice === 'dark' || (choice === 'system' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+      document.documentElement.dataset.bsTheme = document.documentElement.dataset.theme;
+      const storedLang = localStorage.getItem('fernt.lang');
+      const lang = storedLang || ((navigator.language || '').toLowerCase().startsWith('pl') ? 'pl' : 'en');
+      document.documentElement.lang = lang;
+    })();
+  </script>
+  <link rel="stylesheet" href="../../style.css?v=fernt-7">
+  <script src="../../script.js?v=fernt-7" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="a11y.skip">Skip to content</a>
+<header class="topbar-wrap">
+    <div class="topbar">
+      <a class="topbar-brand" href="../../index.html" aria-label="FerNT home">
+        <img src="../../assets/mark.png" alt="" width="26" height="26">
+        <span>FerNT</span>
+      </a>
+      <button class="nav-toggle" id="nav-toggle" type="button" aria-controls="site-nav" aria-expanded="false" data-i18n="nav.menu">Menu</button>
+      <nav id="site-nav" class="site-nav" aria-label="Main navigation" data-i18n-aria="a11y.nav">
+        <div class="nav-primary">
+          <a href="../../index.html#about" data-i18n="nav.system">System</a>
+          <a href="../../index.html#winparity" data-i18n="nav.parity">Win Parity</a>
+          <a href="../../index.html#showcase" data-i18n="nav.showcase">Showcase</a>
+          <a href="../../index.html#download" data-i18n="nav.download">Download</a>
+          <a href="../../index.html#get-started" data-i18n="nav.start">Get started</a>
+        </div>
+        <div class="nav-secondary">
+          <a href="../../docs/roadmap.html" data-i18n="nav.roadmap">Roadmap</a>
+          <a href="../index.html" aria-current="page" data-i18n="nav.docs">Docs</a>
+        </div>
+      </nav>
+      <div class="topbar-controls">
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.theme">Theme</span>
+          <select id="theme-choice" aria-label="Theme">
+            <option value="system" data-i18n="theme.system">System</option>
+            <option value="light" data-i18n="theme.light">Light</option>
+            <option value="dark" data-i18n="theme.dark">Dark</option>
+          </select>
+        </label>
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.language">Language</span>
+          <select id="language-choice" aria-label="Language">
+            <option value="en" lang="en">EN</option>
+            <option value="pl" lang="pl">PL</option>
+          </select>
+        </label>
+      </div>
+      <a class="btn topbar-cta" href="https://github.com/sponsors/v3nn7" data-i18n="nav.support">Support</a>
+    </div>
+  </header>
+  <main id="main">
+<div class="site-width docs-layout">
+      <aside class="docs-sidebar" aria-label="Documentation">
+        <p class="docs-crumb"><a href="../../index.html">FerNT</a> · <a href="../index.html" data-i18n="nav.docs">Docs</a></p>
+        <h2 class="docs-side-title" data-i18n="docs.contents">Documentation</h2><ul class="docs-side-list"><li><a href="../overview.html">FerNT: detailed overview</a></li><li><a href="../architecture.html">Architecture</a></li><li><a href="../kernel.html">Kernel</a></li><li><a href="../boot-protocol.html">Boot protocol (BootInfo v3)</a></li><li><a href="../storage.html">Storage and file systems</a></li><li><a href="../memory.html">Memory management</a></li><li><a href="../process-memory-locks.html">Per-process mapping locks</a></li><li><a href="../syscall-abi.html">System call ABI (version 14)</a></li><li><a href="../user-exceptions.html">Resumable user exceptions</a></li><li><a href="../graphics.html">Graphics, input and the desktop</a></li><li><a href="../installer.html">FerNT Setup (installer)</a></li><li><a href="../packages.html">Packages</a></li><li><a href="../windows-compatibility.html">Windows compatibility</a></li><li><a href="../win-parity.html">Win Parity Check</a></li><li><a href="../pe-loader.html">PE32+ parser and loader</a></li><li><a href="../wow64.html">32-bit (PE32) Windows programs: plan and status</a></li><li><a href="../interrupts.html">Wired interrupts through the I/O APIC</a></li><li><a href="../i2c-hid.html">HID over I2C</a></li><li><a href="../lan-sharing.html">Local names and file sharing</a></li><li><a href="../rust-std.html">FerNT Std and Rust std</a></li><li><a href="../cpp-interop.html">C++23 interoperability</a></li><li><a href="../testing.html">Testing</a></li><li><a href="../roadmap.html">Roadmap</a></li></ul><h2 class="docs-side-title" data-i18n="docs.research">Research notes</h2><ul class="docs-side-list"><li><a href="amd-display.html">Native AMD DCN modesetting</a></li><li><a href="browser-sandbox-design.html">Browser content sandbox: implementation notes</a></li><li><a href="gpu-drivers.html" aria-current="page">AMD and NVIDIA GPU drivers (firmware and bring-up status)</a></li><li><a href="performance-profile.html">Zen performance profile (2026-10-30)</a></li><li><a href="windows11-apiset-and-forwarding.html">Windows 11: API set schema and export forwarding (loader inputs)</a></li><li><a href="zen-bringup.html">Zen Browser Windows x64 bring-up</a></li><li><a href="zen-ucrt-completion.html">Zen: extended UCRT imports</a></li></ul>
+      </aside>
+      <article class="doc-prose">
+        <p class="stack-step">Research</p>
+        <h1>AMD and NVIDIA GPU drivers (firmware and bring-up status)</h1>
+        <p class="doc-meta"><span data-i18n="docs.updated">Updated</span> 2026-12-17 · <a href="https://github.com/FerNT-OS/FerNT/blob/main/docs/research/gpu-drivers.md"><span data-i18n="docs.source">Source on GitHub</span></a></p>
+        <nav class="doc-toc" aria-label="On this page" data-i18n-aria="docs.onThisPage"><h2 data-i18n="docs.onThisPage">On this page</h2><ul><li><a href="#firmware-loading-and-parsing">Firmware loading and parsing</a></li><li><a href="#gpu-memory-management">GPU memory management</a></li><li><a href="#copy-engine-contract-and-fallback">Copy-engine contract and fallback</a></li><li><a href="#vendor-hardware-notes">Vendor hardware notes</a></li><li><a href="#licensing-and-attribution">Licensing and attribution</a></li><li><a href="#verification-and-limits">Verification and limits</a></li></ul></nav>
+        <p>Status: both vendor GPU drivers identify the device at boot and load/validate official signed firmware blobs from the VFS into contiguous DMA memory when present. Shared GPU memory-management primitives (apertures, leaf page tables, GPUVM/GART mapping, buffer heap and DMA window checks) are implemented and host-tested in <code>drivers/gpu</code>. The AMD SDMA0 kernel engine now has validated packet builders, ring cursor/wrap handling, copy/fill batching, fence sequencing and VRAM/GART/target range checks, but its ring/doorbell bring-up has <strong>not</strong> been hardware-validated. The NVIDIA engine's self-test honestly reports <code>Unsupported</code> because BAR2/MMU, Falcon/GSP, GPFIFO and CE submission are not implemented. Without a successful on-hardware engine self-test the firmware GOP framebuffer and software composition stay active.</p><p>The implementation is split into host-tested <code>no_std</code> crates and kernel glue: <code>firmware/</code> parses vendor headers, <code>drivers/gpu/</code> defines the copy-engine contract, memory manager and fallback policy, <code>drivers/amdgpu/</code> and <code>drivers/nvidia/</code> hold vendor tables, packet/register helpers, and <code>kernel/src/drivers/</code> supplies PCI/VFS/DMA access, MMIO and logging.</p><h2 id="firmware-loading-and-parsing">Firmware loading and parsing</h2><p><code>firmware/</code> (<code>fernt-gpu-firmware</code>, host-tested) provides bounds-checked little-endian parsers with no <code>unsafe</code> and no panics on malformed input:</p><ul><li>AMD: <code>common_firmware_header</code>, <code>psp_firmware_header_v1_0</code>/<code>v1_1</code>/<code>v2_0</code>, <code>sdma_firmware_header_v1_0</code>/<code>v2_0</code>, <code>rlc_firmware_header_v2_0</code>, <code>gfx_firmware_header_v1_0</code>, <code>smc_firmware_header_v1_0</code>, <code>mc_firmware_header_v1_0</code> and <code>ta_firmware_header_v1_0</code>/<code>v2_0</code>. Total size, header size, ucode range, PSP/TA descriptor ranges, MC debug range, RLC arrays and SDMA/GFX jump-table offsets are checked. <code>crc32_ieee</code> exposes the stored header CRC; strict rejection uses upstream's <code>size_bytes</code> rule because upstream blobs do not all use a uniform CRC range.</li><li>NVIDIA: <code>FwBinHeaderV1</code> (<code>nvfw_bin_hdr</code>), <code>FwBlDesc</code> (<code>nvfw_bl_desc</code>), <code>FwHsHeader</code>/<code>FwHsHeaderV2</code> (signature/patch ranges), <code>FwHsLoadHeader</code>/ <code>FwHsLoadHeaderV2</code> (app code/data tables) and <code>FalconCtxswDesc</code> (FECS/GPCCS IMEM/entry descriptor). Magic, version, table counts and all spans are bounded.</li></ul><p><code>kernel/src/drivers/gpu.rs</code> reads relative paths under <code>/FerNT/Firmware/</code> (64 MiB cap), validates headers before copying, and allocates physically contiguous, 4 KiB-aligned DMA memory below 4 GiB (<code>DmaBuffer</code>, retained per GPU). It also provides <code>enable_pci_dma</code> (<code>MEMORY_SPACE | BUS_MASTER</code> with readback check). <code>fernt-amdgpu</code> carries the AMD manifests for Navi 10/14 (SOS, ASD, TA, SDMA, RLC, PFP/ME/CE/MEC, VCN) and Polaris 10/Polaris 11 (SMU, kicker SMU, MC, SDMA, RLC, PFP/ME/CE/MEC). <code>fernt-nvidia</code> carries manifests for Turing TU10x/TU11x, Ampere GA100/GA10x, Ada AD10x, Hopper GH100 and Blackwell GB100/GB202 (GSP container, bootloader/booters where applicable, ACR, SEC2, FECS and GPCCS). Each loaded blob logs its parsed version/fields and DMA physical address; missing or invalid blobs are summarized once and select the fallback path.</p><p><code>kernel/src/mem/mod.rs</code> maps MMIO registers uncached (<code>map_mmio</code>) and adds <code>map_mmio_wc</code> for write-combining VRAM apertures.</p><h2 id="gpu-memory-management">GPU memory management</h2><p><code>drivers/gpu/src/memory.rs</code> (<code>fernt_gpu::memory</code>, host-tested, <code>no_std + alloc</code>, no <code>unsafe</code>) provides the memory abstractions used by the kernel glue and available to later vendor backends:</p><ul><li><code>MemoryRegion</code> validates page-aligned, non-empty apertures and checks byte-range containment/overlap.</li><li><code>GpuPte</code> encodes a 64-bit leaf PTE with FerNT's generic internal layout (valid, writable, system/GART, snooped flags plus 4 KiB frame). This is <strong>not</strong> claimed to be the AMD GPUVM or NVIDIA MMU bit layout; a vendor backend must translate it before hardware programming.</li><li><code>GpuPageTable</code> is a bounded flat leaf table with atomic span map/unmap, overlap and bounds checks; <code>GpuVm</code> adds first-fit contiguous virtual allocation; <code>GpuGart</code> maps physically contiguous system-RAM buffers as snooped GART pages.</li><li><code>GpuBufferManager</code> is a first-fit buffer heap with absolute-address power-of-two alignment, splitting and free-block coalescing.</li><li><code>GpuMemoryMap</code> tracks up to 16 registered DMA-accessible VRAM/GART windows for request bounds validation.</li></ul><p>Kernel wiring in <code>kernel/src/drivers/gpu.rs</code>: the AMD probe registers the BAR0 VRAM aperture as a <code>Vram</code> window. The render path registers its contiguous staging <code>DmaBuffer</code> as a <code>Gart</code> window (re-registering when it grows) and the linear scanout surface as a <code>Vram</code> window in the shared <code>GpuMemoryMap</code>. <code>fill_rect</code>/<code>copy_rect</code> verify source and destination spans against registered windows and the AMD engine repeats the VRAM/GART/target range checks before packet submission. Bounds failures, staging allocation failures or window-table exhaustion reject the request before submission so the caller keeps the CPU/GOP fallback. This is window bookkeeping over existing physical apertures, not a VRAM allocator or GPUVM page-table programming yet: the BAR0 address is used only as the declared window, and no PTE is written to hardware.</p><h2 id="copy-engine-contract-and-fallback">Copy-engine contract and fallback</h2><p><code>drivers/gpu/</code> (<code>fernt-gpu</code>) defines <code>GpuCopyEngine::copy_buffer_to_fb</code>, <code>fill_fb</code>, the validated <code>CopyRequest</code>/<code>FillRequest</code>, <code>CopyError</code>, <code>select_engine</code> and the <code>GpuRuntime</code> state machine with <code>RuntimeStats</code>. <code>GpuRuntime::bringup</code> runs the engine's bounded self-test; only success selects GPU copies. Copies/fills return <code>NotReady</code> while fallback is active, and a failing GPU job demotes the engine back to fallback until a new self-test passes. Missing firmware, unsupported bring-up, timeout or self-test failure keep CPU composition and the GOP framebuffer active. The kernel probes register their state in the global GPU runtime and log stats, window count and memory rejections from <code>log_subsystems</code>.</p><h2 id="vendor-hardware-notes">Vendor hardware notes</h2><h3 id="amd-driversamdgpu-fernt-amdgpu">AMD (<code>drivers/amdgpu</code>, <code>fernt-amdgpu</code>)</h3><p>Source of the ported tables/register map/SDMA packets: TrustOS <code>kernel/src/drivers/amdgpu/{mod.rs,regs.rs,sdma.rs}</code>, <a href="https://github.com/nathan237/TrustOS">https://github.com/nathan237/TrustOS</a>, commit <code>188a87a60c2bbb1c9957d02dd565d21658564daf</code>, Apache-2.0 (<code>drivers/amdgpu/LICENSE-APACHE</code>, changes in <code>FERNT-CHANGES.md</code>).</p><p>The probe logs product, family, DCN generation, PCIe link/MSI capabilities, BAR0/BAR2/BAR5, enables PCI DMA, registers the BAR0 VRAM window, attempts the manifest load (including SMU/MC and the extra Polaris 10/11 payload set) and keeps the VFCT/PCI-ROM VBIOS + ATOM scan. The host-tested <code>fernt_amdgpu::sdma</code> module now adds checked packet builders (alignment, 4-byte size multiple, 64 MiB packet limit, overflow), ring-control encoding, <code>RingCursor</code> wrap/commit validation, rectangular-span validation and fence sequencing helpers. <code>fernt_amdgpu::dcn</code> validates and encodes 32-bpp DCN HUBP surface register values (256-byte pitch alignment, address alignment/span bounds).</p><p>When a complete AMD manifest was loaded, <code>AmdSdmaEngine</code> maps BAR2/BAR5, allocates a 4 KiB ring and fence buffer, programs the SDMA0 GFX ring base, RPTR writeback address, ring control and doorbell control registers, and runs a fenced fence-packet self-test with a 200 ms CPU-memory poll. Copies/fills validate request geometry, check source/destination spans against the registered GART/VRAM/target windows, build checked row packets in ring-sized batches (one ring kick/fence per batch) with increasing fence markers, and wait for each fence. This sequence is <strong>not hardware-validated</strong>; ring enable bits, RPTR writeback format, doorbell address/index and address-space assumptions still need PHY hardware testing. IP Discovery parsing, PSP SOS/ring setup, GART/GPUVM page-table setup and firmware upload to the microcontrollers remain unimplemented. <code>AmdDcnDisplay::set_primary_surface</code> uses the validated DCN helper but is not called by the boot path; DCN clock, OTG, panel-link and modeset sequences are not implemented.</p><h3 id="nvidia-driversnvidia-fernt-nvidia">NVIDIA (<code>drivers/nvidia</code>, <code>fernt-nvidia</code>)</h3><p>Source of the ported admission/product tables and boot decoder: nvdriver <code>nv-rs-core</code>, <a href="https://github.com/nvdriver/nvdriver">https://github.com/nvdriver/nvdriver</a>, commit <code>ac1dd0bbb00263890f507cda1f340e8ddedc342b</code>, MIT, copyright (c) 2026 QuixiAI / Eric Hartford (<code>drivers/nvidia/LICENSE-MIT</code>, changes in <code>FERNT-CHANGES.md</code>).</p><p>The probe applies the PCI admission gate, logs product/route, wakes D0, reads <code>PMC_BOOT_0/1/42</code>, rejects fallen-off-bus values, logs architecture/MMU/GSP capability, enables PCI DMA and attempts the architecture manifest (Turing through Blackwell/Rubin). <code>NvidiaCopyEngine::new</code> validates BAR0 and maps it, but <code>self_test</code> only performs a read-only <code>PMC_BOOT_0</code> liveness check and returns <code>Unsupported</code>; it never sets ready or accepts a copy. <code>fill_fb</code>/<code>copy_buffer_to_fb</code> report <code>Unsupported</code> after request validation. <code>NvidiaDisplay</code> validates geometry/pitch/span and refuses to write guessed PDISPLAY registers. BAR2/GPU instance setup, MMU page tables, Falcon IMEM/DMEM loading, GSP-RM boot, GPFIFO/CE channel creation and CE0 submission remain unimplemented.</p><h2 id="licensing-and-attribution">Licensing and attribution</h2><p>TrustOS's AMD driver is Apache-2.0 and nvdriver is MIT; both are compatible with FerNT's MPL-2.0 license. The upstream license texts, source commit, provenance and modifications are kept beside each crate. No code or text from LiberNT/Wine is used.</p><h2 id="verification-and-limits">Verification and limits</h2><ul><li>Host tests cover firmware header parsing (including malformed/truncated inputs), AMD/NVIDIA manifests, <code>CopyRequest</code>/<code>FillRequest</code> validation, fallback selection, GPU memory primitives (regions, PTE encoding, leaf page tables, GPUVM/GART VA allocation, buffer heap alignment/coalescing, window bounds) and AMD SDMA packet/ring/rect/DCN helpers. The AMD parsers were also checked locally against real <code>linux-firmware</code> <code>navi10_sos.bin</code>, <code>navi10_sdma.bin</code>, <code>navi10_rlc.bin</code> and <code>navi10_mec.bin</code>; the NVIDIA container parser against a real GA102 ACR container.</li><li>QEMU has no AMD DCN/Navi SDMA or NVIDIA passthrough device; kernel checks cover compilation and the no-GPU path only.</li><li>No AMD/NVIDIA hardware engine initialization, ring programming, command submission, page-table programming or copy acceleration has been run on physical hardware. The AMD SDMA path's register writes are unverified until tested on real hardware; the NVIDIA path explicitly reports unsupported. No GPU speedup is claimed.</li></ul>
+      </article>
+    </div>
+  </main>
+<footer class="site-footer">
+    <div class="site-width footer-grid">
+      <div class="footer-about">
+        <a class="footer-brand" href="../../index.html"><img src="../../assets/mark.png" alt="" width="22" height="22"><span>FerNT</span></a>
+        <p data-i18n="footer.tagline">An independent operating system.<br>Made for the curious.</p>
+      </div>
+      <div>
+        <h2 data-i18n="footer.explore">Explore</h2>
+        <a href="../../index.html">FerNT</a>
+        <a href="../../index.html#download" data-i18n="footer.releases">Downloads</a>
+        <a href="../../docs/roadmap.html" data-i18n="footer.roadmap">Roadmap</a>
+        <a href="../index.html" data-i18n="footer.docs">Documentation</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.project">Project</h2>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/CONTRIBUTING.md" data-i18n="footer.contribute">Contribute</a>
+        <a href="https://github.com/FerNT-OS/FerNT/issues" data-i18n="footer.issues">Issues</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE" data-i18n="footer.license">MPL-2.0 license</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/TRADEMARK.md" data-i18n="footer.trademark">Trademark &amp; assets</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.support">Support</h2>
+        <a href="https://github.com/sponsors/v3nn7">GitHub Sponsors</a>
+        <a href="https://ko-fi.com/v3nn7">Ko-fi</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/STATUS.md" data-i18n="footer.status">Project status</a>
+      </div>
+    </div>
+    <div class="site-width footer-bottom">
+      <span data-i18n="footer.copyright">© FerNT contributors · Assets All Rights Reserved</span>
+      <nav class="footer-legal" aria-label="Legal">
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE">MPL-2.0</a>
+        <a href="../../index.html" data-i18n="footer.top">Back to top</a>
+      </nav>
+    </div>
+    <div class="site-width footer-note">
+      <p data-i18n="footer.microsoft">Windows is a trademark of the Microsoft group of companies. FerNT is independent and is not affiliated with or endorsed by Microsoft.</p>
+    </div>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#07111f">
+  <meta name="description" content="Per-process mapping locks — FerNT documentation">
+  <title>Per-process mapping locks · FerNT documentation</title>
+  <link rel="icon" type="image/png" href="../assets/mark.png">
+  <script>
+    (() => {
+      const choice = localStorage.getItem('fernt.theme') || 'system';
+      document.documentElement.dataset.theme = choice === 'dark' || (choice === 'system' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+      document.documentElement.dataset.bsTheme = document.documentElement.dataset.theme;
+      const storedLang = localStorage.getItem('fernt.lang');
+      const lang = storedLang || ((navigator.language || '').toLowerCase().startsWith('pl') ? 'pl' : 'en');
+      document.documentElement.lang = lang;
+    })();
+  </script>
+  <link rel="stylesheet" href="../style.css?v=fernt-7">
+  <script src="../script.js?v=fernt-7" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="a11y.skip">Skip to content</a>
+<header class="topbar-wrap">
+    <div class="topbar">
+      <a class="topbar-brand" href="../index.html" aria-label="FerNT home">
+        <img src="../assets/mark.png" alt="" width="26" height="26">
+        <span>FerNT</span>
+      </a>
+      <button class="nav-toggle" id="nav-toggle" type="button" aria-controls="site-nav" aria-expanded="false" data-i18n="nav.menu">Menu</button>
+      <nav id="site-nav" class="site-nav" aria-label="Main navigation" data-i18n-aria="a11y.nav">
+        <div class="nav-primary">
+          <a href="../index.html#about" data-i18n="nav.system">System</a>
+          <a href="../index.html#winparity" data-i18n="nav.parity">Win Parity</a>
+          <a href="../index.html#showcase" data-i18n="nav.showcase">Showcase</a>
+          <a href="../index.html#download" data-i18n="nav.download">Download</a>
+          <a href="../index.html#get-started" data-i18n="nav.start">Get started</a>
+        </div>
+        <div class="nav-secondary">
+          <a href="../docs/roadmap.html" data-i18n="nav.roadmap">Roadmap</a>
+          <a href="index.html" aria-current="page" data-i18n="nav.docs">Docs</a>
+        </div>
+      </nav>
+      <div class="topbar-controls">
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.theme">Theme</span>
+          <select id="theme-choice" aria-label="Theme">
+            <option value="system" data-i18n="theme.system">System</option>
+            <option value="light" data-i18n="theme.light">Light</option>
+            <option value="dark" data-i18n="theme.dark">Dark</option>
+          </select>
+        </label>
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.language">Language</span>
+          <select id="language-choice" aria-label="Language">
+            <option value="en" lang="en">EN</option>
+            <option value="pl" lang="pl">PL</option>
+          </select>
+        </label>
+      </div>
+      <a class="btn topbar-cta" href="https://github.com/sponsors/v3nn7" data-i18n="nav.support">Support</a>
+    </div>
+  </header>
+  <main id="main">
+<div class="site-width docs-layout">
+      <aside class="docs-sidebar" aria-label="Documentation">
+        <p class="docs-crumb"><a href="../index.html">FerNT</a> · <a href="index.html" data-i18n="nav.docs">Docs</a></p>
+        <h2 class="docs-side-title" data-i18n="docs.contents">Documentation</h2><ul class="docs-side-list"><li><a href="overview.html">FerNT: detailed overview</a></li><li><a href="architecture.html">Architecture</a></li><li><a href="kernel.html">Kernel</a></li><li><a href="boot-protocol.html">Boot protocol (BootInfo v3)</a></li><li><a href="storage.html">Storage and file systems</a></li><li><a href="memory.html">Memory management</a></li><li><a href="process-memory-locks.html" aria-current="page">Per-process mapping locks</a></li><li><a href="syscall-abi.html">System call ABI (version 14)</a></li><li><a href="user-exceptions.html">Resumable user exceptions</a></li><li><a href="graphics.html">Graphics, input and the desktop</a></li><li><a href="installer.html">FerNT Setup (installer)</a></li><li><a href="packages.html">Packages</a></li><li><a href="windows-compatibility.html">Windows compatibility</a></li><li><a href="win-parity.html">Win Parity Check</a></li><li><a href="pe-loader.html">PE32+ parser and loader</a></li><li><a href="wow64.html">32-bit (PE32) Windows programs: plan and status</a></li><li><a href="interrupts.html">Wired interrupts through the I/O APIC</a></li><li><a href="i2c-hid.html">HID over I2C</a></li><li><a href="lan-sharing.html">Local names and file sharing</a></li><li><a href="rust-std.html">FerNT Std and Rust std</a></li><li><a href="cpp-interop.html">C++23 interoperability</a></li><li><a href="testing.html">Testing</a></li><li><a href="roadmap.html">Roadmap</a></li></ul><h2 class="docs-side-title" data-i18n="docs.research">Research notes</h2><ul class="docs-side-list"><li><a href="research/amd-display.html">Native AMD DCN modesetting</a></li><li><a href="research/browser-sandbox-design.html">Browser content sandbox: implementation notes</a></li><li><a href="research/gpu-drivers.html">AMD and NVIDIA GPU drivers (firmware and bring-up status)</a></li><li><a href="research/performance-profile.html">Zen performance profile (2026-10-30)</a></li><li><a href="research/windows11-apiset-and-forwarding.html">Windows 11: API set schema and export forwarding (loader inputs)</a></li><li><a href="research/zen-bringup.html">Zen Browser Windows x64 bring-up</a></li><li><a href="research/zen-ucrt-completion.html">Zen: extended UCRT imports</a></li></ul>
+      </aside>
+      <article class="doc-prose">
+        <p class="stack-step">Documentation</p>
+        <h1>Per-process mapping locks</h1>
+        <p class="doc-meta"><span data-i18n="docs.updated">Updated</span> 2026-11-02 · <a href="https://github.com/FerNT-OS/FerNT/blob/main/docs/process-memory-locks.md"><span data-i18n="docs.source">Source on GitHub</span></a></p>
+        <nav class="doc-toc" aria-label="On this page" data-i18n-aria="docs.onThisPage"><h2 data-i18n="docs.onThisPage">On this page</h2><ul><li><a href="#verification">Verification</a></li></ul></nav>
+        <p>Anonymous mappings, file views, shared memory, image COW, prefaults and compressed-memory reclaim now use a separate <code>ProcessMemory</code> lock per process. Previously those operations held the global process <code>TABLE</code> throughout page allocation, zeroing, page-table edits, shootdowns and compression.</p><p><code>MEMORY</code> is an independent PID-to-<code>Arc</code> index. Readers clone the reference and release the index before acquiring a memory lock. This lets faults proceed even when lifecycle or process-info operations hold <code>TABLE</code>. Metadata and lifecycle operations still use <code>TABLE</code>; operations in the same address space still serialize, and the low-level <code>PAGING</code> lock still serializes page-table edits.</p><p>Spawn publishes memory before waking the initial thread. Exec replaces mapping state under the process memory lock. Exit removes the index entry, marks memory inactive and releases frames under that lock. A retained reference cannot make a released root usable again. Shared futex keys remain protected by their own index; acquire the memory lock before that index, never in reverse order.</p><p><code>MAP</code>, <code>MAP_EX</code>, <code>UNMAP</code>, <code>PROTECT</code> and <code>DISCARD</code> now bypass the kernel entry lock. They use scalar arguments and synchronize with faults and teardown through the same memory lock. Syscall filtering still runs before dispatch, and the fast path retains kill and suspension safe points. Other syscall paths still retain the entry lock; this change does <strong>not</strong> complete its removal.</p><h2 id="verification">Verification</h2><p>Run <code>./scripts/memory-lock-test.ps1</code> with an existing UEFI loader in <code>build/esp/EFI/BOOT/BOOTX64.EFI</code>. It builds the kernel, init and worker, then boots a temporary FAT directory under four-CPU QEMU TCG. No physical disk is used. <code>-CpuCount 2</code> exercises the same paths on two CPUs; <code>-SkipBuild</code> uses existing binaries.</p><p>The internal test resolves a real anonymous fault while holding <code>TABLE</code> and a different process's memory lock. It checks zeroed contents and invalidation on teardown. Two userspace processes then create one pinned thread per CPU (up to four). Each thread repeatedly maps 256 KiB, checks zeros, writes every page, changes protection, checks retained contents, discards, checks zeros and unmaps. The run also captures <code>prof=4</code> output. This is a targeted test, not the full system suite. The temporary FAT backend may reject the raw sector write in the unrelated block-I/O self-test; the script permits only that exact failure.</p><p>For a baseline, build an older kernel separately and pass <code>-SkipBuild -BaselineKernel &lt;kernel.elf&gt;</code>. The identical init and worker binaries run against that kernel. This mode cannot require the new internal test.</p><p>On 2026-11-02, a four-CPU comparison against <code>d8c6407</code> completed 5,262 mapping cycles on the baseline and 6,023 after this change. Another changed-kernel run completed 8,281 cycles: QEMU TCG results vary substantially. These observations do not establish a stable speedup on physical hardware or in Zen.</p><p>Both compared runs used a 1 GiB VM, two processes, eight pinned threads, six seconds per thread and <code>prof=4</code>. The profiler's dispatch self-samples changed from 3,829 / 11,021 retained on-CPU samples to 16 / 1,284. Sampling windows include boot tests, interrupt masking affects sampling, and compiler inlining affects attribution. Interpret these as evidence of changed contention, not precise execution-time measurements. <code>scripts/flamegraph.py</code> can symbolize each serial log using that run's kernel ELF.</p><p>A separate four-CPU, 192 MiB <code>init.args=tests,swap-stress</code> run verified 24,686 pages after memory pressure. Swap counters reported 10,320 evictions and 10,305 restores, with zero compressed pages left after exit. The run reported no frame leak; it retained the same unrelated FAT block-write self-test failure.</p><p>Hardware validation, exhaustive fault/unmap/exec races and a browser workload remain necessary. The global entry lock and global low-level paging lock remain separate follow-up work.</p>
+      </article>
+    </div>
+  </main>
+<footer class="site-footer">
+    <div class="site-width footer-grid">
+      <div class="footer-about">
+        <a class="footer-brand" href="../index.html"><img src="../assets/mark.png" alt="" width="22" height="22"><span>FerNT</span></a>
+        <p data-i18n="footer.tagline">An independent operating system.<br>Made for the curious.</p>
+      </div>
+      <div>
+        <h2 data-i18n="footer.explore">Explore</h2>
+        <a href="../index.html">FerNT</a>
+        <a href="../index.html#download" data-i18n="footer.releases">Downloads</a>
+        <a href="../docs/roadmap.html" data-i18n="footer.roadmap">Roadmap</a>
+        <a href="index.html" data-i18n="footer.docs">Documentation</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.project">Project</h2>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/CONTRIBUTING.md" data-i18n="footer.contribute">Contribute</a>
+        <a href="https://github.com/FerNT-OS/FerNT/issues" data-i18n="footer.issues">Issues</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE" data-i18n="footer.license">MPL-2.0 license</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/TRADEMARK.md" data-i18n="footer.trademark">Trademark &amp; assets</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.support">Support</h2>
+        <a href="https://github.com/sponsors/v3nn7">GitHub Sponsors</a>
+        <a href="https://ko-fi.com/v3nn7">Ko-fi</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/STATUS.md" data-i18n="footer.status">Project status</a>
+      </div>
+    </div>
+    <div class="site-width footer-bottom">
+      <span data-i18n="footer.copyright">© FerNT contributors · Assets All Rights Reserved</span>
+      <nav class="footer-legal" aria-label="Legal">
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE">MPL-2.0</a>
+        <a href="../index.html" data-i18n="footer.top">Back to top</a>
+      </nav>
+    </div>
+    <div class="site-width footer-note">
+      <p data-i18n="footer.microsoft">Windows is a trademark of the Microsoft group of companies. FerNT is independent and is not affiliated with or endorsed by Microsoft.</p>
+    </div>
+  </footer>
+</body>
+</html>

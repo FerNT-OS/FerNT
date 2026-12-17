@@ -7,9 +7,12 @@
 //! where Windows accepts them. Kernel pointers never reach the program:
 //! a handle is an index into this table.
 //!
-//! Waiting: every object that can become signalled bumps one global
-//! sequence word and wakes its futex; waiters re-check their objects and
-//! sleep on the word again. Simple, lossless, and bounded by the timeout.
+//! Waiting: events, mutants, semaphores and waitable timers are native
+//! kernel objects (Win32 handle -> kernel handle), so a wait over them is a
+//! single `win_wait` system call that blocks on the objects' kernel wait
+//! queues. A wait mixing them with process-local objects (threads, files,
+//! channels) keeps the user-space sequence-word fallback with a bounded
+//! poll slice for the native part.
 
 use crate::error::*;
 use alloc::collections::BTreeMap;
@@ -181,16 +184,11 @@ pub struct ThreadObj {
     pub final_ticks: AtomicU64,
 }
 
-/// An event's state is one word: 1 signalled, 0 not. It lives in the
-/// object until the event is passed to another process; then it moves to a
-/// page of shared memory both processes map, and setting it also wakes
-/// waiters there (a futex on shared memory).
+/// A native kernel event (`WIN_OBJECT_CREATE` kind event): its signal state
+/// and wait queue live in the kernel, so waits block directly on the object
+/// and state changes wake waiters natively even across processes.
 pub struct EventObj {
-    local: AtomicU32,
-    /// The word in use: `local`, or the shared page.
-    word: core::sync::atomic::AtomicPtr<AtomicU32>,
-    /// The shared memory object and its mapping, once shared.
-    shared: Mutex<Option<(u64, u64)>>,
+    native: u64,
     pub manual: bool,
     pub name: Option<String>,
     /// The thread that last set the event in this process, and when
@@ -201,272 +199,238 @@ pub struct EventObj {
 
 impl EventObj {
     pub fn new(signaled: bool, manual: bool, name: Option<String>) -> Arc<EventObj> {
-        let e = Arc::new(EventObj {
-            local: AtomicU32::new(signaled as u32),
-            word: core::sync::atomic::AtomicPtr::new(core::ptr::null_mut()),
-            shared: Mutex::new(None),
-            manual,
-            name,
-            last_set_by: AtomicU64::new(0),
-            last_set_at: AtomicU64::new(0),
-        });
-        e.word.store(&e.local as *const AtomicU32 as *mut AtomicU32, Ordering::SeqCst);
-        e
+        let flags = if manual { os_sys::win::FLAG_MANUAL } else { 0 };
+        let native = os_sys::win_object_create(os_sys::win::KIND_EVENT, flags, u64::from(signaled), 0)
+            .expect("kernel event object");
+        Arc::new(EventObj { native, manual, name, last_set_by: AtomicU64::new(0), last_set_at: AtomicU64::new(0) })
     }
 
-    /// An event whose state is the first word of shared memory object `shm`.
-    pub fn from_shared(shm: u64, manual: bool) -> Option<Arc<EventObj>> {
-        let base = os_sys::shm_map(shm, true).ok()? as u64;
-        let e = Arc::new(EventObj {
-            local: AtomicU32::new(0),
-            word: core::sync::atomic::AtomicPtr::new(base as *mut AtomicU32),
-            shared: Mutex::new(Some((shm, base))),
+    /// Wraps a kernel event handle received from another process.
+    pub fn from_kernel(native: u64, manual: bool) -> Option<Arc<EventObj>> {
+        Some(Arc::new(EventObj {
+            native,
             manual,
             name: None,
             last_set_by: AtomicU64::new(0),
             last_set_at: AtomicU64::new(0),
-        });
-        Some(e)
+        }))
     }
 
-    fn word(&self) -> &AtomicU32 {
-        // SAFETY: `local`, or the shared page this object keeps mapped.
-        unsafe { &*self.word.load(Ordering::SeqCst) }
-    }
-
-    pub fn is_shared(&self) -> bool {
-        self.shared.lock().unwrap().is_some()
+    pub fn kernel_handle(&self) -> u64 {
+        self.native
     }
 
     pub fn is_set(&self) -> bool {
-        self.word().load(Ordering::SeqCst) != 0
+        os_sys::win_object_query(self.native).is_ok_and(|v| v != 0)
     }
 
-    pub fn set(&self, on: bool) {
-        self.word().store(on as u32, Ordering::SeqCst);
+    /// Sets or resets the event; returns whether it was signaled before.
+    pub fn set_ex(&self, on: bool) -> bool {
+        let op = if on { os_sys::win::OP_EVENT_SET } else { os_sys::win::OP_EVENT_RESET };
+        let previous = os_sys::win_object_set(self.native, op, 0, 0).is_ok_and(|v| v != 0);
         if on {
             self.last_set_by.store(os_sys::gettid(), Ordering::Relaxed);
             self.last_set_at.store(os_sys::clock(fernt_abi::CLOCK_MONOTONIC).unwrap_or(0), Ordering::Relaxed);
-            if self.is_shared() {
-                os_sys::futex_wake(self.word().as_ptr(), u32::MAX);
-            }
+            // Mixed user-space waits (for objects outside the native set)
+            // still watch the process sequence word.
             signal_all();
         }
+        previous
+    }
+
+    pub fn set(&self, on: bool) {
+        let _ = self.set_ex(on);
     }
 
     /// Resets an auto-reset event that is set; true if it was.
     pub fn take(&self) -> bool {
-        self.word().compare_exchange(1, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok()
-    }
-
-    /// The shared memory object holding the state, moving it there first.
-    pub fn share(&self) -> Result<u64, u32> {
-        let mut s = self.shared.lock().unwrap();
-        if let Some((shm, _)) = *s {
-            return Ok(shm);
-        }
-        let shm = os_sys::shm_create(4096).map_err(errno_to_win32)?;
-        let base = match os_sys::shm_map(shm, true) {
-            Ok(b) => b as u64,
-            Err(e) => {
-                let _ = os_sys::close(shm);
-                return Err(errno_to_win32(e));
-            }
-        };
-        // SAFETY: the fresh page's first word.
-        let w = unsafe { &*(base as *const AtomicU32) };
-        w.store(self.local.load(Ordering::SeqCst), Ordering::SeqCst);
-        self.word.store(base as *mut AtomicU32, Ordering::SeqCst);
-        // A set that raced with the move landed in `local`: carry it over.
-        if self.local.load(Ordering::SeqCst) != 0 {
-            w.store(1, Ordering::SeqCst);
-        }
-        *s = Some((shm, base));
-        Ok(shm)
-    }
-
-    /// The futex word waiters of a shared event sleep on.
-    fn futex_word(&self) -> *const u32 {
-        self.word().as_ptr()
+        let h = [self.native];
+        os_sys::win_wait(&h, 0, 0).is_ok()
     }
 }
 
 impl Drop for EventObj {
     fn drop(&mut self) {
-        if let Some((shm, base)) = *self.shared.lock().unwrap() {
-            // SAFETY: the mapping made in share/from_shared.
-            let _ = unsafe { os_sys::unmap(base as *mut u8, 4096) };
-            let _ = os_sys::close(shm);
-        }
+        let _ = os_sys::close(self.native);
     }
 }
 
-pub struct TimerState {
-    pub due: Option<Instant>,
-    pub period: Duration,
-    pub signaled: bool,
-}
+/// A native kernel waitable timer (`WIN_OBJECT_CREATE` kind timer). The
+/// deadline and period live in the kernel; a waiter sleeps until the timer
+/// deadline without a user-space polling loop.
 pub struct TimerObj {
-    pub manual: bool,
+    native: u64,
     pub name: Option<String>,
-    pub state: Mutex<TimerState>,
 }
+
 impl TimerObj {
+    pub fn new(manual: bool, name: Option<String>) -> Arc<TimerObj> {
+        let flags = if manual { os_sys::win::FLAG_MANUAL } else { 0 };
+        let native = os_sys::win_object_create(os_sys::win::KIND_TIMER, flags, 0, 0).expect("kernel timer object");
+        Arc::new(TimerObj { native, name })
+    }
+
+    pub fn kernel_handle(&self) -> u64 {
+        self.native
+    }
+
+    /// Arms the timer: relative delay in nanoseconds and the period in
+    /// milliseconds (0 for one-shot). Returns whether it was signaled before.
+    pub fn arm(&self, delay_ns: u64, period_ms: u32) -> Result<bool, u32> {
+        let prev = os_sys::win_object_set(self.native, os_sys::win::OP_TIMER_SET, delay_ns, period_ms as u64)
+            .map_err(errno_to_win32)?;
+        Ok(prev != 0)
+    }
+
+    /// Disarms the timer; returns whether it was signaled before.
+    pub fn cancel(&self) -> bool {
+        os_sys::win_object_set(self.native, os_sys::win::OP_TIMER_CANCEL, 0, 0).is_ok_and(|v| v != 0)
+    }
+
+    /// Remaining nanoseconds until the next deadline and whether signaled.
+    pub fn query(&self) -> (u64, bool) {
+        let v = os_sys::win_object_query(self.native).unwrap_or(0);
+        (v & os_sys::win::QUERY_TIMER_REMAINING_MASK, v & os_sys::win::QUERY_TIMER_SIGNALED != 0)
+    }
+
     pub(crate) fn ready(&self, consume: bool) -> bool {
-        let now = Instant::now();
-        let mut state = self.state.lock().unwrap();
-        if let Some(due) = state.due.filter(|&due| now >= due) {
-            state.signaled = true;
-            state.due = if state.period.is_zero() {
-                None
-            } else {
-                let steps = (now - due).as_nanos() / state.period.as_nanos() + 1;
-                u64::try_from(state.period.as_nanos() * steps)
-                    .ok()
-                    .and_then(|ns| due.checked_add(Duration::from_nanos(ns)))
-            };
+        if consume {
+            let h = [self.native];
+            os_sys::win_wait(&h, 0, 0).is_ok()
+        } else {
+            self.query().1
         }
-        let result = state.signaled;
-        if result && consume && !self.manual {
-            state.signaled = false;
-        }
-        result
+    }
+
+    /// Time left until the timer can fire; None when disarmed or due now.
+    pub fn due_in_ns(&self) -> Option<u64> {
+        let (remaining, signaled) = self.query();
+        (remaining > 0 && !signaled).then_some(remaining)
     }
 }
 
+impl Drop for TimerObj {
+    fn drop(&mut self) {
+        let _ = os_sys::close(self.native);
+    }
+}
+
+/// A native kernel mutant (`WIN_OBJECT_CREATE` kind mutant). Ownership is
+/// tracked by the kernel as the calling thread's id, recursion handled by
+/// the kernel, and an owning thread's exit abandons the mutant so the next
+/// waiter receives it with WAIT_ABANDONED.
 pub struct MutexObj {
-    /// Owning thread id (0: free) and recursion count, under one lock,
-    /// while the mutex is this process's alone.
-    local: Mutex<(u32, u32)>,
-    /// Once shared with another process (`share`): the page holding the
-    /// owner (word 0) and the count (word 1), and its shared memory object.
-    /// Thread ids are system-wide, so the owner means the same everywhere.
-    shared: AtomicU64,
-    shm: AtomicU64,
+    native: u64,
     pub name: Option<String>,
 }
 
 impl MutexObj {
-    pub fn new(owner: (u32, u32), name: Option<String>) -> Arc<MutexObj> {
-        Arc::new(MutexObj { local: Mutex::new(owner), shared: AtomicU64::new(0), shm: AtomicU64::new(0), name })
+    pub fn new(owned: bool, name: Option<String>) -> Arc<MutexObj> {
+        let flags = if owned { os_sys::win::FLAG_OWNED } else { 0 };
+        let native = os_sys::win_object_create(os_sys::win::KIND_MUTANT, flags, 0, 0).expect("kernel mutant object");
+        Arc::new(MutexObj { native, name })
     }
 
-    /// A mutex whose state is the first two words of shared memory `shm`.
-    pub fn from_shared(shm: u64) -> Option<Arc<MutexObj>> {
-        let base = os_sys::shm_map(shm, true).ok()? as u64;
-        Some(Arc::new(MutexObj {
-            local: Mutex::new((0, 0)),
-            shared: AtomicU64::new(base),
-            shm: AtomicU64::new(shm),
-            name: None,
-        }))
+    /// Wraps a kernel mutant handle received from another process.
+    pub fn from_kernel(native: u64) -> Option<Arc<MutexObj>> {
+        Some(Arc::new(MutexObj { native, name: None }))
     }
 
-    fn words(base: u64) -> (&'static AtomicU32, &'static AtomicU32) {
-        // SAFETY: the shared page this object keeps mapped.
-        unsafe { (&*(base as *const AtomicU32), &*((base + 4) as *const AtomicU32)) }
-    }
-
-    pub fn is_shared(&self) -> bool {
-        self.shared.load(Ordering::SeqCst) != 0
+    pub fn kernel_handle(&self) -> u64 {
+        self.native
     }
 
     /// Whether thread `me` may own it now; with `consume`, takes it (or
-    /// one more level of it).
+    /// one more recursion level) through the kernel wait.
     pub fn acquire(&self, me: u32, consume: bool) -> bool {
-        let g = self.local.lock().unwrap();
-        let base = self.shared.load(Ordering::SeqCst);
-        if base == 0 {
-            let mut s = g;
-            let free = s.0 == 0 || s.0 == me;
-            if free && consume {
-                s.0 = me;
-                s.1 += 1;
-            }
-            return free;
+        if consume {
+            let h = [self.native];
+            os_sys::win_wait(&h, 0, 0).is_ok()
+        } else {
+            let (owner, _) = self.owner_count();
+            owner == 0 || owner == me
         }
-        drop(g);
-        let (owner, count) = Self::words(base);
-        if owner.load(Ordering::SeqCst) == me {
-            if consume {
-                count.fetch_add(1, Ordering::SeqCst);
-            }
-            return true;
-        }
-        if !consume {
-            return owner.load(Ordering::SeqCst) == 0;
-        }
-        if owner.compare_exchange(0, me, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
-            count.store(1, Ordering::SeqCst);
-            return true;
-        }
-        false
     }
 
     /// The owning thread id (0 when free) and its recursion count: the
     /// state NtQueryMutant reports.
     pub fn owner_count(&self) -> (u32, u32) {
-        let base = self.shared.load(Ordering::SeqCst);
-        if base != 0 {
-            let (owner, count) = Self::words(base);
-            return (owner.load(Ordering::SeqCst), count.load(Ordering::SeqCst));
-        }
-        *self.local.lock().unwrap()
+        let v = os_sys::win_object_query(self.native).unwrap_or(0);
+        ((v & 0xFFFF_FFFF) as u32, (v >> 32) as u32)
     }
 
-    /// ReleaseMutex by thread `me`: Err if it does not own the mutex.
-    pub fn release(&self, me: u32) -> Result<(), ()> {
-        let g = self.local.lock().unwrap();
-        let base = self.shared.load(Ordering::SeqCst);
-        if base == 0 {
-            let mut s = g;
-            if s.0 != me {
-                return Err(());
-            }
-            s.1 -= 1;
-            if s.1 == 0 {
-                s.0 = 0;
-            }
-            return Ok(());
-        }
-        drop(g);
-        let (owner, count) = Self::words(base);
-        if owner.load(Ordering::SeqCst) != me {
+    /// ReleaseMutex by thread `me`: returns the previous recursion count,
+    /// or Err if the calling thread does not own the mutex.
+    pub fn release(&self, me: u32) -> Result<u32, ()> {
+        if me as u64 != os_sys::gettid() {
             return Err(());
         }
-        if count.fetch_sub(1, Ordering::SeqCst) == 1 {
-            owner.store(0, Ordering::SeqCst);
-            os_sys::futex_wake(owner.as_ptr(), u32::MAX);
-        }
-        Ok(())
-    }
-
-    /// The shared memory object holding the state, moving it there first.
-    pub fn share(&self) -> Result<u64, u32> {
-        let g = self.local.lock().unwrap();
-        if self.shared.load(Ordering::SeqCst) != 0 {
-            return Ok(self.shm.load(Ordering::SeqCst));
-        }
-        let shm = os_sys::shm_create(4096).map_err(errno_to_win32)?;
-        let base = match os_sys::shm_map(shm, true) {
-            Ok(b) => b as u64,
-            Err(e) => {
-                let _ = os_sys::close(shm);
-                return Err(errno_to_win32(e));
-            }
-        };
-        let (owner, count) = Self::words(base);
-        owner.store(g.0, Ordering::SeqCst);
-        count.store(g.1, Ordering::SeqCst);
-        self.shm.store(shm, Ordering::SeqCst);
-        self.shared.store(base, Ordering::SeqCst);
-        Ok(shm)
+        let prev = os_sys::win_object_set(self.native, os_sys::win::OP_MUTANT_RELEASE, 0, 0).map_err(|_| ())?;
+        signal_all();
+        Ok(prev as u32)
     }
 }
 
+impl Drop for MutexObj {
+    fn drop(&mut self) {
+        let _ = os_sys::close(self.native);
+    }
+}
+
+/// A native kernel semaphore (`WIN_OBJECT_CREATE` kind semaphore).
 pub struct SemaphoreObj {
-    pub count: Mutex<i32>,
+    native: u64,
     pub max: i32,
+}
+
+impl SemaphoreObj {
+    pub fn new(initial: i32, max: i32) -> Arc<SemaphoreObj> {
+        let native =
+            os_sys::win_object_create(os_sys::win::KIND_SEMAPHORE, 0, initial as u32 as u64, max as u32 as u64)
+                .expect("kernel semaphore object");
+        Arc::new(SemaphoreObj { native, max })
+    }
+
+    pub fn kernel_handle(&self) -> u64 {
+        self.native
+    }
+
+    /// Current count.
+    pub fn count(&self) -> i32 {
+        os_sys::win_object_query(self.native).unwrap_or(0) as u32 as i32
+    }
+
+    /// Whether the semaphore has a count, optionally decrementing it.
+    pub fn acquire(&self, consume: bool) -> bool {
+        if consume {
+            let h = [self.native];
+            os_sys::win_wait(&h, 0, 0).is_ok()
+        } else {
+            self.count() > 0
+        }
+    }
+
+    /// Releases `n` counts; returns the previous count. Too many posts is
+    /// ERROR_TOO_MANY_POSTS (298).
+    pub fn release(&self, n: i32) -> Result<i32, u32> {
+        if n <= 0 {
+            return Err(298);
+        }
+        match os_sys::win_object_set(self.native, os_sys::win::OP_SEMAPHORE_RELEASE, n as u32 as u64, 0) {
+            Ok(prev) => {
+                signal_all();
+                Ok(prev as u32 as i32)
+            }
+            Err(fernt_abi::Errno::InvalidArgument) => Err(298),
+            Err(e) => Err(errno_to_win32(e)),
+        }
+    }
+}
+
+impl Drop for SemaphoreObj {
+    fn drop(&mut self) {
+        let _ = os_sys::close(self.native);
+    }
 }
 
 /// A section (file mapping): page-file memory as an FerNT shared memory
@@ -875,9 +839,21 @@ pub fn wait_for_change(seq: u32, timeout: Duration) -> bool {
 }
 
 pub const WAIT_OBJECT_0: u32 = 0;
+pub const WAIT_ABANDONED_0: u32 = 0x80;
 pub const WAIT_TIMEOUT: u32 = 0x102;
 pub const WAIT_FAILED: u32 = 0xFFFF_FFFF;
 pub const INFINITE: u32 = 0xFFFF_FFFF;
+
+/// The kernel handle behind an object whose waits are native.
+fn native_handle(o: &Object) -> Option<u64> {
+    match o {
+        Object::Event(e) => Some(e.kernel_handle()),
+        Object::Mutex(m) => Some(m.kernel_handle()),
+        Object::Semaphore(s) => Some(s.kernel_handle()),
+        Object::Timer(t) => Some(t.kernel_handle()),
+        _ => None,
+    }
+}
 
 /// Whether `o` is signalled for the calling thread (`consume` also takes
 /// it: resets auto-reset events, acquires mutexes, decrements semaphores).
@@ -893,14 +869,7 @@ fn ready(o: &Object, consume: bool, me: u32) -> Result<bool, u32> {
             }
         }
         Object::Mutex(m) => m.acquire(me, consume),
-        Object::Semaphore(s) => {
-            let mut c = s.count.lock().unwrap();
-            let free = *c > 0;
-            if free && consume {
-                *c -= 1;
-            }
-            free
-        }
+        Object::Semaphore(s) => s.acquire(consume),
         Object::Console(_) | Object::File(_) | Object::Null | Object::Pipe(_) | Object::DriverDevice(_) => true,
         Object::Process(p) => p.done.load(Ordering::SeqCst),
         Object::KeyedEvent(_)
@@ -924,17 +893,55 @@ pub fn wait(handles: &[u64], all: bool, timeout_ms: u32) -> Result<u32, u32> {
     }
     let me = os_sys::gettid() as u32;
     let mut objs = Vec::with_capacity(handles.len());
+    let mut native = Vec::with_capacity(handles.len());
+    let mut all_native = true;
     for &h in handles {
         let o = match h {
             CURRENT_THREAD | CURRENT_PROCESS => {
                 // Waiting for oneself never ends: only a timeout can.
+                all_native = false;
                 None
             }
-            h => Some(get(h).ok_or(ERROR_INVALID_HANDLE)?),
+            h => {
+                let o = get(h).ok_or(ERROR_INVALID_HANDLE)?;
+                match native_handle(&o) {
+                    Some(k) => native.push(k),
+                    None => all_native = false,
+                }
+                Some(o)
+            }
         };
         objs.push(o);
     }
+    // The common case: every handle is a native event, mutant, semaphore or
+    // timer. One kernel wait checks and consumes them atomically, blocks on
+    // the objects' kernel wait queues and sleeps until a timer deadline or
+    // the timeout without any user-space polling.
+    if all_native {
+        let flags = if all { os_sys::win::WAIT_ALL } else { 0 };
+        let timeout_ns = if timeout_ms == INFINITE { u64::MAX } else { (timeout_ms as u64).saturating_mul(1_000_000) };
+        return match os_sys::win_wait(&native, flags, timeout_ns) {
+            Ok(res) => {
+                let index = (res & os_sys::win::WAIT_INDEX_MASK) as u32;
+                if res & os_sys::win::WAIT_ABANDONED != 0 {
+                    Ok(WAIT_ABANDONED_0 + index)
+                } else {
+                    Ok(WAIT_OBJECT_0 + index)
+                }
+            }
+            Err(fernt_abi::Errno::TimedOut) => Ok(WAIT_TIMEOUT),
+            Err(fernt_abi::Errno::Interrupted) => {
+                exit_if_terminated();
+                Err(errno_to_win32(fernt_abi::Errno::Interrupted))
+            }
+            Err(e) => Err(errno_to_win32(e)),
+        };
+    }
     let deadline = (timeout_ms != INFINITE).then(|| Instant::now() + Duration::from_millis(timeout_ms as u64));
+    // Native objects can be signaled by another process (which does not
+    // touch our SEQ), so a mixed wait that includes one polls with a short
+    // slice; waits on threads/processes/files keep sleeping on SEQ.
+    let has_native = objs.iter().flatten().any(|o| native_handle(o).is_some());
     // Noted once the wait actually blocks (stall.rs).
     let mut _blocked = None;
     loop {
@@ -965,61 +972,41 @@ pub fn wait(handles: &[u64], all: bool, timeout_ms: u32) -> Result<u32, u32> {
                 }
             }
         }
-        // futex_wait: 0 means no timeout.
-        let timer_due = objs
-            .iter()
-            .filter_map(|o| match o {
-                Some(Object::Timer(t)) => t.state.lock().unwrap().due,
-                _ => None,
-            })
-            .min();
-        let next = match (deadline, timer_due) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
         if deadline.is_some_and(|d| Instant::now() >= d) {
             return Ok(WAIT_TIMEOUT);
         }
-        let wait_ns = match next {
+        let mut wait_ns = match deadline {
             None => 0,
             Some(d) => {
                 let now = Instant::now();
+                if now >= d {
+                    return Ok(WAIT_TIMEOUT);
+                }
                 (d - now).as_nanos().max(1) as u64
             }
         };
+        if let Some(timer) = objs
+            .iter()
+            .filter_map(|o| match o {
+                Some(Object::Timer(t)) => t.due_in_ns(),
+                _ => None,
+            })
+            .min()
+        {
+            wait_ns = if wait_ns == 0 { timer } else { wait_ns.min(timer) };
+        }
         if _blocked.is_none() {
             _blocked = Some(crate::stall::waiting("WaitForObjects", handles[0], handles.len() as u64));
         }
-        // Another process sets a shared event or releases a shared mutex
-        // without touching SEQ: one shared event is waited for on its own
-        // word, several objects including one (or a shared mutex) are
-        // polled.
-        let shared_mutex = objs.iter().any(|o| matches!(o, Some(Object::Mutex(m)) if m.is_shared()));
-        let mut shared = objs.iter().filter_map(|o| match o {
-            Some(Object::Event(e)) if e.is_shared() => Some(e),
-            _ => None,
-        });
-        match (shared.next(), shared.next()) {
-            _ if shared_mutex => {
-                let slice = if wait_ns == 0 { SHARED_POLL_NS } else { wait_ns.min(SHARED_POLL_NS) };
-                WAITERS.fetch_add(1, Ordering::SeqCst);
-                let _ = futex_sleep(SEQ.as_ptr(), seq, slice);
-                WAITERS.fetch_sub(1, Ordering::SeqCst);
-            }
-            (Some(e), _) if objs.len() == 1 => {
-                let _ = futex_sleep(e.futex_word(), 0, wait_ns);
-            }
-            (None, _) => {
-                WAITERS.fetch_add(1, Ordering::SeqCst);
-                let _ = futex_sleep(SEQ.as_ptr(), seq, wait_ns);
-                WAITERS.fetch_sub(1, Ordering::SeqCst);
-            }
-            _ => {
-                let slice = if wait_ns == 0 { SHARED_POLL_NS } else { wait_ns.min(SHARED_POLL_NS) };
-                WAITERS.fetch_add(1, Ordering::SeqCst);
-                let _ = futex_sleep(SEQ.as_ptr(), seq, slice);
-                WAITERS.fetch_sub(1, Ordering::SeqCst);
-            }
+        if has_native {
+            let slice = if wait_ns == 0 { SHARED_POLL_NS } else { wait_ns.min(SHARED_POLL_NS) };
+            WAITERS.fetch_add(1, Ordering::SeqCst);
+            let _ = futex_sleep(SEQ.as_ptr(), seq, slice);
+            WAITERS.fetch_sub(1, Ordering::SeqCst);
+        } else {
+            WAITERS.fetch_add(1, Ordering::SeqCst);
+            let _ = futex_sleep(SEQ.as_ptr(), seq, wait_ns);
+            WAITERS.fetch_sub(1, Ordering::SeqCst);
         }
     }
 }

@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#07111f">
+  <meta name="description" content="Documentation — FerNT documentation">
+  <title>Documentation · FerNT documentation</title>
+  <link rel="icon" type="image/png" href="../assets/mark.png">
+  <script>
+    (() => {
+      const choice = localStorage.getItem('fernt.theme') || 'system';
+      document.documentElement.dataset.theme = choice === 'dark' || (choice === 'system' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+      document.documentElement.dataset.bsTheme = document.documentElement.dataset.theme;
+      const storedLang = localStorage.getItem('fernt.lang');
+      const lang = storedLang || ((navigator.language || '').toLowerCase().startsWith('pl') ? 'pl' : 'en');
+      document.documentElement.lang = lang;
+    })();
+  </script>
+  <link rel="stylesheet" href="../style.css?v=fernt-7">
+  <script src="../script.js?v=fernt-7" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="a11y.skip">Skip to content</a>
+<header class="topbar-wrap">
+    <div class="topbar">
+      <a class="topbar-brand" href="../index.html" aria-label="FerNT home">
+        <img src="../assets/mark.png" alt="" width="26" height="26">
+        <span>FerNT</span>
+      </a>
+      <button class="nav-toggle" id="nav-toggle" type="button" aria-controls="site-nav" aria-expanded="false" data-i18n="nav.menu">Menu</button>
+      <nav id="site-nav" class="site-nav" aria-label="Main navigation" data-i18n-aria="a11y.nav">
+        <div class="nav-primary">
+          <a href="../index.html#about" data-i18n="nav.system">System</a>
+          <a href="../index.html#winparity" data-i18n="nav.parity">Win Parity</a>
+          <a href="../index.html#showcase" data-i18n="nav.showcase">Showcase</a>
+          <a href="../index.html#download" data-i18n="nav.download">Download</a>
+          <a href="../index.html#get-started" data-i18n="nav.start">Get started</a>
+        </div>
+        <div class="nav-secondary">
+          <a href="../docs/roadmap.html" data-i18n="nav.roadmap">Roadmap</a>
+          <a href="index.html" aria-current="page" data-i18n="nav.docs">Docs</a>
+        </div>
+      </nav>
+      <div class="topbar-controls">
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.theme">Theme</span>
+          <select id="theme-choice" aria-label="Theme">
+            <option value="system" data-i18n="theme.system">System</option>
+            <option value="light" data-i18n="theme.light">Light</option>
+            <option value="dark" data-i18n="theme.dark">Dark</option>
+          </select>
+        </label>
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.language">Language</span>
+          <select id="language-choice" aria-label="Language">
+            <option value="en" lang="en">EN</option>
+            <option value="pl" lang="pl">PL</option>
+          </select>
+        </label>
+      </div>
+      <a class="btn topbar-cta" href="https://github.com/sponsors/v3nn7" data-i18n="nav.support">Support</a>
+    </div>
+  </header>
+  <main id="main">
+<div class="site-width docs-index">
+      <p class="stack-step" data-i18n="docs.step">Documentation</p>
+      <h1 data-i18n="docs.indexTitle">FerNT documentation</h1>
+      <p class="docs-index-intro" data-i18n="docs.indexIntro">The system documentation, rendered from the Markdown sources in the repository (docs/). Pick a topic — every page is also available as Markdown on GitHub.</p>
+      <div class="docs-cards"><a class="docs-card" href="overview.html"><span class="docs-card-group">Documentation</span><strong>FerNT: detailed overview</strong><span class="docs-card-text">FerNT is a new x86-64 operating system written from scratch, primarily in Rust: its own graphical UEFI boot manager, its own kernel, and its own user-space standard library (FerNT Std). The long-term goal is native execu…</span><span class="docs-card-date">2026-12-16</span></a><a class="docs-card" href="architecture.html"><span class="docs-card-group">Documentation</span><strong>Architecture</strong><span class="docs-card-text"></span><span class="docs-card-date">2026-12-16</span></a><a class="docs-card" href="kernel.html"><span class="docs-card-group">Documentation</span><strong>Kernel</strong><span class="docs-card-text">kernel/ is a #![no std], #![no main] Rust binary for x86 64-unknown-none (kernel code model, no red zone, soft-float), linked as a static ELF at 0xFFFF FFFF 8000 0000 with three W^X segments (kernel/linker.ld).</span><span class="docs-card-date">2026-12-16</span></a><a class="docs-card" href="boot-protocol.html"><span class="docs-card-group">Documentation</span><strong>Boot protocol (BootInfo v3)</strong><span class="docs-card-text">Defined in shared/bootinfo (repr(C), layout checked by unit tests: BootInfo is 168 bytes, MemoryDescriptor 24 bytes, ModuleInfo 48 bytes).</span><span class="docs-card-date">2026-12-16</span></a><a class="docs-card" href="storage.html"><span class="docs-card-group">Documentation</span><strong>Storage and file systems</strong><span class="docs-card-text"></span><span class="docs-card-date">2026-12-16</span></a><a class="docs-card" href="memory.html"><span class="docs-card-group">Documentation</span><strong>Memory management</strong><span class="docs-card-text"></span><span class="docs-card-date">2026-12-15</span></a><a class="docs-card" href="process-memory-locks.html"><span class="docs-card-group">Documentation</span><strong>Per-process mapping locks</strong><span class="docs-card-text">Anonymous mappings, file views, shared memory, image COW, prefaults and compressed-memory reclaim now use a separate ProcessMemory lock per process. Previously those operations held the global process TABLE throughout pa…</span><span class="docs-card-date">2026-11-02</span></a><a class="docs-card" href="syscall-abi.html"><span class="docs-card-group">Documentation</span><strong>System call ABI (version 14)</strong><span class="docs-card-text">Defined in shared/abi; kernel side in kernel/src/syscall.rs, user side in runtime/os-sys. Version 14 adds the native Windows synchronization calls (115-118, fernt abi::win); version 13 added set fs32 base (96). The table…</span><span class="docs-card-date">2026-12-16</span></a><a class="docs-card" href="user-exceptions.html"><span class="docs-card-group">Documentation</span><strong>Resumable user exceptions</strong><span class="docs-card-text">FerNT 0.1.0 provides optional FAULT HANDLER (77) and FAULT RETURN (78) calls alongside the existing ABI 10 calls. Existing numbers, structures and version checks are unchanged. A kernel without this extension returns Not…</span><span class="docs-card-date">2026-12-15</span></a><a class="docs-card" href="graphics.html"><span class="docs-card-group">Documentation</span><strong>Graphics, input and the desktop</strong><span class="docs-card-text">PRISM — many surfaces, one vision — is the FerNT compositor. This document covers the whole path from a USB device to a pixel on screen.</span><span class="docs-card-date">2026-12-16</span></a><a class="docs-card" href="installer.html"><span class="docs-card-group">Documentation</span><strong>FerNT Setup (installer)</strong><span class="docs-card-text"></span><span class="docs-card-date">2026-12-17</span></a><a class="docs-card" href="packages.html"><span class="docs-card-group">Documentation</span><strong>Packages</strong><span class="docs-card-text">/bin/pkg installs single applications from a repository. A package is signed like a system update (shared/update, Ed25519) and can write only its own directory.</span><span class="docs-card-date">2026-12-15</span></a><a class="docs-card" href="windows-compatibility.html"><span class="docs-card-group">Documentation</span><strong>Windows compatibility</strong><span class="docs-card-text">Status: initial PE32+ runtime implemented and tested in QEMU. The first Windows 11 research pass (API set schema, export forwarding) is in research/windows11-apiset-and-forwarding.md.</span><span class="docs-card-date">2026-12-17</span></a><a class="docs-card" href="win-parity.html"><span class="docs-card-group">Documentation</span><strong>Win Parity Check</strong><span class="docs-card-text">scripts/winparity.py (wrapper: scripts/win-parity.ps1) measures how much of the Windows API the Win32 layer in compatibility/win32 implements, for x64 and for 32-bit programs through WoW64, and how much of that is backed…</span><span class="docs-card-date">2026-12-15</span></a><a class="docs-card" href="pe-loader.html"><span class="docs-card-group">Documentation</span><strong>PE32+ parser and loader</strong><span class="docs-card-text">A bounds-checked, zero-copy parser for PE32+ (Windows x64) images, written from the published PE/COFF specification. no std without alloc, so the kernel can use it for the future loader. It only reads bytes; nothing is e…</span><span class="docs-card-date">2026-12-15</span></a><a class="docs-card" href="wow64.html"><span class="docs-card-group">Documentation</span><strong>32-bit (PE32) Windows programs: plan and status</strong><span class="docs-card-text">FerNT runs 64-bit PE32+ programs through winrun. Many installers and older applications (SteamSetup.exe, NSIS installers) are 32-bit PE32 and are refused: optional header magic 0x10b is not PE32+. This document is the pl…</span><span class="docs-card-date">2026-12-15</span></a><a class="docs-card" href="interrupts.html"><span class="docs-card-group">Documentation</span><strong>Wired interrupts through the I/O APIC</strong><span class="docs-card-text">The kernel discovers I/O APIC controllers and ISA source overrides from the ACPI MADT. fernt-interrupts validates lengths, checksums, duplicate records, reserved flag encodings and physical-destination redirection entrie…</span><span class="docs-card-date">2026-12-15</span></a><a class="docs-card" href="i2c-hid.html"><span class="docs-card-group">Documentation</span><strong>HID over I2C</strong><span class="docs-card-text">Laptop touchpads, touchscreens and some keyboards sit on an I2C bus and speak HID over I2C (Microsoft, &quot;HID over I2C Protocol Specification&quot; 1.0). Their ACPI ids are PNP0C50 or ACPI0C50. This is how FerNT drives them.</span><span class="docs-card-date">2026-12-17</span></a><a class="docs-card" href="lan-sharing.html"><span class="docs-card-group">Documentation</span><strong>Local names and file sharing</strong><span class="docs-card-text">The FerNT IPv4 resolver sends .local lookups to the multicast address 224.0.0.251:5353 on connected interfaces. It uses an ephemeral source port so peers can answer with legacy unicast mDNS replies. Successful answers ar…</span><span class="docs-card-date">2026-12-15</span></a><a class="docs-card" href="rust-std.html"><span class="docs-card-group">Documentation</span><strong>FerNT Std and Rust std</strong><span class="docs-card-text">There are two different milestones:</span><span class="docs-card-date">2026-12-16</span></a><a class="docs-card" href="cpp-interop.html"><span class="docs-card-group">Documentation</span><strong>C++23 interoperability</strong><span class="docs-card-text">Status: planned, not implemented. No component written so far had a concrete engineering reason to use C++, so the project contains no C++ code and no C++ runtime.</span><span class="docs-card-date">2026-12-15</span></a><a class="docs-card" href="testing.html"><span class="docs-card-group">Documentation</span><strong>Testing</strong><span class="docs-card-text"></span><span class="docs-card-date">2026-12-16</span></a><a class="docs-card" href="roadmap.html"><span class="docs-card-group">Documentation</span><strong>Roadmap</strong><span class="docs-card-text">Where FerNT is today, what comes next, and how we will know it is done. Rewritten on 2026-12-17 against the code in this tree; the previous milestone list (audited 2026-10-30) is replaced by this horizon plan.</span><span class="docs-card-date">2026-12-17</span></a><a class="docs-card" href="research/amd-display.html"><span class="docs-card-group">Research</span><strong>Native AMD DCN modesetting</strong><span class="docs-card-text">Status: EDID parsing and mode selection are implemented; AMD hardware identification, firmware validation/loading and host-tested DCN surface validation helpers are implemented. On AMD hardware the kernel still draws thr…</span><span class="docs-card-date">2026-12-17</span></a><a class="docs-card" href="research/browser-sandbox-design.html"><span class="docs-card-group">Research</span><strong>Browser content sandbox: implementation notes</strong><span class="docs-card-text">Status: FerNT enforces a kernel-level sandbox for Zen content processes. The installed /system/bin/zen launcher enables remote content processes, and winrun starts every /opt/zen/zen.exe -contentproc child with FerNT&#x27;s d…</span><span class="docs-card-date">2026-12-16</span></a><a class="docs-card" href="research/gpu-drivers.html"><span class="docs-card-group">Research</span><strong>AMD and NVIDIA GPU drivers (firmware and bring-up status)</strong><span class="docs-card-text">Status: both vendor GPU drivers identify the device at boot and load/validate official signed firmware blobs from the VFS into contiguous DMA memory when present. Shared GPU memory-management primitives (apertures, leaf …</span><span class="docs-card-date">2026-12-17</span></a><a class="docs-card" href="research/performance-profile.html"><span class="docs-card-group">Research</span><strong>Zen performance profile (2026-10-30)</strong><span class="docs-card-text">Measured in QEMU (WHPX, 4 CPUs, 6 GiB, SLIRP network, fresh Zen profile, the YouTube watch page used in scripts/zen-test.ps1). Three boots per row, build/bench/bench.ps1; guest seconds until the window title changes. Net…</span><span class="docs-card-date">2026-12-17</span></a><a class="docs-card" href="research/windows11-apiset-and-forwarding.html"><span class="docs-card-group">Research</span><strong>Windows 11: API set schema and export forwarding (loader inputs)</strong><span class="docs-card-text">First, light pass of the Windows 11 research that was deferred earlier. It answers two questions the future FerNT PE32+ loader depends on: how api-ms-win- / ext-ms-win- import names resolve to real DLLs, and how much of …</span><span class="docs-card-date">2026-12-15</span></a><a class="docs-card" href="research/zen-bringup.html"><span class="docs-card-group">Research</span><strong>Zen Browser Windows x64 bring-up</strong><span class="docs-card-text"></span><span class="docs-card-date">2026-12-16</span></a><a class="docs-card" href="research/zen-ucrt-completion.html"><span class="docs-card-group">Research</span><strong>Zen: extended UCRT imports</strong><span class="docs-card-text">The unfinished UCRT work has been extended with formatted input, floating-point control, diagnostics, file metadata and environment helpers. This closes a group of import gaps in xul.dll; it does not establish functional…</span><span class="docs-card-date">2026-12-15</span></a></div>
+    </div>
+  </main>
+<footer class="site-footer">
+    <div class="site-width footer-grid">
+      <div class="footer-about">
+        <a class="footer-brand" href="../index.html"><img src="../assets/mark.png" alt="" width="22" height="22"><span>FerNT</span></a>
+        <p data-i18n="footer.tagline">An independent operating system.<br>Made for the curious.</p>
+      </div>
+      <div>
+        <h2 data-i18n="footer.explore">Explore</h2>
+        <a href="../index.html">FerNT</a>
+        <a href="../index.html#download" data-i18n="footer.releases">Downloads</a>
+        <a href="../docs/roadmap.html" data-i18n="footer.roadmap">Roadmap</a>
+        <a href="index.html" data-i18n="footer.docs">Documentation</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.project">Project</h2>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/CONTRIBUTING.md" data-i18n="footer.contribute">Contribute</a>
+        <a href="https://github.com/FerNT-OS/FerNT/issues" data-i18n="footer.issues">Issues</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE" data-i18n="footer.license">MPL-2.0 license</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/TRADEMARK.md" data-i18n="footer.trademark">Trademark &amp; assets</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.support">Support</h2>
+        <a href="https://github.com/sponsors/v3nn7">GitHub Sponsors</a>
+        <a href="https://ko-fi.com/v3nn7">Ko-fi</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/STATUS.md" data-i18n="footer.status">Project status</a>
+      </div>
+    </div>
+    <div class="site-width footer-bottom">
+      <span data-i18n="footer.copyright">© FerNT contributors · Assets All Rights Reserved</span>
+      <nav class="footer-legal" aria-label="Legal">
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE">MPL-2.0</a>
+        <a href="../index.html" data-i18n="footer.top">Back to top</a>
+      </nav>
+    </div>
+    <div class="site-width footer-note">
+      <p data-i18n="footer.microsoft">Windows is a trademark of the Microsoft group of companies. FerNT is independent and is not affiliated with or endorsed by Microsoft.</p>
+    </div>
+  </footer>
+</body>
+</html>

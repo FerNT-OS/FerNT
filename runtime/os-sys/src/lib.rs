@@ -18,7 +18,7 @@ pub use fernt_abi::{
     STDOUT,
 };
 
-pub use fernt_abi::{ipc, net, HANDLE_NONE, KILLED_STATUS, MAP_ALIGN_64K, MAP_FIXED, STDIN};
+pub use fernt_abi::{ipc, net, win, HANDLE_NONE, KILLED_STATUS, MAP_ALIGN_64K, MAP_FIXED, STDIN};
 
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 mod imp {
@@ -190,6 +190,30 @@ mod imp {
     /// Wakes up to `count` waiters on `word`; returns how many were woken.
     pub fn futex_wake(word: *const u32, count: u32) -> u64 {
         decode(syscall2(nr::FUTEX_WAKE, word as u64, count as u64)).unwrap_or(0)
+    }
+
+    /// Creates a native Windows synchronization object; returns its kernel
+    /// handle. `kind` and `flags` are from [`fernt_abi::win`].
+    pub fn win_object_create(kind: u64, flags: u64, initial: u64, max: u64) -> Result<u64, Errno> {
+        decode(syscall4(nr::WIN_OBJECT_CREATE, kind, flags, initial, max))
+    }
+
+    /// Applies `op` to a native Windows synchronization object; returns the
+    /// operation's previous value (see [`fernt_abi::win`]).
+    pub fn win_object_set(handle: u64, op: u64, value: u64, extra: u64) -> Result<u64, Errno> {
+        decode(syscall4(nr::WIN_OBJECT_SET, handle, op, value, extra))
+    }
+
+    /// Reads a native Windows synchronization object's state without
+    /// consuming it.
+    pub fn win_object_query(handle: u64) -> Result<u64, Errno> {
+        decode(syscall1(nr::WIN_OBJECT_QUERY, handle))
+    }
+
+    /// Waits on native Windows synchronization handles; returns the raw
+    /// result (index plus [`fernt_abi::win::WAIT_ABANDONED`]).
+    pub fn win_wait(handles: &[u64], flags: u64, timeout_ns: u64) -> Result<u64, Errno> {
+        decode(syscall4(nr::WIN_WAIT, handles.as_ptr() as u64, handles.len() as u64, flags, timeout_ns))
     }
 
     pub fn set_fs_base(base: usize) -> Result<(), Errno> {

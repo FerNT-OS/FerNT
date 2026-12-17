@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#07111f">
+  <meta name="description" content="Zen performance profile (2026-10-30) — FerNT documentation">
+  <title>Zen performance profile (2026-10-30) · FerNT documentation</title>
+  <link rel="icon" type="image/png" href="../../assets/mark.png">
+  <script>
+    (() => {
+      const choice = localStorage.getItem('fernt.theme') || 'system';
+      document.documentElement.dataset.theme = choice === 'dark' || (choice === 'system' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+      document.documentElement.dataset.bsTheme = document.documentElement.dataset.theme;
+      const storedLang = localStorage.getItem('fernt.lang');
+      const lang = storedLang || ((navigator.language || '').toLowerCase().startsWith('pl') ? 'pl' : 'en');
+      document.documentElement.lang = lang;
+    })();
+  </script>
+  <link rel="stylesheet" href="../../style.css?v=fernt-7">
+  <script src="../../script.js?v=fernt-7" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="a11y.skip">Skip to content</a>
+<header class="topbar-wrap">
+    <div class="topbar">
+      <a class="topbar-brand" href="../../index.html" aria-label="FerNT home">
+        <img src="../../assets/mark.png" alt="" width="26" height="26">
+        <span>FerNT</span>
+      </a>
+      <button class="nav-toggle" id="nav-toggle" type="button" aria-controls="site-nav" aria-expanded="false" data-i18n="nav.menu">Menu</button>
+      <nav id="site-nav" class="site-nav" aria-label="Main navigation" data-i18n-aria="a11y.nav">
+        <div class="nav-primary">
+          <a href="../../index.html#about" data-i18n="nav.system">System</a>
+          <a href="../../index.html#winparity" data-i18n="nav.parity">Win Parity</a>
+          <a href="../../index.html#showcase" data-i18n="nav.showcase">Showcase</a>
+          <a href="../../index.html#download" data-i18n="nav.download">Download</a>
+          <a href="../../index.html#get-started" data-i18n="nav.start">Get started</a>
+        </div>
+        <div class="nav-secondary">
+          <a href="../../docs/roadmap.html" data-i18n="nav.roadmap">Roadmap</a>
+          <a href="../index.html" aria-current="page" data-i18n="nav.docs">Docs</a>
+        </div>
+      </nav>
+      <div class="topbar-controls">
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.theme">Theme</span>
+          <select id="theme-choice" aria-label="Theme">
+            <option value="system" data-i18n="theme.system">System</option>
+            <option value="light" data-i18n="theme.light">Light</option>
+            <option value="dark" data-i18n="theme.dark">Dark</option>
+          </select>
+        </label>
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.language">Language</span>
+          <select id="language-choice" aria-label="Language">
+            <option value="en" lang="en">EN</option>
+            <option value="pl" lang="pl">PL</option>
+          </select>
+        </label>
+      </div>
+      <a class="btn topbar-cta" href="https://github.com/sponsors/v3nn7" data-i18n="nav.support">Support</a>
+    </div>
+  </header>
+  <main id="main">
+<div class="site-width docs-layout">
+      <aside class="docs-sidebar" aria-label="Documentation">
+        <p class="docs-crumb"><a href="../../index.html">FerNT</a> · <a href="../index.html" data-i18n="nav.docs">Docs</a></p>
+        <h2 class="docs-side-title" data-i18n="docs.contents">Documentation</h2><ul class="docs-side-list"><li><a href="../overview.html">FerNT: detailed overview</a></li><li><a href="../architecture.html">Architecture</a></li><li><a href="../kernel.html">Kernel</a></li><li><a href="../boot-protocol.html">Boot protocol (BootInfo v3)</a></li><li><a href="../storage.html">Storage and file systems</a></li><li><a href="../memory.html">Memory management</a></li><li><a href="../process-memory-locks.html">Per-process mapping locks</a></li><li><a href="../syscall-abi.html">System call ABI (version 14)</a></li><li><a href="../user-exceptions.html">Resumable user exceptions</a></li><li><a href="../graphics.html">Graphics, input and the desktop</a></li><li><a href="../installer.html">FerNT Setup (installer)</a></li><li><a href="../packages.html">Packages</a></li><li><a href="../windows-compatibility.html">Windows compatibility</a></li><li><a href="../win-parity.html">Win Parity Check</a></li><li><a href="../pe-loader.html">PE32+ parser and loader</a></li><li><a href="../wow64.html">32-bit (PE32) Windows programs: plan and status</a></li><li><a href="../interrupts.html">Wired interrupts through the I/O APIC</a></li><li><a href="../i2c-hid.html">HID over I2C</a></li><li><a href="../lan-sharing.html">Local names and file sharing</a></li><li><a href="../rust-std.html">FerNT Std and Rust std</a></li><li><a href="../cpp-interop.html">C++23 interoperability</a></li><li><a href="../testing.html">Testing</a></li><li><a href="../roadmap.html">Roadmap</a></li></ul><h2 class="docs-side-title" data-i18n="docs.research">Research notes</h2><ul class="docs-side-list"><li><a href="amd-display.html">Native AMD DCN modesetting</a></li><li><a href="browser-sandbox-design.html">Browser content sandbox: implementation notes</a></li><li><a href="gpu-drivers.html">AMD and NVIDIA GPU drivers (firmware and bring-up status)</a></li><li><a href="performance-profile.html" aria-current="page">Zen performance profile (2026-10-30)</a></li><li><a href="windows11-apiset-and-forwarding.html">Windows 11: API set schema and export forwarding (loader inputs)</a></li><li><a href="zen-bringup.html">Zen Browser Windows x64 bring-up</a></li><li><a href="zen-ucrt-completion.html">Zen: extended UCRT imports</a></li></ul>
+      </aside>
+      <article class="doc-prose">
+        <p class="stack-step">Research</p>
+        <h1>Zen performance profile (2026-10-30)</h1>
+        <p class="doc-meta"><span data-i18n="docs.updated">Updated</span> 2026-12-17 · <a href="https://github.com/FerNT-OS/FerNT/blob/main/docs/research/performance-profile.md"><span data-i18n="docs.source">Source on GitHub</span></a></p>
+        <nav class="doc-toc" aria-label="On this page" data-i18n-aria="docs.onThisPage"><h2 data-i18n="docs.onThisPage">On this page</h2><ul><li><a href="#tools">Tools</a></li><li><a href="#findings-and-fixes">Findings and fixes</a></li><li><a href="#still-open-from-the-profile">Still open (from the profile)</a></li><li><a href="#optimization-pass-2026-12-15">Optimization pass (2026-12-15)</a></li><li><a href="#prism-sse2-pixel-kernels-2026-12-15">PRISM SSE2 pixel kernels (2026-12-15)</a></li><li><a href="#kernel-entry-lock-and-memory-path-pass-2026-12-17">Kernel entry-lock and memory-path pass (2026-12-17)</a></li></ul></nav>
+        <p>Measured in QEMU (WHPX, 4 CPUs, 6 GiB, SLIRP network, fresh Zen profile, the YouTube watch page used in <code>scripts/zen-test.ps1</code>). Three boots per row, <code>build/bench/bench.ps1</code>; guest seconds until the window title changes. Network time through SLIRP varies, so compare several runs, never one.</p><div class="table-wrap"><table><thead><tr><th style="text-align:left"></th><th style="text-align:left">Zen window</th><th style="text-align:left">YouTube title</th></tr></thead><tbody><tr><td style="text-align:left">before</td><td style="text-align:left">10.7 / 9.5 / 11.5 s</td><td style="text-align:left">tab crash at 13.1-15.6 s, 3 of 3</td></tr><tr><td style="text-align:left">after</td><td style="text-align:left">8.4 / 9.2 / 8.9 s</td><td style="text-align:left">14.8 / 15.5 / 16.1 s</td></tr></tbody></table></div><p>Earlier runs on an already used profile (no crash) reached the title after 25-30 s.</p><h2 id="tools">Tools</h2><ul><li><code>kernel/src/prof.rs</code>: sampling profiler, boot option <code>prof=&lt;seconds&gt;</code> (<code>scripts/zen-test.ps1 -Prof 40</code>, which also builds the kernel with frame pointers). 1 kHz on every CPU: user RIP (plus return-address candidates from the stack page), kernel RIP with frame-pointer walk; CPU 0 also visits every blocked or runnable thread (off-CPU view). No locks or allocation in the interrupt handler.</li><li><code>scripts/flamegraph.py &lt;serial log&gt;</code>: flame graph SVGs (on-CPU, off-CPU, run queue), folded stacks and <code>report.md</code>. Symbols come from <code>nm -C</code> of the kernel and the user programs, module bases from <code>winrun: module</code> log lines. These are samples of a real run, not instruction counts; profiling itself slows the guest (window title at 13-15 s instead of 9-10 s).</li></ul><h2 id="findings-and-fixes">Findings and fixes</h2><ol><li><strong>Tab crash on a fresh profile.</strong> The parent could not hand a file descriptor to a content process (<code>PNecko::Reply_GetExtensionFD</code>, <code>DuplicateHandle</code> of a file failed with error 50), so the content process exited. <code>DuplicateHandle</code> of a regular file now reopens the path in the other process (<code>compatibility/win32/src/inherit.rs</code>).</li><li><strong>Soft-float arithmetic</strong> (<code>__adddf3</code>, <code>__muldf3</code>...) took about a third of all user CPU, 9.4 s of the 21 s the browser's main thread ran in a 40 s window: user programs are built soft-float and the Windows layer implements the C math library in Rust. <code>runtime/os-std/src/fastfloat.rs</code> now defines the add/sub/mul/div and the exact conversions with SSE2 (the kernel already saves SSE state).</li><li><strong>Process table lock.</strong> <code>IrqGuard&lt;process::Table&gt;::drop</code> was the top kernel cost (11 s of CPU in 40 s, interrupts off while spinning); futex wait/wake alone took 5.9 s of it just to look up shared mappings. Their keys are now kept in a separate index (<code>process::SHARED_KEYS</code>).</li><li><strong>Zeroing pages that are overwritten.</strong> <code>SharedMemory::new</code> cleared every file-cache and file-mapping page before copying file data into it (2.7 s on the main thread). <code>SharedMemory::page_from</code> fills the page once.</li><li><code>fernt_net::wire::sum</code> (flagged by the CodSpeed flame graph as 93 % self time of <code>internet_checksum[65535]</code>) adds 64-bit words with end-around carry; a test compares it with the old 16-bit loop.</li></ol><h2 id="still-open-from-the-profile">Still open (from the profile)</h2><ul><li>The process table lock no longer guards handle lookups: they live in their own table (<code>HANDLES</code>). Mappings and page faults still share <code>TABLE</code>, and <code>smp::enter_kernel</code> (entry lock) rose to 4.3 s once the browser ran faster.</li><li><code>omni.ja</code> (177 MiB) is no longer read when mapped: a read-only section loads 256 KiB runs on first touch. virtio-blk still keeps one request in flight, so the run is a synchronous disk read.</li><li>PRISM already renders and presents only damaged rectangles. The remaining full-frame copies are in the Win32 path (<code>memcpy</code> in <code>winrun</code> and <code>vcruntime140</code>, 5-6 s over 40 s); prism recomposes about 27 frames/s while the page animates.</li><li>No GPU acceleration beyond XSAVE/AVX state: Gecko runs software WebRender (<code>gfx.webrender.software</code>) because FerNT has no Direct3D/OpenGL driver; VirtIO-GPU is used as a 2D scan-out only.</li><li>Gecko's own Windows sandbox remains disabled (<code>MOZ_DISABLE_*</code> switches), while the installed Zen launcher enables remote content processes under FerNT's kernel content sandbox (see <code>browser-sandbox-design.md</code>). Real Zen timing with sandboxed content processes has not been measured yet.</li></ul><h2 id="optimization-pass-2026-12-15">Optimization pass (2026-12-15)</h2><p>Changes for the browser's software-rendering and window path:</p><ul><li><code>shared/fastmem.rs</code>: SSE2 <code>memcpy</code>/<code>memmove</code>/<code>memset</code>/<code>memcmp</code> override the target's scalar <code>compiler_builtins</code> routines in every FerNT user program (<code>os-std</code>), plus Win64 ABI wrappers for winrun's ntdll memory exports. Large copies use a 64-byte unrolled <code>movdqu</code> loop.</li><li><code>draw_dc</code> (<code>compatibility/win32/src/user32/gdi.rs</code>): 32-bpp memory DCs draw directly into their DIB storage instead of converting every pixel of the whole bitmap out to a top-down <code>Vec&lt;u32&gt;</code> and writing it all back on every GDI call. <code>fernt_gfx::Surface</code> now supports bottom-up (flipped) views so both DIB orientations use the same drawing primitives.</li><li><code>StretchDIBits</code>: 1:1 32-bpp <code>SRCCOPY</code> copies contiguous source rows in bulk rather than computing two divisions and converting every pixel; solid-colour raster ops use <code>fill_rect</code>.</li><li><code>fast_blit</code>: full-width top-down rows copy in one contiguous block.</li><li><code>prism-core</code>: opaque <code>draw::blit</code> masks two pixels per 64-bit store; <code>compositor::commit</code> copies full-width rows as one block; PRISM presents full-width rows with one copy; <code>Surface::fill_rect</code> writes two pixels per 64-bit store.</li></ul><p>Host microbenchmarks (x86_64, release Rust, same CPU; not a QEMU/Zen run):</p><div class="table-wrap"><table><thead><tr><th style="text-align:left">Workload</th><th style="text-align:right">Before</th><th style="text-align:right">After</th><th style="text-align:right">Speedup</th></tr></thead><tbody><tr><td style="text-align:left"><code>memcpy</code> 4 KiB (scalar baseline -&gt; SSE2 asm)</td><td style="text-align:right">3.4 GB/s</td><td style="text-align:right">60 GB/s</td><td style="text-align:right">~18x</td></tr><tr><td style="text-align:left"><code>memcpy</code> 64 KiB (target <code>rep movsq</code> -&gt; SSE2 asm on host)</td><td style="text-align:right">37.6 GB/s</td><td style="text-align:right">39.8 GB/s</td><td style="text-align:right">1.06x</td></tr><tr><td style="text-align:left"><code>memcpy</code> 1 MiB (target <code>rep movsq</code> -&gt; SSE2 asm on host)</td><td style="text-align:right">8.5 GB/s</td><td style="text-align:right">41 GB/s</td><td style="text-align:right">~4.9x</td></tr><tr><td style="text-align:left"><code>memset</code> 4 KiB (scalar baseline -&gt; SSE2 asm)</td><td style="text-align:right">3.8 GB/s</td><td style="text-align:right">59 GB/s</td><td style="text-align:right">~16x</td></tr><tr><td style="text-align:left">GDI draw into 1920x1080 32-bpp DIB (old full convert-out/back vs direct fill)</td><td style="text-align:right">6.0 ms/call</td><td style="text-align:right">0.06 ms/call</td><td style="text-align:right">~107x</td></tr><tr><td style="text-align:left"><code>StretchDIBits</code> 1:1 <code>SRCCOPY</code> 1920x1080 (per-pixel vs bulk rows)</td><td style="text-align:right">10.5 ms/frame</td><td style="text-align:right">1.75 ms/frame</td><td style="text-align:right">~6x</td></tr></tbody></table></div><p>The scalar column for memory primitives is a byte-loop baseline and the <code>rep movsq</code> column is the instruction sequence emitted by the target's <code>compiler_builtins</code> <code>memcpy</code> on the host CPU. Real Zen timing still needs a QEMU boot run on the Windows host.</p><h2 id="prism-sse2-pixel-kernels-2026-12-15">PRISM SSE2 pixel kernels (2026-12-15)</h2><p><code>graphics/prism-core/src/simd.rs</code> adds explicit SSE2 pixel kernels for the user-space compositor (the <code>x86_64-unknown-none</code> user target has no auto-vectorizer and no SSE feature enabled, so the old loops were scalar):</p><ul><li><code>mask_xrgb</code>: the opaque <code>draw::blit</code> path now copies four pixels per 16-byte <code>movdqu</code>/<code>pand</code>/<code>movdqu</code> instead of two pixels per 64-bit load/store.</li><li><code>convert_bgrx_to_rgbx</code>: PRISM's RGBX present path swaps red/blue four pixels per 16-byte vector instead of one scalar <code>to_device</code> call per pixel. A full-width, full-stride RGBX present now converts the whole rectangle in one contiguous pass.</li></ul><p>Both kernels have scalar fallbacks (non-x86-64 or Windows host builds) and unit tests compare every tail length against the scalar formula. The host microbenchmark below measures the SSE2 kernels against the scalar loops on the same x86-64 CPU; it is not a QEMU/Zen run.</p><div class="table-wrap"><table><thead><tr><th style="text-align:left">Workload</th><th style="text-align:right">Scalar</th><th style="text-align:right">SSE2</th><th style="text-align:right">Speedup</th></tr></thead><tbody><tr><td style="text-align:left">opaque blit mask, 1280x720</td><td style="text-align:right">0.225 ms</td><td style="text-align:right">0.116 ms</td><td style="text-align:right">~1.9x</td></tr><tr><td style="text-align:left">RGBX present conversion, 1280x720</td><td style="text-align:right">1.686 ms</td><td style="text-align:right">0.210 ms</td><td style="text-align:right">~8.0x</td></tr><tr><td style="text-align:left">opaque blit mask, 1920x1080</td><td style="text-align:right">2.545 ms</td><td style="text-align:right">2.138 ms</td><td style="text-align:right">~1.2x</td></tr><tr><td style="text-align:left">RGBX present conversion, 1920x1080</td><td style="text-align:right">4.490 ms</td><td style="text-align:right">2.490 ms</td><td style="text-align:right">~1.8x</td></tr></tbody></table></div><h2 id="kernel-entry-lock-and-memory-path-pass-2026-12-17">Kernel entry-lock and memory-path pass (2026-12-17)</h2><p>The profile's largest remaining kernel cost was the global kernel entry lock (<code>smp::enter_kernel</code>). This pass moves more syscalls that only need their own object, process-table, VFS or scheduler locks behind the same lock-free dispatch path as <code>READ</code>/<code>MAP</code>/<code>FUTEX</code>:</p><ul><li>Regular-file <code>WRITE</code> copies the user bytes into a kernel buffer before taking the open-file <code>KMutex</code>, then writes under that file lock; invalid or not-yet-present user pages fall back to the normal entry-lock path. <code>READ</code> now enables interrupts before taking the file <code>KMutex</code> (a sleeping mutex must not be contended with interrupts masked).</li><li><code>FSTAT</code>, <code>STAT</code>, <code>LSTAT</code>, <code>STATFS</code>, <code>OPEN</code>, <code>GETCWD</code>, <code>CLOSE</code>, <code>SEEK</code> (including <code>SEEK_END</code>), <code>GETUID</code>, <code>SET_FS_BASE</code>, <code>SET_FS32_BASE</code>, <code>SET_GS_BASE</code> and <code>SLEEP</code> bypass the entry lock. Path and result buffers are checked page-by-page with <code>user_read_ready</code>/ <code>user_write_ready</code> before the copy; pages that are not present yet keep the normal path so the copy cannot fault while a per-object lock is held.</li><li><code>WAIT_HANDLES</code> uses the unlocked path only when the item array is mapped readable and writable and every waitable polls under its own lock; device waitables keep the normal path. Lock-free fast paths now run the same kill and suspend safe points as the normal dispatcher.</li><li><code>process::shared_key</code> caches the last shared-mapping lookup per CPU, invalidated by an epoch bumped under the <code>SHARED_KEYS</code> lock, so hot futexes in shared sections (SRW-lock words) no longer take the global mapping index lock on every wait/wake.</li><li>The scheduler's thread map is now a thread-id-indexed slot vector instead of a <code>BTreeMap</code>, making timer-tick, wake and switch lookups O(1) array loads.</li><li><code>smp::leave_tickless</code> checks the tickless flag with a plain load before its SeqCst swap (removing a locked instruction from every secondary-CPU interrupt), the entry-lock waiter queue is a <code>VecDeque</code>, and <code>release_lock</code> reads the CPU index once.</li><li><code>kernel/src/fastmem.rs</code> keeps the GPR-only builtin overrides (no XMM/YMM state touched); <code>memmove</code> now copies overlap blocks 32 bytes backward with loads before stores, and the kernel self-tests cover every short size, unaligned copy/memset/memcmp and both overlap directions.</li></ul><p>Verification on this host: <code>cargo fmt --all --check</code> passed, <code>cargo test --locked</code> passed all default host-testable members (including the os-std fastmem tests), and <code>cargo check --locked -p fernt-kernel --target x86_64-unknown-none</code> passed. A host harness also assembled the exact <code>kernel/src/fastmem.rs</code> asm and checked every length 0..1000 at source offsets 0..8 and destination offsets 0..16, large copies up to 70000 bytes, both memmove overlap directions and guard bytes. QEMU/Zen timing was not run, so the real speedup of this pass is not measured yet.</p>
+      </article>
+    </div>
+  </main>
+<footer class="site-footer">
+    <div class="site-width footer-grid">
+      <div class="footer-about">
+        <a class="footer-brand" href="../../index.html"><img src="../../assets/mark.png" alt="" width="22" height="22"><span>FerNT</span></a>
+        <p data-i18n="footer.tagline">An independent operating system.<br>Made for the curious.</p>
+      </div>
+      <div>
+        <h2 data-i18n="footer.explore">Explore</h2>
+        <a href="../../index.html">FerNT</a>
+        <a href="../../index.html#download" data-i18n="footer.releases">Downloads</a>
+        <a href="../../docs/roadmap.html" data-i18n="footer.roadmap">Roadmap</a>
+        <a href="../index.html" data-i18n="footer.docs">Documentation</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.project">Project</h2>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/CONTRIBUTING.md" data-i18n="footer.contribute">Contribute</a>
+        <a href="https://github.com/FerNT-OS/FerNT/issues" data-i18n="footer.issues">Issues</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE" data-i18n="footer.license">MPL-2.0 license</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/TRADEMARK.md" data-i18n="footer.trademark">Trademark &amp; assets</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.support">Support</h2>
+        <a href="https://github.com/sponsors/v3nn7">GitHub Sponsors</a>
+        <a href="https://ko-fi.com/v3nn7">Ko-fi</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/STATUS.md" data-i18n="footer.status">Project status</a>
+      </div>
+    </div>
+    <div class="site-width footer-bottom">
+      <span data-i18n="footer.copyright">© FerNT contributors · Assets All Rights Reserved</span>
+      <nav class="footer-legal" aria-label="Legal">
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE">MPL-2.0</a>
+        <a href="../../index.html" data-i18n="footer.top">Back to top</a>
+      </nav>
+    </div>
+    <div class="site-width footer-note">
+      <p data-i18n="footer.microsoft">Windows is a trademark of the Microsoft group of companies. FerNT is independent and is not affiliated with or endorsed by Microsoft.</p>
+    </div>
+  </footer>
+</body>
+</html>
