@@ -4537,6 +4537,22 @@ extern "win64" fn RtlGetCurrentProcessorNumber() -> u32 {
     os_sys::cpu_info().map_or(0, |(_, cpu)| cpu)
 }
 
+extern "win64" fn RtlQueryProcessPlaceholderCompatibilityMode() -> u32 {
+    0
+}
+
+extern "win64" fn RtlSetProcessPlaceholderCompatibilityMode(_mode: u32) -> u32 {
+    0
+}
+
+extern "win64" fn RtlQueryThreadPlaceholderCompatibilityMode() -> u32 {
+    0
+}
+
+extern "win64" fn RtlSetThreadPlaceholderCompatibilityMode(_mode: u32) -> u32 {
+    0
+}
+
 extern "win64" fn RtlGetCurrentProcessorNumberEx(out: *mut u8) {
     if out.is_null() {
         return;
@@ -5019,6 +5035,13 @@ pub fn ntdll_exports() -> Vec<(&'static str, u64)> {
         ("RtlGenRandom", RtlGenRandom as *const () as u64),
         ("RtlGetCurrentProcessorNumber", RtlGetCurrentProcessorNumber as *const () as u64),
         ("RtlGetCurrentProcessorNumberEx", RtlGetCurrentProcessorNumberEx as *const () as u64),
+        (
+            "RtlQueryProcessPlaceholderCompatibilityMode",
+            RtlQueryProcessPlaceholderCompatibilityMode as *const () as u64,
+        ),
+        ("RtlSetProcessPlaceholderCompatibilityMode", RtlSetProcessPlaceholderCompatibilityMode as *const () as u64),
+        ("RtlQueryThreadPlaceholderCompatibilityMode", RtlQueryThreadPlaceholderCompatibilityMode as *const () as u64),
+        ("RtlSetThreadPlaceholderCompatibilityMode", RtlSetThreadPlaceholderCompatibilityMode as *const () as u64),
         ("RtlExitUserProcess", RtlExitUserProcess as *const () as u64),
         ("RtlExitUserThread", RtlExitUserThread as *const () as u64),
         ("RtlAcquirePebLock", RtlAcquirePebLock as *const () as u64),

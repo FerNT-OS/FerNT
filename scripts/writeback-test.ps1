@@ -40,7 +40,7 @@ try {
 }
 $ErrorActionPreference = 'Continue'
 $offset = (1 + $Script:EspSizeMiB) * 1MB
-$out = & cargo run -q --locked -p fernt-ntfs --example ntfscheck -- $disk $offset cat /home/user/writeback.txt 2>$null
+$out = & cargo run -q --locked -p fernt-ntfs --example ntfscheck -- $disk $offset cat /Users/user/writeback.txt 2>$null
 if ($LASTEXITCODE -ne 0) { throw "ntfscheck failed with exit code $LASTEXITCODE" }
 $content = $out -join "`n"
 $lines = @($content -split "`n" | Where-Object { $_ -eq 'written without fsync' }).Count

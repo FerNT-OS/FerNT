@@ -92,6 +92,32 @@ pub fn alloc_fixed(addr: u64, size: usize, prot: Prot) -> Option<u64> {
         .map(|p| p as u64)
 }
 
+static LOW_CURSOR: Mutex<u64> = Mutex::new(0x0100_0000);
+
+/// Zeroed pages below `max` (for 32-bit images whose preferred base is
+/// taken). The kernel's anonymous allocator hands out high addresses, so
+/// reserve low candidates with MAP_FIXED, moving past collisions.
+pub fn alloc_below(size: usize, prot: Prot, max: u64) -> Option<u64> {
+    const ALIGN: u64 = 0x1_0000;
+    let len = size.next_multiple_of(PAGE) as u64;
+    let mut cursor = LOW_CURSOR.lock().unwrap();
+    let mut at = (*cursor).max(0x0100_0000).next_multiple_of(ALIGN);
+    while let Some(end) = at.checked_add(len) {
+        if end > max {
+            break;
+        }
+        if let Ok(p) = os_sys::map_ex(at as usize, len as usize, prot_bits(prot), fernt_abi::MAP_FIXED) {
+            *cursor = end;
+            return Some(p as u64);
+        }
+        at = match at.checked_add(ALIGN) {
+            Some(v) => v,
+            None => break,
+        };
+    }
+    None
+}
+
 /// Changes the protection of whole pages of a mapping made here.
 pub fn protect(addr: u64, size: usize, prot: Prot) -> Result<(), fernt_abi::Errno> {
     // SAFETY: callers only change pages of mappings they own and no
@@ -266,7 +292,7 @@ pub fn virtual_alloc(addr: u64, size: usize, kind: u32, protect: u32) -> Result<
     }
     let prot = private_prot(protect)?;
     let mut regions = REGIONS.lock().unwrap();
-    if kind & MEM_RESERVE == 0 {
+    if kind & MEM_RESERVE == 0 && addr != 0 {
         // Commit inside an existing reservation.
         let (&base, r) = regions.range_mut(..=addr).next_back().ok_or(STATUS_MEMORY_NOT_ALLOCATED)?;
         let first = (addr - base) as usize / PAGE;

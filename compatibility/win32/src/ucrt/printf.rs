@@ -962,6 +962,10 @@ extern "win64" fn _snwprintf() {
     core::arch::naked_asm!("mov [rsp+32], r9", "lea r9, [rsp+32]", "jmp {target}", target = sym legacy_snwprintf)
 }
 
+extern "win64" fn _vsnwprintf(b: *mut u16, n: usize, f: *const u16, a: *const u64) -> i32 {
+    vsprintf(LEGACY_VSPRINTF_NULL_TERMINATION | LEGACY_WIDE_SPECIFIERS, b, n, f, a, false)
+}
+
 /// Legacy MSVCRT formatting with arguments in 32-bit stack slots.
 pub(crate) fn legacy_snprintf32(wide: bool, b: u32, n: u32, f: u32, a: *const u32) -> i32 {
     if wide {
@@ -1167,6 +1171,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         _get_printf_count_output,
         _snprintf,
         _snwprintf,
+        _vsnwprintf,
         __stdio_common_vsprintf,
         __stdio_common_vswprintf,
         __stdio_common_vsprintf_s,

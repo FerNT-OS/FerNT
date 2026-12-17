@@ -58,6 +58,8 @@ enum Alg {
     EcdsaP384,
     EcdhP256,
     EcdhP384,
+    Hkdf,
+    Pbkdf2,
 }
 
 impl Alg {
@@ -75,6 +77,8 @@ impl Alg {
             Alg::EcdsaP384 => "ECDSA_P384",
             Alg::EcdhP256 => "ECDH_P256",
             Alg::EcdhP384 => "ECDH_P384",
+            Alg::Hkdf => "HKDF",
+            Alg::Pbkdf2 => "PBKDF2",
         }
     }
 
@@ -132,11 +136,12 @@ const KNOWN_UNSUPPORTED: &[&str] = &[
     "ECDSA",
     "AES-CMAC",
     "AES-GMAC",
-    "HKDF",
     "SP800_108_CTR_HMAC",
     "XTS-AES",
     "SP800_56A_CONCAT",
     "CAPI_KDF",
+    "TLS1_1_KDF",
+    "TLS1_2_KDF",
     "FIPS186DSARNG",
     "DUALECRNG",
     "SHA3_256",
@@ -163,6 +168,8 @@ fn algorithm(name: &str) -> Result<Alg, NtStatus> {
         "ECDSA_P384" => Ok(Alg::EcdsaP384),
         "ECDH_P256" => Ok(Alg::EcdhP256),
         "ECDH_P384" => Ok(Alg::EcdhP384),
+        "HKDF" => Ok(Alg::Hkdf),
+        "PBKDF2" => Ok(Alg::Pbkdf2),
         other if KNOWN_UNSUPPORTED.contains(&other) => Err(STATUS_NOT_SUPPORTED),
         _ => Err(STATUS_NOT_FOUND),
     }
@@ -679,14 +686,35 @@ impl Drop for SymKey {
     }
 }
 
+#[derive(Clone)]
+struct KdfKey {
+    alg: Alg,
+    /// IKM for HKDF or the password/secret for PBKDF2.
+    secret: Vec<u8>,
+    hkdf_hash: Option<Alg>,
+    /// The HKDF PRK once a finalize property has been set.
+    hkdf_prk: Option<Vec<u8>>,
+}
+
+impl Drop for KdfKey {
+    fn drop(&mut self) {
+        zeroize(&mut self.secret);
+        if let Some(prk) = &mut self.hkdf_prk {
+            zeroize(prk);
+        }
+    }
+}
+
 enum Object {
     ProviderOwned(Provider),
     Hash(Hash),
     SymKey(SymKey),
     /// RSA or ECC key pair held by ncrypt (handle).
     KeyPair(u64),
-    /// ECDH shared secret held by ncrypt (handle).
-    Secret(u64),
+    /// ECDH shared secret bytes.
+    Secret(Vec<u8>),
+    /// A key-derivation key: HKDF IKM/PRK or PBKDF2 password.
+    Kdf(KdfKey),
 }
 
 static OBJECTS: Mutex<BTreeMap<u64, Object>> = Mutex::new(BTreeMap::new());
@@ -843,6 +871,7 @@ extern "win64" fn BCryptGetProperty(
         Some(Object::ProviderOwned(p)) => (p.alg, p.reusable, p.chain),
         Some(Object::Hash(h)) => (h.alg, h.reusable, ChainMode::Cbc),
         Some(Object::SymKey(k)) => (Alg::Aes, false, k.chain),
+        Some(Object::Kdf(k)) => (k.alg, false, ChainMode::Cbc),
         Some(Object::KeyPair(_)) | Some(Object::Secret(_)) => return STATUS_NOT_SUPPORTED,
         None => match pseudo_provider(handle) {
             Some(p) => (p.alg, p.reusable, p.chain),
@@ -865,35 +894,93 @@ extern "win64" fn BCryptGetProperty(
     }
 }
 
-/// BCryptSetProperty: the chaining mode of AES providers and keys.
+fn hash_alg_name(name: &str) -> Option<Alg> {
+    let alg = algorithm(name).ok()?;
+    alg.is_hash().then_some(alg)
+}
+
+/// BCryptSetProperty: the chaining mode of AES providers and keys, and the
+/// HKDF hash/finalize properties of HKDF keys.
 extern "win64" fn BCryptSetProperty(handle: u64, name: *const u16, value: *const u8, len: u32, flags: u32) -> NtStatus {
     if flags != 0 {
         return STATUS_INVALID_PARAMETER;
     }
     let Some(prop) = wide(name) else { return STATUS_INVALID_PARAMETER };
-    if prop != "ChainingMode" {
-        return STATUS_NOT_SUPPORTED;
+    if prop.eq_ignore_ascii_case("ChainingMode") {
+        let Some(s) = wide_property(value, len) else { return STATUS_INVALID_PARAMETER };
+        let mode = match s.to_ascii_uppercase().as_str() {
+            "CHAININGMODECBC" => ChainMode::Cbc,
+            "CHAININGMODEECB" => ChainMode::Ecb,
+            "CHAININGMODEGCM" => ChainMode::Gcm,
+            _ => return STATUS_NOT_SUPPORTED,
+        };
+        let mut objects = OBJECTS.lock().unwrap();
+        return match objects.get_mut(&handle) {
+            Some(Object::ProviderOwned(p)) if p.alg == Alg::Aes => {
+                p.chain = mode;
+                STATUS_SUCCESS
+            }
+            Some(Object::SymKey(k)) => {
+                k.chain = mode;
+                STATUS_SUCCESS
+            }
+            Some(_) => STATUS_INVALID_HANDLE,
+            None => STATUS_INVALID_HANDLE,
+        };
     }
-    let Some(s) = wide_property(value, len) else { return STATUS_INVALID_PARAMETER };
-    let mode = match s.to_ascii_uppercase().as_str() {
-        "CHAININGMODECBC" => ChainMode::Cbc,
-        "CHAININGMODEECB" => ChainMode::Ecb,
-        "CHAININGMODEGCM" => ChainMode::Gcm,
-        _ => return STATUS_NOT_SUPPORTED,
-    };
-    let mut objects = OBJECTS.lock().unwrap();
-    match objects.get_mut(&handle) {
-        Some(Object::ProviderOwned(p)) if p.alg == Alg::Aes => {
-            p.chain = mode;
-            STATUS_SUCCESS
-        }
-        Some(Object::SymKey(k)) => {
-            k.chain = mode;
-            STATUS_SUCCESS
-        }
-        Some(_) => STATUS_INVALID_HANDLE,
-        None => STATUS_INVALID_HANDLE,
+    let prop_lower = prop.to_ascii_lowercase();
+    if prop_lower == "hkdfhashalgorithm" {
+        let Some(s) = wide_property(value, len) else { return STATUS_INVALID_PARAMETER };
+        let Some(hash) = hash_alg_name(&s) else { return STATUS_INVALID_PARAMETER };
+        let mut objects = OBJECTS.lock().unwrap();
+        return match objects.get_mut(&handle) {
+            Some(Object::Kdf(k)) if k.alg == Alg::Hkdf => {
+                k.hkdf_hash = Some(hash);
+                if let Some(prk) = &mut k.hkdf_prk {
+                    zeroize(prk);
+                }
+                k.hkdf_prk = None;
+                STATUS_SUCCESS
+            }
+            Some(_) => STATUS_INVALID_HANDLE,
+            None => STATUS_INVALID_HANDLE,
+        };
     }
+    if prop_lower == "hkdfsaltandfinalize" {
+        if value.is_null() && len != 0 {
+            return STATUS_INVALID_PARAMETER;
+        }
+        let salt = slice(value, len);
+        let mut objects = OBJECTS.lock().unwrap();
+        let Some(Object::Kdf(k)) = objects.get_mut(&handle) else { return STATUS_INVALID_HANDLE };
+        if k.alg != Alg::Hkdf {
+            return STATUS_INVALID_HANDLE;
+        }
+        let hash = k.hkdf_hash.unwrap_or(Alg::Sha256);
+        let prk = hkdf_extract(hash, salt, &k.secret);
+        if let Some(old) = &mut k.hkdf_prk {
+            zeroize(old);
+        }
+        k.hkdf_prk = Some(prk);
+        return STATUS_SUCCESS;
+    }
+    if prop_lower == "hkdfprkandfinalize" {
+        let mut objects = OBJECTS.lock().unwrap();
+        let Some(Object::Kdf(k)) = objects.get_mut(&handle) else { return STATUS_INVALID_HANDLE };
+        if k.alg != Alg::Hkdf {
+            return STATUS_INVALID_HANDLE;
+        }
+        if k.hkdf_hash.is_none() {
+            k.hkdf_hash = Some(Alg::Sha256);
+        }
+        let prk = k.secret.clone();
+        if let Some(old) = &mut k.hkdf_prk {
+            zeroize(old);
+        }
+        k.hkdf_prk = Some(prk);
+        return STATUS_SUCCESS;
+    }
+    STATUS_NOT_SUPPORTED
 }
 
 fn start_hash(alg: Alg, hmac: bool, reusable: bool, secret: &[u8]) -> Hash {
@@ -1095,6 +1182,14 @@ fn symmetric_provider(provider: u64) -> Result<Provider, NtStatus> {
     }
 }
 
+fn key_provider(provider: u64) -> Result<Provider, NtStatus> {
+    match self::provider(provider) {
+        Some(p) if matches!(p.alg, Alg::Aes | Alg::Hkdf | Alg::Pbkdf2) => Ok(p),
+        Some(_) => Err(STATUS_NOT_SUPPORTED),
+        None => Err(STATUS_INVALID_HANDLE),
+    }
+}
+
 fn aes_secret(secret: &[u8]) -> Result<(), NtStatus> {
     if matches!(secret.len(), 16 | 24 | 32) {
         Ok(())
@@ -1103,7 +1198,8 @@ fn aes_secret(secret: &[u8]) -> Result<(), NtStatus> {
     }
 }
 
-/// `BCryptGenerateSymmetricKey`: an AES key copied from the caller's secret.
+/// `BCryptGenerateSymmetricKey`: an AES key or a KDF key copied from the
+/// caller's secret.
 extern "win64" fn BCryptGenerateSymmetricKey(
     provider: u64,
     out: *mut u64,
@@ -1113,19 +1209,27 @@ extern "win64" fn BCryptGenerateSymmetricKey(
     secret_len: u32,
     flags: u32,
 ) -> NtStatus {
-    if out.is_null() || secret.is_null() || flags != 0 {
+    if out.is_null() || flags != 0 || (secret.is_null() && secret_len != 0) {
         return STATUS_INVALID_PARAMETER;
     }
-    let p = match symmetric_provider(provider) {
+    let p = match key_provider(provider) {
         Ok(p) => p,
         Err(e) => return e,
     };
-    // SAFETY: the caller's secret of `secret_len` bytes.
-    let key = unsafe { core::slice::from_raw_parts(secret, secret_len as usize) };
-    if let Err(e) = aes_secret(key) {
-        return e;
-    }
-    let h = insert(Object::SymKey(SymKey { key: key.to_vec(), chain: p.chain }));
+    let key = slice(secret, secret_len);
+    let object = match p.alg {
+        Alg::Aes => {
+            if let Err(e) = aes_secret(key) {
+                return e;
+            }
+            Object::SymKey(SymKey { key: key.to_vec(), chain: p.chain })
+        }
+        Alg::Hkdf | Alg::Pbkdf2 => {
+            Object::Kdf(KdfKey { alg: p.alg, secret: key.to_vec(), hkdf_hash: None, hkdf_prk: None })
+        }
+        _ => return STATUS_NOT_SUPPORTED,
+    };
+    let h = insert(object);
     // SAFETY: the caller's out pointer.
     unsafe { *out = h };
     STATUS_SUCCESS
@@ -1228,6 +1332,13 @@ extern "win64" fn BCryptDestroyKey(key: u64) -> NtStatus {
         }
         Some(Object::KeyPair(h)) => {
             crate::ncrypt::free(h);
+            STATUS_SUCCESS
+        }
+        Some(Object::Kdf(mut k)) => {
+            zeroize(&mut k.secret);
+            if let Some(prk) = &mut k.hkdf_prk {
+                zeroize(prk);
+            }
             STATUS_SUCCESS
         }
         Some(other) => {
@@ -1618,16 +1729,27 @@ extern "win64" fn BCryptDuplicateKey(
     if out.is_null() || flags != 0 {
         return STATUS_INVALID_PARAMETER;
     }
+    enum ClonedKey {
+        Sym(SymKey),
+        Kdf(KdfKey),
+    }
     let clone = {
         let o = OBJECTS.lock().unwrap();
         match o.get(&key) {
-            Some(Object::SymKey(k)) => Some(SymKey { key: k.key.clone(), chain: k.chain }),
+            Some(Object::SymKey(k)) => Some(ClonedKey::Sym(SymKey { key: k.key.clone(), chain: k.chain })),
+            Some(Object::Kdf(k)) => Some(ClonedKey::Kdf(k.clone())),
             _ => None,
         }
     };
     match clone {
-        Some(k) => {
+        Some(ClonedKey::Sym(k)) => {
             let handle = insert(Object::SymKey(k));
+            // SAFETY: the caller's out pointer.
+            unsafe { *out = handle };
+            STATUS_SUCCESS
+        }
+        Some(ClonedKey::Kdf(k)) => {
+            let handle = insert(Object::Kdf(k));
             // SAFETY: the caller's out pointer.
             unsafe { *out = handle };
             STATUS_SUCCESS
@@ -1640,6 +1762,49 @@ extern "win64" fn BCryptFreeBuffer(p: u64) {
     if p != 0 {
         crate::kernel32::heap_free(p);
     }
+}
+
+/// ECDH shared secret (x coordinate) of a private handle and a public
+/// handle, using the same P-256/P-384 blobs ncrypt stores.
+fn ecdh_secret(private_h: u64, public_h: u64) -> Result<Vec<u8>, NtStatus> {
+    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    let priv_blob = crate::ncrypt::bcrypt_export(private_h, "ECCPRIVATEBLOB").map_err(from_ntecrypt)?;
+    let pub_blob = crate::ncrypt::bcrypt_export(public_h, "ECCPUBLICBLOB").map_err(from_ntecrypt)?;
+    if priv_blob.len() < 8 || pub_blob.len() < 8 {
+        return Err(STATUS_INVALID_PARAMETER);
+    }
+    let size_at = |b: &[u8]| u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as usize;
+    let size = size_at(&priv_blob);
+    if size != size_at(&pub_blob) || priv_blob.len() < 8 + 3 * size || pub_blob.len() < 8 + 2 * size {
+        return Err(STATUS_INVALID_PARAMETER);
+    }
+    let xy = &pub_blob[8..8 + 2 * size];
+    let d = &priv_blob[8 + 2 * size..8 + 3 * size];
+    if size == 32 {
+        let mut sec1 = Vec::with_capacity(1 + 2 * size);
+        sec1.push(4);
+        sec1.extend_from_slice(xy);
+        let pk = p256::PublicKey::from_sec1_bytes(&sec1).map_err(|_| STATUS_INVALID_PARAMETER)?;
+        let sk = p256::SecretKey::from_slice(d).map_err(|_| STATUS_INVALID_PARAMETER)?;
+        let scalar: p256::Scalar = *sk.to_nonzero_scalar();
+        let point = p256::ProjectivePoint::from(*pk.as_affine()) * scalar;
+        let affine: p256::AffinePoint = point.into();
+        let encoded = affine.to_encoded_point(false);
+        return Ok(encoded.x().ok_or(STATUS_INVALID_PARAMETER)?.to_vec());
+    }
+    if size == 48 {
+        let mut sec1 = Vec::with_capacity(1 + 2 * size);
+        sec1.push(4);
+        sec1.extend_from_slice(xy);
+        let pk = p384::PublicKey::from_sec1_bytes(&sec1).map_err(|_| STATUS_INVALID_PARAMETER)?;
+        let sk = p384::SecretKey::from_slice(d).map_err(|_| STATUS_INVALID_PARAMETER)?;
+        let scalar: p384::Scalar = *sk.to_nonzero_scalar();
+        let point = p384::ProjectivePoint::from(*pk.as_affine()) * scalar;
+        let affine: p384::AffinePoint = point.into();
+        let encoded = affine.to_encoded_point(false);
+        return Ok(encoded.x().ok_or(STATUS_INVALID_PARAMETER)?.to_vec());
+    }
+    Err(STATUS_INVALID_PARAMETER)
 }
 
 extern "win64" fn BCryptSecretAgreement(private_key: u64, public_key: u64, out: *mut u64, flags: u32) -> NtStatus {
@@ -1655,42 +1820,95 @@ extern "win64" fn BCryptSecretAgreement(private_key: u64, public_key: u64, out: 
         (get(private_key), get(public_key))
     };
     let (Some(a), Some(b)) = pair else { return STATUS_INVALID_HANDLE };
-    let mut secret = 0u64;
-    let status = crate::ncrypt::secret_agreement(a, b, &mut secret, 0);
-    if status != 0 {
-        return from_ntecrypt(status);
-    }
+    let secret = match ecdh_secret(a, b) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
     let handle = insert(Object::Secret(secret));
     // SAFETY: the caller's out pointer.
     unsafe { *out = handle };
     STATUS_SUCCESS
 }
 
+/// BCryptDeriveKey with the HASH, HMAC and TRUNCATE KDFs. Parameters are
+/// KDF_HASH_ALGORITHM (default SHA1), KDF_SECRET_PREPEND/APPEND in order,
+/// and KDF_HMAC_KEY (otherwise the shared secret is the HMAC key).
 extern "win64" fn BCryptDeriveKey(
     secret: u64,
     kdf: *const u16,
-    _params: *const u8,
+    params: *const u8,
     out: *mut u8,
     out_len: u32,
     result: *mut u32,
     flags: u32,
 ) -> NtStatus {
+    if result.is_null() || flags & !0x1 != 0 {
+        return STATUS_INVALID_PARAMETER;
+    }
     let Some(kdf) = wide(kdf) else { return STATUS_INVALID_PARAMETER };
-    let inner = {
+    let secret_bytes = {
         let o = OBJECTS.lock().unwrap();
         match o.get(&secret) {
-            Some(Object::Secret(h)) => *h,
+            Some(Object::Secret(s)) => s.clone(),
             _ => return STATUS_INVALID_HANDLE,
         }
     };
-    from_ntecrypt(crate::ncrypt::derive_key(inner, &kdf, out, out_len, result, flags))
+    let params = match kdf_params(params) {
+        Ok(p) => p,
+        Err(e) => return e,
+    };
+    let kdf_upper = kdf.to_ascii_uppercase();
+    let derived = match kdf_upper.as_str() {
+        "HASH" | "HMAC" => {
+            let hash = params
+                .iter()
+                .find(|p| p.ty == KDF_HASH_ALGORITHM)
+                .and_then(|p| wide_property(p.data.as_ptr(), p.data.len() as u32))
+                .and_then(|s| hash_alg_name(&s))
+                .unwrap_or(Alg::Sha1);
+            let mut input = Vec::new();
+            for p in params.iter().filter(|p| p.ty == 1) {
+                input.extend_from_slice(&p.data);
+            }
+            input.extend_from_slice(&secret_bytes);
+            for p in params.iter().filter(|p| p.ty == 2) {
+                input.extend_from_slice(&p.data);
+            }
+            if kdf_upper == "HASH" {
+                digest(hash, &input)
+            } else {
+                let hmac_key: &[u8] = if flags & 1 != 0 {
+                    &secret_bytes
+                } else {
+                    params.iter().find(|p| p.ty == 3).map_or(&secret_bytes[..], |p| p.data.as_slice())
+                };
+                hmac_digest(hash, hmac_key, &[&input])
+            }
+        }
+        "TRUNCATE" => secret_bytes.clone(),
+        _ => return STATUS_NOT_SUPPORTED,
+    };
+    let take = derived.len().min(out_len as usize);
+    if out.is_null() {
+        // SAFETY: the caller's result pointer.
+        unsafe { *result = derived.len() as u32 };
+        return STATUS_SUCCESS;
+    }
+    // SAFETY: the caller's output buffer of out_len bytes.
+    unsafe {
+        if take != 0 {
+            core::ptr::copy_nonoverlapping(derived.as_ptr(), out, take);
+        }
+        *result = take as u32;
+    }
+    STATUS_SUCCESS
 }
 
 extern "win64" fn BCryptDestroySecret(secret: u64) -> NtStatus {
     let mut o = OBJECTS.lock().unwrap();
     match o.remove(&secret) {
-        Some(Object::Secret(h)) => {
-            crate::ncrypt::free(h);
+        Some(Object::Secret(mut s)) => {
+            zeroize(&mut s);
             STATUS_SUCCESS
         }
         Some(other) => {
@@ -1699,6 +1917,177 @@ extern "win64" fn BCryptDestroySecret(secret: u64) -> NtStatus {
         }
         None => STATUS_INVALID_HANDLE,
     }
+}
+
+// ---- KDF keys (HKDF and PBKDF2) ---------------------------------------------------------------
+
+const KDF_HASH_ALGORITHM: u32 = 0;
+const KDF_SALT: u32 = 0x0f;
+const KDF_ITERATION_COUNT: u32 = 0x10;
+const KDF_HKDF_INFO: u32 = 0x14;
+
+/// RFC 5869 HKDF-Extract: PRK = HMAC-Hash(salt, IKM).
+fn hkdf_extract(hash: Alg, salt: &[u8], ikm: &[u8]) -> Vec<u8> {
+    hmac_digest(hash, salt, &[ikm])
+}
+
+/// RFC 5869 HKDF-Expand: T(i) = HMAC-Hash(PRK, T(i-1) || info || i).
+fn hkdf_expand(hash: Alg, prk: &[u8], info: &[u8], out_len: usize) -> Result<Vec<u8>, NtStatus> {
+    let hlen = hash.digest_len();
+    if hlen == 0 || out_len > 255 * hlen {
+        return Err(STATUS_INVALID_PARAMETER);
+    }
+    let mut out = Vec::with_capacity(out_len);
+    let mut t: Vec<u8> = Vec::new();
+    let mut counter = 1u8;
+    while out.len() < out_len {
+        let block = hmac_digest(hash, prk, &[&t, info, &[counter]]);
+        zeroize(&mut t);
+        out.extend_from_slice(&block);
+        t = block;
+        counter = counter.wrapping_add(1);
+    }
+    zeroize(&mut t);
+    out.truncate(out_len);
+    Ok(out)
+}
+
+/// PBKDF2-HMAC, RFC 8018, with the selected hash.
+fn pbkdf2_derive(alg: Alg, password: &[u8], salt: &[u8], iterations: u64, out_len: usize) -> Vec<u8> {
+    if out_len == 0 {
+        return Vec::new();
+    }
+    let hlen = alg.digest_len();
+    let blocks = out_len.div_ceil(hlen);
+    let mut derived = Vec::with_capacity(blocks * hlen);
+    for block in 1..=blocks as u32 {
+        let b = block.to_be_bytes();
+        let mut u = hmac_digest(alg, password, &[salt, &b]);
+        let mut t = u.clone();
+        for _ in 1..iterations {
+            u = hmac_digest(alg, password, &[&u]);
+            for (a, b) in t.iter_mut().zip(&u) {
+                *a ^= *b;
+            }
+        }
+        zeroize(&mut u);
+        derived.extend_from_slice(&t);
+        zeroize(&mut t);
+    }
+    derived.truncate(out_len);
+    derived
+}
+
+struct KdfParam {
+    ty: u32,
+    data: Vec<u8>,
+}
+
+/// Reads a BCryptBufferDesc and its BCryptBuffers.
+fn kdf_params(desc: *const u8) -> Result<Vec<KdfParam>, NtStatus> {
+    if desc.is_null() {
+        return Ok(Vec::new());
+    }
+    // SAFETY: the caller's BCryptBufferDesc {ulVersion, cBuffers, pBuffers}.
+    let (version, count, buffers) = unsafe {
+        (
+            core::ptr::read_unaligned(desc as *const u32),
+            core::ptr::read_unaligned(desc.add(4) as *const u32),
+            core::ptr::read_unaligned(desc.add(8) as *const u64),
+        )
+    };
+    if version != 0 || count > 64 || (count > 0 && buffers == 0) {
+        return Err(STATUS_INVALID_PARAMETER);
+    }
+    let mut out = Vec::with_capacity(count as usize);
+    for i in 0..count as u64 {
+        // SAFETY: the caller's BCryptBuffer {cbBuffer, BufferType, pvBuffer}.
+        let p = buffers + i * 16;
+        let (cb, ty, pv) = unsafe {
+            (
+                core::ptr::read_unaligned(p as *const u32),
+                core::ptr::read_unaligned((p + 4) as *const u32),
+                core::ptr::read_unaligned((p + 8) as *const u64),
+            )
+        };
+        if cb != 0 && pv == 0 {
+            return Err(STATUS_INVALID_PARAMETER);
+        }
+        out.push(KdfParam { ty, data: slice(pv as *const u8, cb).to_vec() });
+    }
+    Ok(out)
+}
+
+/// BCryptKeyDerivation: invokes HKDF or PBKDF2 on a KDF key handle created
+/// with BCryptGenerateSymmetricKey from the HKDF or PBKDF2 provider.
+extern "win64" fn BCryptKeyDerivation(
+    key: u64,
+    params: *const u8,
+    out: *mut u8,
+    out_len: u32,
+    result: *mut u32,
+    flags: u32,
+) -> NtStatus {
+    if flags != 0 || result.is_null() || (out.is_null() && out_len != 0) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let params = match kdf_params(params) {
+        Ok(p) => p,
+        Err(e) => return e,
+    };
+    let key = {
+        let o = OBJECTS.lock().unwrap();
+        match o.get(&key) {
+            Some(Object::Kdf(k)) => k.clone(),
+            Some(Object::SymKey(_)) => return STATUS_NOT_SUPPORTED,
+            Some(_) | None => return STATUS_INVALID_HANDLE,
+        }
+    };
+    let derived = match key.alg {
+        Alg::Pbkdf2 => {
+            let Some(hash_param) = params.iter().find(|p| p.ty == KDF_HASH_ALGORITHM) else {
+                return STATUS_INVALID_PARAMETER;
+            };
+            let Some(hash) =
+                wide_property(hash_param.data.as_ptr(), hash_param.data.len() as u32).and_then(|s| hash_alg_name(&s))
+            else {
+                return STATUS_INVALID_PARAMETER;
+            };
+            let salt = params.iter().find(|p| p.ty == KDF_SALT).map(|p| p.data.as_slice()).unwrap_or(&[]);
+            let iterations = match params.iter().find(|p| p.ty == KDF_ITERATION_COUNT) {
+                Some(p) if p.data.len() == 8 => u64::from_le_bytes(p.data[..8].try_into().unwrap()),
+                Some(p) if p.data.len() == 4 => u32::from_le_bytes(p.data[..4].try_into().unwrap()) as u64,
+                Some(_) => return STATUS_INVALID_PARAMETER,
+                None => 10_000,
+            };
+            if iterations == 0 {
+                return STATUS_INVALID_PARAMETER;
+            }
+            pbkdf2_derive(hash, &key.secret, salt, iterations, out_len as usize)
+        }
+        Alg::Hkdf => {
+            let info = params.iter().find(|p| p.ty == KDF_HKDF_INFO).map(|p| p.data.as_slice()).unwrap_or(&[]);
+            let hash = key.hkdf_hash.unwrap_or(Alg::Sha256);
+            let prk = match &key.hkdf_prk {
+                Some(prk) => prk.clone(),
+                None => hkdf_extract(hash, &[], &key.secret),
+            };
+            match hkdf_expand(hash, &prk, info, out_len as usize) {
+                Ok(v) => v,
+                Err(e) => return e,
+            }
+        }
+        _ => return STATUS_NOT_SUPPORTED,
+    };
+    if out_len != 0 {
+        // SAFETY: the caller's output buffer of out_len bytes.
+        unsafe { core::ptr::copy_nonoverlapping(derived.as_ptr(), out, out_len as usize) };
+    }
+    // SAFETY: the caller's result pointer.
+    unsafe { *result = out_len };
+    let mut derived = derived;
+    zeroize(&mut derived);
+    STATUS_SUCCESS
 }
 
 // ---- PBKDF2 ------------------------------------------------------------------------------------
@@ -1787,6 +2176,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         BCryptDeriveKey,
         BCryptDestroySecret,
         BCryptDeriveKeyPBKDF2,
+        BCryptKeyDerivation,
     ]
 }
 

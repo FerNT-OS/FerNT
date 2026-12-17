@@ -169,6 +169,8 @@ pub mod state {
     pub const MINIMIZED: u32 = 1 << 2;
     /// An interactive resize is in progress.
     pub const RESIZING: u32 = 1 << 3;
+    /// The window covers the whole screen, over the taskbar.
+    pub const FULLSCREEN: u32 = 1 << 4;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

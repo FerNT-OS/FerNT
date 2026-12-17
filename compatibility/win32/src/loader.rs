@@ -219,6 +219,7 @@ fn builtin(name: &'static str, mut exports: Vec<(&'static str, u64)>, mut ordina
 fn builtins() -> Vec<Arc<Builtin>> {
     let k32 = [
         crate::kernel32::exports(),
+        crate::actctx::kernel32_exports(),
         crate::apc::exports(),
         crate::apiextra::kernel32_exports(),
         crate::clientapi::kernel32_exports(),
@@ -268,6 +269,7 @@ fn builtins() -> Vec<Arc<Builtin>> {
                 crate::eventlog::exports(),
                 crate::registry::exports(),
                 crate::etw::exports(),
+                crate::safer::exports(),
                 crate::credman::exports(),
                 crate::accounts::exports(),
                 crate::scm::exports(),
@@ -347,9 +349,17 @@ fn builtins() -> Vec<Arc<Builtin>> {
         builtin("winhttp.dll", crate::winhttp::exports(), Vec::new()),
         builtin("powrprof.dll", crate::minordlls::powrprof_exports(), Vec::new()),
         builtin("dhcpcsvc.dll", crate::iphlpapi::dhcp_exports(), Vec::new()),
-        builtin("wintrust.dll", crate::minordlls::wintrust_exports(), Vec::new()),
+        builtin(
+            "wintrust.dll",
+            [crate::minordlls::wintrust_exports(), crate::crypt32::wintrust::exports()].concat(),
+            Vec::new(),
+        ),
         builtin("dxgi.dll", crate::fernt_dx::dxgi_exports(), Vec::new()),
         builtin("d3dcompiler_47.dll", crate::fernt_dx::d3dcompiler_exports(), Vec::new()),
+        builtin("d3dcompiler_47_cor3.dll", crate::fernt_dx::d3dcompiler_exports(), Vec::new()),
+        builtin("wldp.dll", crate::wldp::exports(), Vec::new()),
+        builtin("mpr.dll", crate::mpr::exports(), Vec::new()),
+        builtin("amsi.dll", crate::amsi::exports(), Vec::new()),
         builtin("wevtapi.dll", crate::wevtapi::exports(), Vec::new()),
         builtin("netapi32.dll", crate::netapi32::exports(), Vec::new()),
         builtin("atlthunk.dll", crate::atlthunk::exports(), Vec::new()),
@@ -394,11 +404,20 @@ fn schema() -> Vec<u8> {
         "api-ms-win-core-processenvironment-l1-1-0",
         "api-ms-win-core-realtime-l1-1-1",
         "api-ms-win-core-sysinfo-l1-1-0",
+        // API-set presence queries and the delay-load failure/resolver helpers.
+        "api-ms-win-core-threadpool-l1-2-0",
+        "api-ms-win-core-libraryloader-l1-1-1",
+        "api-ms-win-core-apiquery-l1-1-0",
+        "api-ms-win-core-delayload-l1-1-0",
+        "api-ms-win-core-delayload-l1-1-1",
     ];
     for c in k32 {
         b.add(c, "kernel32.dll", &[("kernel32.dll", "kernelbase.dll")]).expect("valid contract name");
     }
     b.add("api-ms-win-core-rtlsupport-l1-2-0", "ntdll.dll", &[]).expect("valid contract name");
+    for c in ["api-ms-win-eventing-provider-l1-1-0", "api-ms-win-eventing-consumer-l1-1-0"] {
+        b.add(c, "advapi32.dll", &[]).expect("valid contract name");
+    }
     // The package and AppPolicy queries (the CRT probes l1-1-2).
     for c in [
         "api-ms-win-appmodel-runtime-l1-1-0",
@@ -417,6 +436,43 @@ fn schema() -> Vec<u8> {
     b.add("api-ms-win-power-base-l1-1-0", "powrprof.dll", &[]).expect("valid contract name");
     b.add("api-ms-win-power-setting-l1-1-0", "powrprof.dll", &[]).expect("valid contract name");
     b.add("api-ms-win-core-winrt-string-l1-1-0", "combase.dll", &[]).expect("valid contract name");
+    b.add("api-ms-win-core-com-l1-1-0", "combase.dll", &[]).expect("valid contract name");
+    for c in [
+        "api-ms-win-core-console-l1-1-0",
+        "api-ms-win-core-console-l1-1-1",
+        "api-ms-win-core-console-l1-2-0",
+        "api-ms-win-core-console-l1-2-1",
+        "api-ms-win-core-console-l2-1-0",
+        "api-ms-win-core-file-l2-1-0",
+        "api-ms-win-core-io-l1-1-0",
+        "api-ms-win-core-kernel32-legacy-l1-1-0",
+        "api-ms-win-core-kernel32-legacy-l1-1-1",
+        "api-ms-win-core-libraryloader-l1-2-0",
+        "api-ms-win-core-localization-l1-2-1",
+        "api-ms-win-core-misc-l1-1-0",
+        "api-ms-win-core-namedpipe-l1-1-0",
+        "api-ms-win-core-processsecurity-l1-1-0",
+        "api-ms-win-core-sysinfo-l1-2-1",
+        "api-ms-win-core-timezone-l1-1-0",
+        "api-ms-win-downlevel-kernel32-l1-1-0",
+    ] {
+        b.add(c, "kernel32.dll", &[("kernel32.dll", "kernelbase.dll")]).expect("valid contract name");
+    }
+    for c in [
+        "api-ms-win-downlevel-advapi32-l1-1-1",
+        "api-ms-win-downlevel-advapi32-l4-1-0",
+        "api-ms-win-security-base-l1-2-0",
+        "api-ms-win-security-lsalookup-l2-1-0",
+        "api-ms-win-security-lsapolicy-l1-1-0",
+        "api-ms-win-security-provider-l1-1-0",
+        "api-ms-win-security-sddl-l1-1-0",
+        "api-ms-win-service-management-l1-1-0",
+        "api-ms-win-service-management-l2-1-0",
+    ] {
+        b.add(c, "advapi32.dll", &[]).expect("valid contract name");
+    }
+    b.add("api-ms-win-security-cpwl-l1-1-0", "crypt32.dll", &[]).expect("valid contract name");
+    b.add("api-ms-win-security-cryptoapi-l1-1-0", "crypt32.dll", &[]).expect("valid contract name");
     b.add("ext-ms-win-ntuser-window-l1-1-4", "user32.dll", &[]).expect("valid contract name");
     b.add("ext-ms-win-gdi-dc-l1-2-0", "gdi32.dll", &[]).expect("valid contract name");
     // The Universal C Runtime.
@@ -437,6 +493,13 @@ fn schema() -> Vec<u8> {
         b.add(&alloc::format!("api-ms-win-crt-{c}-l1-1-0"), "ucrtbase.dll", &[]).expect("valid contract name");
     }
     b.build()
+}
+
+/// Whether the API-set contract `name` resolves to a host DLL FerNT has.
+pub(crate) fn api_set_present(name: &str) -> bool {
+    let ns = schema();
+    let Ok(s) = Schema::parse(&ns) else { return false };
+    matches!(s.resolve(name, None), Ok(Some(_)))
 }
 
 /// Reports the actual compiled export tables and API-set schema, for
@@ -699,7 +762,7 @@ impl Host for WinHost {
                 mem::free_pages(base, size as usize);
             }
         }
-        let base = mem::alloc_pages(size as usize, mem::Prot::ReadWrite).ok_or(LinkError::NoMemory)?;
+        let base = mem::alloc_below(size as usize, mem::Prot::ReadWrite, max).ok_or(LinkError::NoMemory)?;
         if !fits(base) {
             mem::free_pages(base, size as usize);
             return Err(LinkError::NoMemory);

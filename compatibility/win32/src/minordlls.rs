@@ -463,7 +463,7 @@ extern "win64" fn RpcStringFreeW(p: *mut u64) -> u32 {
 }
 
 pub fn rpcrt4_exports() -> Vec<(&'static str, u64)> {
-    export_table![
+    let mut e = export_table![
         UuidCreate,
         UuidCreateSequential,
         UuidCreateNil,
@@ -483,7 +483,9 @@ pub fn rpcrt4_exports() -> Vec<(&'static str, u64)> {
         RpcStringBindingParseW,
         DceErrorInqTextA,
         DceErrorInqTextW
-    ]
+    ];
+    e.extend(crate::ndr::exports());
+    e
 }
 
 // ---- cfgmgr32 --------------------------------------------------------------------------

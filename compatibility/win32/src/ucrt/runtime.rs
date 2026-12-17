@@ -169,6 +169,10 @@ extern "win64" fn _crt_atexit(f: u64) -> i32 {
     _register_onexit_function(table_ptr(false), f)
 }
 
+pub(crate) fn register_onexit(f: u64) -> i32 {
+    _crt_atexit(f)
+}
+
 extern "win64" fn _crt_at_quick_exit(f: u64) -> i32 {
     _register_onexit_function(table_ptr(true), f)
 }
@@ -377,6 +381,11 @@ fn exception_signal(code: u32) -> Option<i32> {
         0xC000_008D..=0xC000_0093 | 0xC000_02B4 | 0xC000_02B5 => SIGFPE,
         _ => return None,
     })
+}
+
+/// The signal filter shared with the legacy msvcrt `_XcptFilter` entry point.
+pub(crate) fn xcpt_filter(code: u32, ptrs: u64) -> i32 {
+    _seh_filter_exe(code, ptrs)
 }
 
 /// The C signal view of a structured exception: a program's SIGSEGV,

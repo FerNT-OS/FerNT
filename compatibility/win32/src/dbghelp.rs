@@ -761,6 +761,150 @@ extern "win64" fn SymGetSymFromAddr64(h: u64, addr: u64, displacement: *mut u64,
     1
 }
 
+fn md_put16(b: &mut [u8], at: usize, v: u16) {
+    b[at..at + 2].copy_from_slice(&v.to_le_bytes());
+}
+fn md_put32(b: &mut [u8], at: usize, v: u32) {
+    b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+}
+fn md_put64(b: &mut [u8], at: usize, v: u64) {
+    b[at..at + 8].copy_from_slice(&v.to_le_bytes());
+}
+
+fn md_align(b: &mut Vec<u8>) {
+    while b.len() % 4 != 0 {
+        b.push(0);
+    }
+}
+
+/// MiniDumpWriteDump: writes a minimal but structurally valid minidump
+/// (MDMP header, system info, thread list, module list and an empty memory
+/// list) for the calling process. No memory ranges or register contexts
+/// are captured; other processes are refused.
+extern "win64" fn MiniDumpWriteDump(
+    hprocess: u64,
+    pid: u32,
+    hfile: u64,
+    _dump_type: u32,
+    _exception_param: *const u8,
+    _user_stream_param: *const u8,
+    _callback_param: *const u8,
+) -> i32 {
+    if hfile == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if !this_process(hprocess) {
+        return fail(ERROR_ACCESS_DENIED, 0);
+    }
+    if pid != 0 && pid as u64 != kernel32::pid() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    const THREAD_LIST_STREAM: u32 = 3;
+    const MODULE_LIST_STREAM: u32 = 4;
+    const MEMORY_LIST_STREAM: u32 = 5;
+    const SYSTEM_INFO_STREAM: u32 = 7;
+
+    let mut directory: Vec<(u32, u32, u32)> = Vec::new();
+    let mut out = alloc::vec![0u8; 32 + 12 * 4];
+
+    // SystemInfoStream (MINIDUMP_SYSTEM_INFO, 56 bytes).
+    let mut sys = alloc::vec![0u8; 56];
+    md_put16(&mut sys, 0, 9); // PROCESSOR_ARCHITECTURE_AMD64
+    md_put16(&mut sys, 2, 6); // ProcessorLevel
+    md_put16(&mut sys, 4, 0); // ProcessorRevision
+    let cpus = os_sys::cpu_info().map_or(1, |(c, _)| c).clamp(1, 255) as u8;
+    sys[6] = cpus; // NumberOfProcessors
+    sys[7] = 1; // VER_NT_WORKSTATION
+    md_put32(&mut sys, 8, 10); // MajorVersion
+    md_put32(&mut sys, 12, 0); // MinorVersion
+    md_put32(&mut sys, 16, 19041); // BuildNumber
+    md_put32(&mut sys, 20, 2); // VER_PLATFORM_WIN32_NT
+    md_put32(&mut sys, 24, 0); // CSDVersionRva (none)
+    md_put16(&mut sys, 28, 0); // SuiteMask
+    md_put16(&mut sys, 30, 0); // Reserved2
+
+    // ThreadListStream (MINIDUMP_THREAD_LIST: count + one MINIDUMP_THREAD).
+    let mut threads = alloc::vec![0u8; 4 + 48];
+    md_put32(&mut threads, 0, 1);
+    md_put32(&mut threads, 4, crate::teb::current_tid() as u32);
+    md_put32(&mut threads, 8, 0); // SuspendCount
+    md_put32(&mut threads, 12, 0x20); // PriorityClass
+    md_put32(&mut threads, 16, 0); // Priority
+    md_put64(&mut threads, 20, crate::teb::current()); // Teb
+                                                       // Stack descriptor at 28 (StartOfMemoryRange, MemoryLocation) all zero,
+                                                       // ThreadContext at 44 all zero: no stack/context capture.
+
+    // ModuleListStream (MINIDUMP_MODULE_LIST: count + MINIDUMP_MODULE * n + names).
+    let modules = loader::modules();
+    let mut module_list = alloc::vec![0u8; 4 + 112 * modules.len()];
+    md_put32(&mut module_list, 0, modules.len() as u32);
+    let mut name_fixups: Vec<(usize, usize)> = Vec::new();
+    for (i, m) in modules.iter().enumerate() {
+        let at = 4 + i * 112;
+        let name = if m.path.is_empty() { &m.name } else { &m.path };
+        md_put64(&mut module_list, at, m.base);
+        md_put32(&mut module_list, at + 8, m.size.min(u32::MAX as u64) as u32);
+        md_put32(&mut module_list, at + 12, m.checksum);
+        md_put32(&mut module_list, at + 16, m.time_date_stamp);
+        // VS_FIXEDFILEINFO signature/version, rest zero.
+        md_put32(&mut module_list, at + 24, 0xfeef_04bd);
+        md_put32(&mut module_list, at + 28, 0x0001_0000);
+        while module_list.len() % 4 != 0 {
+            module_list.push(0);
+        }
+        let name_off = module_list.len();
+        name_fixups.push((at + 20, name_off));
+        let units: Vec<u16> = name.encode_utf16().collect();
+        let len = (units.len() * 2) as u32;
+        module_list.extend_from_slice(&len.to_le_bytes());
+        for u in &units {
+            module_list.extend_from_slice(&u.to_le_bytes());
+        }
+        module_list.extend_from_slice(&0u16.to_le_bytes());
+        module_list.extend_from_slice(&0u16.to_le_bytes()); // padding
+    }
+
+    // MemoryListStream: no memory ranges.
+    let memory_list = alloc::vec![0u8; 4];
+
+    let mut add_stream = |ty: u32, mut data: Vec<u8>, fixups: &[(usize, usize)]| {
+        md_align(&mut out);
+        let rva = out.len() as u32;
+        for &(field, local) in fixups {
+            md_put32(&mut data, field, rva + local as u32);
+        }
+        let size = data.len() as u32;
+        out.extend_from_slice(&data);
+        directory.push((ty, size, rva));
+    };
+    add_stream(SYSTEM_INFO_STREAM, sys, &[]);
+    add_stream(THREAD_LIST_STREAM, threads, &[]);
+    add_stream(MODULE_LIST_STREAM, module_list, &name_fixups);
+    add_stream(MEMORY_LIST_STREAM, memory_list, &[]);
+
+    md_put32(&mut out, 0, 0x504d_444d); // MDMP signature
+    md_put32(&mut out, 4, 0x0000_a793); // MINIDUMP_VERSION
+    md_put32(&mut out, 8, directory.len() as u32);
+    md_put32(&mut out, 12, 32); // StreamDirectoryRva
+    md_put32(&mut out, 16, 0); // CheckSum
+    let unix_secs = crate::sysext::now_filetime().saturating_div(10_000_000).saturating_sub(11_644_473_600);
+    md_put32(&mut out, 20, unix_secs as u32);
+    md_put64(&mut out, 24, 0); // Flags
+    for (i, &(ty, size, rva)) in directory.iter().enumerate() {
+        let at = 32 + i * 12;
+        md_put32(&mut out, at, ty);
+        md_put32(&mut out, at + 4, size);
+        md_put32(&mut out, at + 8, rva);
+    }
+    if out.len() > u32::MAX as usize {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    match kernel32::write_handle(hfile, out.as_ptr(), out.len() as u32, Some(0)) {
+        Ok(_) => 1,
+        Err(e) => fail(e, 0),
+    }
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         SymInitializeW,
@@ -795,5 +939,6 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         UnDecorateSymbolName,
         UnDecorateSymbolNameW,
         SymGetSymFromAddr64,
+        MiniDumpWriteDump,
     ]
 }

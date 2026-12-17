@@ -782,8 +782,18 @@ fn locale_info(lctype: u32, en_us: bool) -> Option<String> {
 
 pub(crate) extern "win64" fn GetLocaleInfoEx(name: *const u16, lctype: u32, buf: *mut u16, size: i32) -> i32 {
     let Some(en_us) = locale(name) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    let queried = unsafe { path::wide_to_string(name) };
+    let lang_only = queried.as_deref().is_some_and(|n| n.eq_ignore_ascii_case("en"));
     let kind = lctype & !(LOCALE_RETURN_NUMBER | LOCALE_NOUSEROVERRIDE | 0x0400_0000);
-    let Some(v) = locale_info(kind, en_us) else { return fail(ERROR_INVALID_FLAGS, 0) };
+    let Some(mut v) = locale_info(kind, en_us) else { return fail(ERROR_INVALID_FLAGS, 0) };
+    if lang_only {
+        match kind {
+            0x5C => v = String::from("en"), // LOCALE_SNAME
+            0x6D => v = String::new(),      // LOCALE_SPARENT
+            0x5A => v = String::new(),      // LOCALE_SISO3166CTRYNAME
+            _ => {}
+        }
+    }
     if lctype & LOCALE_RETURN_NUMBER != 0 {
         let radix = if kind == 0x01 { 16 } else { 10 };
         let Ok(n) = u32::from_str_radix(&v, radix) else { return fail(ERROR_INVALID_FLAGS, 0) };
@@ -914,6 +924,364 @@ extern "win64" fn GetStringTypeA(_lcid: u32, kind: u32, src: *const u8, n: i32, 
     GetStringTypeExA(_lcid, kind, src, n, out)
 }
 
+const CAL_MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+const CAL_MONTHS_ABBR: [&str; 12] =
+    ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const CAL_DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const CAL_DAYS_ABBR: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const CAL_DAYS_SHORT: [&str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+
+fn calendar_text(kind: u32) -> String {
+    let month_name = |index: usize| CAL_MONTHS.get(index).copied().unwrap_or("");
+    let month_abbr = |index: usize| CAL_MONTHS_ABBR.get(index).copied().unwrap_or("");
+    let s = match kind {
+        0x0001 => "1",
+        0x0002 => "Gregorian Calendar",
+        0x0003 | 0x0004 => "",
+        0x0005 => "M/d/yyyy",
+        0x0006 => "dddd, MMMM d, yyyy",
+        0x0007..=0x000d => CAL_DAYS.get((kind - 0x0007) as usize).copied().unwrap_or(""),
+        0x000e..=0x0014 => CAL_DAYS_ABBR.get((kind - 0x000e) as usize).copied().unwrap_or(""),
+        0x0015..=0x0021 => month_name((kind - 0x0015) as usize),
+        0x0022..=0x002e => month_abbr((kind - 0x0022) as usize),
+        0x002f => "MMMM yyyy",
+        0x0030 => "2041",
+        0x0031..=0x0037 => CAL_DAYS_SHORT.get((kind - 0x0031) as usize).copied().unwrap_or(""),
+        0x0038 => "MMMM d",
+        0x0039 => "",
+        0x003a => "dddd, MMMM d, yyyy",
+        0x003b => "MMMM yyyy",
+        0x003c..=0x0048 => month_name((kind - 0x003c) as usize),
+        0x0049..=0x0055 => month_abbr((kind - 0x0049) as usize),
+        _ => "",
+    };
+    String::from(s)
+}
+
+fn calendar_number(kind: u32) -> u32 {
+    match kind {
+        0x0030 => 2041,
+        0x0001 => 1,
+        _ => 1,
+    }
+}
+
+/// GetCalendarInfoEx: the invariant en-US Gregorian calendar. The FerNT
+/// locale is UTC/en-US; CAL_RETURN_NUMBER returns a DWORD in lpValue.
+extern "win64" fn GetCalendarInfoEx(
+    _locale_name: *const u16,
+    _calendar: u32,
+    _reserved: *const u16,
+    cal_type: u32,
+    buf: *mut u16,
+    cch_data: i32,
+    value: *mut u32,
+) -> i32 {
+    const CAL_RETURN_NUMBER: u32 = 0x2000_0000;
+    let kind = cal_type & 0x0000_ffff;
+    if cal_type & CAL_RETURN_NUMBER != 0 {
+        if !value.is_null() {
+            // SAFETY: caller's DWORD out pointer.
+            unsafe { *value = calendar_number(kind) };
+        }
+        return 2;
+    }
+    let text = calendar_text(kind);
+    let r = kernel32::out_w(&text, buf, cch_data.max(0) as u32);
+    if cch_data == 0 {
+        return r as i32;
+    }
+    if r >= cch_data as u32 {
+        return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+    }
+    r as i32 + 1
+}
+
+extern "win64" fn GetCalendarInfoW(
+    _lcid: u32,
+    calendar: u32,
+    cal_type: u32,
+    buf: *mut u16,
+    cch_data: i32,
+    value: *mut u32,
+) -> i32 {
+    GetCalendarInfoEx(core::ptr::null(), calendar, core::ptr::null(), cal_type, buf, cch_data, value)
+}
+
+extern "win64" fn GetCalendarInfoA(
+    _lcid: u32,
+    calendar: u32,
+    cal_type: u32,
+    buf: *mut u8,
+    cch_data: i32,
+    value: *mut u32,
+) -> i32 {
+    const CAL_RETURN_NUMBER: u32 = 0x2000_0000;
+    let kind = cal_type & 0x0000_ffff;
+    if cal_type & CAL_RETURN_NUMBER != 0 {
+        if !value.is_null() {
+            // SAFETY: caller's DWORD out pointer.
+            unsafe { *value = calendar_number(kind) };
+        }
+        return 4;
+    }
+    let text = calendar_text(kind);
+    let r = kernel32::out_a(&text, buf, cch_data.max(0) as u32);
+    if cch_data == 0 {
+        return r as i32;
+    }
+    if r >= cch_data as u32 {
+        return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+    }
+    r as i32 + 1
+}
+
+/// EnumCalendarInfoExEx: FerNT has one Gregorian en-US calendar, so the
+/// callback sees one result for the requested CALTYPE.
+extern "win64" fn EnumCalendarInfoExEx(
+    callback: u64,
+    _locale_name: *const u16,
+    _calendar: u32,
+    _reserved: *const u16,
+    cal_type: u32,
+    lparam: u64,
+) -> i32 {
+    if callback == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    const CAL_RETURN_NUMBER: u32 = 0x2000_0000;
+    let kind = cal_type & 0x0000_ffff;
+    let text = if cal_type & CAL_RETURN_NUMBER != 0 {
+        alloc::format!("{}", calendar_number(kind))
+    } else {
+        calendar_text(kind)
+    };
+    let wide: Vec<u16> = text.encode_utf16().chain(core::iter::once(0)).collect();
+    let f: extern "win64" fn(*const u16, u32, *const u16, u64) -> i32 =
+        unsafe { core::mem::transmute(callback as usize) };
+    let _ = f(wide.as_ptr(), 1, core::ptr::null(), lparam);
+    1
+}
+
+extern "win64" fn EnumTimeFormatsEx(callback: u64, _locale_name: *const u16, flags: u32, lparam: u64) -> i32 {
+    if callback == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    const TIME_NOMINUTESORSECONDS: u32 = 0x1;
+    const TIME_NOSECONDS: u32 = 0x2;
+    const TIME_NOTIMEMARKER: u32 = 0x4;
+    const TIME_FORCE24HOURFORMAT: u32 = 0x8;
+    let force24 = flags & TIME_FORCE24HOURFORMAT != 0;
+    let minutes = flags & TIME_NOMINUTESORSECONDS == 0;
+    let seconds = flags & (TIME_NOMINUTESORSECONDS | TIME_NOSECONDS) == 0;
+    let marker = flags & TIME_NOTIMEMARKER == 0;
+    let mut formats: Vec<String> = Vec::new();
+    let hour = if force24 { "HH" } else { "h" };
+    let mut fmt = String::from(hour);
+    if minutes {
+        fmt.push_str(":mm");
+    }
+    if seconds {
+        fmt.push_str(":ss");
+    }
+    if !force24 && marker {
+        fmt.push_str(" tt");
+    }
+    formats.push(fmt);
+    if seconds {
+        let mut short = String::from(hour);
+        if minutes {
+            short.push_str(":mm");
+        }
+        if !force24 && marker {
+            short.push_str(" tt");
+        }
+        if short != formats[0] {
+            formats.push(short);
+        }
+    }
+    let f: extern "win64" fn(*const u16, u64) -> i32 = unsafe { core::mem::transmute(callback as usize) };
+    for text in formats {
+        let wide: Vec<u16> = text.encode_utf16().chain(core::iter::once(0)).collect();
+        if f(wide.as_ptr(), lparam) == 0 {
+            break;
+        }
+    }
+    1
+}
+
+extern "win64" fn EnumDateFormatsExEx(callback: u64, _locale_name: *const u16, flags: u32, lparam: u64) -> i32 {
+    if callback == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    const DATE_SHORTDATE: u32 = 0x1;
+    const DATE_LONGDATE: u32 = 0x2;
+    const DATE_YEARMONTH: u32 = 0x8;
+    const DATE_MONTHDAY: u32 = 0x80;
+    let mut formats: Vec<&'static str> = Vec::new();
+    if flags & DATE_SHORTDATE != 0 {
+        formats.push("M/d/yyyy");
+    }
+    if flags & DATE_LONGDATE != 0 {
+        formats.push("dddd, MMMM d, yyyy");
+    }
+    if flags & DATE_YEARMONTH != 0 {
+        formats.push("MMMM yyyy");
+    }
+    if flags & DATE_MONTHDAY != 0 {
+        formats.push("MMMM d");
+    }
+    if formats.is_empty() {
+        formats.push("M/d/yyyy");
+        formats.push("dddd, MMMM d, yyyy");
+    }
+    let f: extern "win64" fn(*const u16, u32, u64) -> i32 = unsafe { core::mem::transmute(callback as usize) };
+    for text in formats {
+        let wide: Vec<u16> = text.encode_utf16().chain(core::iter::once(0)).collect();
+        if f(wide.as_ptr(), 1, lparam) == 0 {
+            break;
+        }
+    }
+    1
+}
+
+fn wide_units(ptr: *const u16, len: i32) -> Vec<u16> {
+    if ptr.is_null() {
+        return Vec::new();
+    }
+    if len < 0 {
+        let mut v = Vec::new();
+        let mut i = 0usize;
+        loop {
+            let u = unsafe { *ptr.add(i) };
+            if u == 0 {
+                break;
+            }
+            v.push(u);
+            i += 1;
+        }
+        v
+    } else {
+        unsafe { core::slice::from_raw_parts(ptr, len as usize) }.to_vec()
+    }
+}
+
+fn units_equal(a: &[u16], b: &[u16], ignore_case: bool) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(&x, &y)| {
+            if ignore_case {
+                let lx = if x < 0x80 { (x as u8).to_ascii_lowercase() as u16 } else { x };
+                let ly = if y < 0x80 { (y as u8).to_ascii_lowercase() as u16 } else { y };
+                lx == ly
+            } else {
+                x == y
+            }
+        })
+}
+
+fn find_units(haystack: &[u16], needle: &[u16], flags: u32, found: *mut i32) -> i32 {
+    const NORM_IGNORECASE: u32 = 0x0000_0001;
+    const FIND_STARTSWITH: u32 = 0x0010_0000;
+    const FIND_ENDSWITH: u32 = 0x0020_0000;
+    const FIND_FROMEND: u32 = 0x0080_0000;
+    let ignore_case = flags & NORM_IGNORECASE != 0;
+    if needle.is_empty() {
+        if !found.is_null() {
+            unsafe { *found = 0 };
+        }
+        return 0;
+    }
+    if needle.len() > haystack.len() {
+        return -1;
+    }
+    let mut result = -1;
+    if flags & FIND_STARTSWITH != 0 {
+        if units_equal(&haystack[..needle.len()], needle, ignore_case) {
+            result = 0;
+        }
+    } else if flags & FIND_ENDSWITH != 0 {
+        let at = haystack.len() - needle.len();
+        if units_equal(&haystack[at..], needle, ignore_case) {
+            result = at as i32;
+        }
+    } else if flags & FIND_FROMEND != 0 {
+        let mut at = haystack.len() - needle.len() + 1;
+        while at > 0 {
+            at -= 1;
+            if units_equal(&haystack[at..at + needle.len()], needle, ignore_case) {
+                result = at as i32;
+                break;
+            }
+        }
+    } else {
+        for at in 0..=haystack.len() - needle.len() {
+            if units_equal(&haystack[at..at + needle.len()], needle, ignore_case) {
+                result = at as i32;
+                break;
+            }
+        }
+    }
+    if result >= 0 && !found.is_null() {
+        unsafe { *found = needle.len() as i32 };
+    }
+    result
+}
+
+/// FindNLSStringEx: ordinal/linguistic substring search over UTF-16 units
+/// with the supported NORM_IGNORECASE and FIND_* flags.
+extern "win64" fn FindNLSStringEx(
+    _locale_name: *const u16,
+    flags: u32,
+    source: *const u16,
+    cch_source: i32,
+    value: *const u16,
+    cch_value: i32,
+    found: *mut i32,
+    _version: u64,
+    _reserved: u64,
+    _sort: u64,
+) -> i32 {
+    if source.is_null() || value.is_null() || cch_source == 0 || cch_value == 0 {
+        if !found.is_null() {
+            unsafe { *found = 0 };
+        }
+        return if source.is_null() || value.is_null() { fail(ERROR_INVALID_PARAMETER, -1) } else { -1 };
+    }
+    let haystack = wide_units(source, cch_source);
+    let needle = wide_units(value, cch_value);
+    find_units(&haystack, &needle, flags, found)
+}
+
+/// FindStringOrdinal: ordinal search with FIND_* flags and bIgnoreCase.
+extern "win64" fn FindStringOrdinal(
+    flags: u32,
+    source: *const u16,
+    cch_source: i32,
+    value: *const u16,
+    cch_value: i32,
+    ignore_case: i32,
+) -> i32 {
+    if source.is_null() || value.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, -1);
+    }
+    let haystack = wide_units(source, cch_source);
+    let needle = wide_units(value, cch_value);
+    find_units(&haystack, &needle, flags | if ignore_case != 0 { 1 } else { 0 }, core::ptr::null_mut())
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         CompareStringEx,
@@ -921,6 +1289,14 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         GetStringTypeW,
         GetCPInfo,
         GetLocaleInfoEx,
+        GetCalendarInfoEx,
+        GetCalendarInfoW,
+        GetCalendarInfoA,
+        EnumCalendarInfoExEx,
+        EnumTimeFormatsEx,
+        EnumDateFormatsExEx,
+        FindNLSStringEx,
+        FindStringOrdinal,
         GetUserDefaultLangID,
         GetUserDefaultUILanguage,
         GetThreadUILanguage,

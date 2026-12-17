@@ -509,6 +509,8 @@ struct Cred {
     domain: String,
     password: String,
     workstation: String,
+    /// Credential attributes set with SetCredentialsAttributes*.
+    attrs: BTreeMap<u32, Vec<u8>>,
 }
 
 struct Context {
@@ -651,7 +653,10 @@ fn acquire_credential(
         };
     let workstation = os_std::env::var("HOSTNAME").unwrap_or_else(|_| String::from("FERN"));
     let id = new_handle();
-    CREDS.lock().unwrap().insert(id, Cred { package: pkg.name, _usage: usage, user, domain, password, workstation });
+    CREDS.lock().unwrap().insert(
+        id,
+        Cred { package: pkg.name, _usage: usage, user, domain, password, workstation, attrs: BTreeMap::new() },
+    );
     set_handle(credential, id);
     if !expiry.is_null() {
         // SAFETY: the caller's FILETIME pointer.
@@ -1035,6 +1040,97 @@ extern "win64" fn SetContextAttributesA(context: *mut [u64; 2], _attr: u32, _buf
     }
 }
 
+/// QueryContextAttributesEx*: the Ex form adds a buffer size and accepts the
+/// extended attributes; the attributes understood here are the same ones
+/// query_context_attr implements.
+fn query_context_attr_ex(context: *mut [u64; 2], attr: u32, buffer: u64, size: u32) -> SecStatus {
+    if context_id(context).is_none() {
+        return SEC_E_INVALID_HANDLE;
+    }
+    if buffer == 0 {
+        return SEC_E_INVALID_PARAMETER;
+    }
+    let needed = match attr {
+        SECPKG_ATTR_SIZES => 16usize,
+        SECPKG_ATTR_STREAM_SIZES => 20,
+        SECPKG_ATTR_FLAGS => 4,
+        SECPKG_ATTR_CONNECTION_INFO => 28,
+        _ => 0,
+    };
+    if needed != 0 && (size as usize) < needed {
+        return SEC_E_BUFFER_TOO_SMALL;
+    }
+    query_context_attr(context, attr, buffer)
+}
+
+extern "win64" fn QueryContextAttributesExW(context: *mut [u64; 2], attr: u32, buffer: u64, size: u32) -> SecStatus {
+    query_context_attr_ex(context, attr, buffer, size)
+}
+
+extern "win64" fn QueryContextAttributesExA(context: *mut [u64; 2], attr: u32, buffer: u64, size: u32) -> SecStatus {
+    query_context_attr_ex(context, attr, buffer, size)
+}
+
+fn set_cred_attr(credential: *mut [u64; 2], attr: u32, buffer: u64, size: u32, wide: bool) -> SecStatus {
+    let id = handle_id(credential);
+    if id == 0 || !CREDS.lock().unwrap().contains_key(&id) {
+        return SEC_E_INVALID_HANDLE;
+    }
+    const SECPKG_ATTR_SUPPORTED_ALGS: u32 = 0x56;
+    const SECPKG_ATTR_CIPHER_STRENGTHS: u32 = 0x57;
+    const SECPKG_ATTR_SUPPORTED_PROTOCOLS: u32 = 0x58;
+    let narrow = crate::wow64::is_active();
+    if attr == SECPKG_CRED_ATTR_NAMES {
+        let width = if narrow { 4usize } else { 8usize };
+        if buffer == 0 || (size as usize) < width {
+            return SEC_E_INVALID_PARAMETER;
+        }
+        // SAFETY: the caller's SecPkgCredentials_NamesA/W struct holds one
+        // pointer to the new user name.
+        let ptr = unsafe {
+            if narrow {
+                core::ptr::read_unaligned(buffer as *const u32) as u64
+            } else {
+                core::ptr::read_unaligned(buffer as *const u64)
+            }
+        };
+        let name = if ptr == 0 {
+            String::new()
+        } else if wide {
+            // SAFETY: a NUL-terminated UTF-16 string.
+            unsafe { path::wide_to_string(ptr as *const u16) }.unwrap_or_default()
+        } else {
+            // SAFETY: a NUL-terminated ANSI string.
+            unsafe { path::ansi_to_string(ptr as *const u8) }.unwrap_or_default()
+        };
+        if let Some(c) = CREDS.lock().unwrap().get_mut(&id) {
+            c.user = name;
+        }
+        return SEC_E_OK;
+    }
+    if !matches!(attr, 3 | SECPKG_ATTR_SUPPORTED_ALGS | SECPKG_ATTR_CIPHER_STRENGTHS | SECPKG_ATTR_SUPPORTED_PROTOCOLS)
+    {
+        return SEC_E_UNSUPPORTED_FUNCTION;
+    }
+    if buffer == 0 || size == 0 {
+        return SEC_E_INVALID_PARAMETER;
+    }
+    // SAFETY: the caller's attribute buffer of size bytes.
+    let bytes = unsafe { core::slice::from_raw_parts(buffer as *const u8, size as usize) }.to_vec();
+    if let Some(c) = CREDS.lock().unwrap().get_mut(&id) {
+        c.attrs.insert(attr, bytes);
+    }
+    SEC_E_OK
+}
+
+extern "win64" fn SetCredentialsAttributesW(credential: *mut [u64; 2], attr: u32, buffer: u64, size: u32) -> SecStatus {
+    set_cred_attr(credential, attr, buffer, size, true)
+}
+
+extern "win64" fn SetCredentialsAttributesA(credential: *mut [u64; 2], attr: u32, buffer: u64, size: u32) -> SecStatus {
+    set_cred_attr(credential, attr, buffer, size, false)
+}
+
 fn query_cred_attr(credential: *mut [u64; 2], attr: u32, buffer: u64, wide: bool) -> SecStatus {
     let Some(cred) = cred_info(credential) else { return SEC_E_INVALID_HANDLE };
     let package = cred.package;
@@ -1043,7 +1139,7 @@ fn query_cred_attr(credential: *mut [u64; 2], attr: u32, buffer: u64, wide: bool
     }
     match attr {
         SECPKG_CRED_ATTR_NAMES => {
-            let user = crate::accounts::current_user_name();
+            let user = if cred.user.is_empty() { crate::accounts::current_user_name() } else { cred.user.clone() };
             let bytes = if wide { wide_bytes(&user) } else { ansi_bytes(&user) };
             let Some(p) = crate::kernel32::heap_alloc(bytes.len(), false) else {
                 return SEC_E_INSUFFICIENT_MEMORY;
@@ -1158,7 +1254,7 @@ unsafe impl Sync for SspiTable {}
 const NONE: *const () = core::ptr::null();
 
 macro_rules! table {
-    ($enumerate:ident, $query_cred:ident, $acquire:ident, $init:ident, $query_ctx:ident, $query_pkg:ident, $set_ctx:ident) => {
+    ($enumerate:ident, $query_cred:ident, $acquire:ident, $init:ident, $query_ctx:ident, $query_pkg:ident, $set_ctx:ident, $set_cred:ident, $query_ctx_ex:ident) => {
         SspiTable {
             version: 1,
             entries: [
@@ -1189,9 +1285,9 @@ macro_rules! table {
                 EncryptMessage as *const (),
                 DecryptMessage as *const (),
                 $set_ctx as *const (),
-                NONE, // SetCredentialsAttributes
+                $set_cred as *const (),
                 NONE, // ChangeAccountPassword
-                NONE, // QueryContextAttributesEx
+                $query_ctx_ex as *const (),
                 NONE, // QueryCredentialsAttributesEx
             ],
         }
@@ -1205,7 +1301,9 @@ static TABLE_W: SspiTable = table!(
     InitializeSecurityContextW,
     QueryContextAttributesW,
     QuerySecurityPackageInfoW,
-    SetContextAttributesW
+    SetContextAttributesW,
+    SetCredentialsAttributesW,
+    QueryContextAttributesExW
 );
 
 static TABLE_A: SspiTable = table!(
@@ -1215,7 +1313,9 @@ static TABLE_A: SspiTable = table!(
     InitializeSecurityContextA,
     QueryContextAttributesA,
     QuerySecurityPackageInfoA,
-    SetContextAttributesA
+    SetContextAttributesA,
+    SetCredentialsAttributesA,
+    QueryContextAttributesExA
 );
 
 extern "win64" fn InitSecurityInterfaceW() -> *const SspiTable {
@@ -1245,8 +1345,12 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         ApplyControlToken,
         QueryContextAttributesW,
         QueryContextAttributesA,
+        QueryContextAttributesExW,
+        QueryContextAttributesExA,
         SetContextAttributesW,
         SetContextAttributesA,
+        SetCredentialsAttributesW,
+        SetCredentialsAttributesA,
         QueryCredentialsAttributesW,
         QueryCredentialsAttributesA,
         ImpersonateSecurityContext,

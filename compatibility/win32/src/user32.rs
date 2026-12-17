@@ -36,6 +36,7 @@ pub(crate) mod dialogs;
 mod extra;
 mod gdi;
 mod keyboard;
+mod palette;
 pub(crate) use gdi::GetObjectW32;
 use gdi::{Bitmap, GdiPath, Region, Xform};
 
@@ -189,6 +190,8 @@ struct Win {
     /// Place in the Z order among this process's windows: higher is nearer
     /// the top (see `raise`).
     z: u64,
+    /// Scroll positions for SB_HORZ, SB_VERT and SB_CTL.
+    scroll_pos: [i32; 3],
 }
 
 impl Win {
@@ -367,6 +370,10 @@ struct Dc {
     miter: f32,
     saved: Vec<Dc>,
     path: GdiPath,
+    /// Selected palette handle (0: default system palette).
+    palette: u64,
+    /// SetLayout flags (LAYOUT_RTL and friends).
+    layout: u32,
 }
 
 struct Gui {
@@ -387,6 +394,8 @@ struct Gui {
     /// Characters of key presses waiting for TranslateMessage (vk, char).
     chars: VecDeque<(u32, char)>,
     gdi: BTreeMap<u64, Gdi>,
+    /// Logical palettes created by CreatePalette: handle -> entries.
+    palettes: BTreeMap<u64, Vec<[u8; 4]>>,
     dcs: BTreeMap<u64, Dc>,
     bitmaps: BTreeMap<u64, Bitmap>,
     image_lists: BTreeMap<u64, ImageList>,
@@ -496,6 +505,7 @@ fn with<R>(f: impl FnOnce(&mut Gui) -> R) -> R {
             focus: 0,
             chars: VecDeque::new(),
             gdi,
+            palettes: BTreeMap::new(),
             dcs: BTreeMap::new(),
             bitmaps: BTreeMap::new(),
             image_lists: BTreeMap::new(),
@@ -1776,6 +1786,7 @@ fn create_window(
                 props: BTreeMap::new(),
                 menu: if style & WS_CHILD == 0 && g.menus.contains_key(&menu) { menu } else { 0 },
                 z: next_z(),
+                scroll_pos: [0; 3],
             },
         );
         Ok(hwnd)
@@ -5343,6 +5354,8 @@ fn new_dc(g: &mut Gui, hwnd: u64, paint: Rect) -> u64 {
             miter: 10.0,
             saved: Vec::new(),
             path: GdiPath::default(),
+            palette: 0,
+            layout: 0,
         },
     );
     h
@@ -6068,7 +6081,8 @@ extern "win64" fn DeleteObject(obj: u64) -> Bool {
             g.recycle_bitmap_storage(b.into_storage());
         }
         g.regions.remove(&obj);
-        g.gdi.remove(&obj).is_some()
+        let palette = g.palettes.remove(&obj).is_some();
+        g.gdi.remove(&obj).is_some() || palette
     }) as Bool
 }
 
@@ -8476,6 +8490,57 @@ extern "win64" fn GetMenu(wnd: u64) -> u64 {
     })
 }
 
+const OBJID_MENU: i32 = -3;
+const OBJID_SYSMENU: i32 = -16;
+
+/// GetMenuBarInfo: reports a window's menu handle and its menu bar
+/// rectangle (the top strip of the window in screen coordinates).
+extern "win64" fn GetMenuBarInfo(hwnd: u64, id_object: i32, id_item: i32, mbi: *mut u8) -> Bool {
+    if mbi.is_null() || id_item < 0 {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    let p = mbi as u64;
+    // SAFETY: the caller's MENUBARINFO cbSize.
+    let cb = unsafe { teb::get::<u32>(p, 0) };
+    if cb < 44 {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    let info = with(|g| {
+        let Some(w) = g.windows.get(&hwnd) else {
+            return Err(ERROR_INVALID_WINDOW_HANDLE);
+        };
+        let menu = match id_object {
+            OBJID_MENU => w.menu,
+            OBJID_SYSMENU | -1 => w.system_menu,
+            _ => return Err(ERROR_INVALID_PARAMETER),
+        };
+        if id_item > 0 {
+            let count = g.menus.get(&menu).map_or(0, |m| m.items.len());
+            if id_item as usize > count {
+                return Err(ERROR_INVALID_PARAMETER);
+            }
+        }
+        let (x, y) = screen_origin(&g.windows, hwnd).unwrap_or(w.pos);
+        Ok((menu, w.size.0 as i32, w.size.1 as i32, x, y))
+    });
+    let (menu, width, _height, x, y) = match info {
+        Ok(v) => v,
+        Err(e) => return fail(e, FALSE),
+    };
+    let bar_h = if menu != 0 { 20 } else { 0 };
+    // SAFETY: the caller's MENUBARINFO (cbSize >= 44 bytes).
+    unsafe {
+        teb::put(p, 4, x);
+        teb::put(p, 8, y);
+        teb::put(p, 12, x.saturating_add(width));
+        teb::put(p, 16, y.saturating_add(bar_h));
+        teb::put(p, 24, menu);
+        teb::put(p, 32, 0u64); // no submenu window in the menu model
+        teb::put(p, 40, 0u32);
+    }
+    TRUE
+}
+
 /// Assigns a menu bar (NULL removes it). A child window cannot have one.
 extern "win64" fn SetMenu(wnd: u64, menu: u64) -> Bool {
     with(|g| {
@@ -9160,6 +9225,45 @@ extern "win64" fn CharNextW(p: *const u16) -> *const u16 {
     }
 }
 
+/// CharNextExA: advances past one character in the given ANSI code page.
+/// UTF-8 (and GB18030) sequences use their lead byte; DBCS code pages use
+/// two bytes for a lead byte; other code pages are single-byte.
+extern "win64" fn CharNextExA(code_page: u16, p: *const u8, _flags: u32) -> *const u8 {
+    if p.is_null() {
+        return p;
+    }
+    // SAFETY: a NUL-terminated ANSI string.
+    let b = unsafe { *p };
+    if b == 0 {
+        return p;
+    }
+    let step = if code_page == 65001 || code_page == 54936 {
+        if b < 0x80 {
+            1
+        } else if b & 0xE0 == 0xC0 {
+            2
+        } else if b & 0xF0 == 0xE0 {
+            3
+        } else if b & 0xF8 == 0xF0 {
+            4
+        } else {
+            1
+        }
+    } else if matches!(code_page, 932 | 936 | 949 | 950 | 1361) && (0x81..=0xFE).contains(&b) {
+        2
+    } else {
+        1
+    };
+    for i in 1..step {
+        // Do not run past the terminator on a truncated sequence.
+        // SAFETY: i < step <= 4 and the string is NUL-terminated.
+        if unsafe { *p.add(i) } == 0 {
+            return unsafe { p.add(i) };
+        }
+    }
+    unsafe { p.add(step) }
+}
+
 extern "win64" fn IsGUIThread(_convert: Bool) -> Bool {
     TRUE // winrun's threads are user-interface threads
 }
@@ -9649,6 +9753,44 @@ extern "win64" fn EnumDisplayMonitors(_dc: u64, _clip: *const u8, proc_: u64, da
     TRUE
 }
 
+extern "win64" fn SetScrollPos(hwnd: u64, bar: i32, pos: i32, redraw: i32) -> i32 {
+    if !(0..=2).contains(&bar) {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let old = with(|g| {
+        let Some(w) = g.windows.get_mut(&hwnd) else { return fail(ERROR_INVALID_WINDOW_HANDLE, 0) };
+        core::mem::replace(&mut w.scroll_pos[bar as usize], pos)
+    });
+    if redraw != 0 && with(|g| g.windows.contains_key(&hwnd)) {
+        InvalidateRect(hwnd, core::ptr::null(), FALSE);
+    }
+    old
+}
+
+extern "win64" fn GetScrollPos(hwnd: u64, bar: i32) -> i32 {
+    if !(0..=2).contains(&bar) {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    with(|g| {
+        let Some(w) = g.windows.get(&hwnd) else { return fail(ERROR_INVALID_WINDOW_HANDLE, 0) };
+        w.scroll_pos[bar as usize]
+    })
+}
+
+extern "win64" fn SetLayout(dc: u64, layout: u32) -> u32 {
+    if layout & !0xF != 0 {
+        return 0xffff_ffff;
+    }
+    with(|g| {
+        let Some(d) = g.dcs.get_mut(&dc) else { return 0xffff_ffff };
+        core::mem::replace(&mut d.layout, layout)
+    })
+}
+
+extern "win64" fn GetLayout(dc: u64) -> u32 {
+    with(|g| g.dcs.get(&dc).map_or(0xffff_ffff, |d| d.layout))
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         RegisterClassA,
@@ -9683,6 +9825,8 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         SendDlgItemMessageA,
         GetDlgCtrlID,
         SetWindowRgn,
+        SetScrollPos,
+        GetScrollPos,
         CheckDlgButton,
         CreateDialogParamW,
         DialogBoxParamW,
@@ -9877,6 +10021,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         AnimateWindow,
         FlashWindowEx,
         GetMenu,
+        GetMenuBarInfo,
         CreatePopupMenu,
         AppendMenuW,
         CreateMenu,
@@ -9894,6 +10039,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         CharPrevW,
         CharNextA,
         CharNextW,
+        CharNextExA,
         IsGUIThread,
         GetGUIThreadInfo,
         SetSysColors,
@@ -10062,11 +10208,14 @@ pub fn gdi_exports() -> Vec<(&'static str, u64)> {
         StartPage,
         EndPage,
         AbortDoc,
+        SetLayout,
+        GetLayout,
     ]
     .into_iter()
     .chain(gdi::exports())
     .chain(gdi::client_exports())
     .chain(gdi::blend_exports())
     .chain(cefui::gdi_exports())
+    .chain(palette::exports())
     .collect()
 }

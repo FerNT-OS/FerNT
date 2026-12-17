@@ -6,7 +6,8 @@
 #![allow(non_snake_case)]
 
 use crate::error::{
-    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_HANDLE,
+    ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
 };
 
 const ERROR_SERVICE_ALREADY_RUNNING: u32 = 1056;
@@ -561,11 +562,149 @@ extern "win64" fn ChangeServiceConfigA(
     )
 }
 
-extern "win64" fn QueryServiceConfigW(_h: u64, _config: *mut u8, _size: u32, needed: *mut u32) -> i32 {
-    if !needed.is_null() {
-        unsafe { *needed = 64 };
+fn put_u32(p: *mut u8, off: usize, v: u32) {
+    // SAFETY: caller checked the output buffer bounds.
+    unsafe { core::ptr::write_unaligned(p.add(off) as *mut u32, v) };
+}
+
+fn put_ptr(p: *mut u8, off: usize, value: u64, narrow: bool) {
+    if narrow {
+        // SAFETY: as above; a 32-bit caller's pointer fits in a DWORD.
+        unsafe { core::ptr::write_unaligned(p.add(off) as *mut u32, value as u32) };
+    } else {
+        // SAFETY: as above.
+        unsafe { core::ptr::write_unaligned(p.add(off) as *mut u64, value) };
     }
-    fail(122, 0)
+}
+
+fn string_bytes(s: &str, wide: bool) -> usize {
+    if wide {
+        (s.encode_utf16().count() + 1) * 2
+    } else {
+        s.as_bytes().len() + 1
+    }
+}
+
+/// Writes a NUL-terminated UTF-16 or ANSI string at `at` and returns its start.
+fn write_c_string(at: *mut u8, s: &str, wide: bool) -> *mut u8 {
+    let start = at;
+    let mut p = at;
+    if wide {
+        for u in s.encode_utf16().chain(core::iter::once(0)) {
+            // SAFETY: caller reserved string_bytes(s, true) bytes at at.
+            unsafe { core::ptr::write_unaligned(p as *mut u16, u) };
+            p = unsafe { p.add(2) };
+        }
+    } else {
+        for b in s.as_bytes().iter().copied().chain(core::iter::once(0)) {
+            // SAFETY: caller reserved string_bytes(s, false) bytes at at.
+            unsafe { *p = b };
+            p = unsafe { p.add(1) };
+        }
+    }
+    start
+}
+
+fn query_service_config(h: u64, config: *mut u8, size: u32, needed: *mut u32, wide: bool) -> i32 {
+    let Some(name) = get_service_name(h) else {
+        return fail(ERROR_INVALID_HANDLE, 0);
+    };
+    let Some(rec) = load_service(&name) else {
+        return fail(ERROR_SERVICE_DOES_NOT_EXIST, 0);
+    };
+    let narrow = crate::wow64::is_active();
+    let fixed = if narrow { 36usize } else { 64usize };
+    let bin_bytes = string_bytes(&rec.bin_path, wide);
+    let disp_bytes = string_bytes(&rec.display_name, wide);
+    let needed_bytes = fixed + bin_bytes + disp_bytes;
+    if !needed.is_null() {
+        // SAFETY: caller's out pointer.
+        unsafe { *needed = needed_bytes as u32 };
+    }
+    if config.is_null() || (size as usize) < needed_bytes {
+        return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+    }
+    put_u32(config, 0, rec.service_type);
+    put_u32(config, 4, rec.start_type);
+    put_u32(config, 8, rec.error_control);
+    if !narrow {
+        put_u32(config, 12, 0);
+    }
+    let field = |i: usize| if narrow { 12 + i * 4 } else { 16 + i * 8 };
+    put_ptr(config, field(1), 0, narrow); // lpLoadOrderGroup
+    put_ptr(config, field(2), 0, narrow); // lpdwTagId
+    put_ptr(config, field(3), 0, narrow); // lpDependencies
+    put_ptr(config, field(4), 0, narrow); // lpServiceStartName
+                                          // SAFETY: config is non-null and the caller's buffer holds needed_bytes.
+    let mut cursor = unsafe { config.add(fixed) };
+    let bin_ptr = write_c_string(cursor, &rec.bin_path, wide) as u64;
+    cursor = unsafe { cursor.add(bin_bytes) };
+    let disp_ptr = write_c_string(cursor, &rec.display_name, wide) as u64;
+    put_ptr(config, field(0), bin_ptr, narrow); // lpBinaryPathName
+    put_ptr(config, field(5), disp_ptr, narrow); // lpDisplayName
+    1
+}
+
+extern "win64" fn QueryServiceConfigW(h: u64, config: *mut u8, size: u32, needed: *mut u32) -> i32 {
+    query_service_config(h, config, size, needed, true)
+}
+
+extern "win64" fn QueryServiceConfigA(h: u64, config: *mut u8, size: u32, needed: *mut u32) -> i32 {
+    query_service_config(h, config, size, needed, false)
+}
+
+fn enum_services_status_ex(
+    manager: u64,
+    buf: *mut u8,
+    buf_size: u32,
+    bytes_needed: *mut u32,
+    services_returned: *mut u32,
+    wide: bool,
+) -> i32 {
+    if !matches!(HANDLES.lock().unwrap().get(&manager), Some(ScHandle::Manager)) {
+        return fail(ERROR_INVALID_HANDLE, 0);
+    }
+    let svcs = list_services();
+    let narrow = crate::wow64::is_active();
+    let ptr_size = if narrow { 4usize } else { 8usize };
+    let entry_size = if narrow { 44usize } else { 56usize };
+    let status_off = ptr_size * 2;
+    let total_structs = svcs.len() * entry_size;
+    let total_strings: usize =
+        svcs.iter().map(|s| string_bytes(&s.name, wide) + string_bytes(&s.display_name, wide)).sum();
+    let needed = (total_structs + total_strings) as u32;
+    if !bytes_needed.is_null() {
+        // SAFETY: caller's out pointer.
+        unsafe { *bytes_needed = needed };
+    }
+    if !services_returned.is_null() {
+        // SAFETY: as above.
+        unsafe { *services_returned = 0 };
+    }
+    if buf.is_null() || buf_size < needed {
+        return fail(234, 0); // ERROR_MORE_DATA
+    }
+    // SAFETY: buf is non-null and holds at least needed bytes (checked).
+    let mut str_cursor = unsafe { buf.add(total_structs) };
+    for (i, s) in svcs.iter().enumerate() {
+        // SAFETY: i * entry_size < total_structs <= buf_size.
+        let base = unsafe { buf.add(i * entry_size) };
+        let name_ptr = write_c_string(str_cursor, &s.name, wide) as u64;
+        str_cursor = unsafe { str_cursor.add(string_bytes(&s.name, wide)) };
+        let disp_ptr = write_c_string(str_cursor, &s.display_name, wide) as u64;
+        str_cursor = unsafe { str_cursor.add(string_bytes(&s.display_name, wide)) };
+        put_ptr(base, 0, name_ptr, narrow);
+        put_ptr(base, ptr_size, disp_ptr, narrow);
+        // SAFETY: SERVICE_STATUS_PROCESS starts at status_off inside base.
+        write_status(unsafe { base.add(status_off) }, s);
+        put_u32(base, status_off + 28, s.pid);
+        put_u32(base, status_off + 32, 0); // ServiceFlags
+    }
+    if !services_returned.is_null() {
+        // SAFETY: as above.
+        unsafe { *services_returned = svcs.len() as u32 };
+    }
+    1
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -581,52 +720,23 @@ extern "win64" fn EnumServicesStatusExW(
     _resume_handle: *mut u32,
     _group: *const u16,
 ) -> i32 {
-    if !matches!(HANDLES.lock().unwrap().get(&manager), Some(ScHandle::Manager)) {
-        return fail(ERROR_INVALID_HANDLE, 0);
-    }
-    let svcs = list_services();
-    let entry_size = 56usize;
-    let total_structs = svcs.len() * entry_size;
-    let total_strings: usize = svcs.iter().map(|s| (s.name.len() + 1 + s.display_name.len() + 1) * 2).sum();
-    let needed = (total_structs + total_strings) as u32;
-    if !bytes_needed.is_null() {
-        unsafe { *bytes_needed = needed };
-    }
-    if !services_returned.is_null() {
-        unsafe { *services_returned = 0 };
-    }
-    if buf.is_null() || buf_size < needed {
-        return fail(234, 0); // ERROR_MORE_DATA
-    }
-    let mut str_cursor = unsafe { buf.add(total_structs) };
-    for (i, s) in svcs.iter().enumerate() {
-        let base = unsafe { buf.add(i * entry_size) };
-        let name_ptr = str_cursor as u64;
-        for u in s.name.encode_utf16().chain(core::iter::once(0)) {
-            unsafe {
-                *(str_cursor as *mut u16) = u;
-                str_cursor = str_cursor.add(2);
-            }
-        }
-        let disp_ptr = str_cursor as u64;
-        for u in s.display_name.encode_utf16().chain(core::iter::once(0)) {
-            unsafe {
-                *(str_cursor as *mut u16) = u;
-                str_cursor = str_cursor.add(2);
-            }
-        }
-        unsafe {
-            *(base as *mut u64) = name_ptr;
-            *(base.add(8) as *mut u64) = disp_ptr;
-            write_status(base.add(16), s);
-            *(base.add(44) as *mut u32) = s.pid;
-            *(base.add(48) as *mut u32) = 0;
-        }
-    }
-    if !services_returned.is_null() {
-        unsafe { *services_returned = svcs.len() as u32 };
-    }
-    1
+    enum_services_status_ex(manager, buf, buf_size, bytes_needed, services_returned, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn EnumServicesStatusExA(
+    manager: u64,
+    _info_level: u32,
+    _service_type: u32,
+    _service_state: u32,
+    buf: *mut u8,
+    buf_size: u32,
+    bytes_needed: *mut u32,
+    services_returned: *mut u32,
+    _resume_handle: *mut u32,
+    _group: *const u8,
+) -> i32 {
+    enum_services_status_ex(manager, buf, buf_size, bytes_needed, services_returned, false)
 }
 
 extern "win64" fn RegisterServiceCtrlHandlerW(name: *const u16, handler: u64) -> u64 {
@@ -671,9 +781,11 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         QueryServiceStatus,
         QueryServiceStatusEx,
         QueryServiceConfigW,
+        QueryServiceConfigA,
         ChangeServiceConfigW,
         ChangeServiceConfigA,
         EnumServicesStatusExW,
+        EnumServicesStatusExA,
         RegisterServiceCtrlHandlerW,
         RegisterServiceCtrlHandlerExW,
         SetServiceStatus,

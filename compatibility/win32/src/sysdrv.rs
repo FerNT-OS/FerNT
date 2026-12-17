@@ -143,10 +143,13 @@ struct DeviceRecord {
     driver: u64,
     block_base: u64,
     block_size: usize,
+    /// Canonical device name (lower-case, leading backslash), when named.
+    name: Option<String>,
 }
 
 struct SymlinkRecord {
-    _target: String,
+    /// Canonical target (lower-case, leading backslash).
+    target: String,
     driver: u64,
 }
 
@@ -170,6 +173,8 @@ struct HostState {
     by_name: BTreeMap<String, u64>,
     /// Device object address -> record.
     devices: BTreeMap<u64, DeviceRecord>,
+    /// Canonical device name -> device object address.
+    by_device: BTreeMap<String, u64>,
     /// In-memory symbolic-link namespace (lower-case link -> target/owner).
     symlinks: BTreeMap<String, SymlinkRecord>,
     /// Pool allocations made by driver shims: address -> mapped bytes.
@@ -182,6 +187,7 @@ static HOST: Mutex<HostState> = Mutex::new(HostState {
     drivers: BTreeMap::new(),
     by_name: BTreeMap::new(),
     devices: BTreeMap::new(),
+    by_device: BTreeMap::new(),
     symlinks: BTreeMap::new(),
     allocations: BTreeMap::new(),
     completed_irps: BTreeMap::new(),
@@ -436,10 +442,112 @@ extern "win64" fn ExFreePoolWithTag(ptr: u64, _tag: u32) {
     free_pool(ptr);
 }
 
+/// Canonical object-namespace name used by the in-memory device and
+/// symbolic-link maps: lower-case, one leading backslash, Win32/NT prefixes
+/// (\\.\, \\?\GLOBALROOT\, \??\, \DosDevices\) removed.
+fn canonical_namespace_name(raw: &str) -> Option<String> {
+    let raw = raw.trim_matches('\0');
+    if raw.is_empty() {
+        return None;
+    }
+    let mut lower = raw.replace('/', "\\").to_ascii_lowercase();
+    while lower.len() > 1 && lower.ends_with('\\') {
+        lower.pop();
+    }
+    loop {
+        if let Some(rest) = lower.strip_prefix("\\\\?\\globalroot\\") {
+            lower = if rest.starts_with('\\') { String::from(rest) } else { format!("\\{rest}") };
+            continue;
+        }
+        if lower == "\\\\?\\globalroot" {
+            return None;
+        }
+        break;
+    }
+    if let Some(rest) = lower.strip_prefix("\\\\.\\") {
+        lower = if rest.starts_with('\\') { String::from(rest) } else { format!("\\{rest}") };
+    } else if let Some(rest) = lower.strip_prefix("\\??\\") {
+        lower = if rest.starts_with('\\') { String::from(rest) } else { format!("\\{rest}") };
+    } else if let Some(rest) = lower.strip_prefix("\\dosdevices\\") {
+        lower = if rest.starts_with('\\') { String::from(rest) } else { format!("\\{rest}") };
+    } else if !lower.starts_with('\\') {
+        return None;
+    }
+    while lower.len() > 1 && lower.ends_with('\\') {
+        lower.pop();
+    }
+    if matches!(lower.as_str(), "\\" | "\\." | "\\?" | "\\??" | "\\dosdevices") {
+        return None;
+    }
+    Some(lower)
+}
+
+/// Whether `path` uses a device namespace form that CreateFile should
+/// resolve through the loaded driver host before ordinary file lookup.
+pub fn is_device_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.starts_with("\\\\.\\")
+        || lower.starts_with("\\\\?\\globalroot\\")
+        || lower.starts_with("\\??\\")
+        || lower.starts_with("\\dosdevices\\")
+        || lower.starts_with("\\device\\")
+}
+
+fn service_for_driver(h: &HostState, driver_object: u64) -> Result<String, DriverError> {
+    let Some(d) = h.drivers.get(&driver_object) else {
+        return Err(DriverError::NotFound);
+    };
+    if !d.started {
+        return Err(DriverError::NotLoaded);
+    }
+    if d.devices.is_empty() {
+        return Err(DriverError::NoDevice);
+    }
+    Ok(d.name.clone())
+}
+
+fn resolve_driver_for_canonical(h: &HostState, canonical: &str) -> Result<String, DriverError> {
+    let mut current = String::from(canonical);
+    for _ in 0..8 {
+        if let Some(&dev_obj) = h.by_device.get(&current) {
+            let driver = h.devices.get(&dev_obj).map(|d| d.driver).ok_or(DriverError::NotFound)?;
+            return service_for_driver(h, driver);
+        }
+        let Some(link) = h.symlinks.get(&current) else {
+            return Err(DriverError::NotFound);
+        };
+        let target = &link.target;
+        if let Some(&dev_obj) = h.by_device.get(target) {
+            let driver = h.devices.get(&dev_obj).map(|d| d.driver).ok_or(DriverError::NotFound)?;
+            return service_for_driver(h, driver);
+        }
+        if target.starts_with("\\device\\") {
+            // A driver may have created its device without a name; the link
+            // owner's device is still the target of the link.
+            return service_for_driver(h, link.driver);
+        }
+        if target == &current {
+            return Err(DriverError::NotFound);
+        }
+        current = target.clone();
+    }
+    Err(DriverError::NotFound)
+}
+
+/// Resolves a Win32/NT device path (`\\.\Link`,
+/// `\\?\GLOBALROOT\Device\Name`, ...) to the loaded driver service name.
+/// Returns NotFound when no symbolic link/device exists and NotLoaded when
+/// the owning driver is not started.
+pub fn device_driver(path: &str) -> Result<String, DriverError> {
+    let canonical = canonical_namespace_name(path).ok_or(DriverError::NotFound)?;
+    let h = HOST.lock().unwrap();
+    resolve_driver_for_canonical(&h, &canonical)
+}
+
 extern "win64" fn IoCreateDevice(
     driver_object: u64,
     extension_size: u32,
-    _device_name: u64,
+    device_name: u64,
     device_type: u32,
     characteristics: u32,
     _exclusive: u8,
@@ -448,6 +556,18 @@ extern "win64" fn IoCreateDevice(
     if driver_object == 0 || out_device.is_null() {
         return STATUS_INVALID_PARAMETER;
     }
+    let device_name = if device_name == 0 {
+        None
+    } else {
+        match read_unicode_string(device_name) {
+            Some(s) if !s.is_empty() => match canonical_namespace_name(&s) {
+                Some(name) => Some(name),
+                None => return STATUS_OBJECT_NAME_INVALID,
+            },
+            Some(_) => None,
+            None => return STATUS_INVALID_PARAMETER,
+        }
+    };
     let ext_size = extension_size as usize;
     if ext_size > MAX_DEVICE_EXTENSION {
         return abi::STATUS_INSUFFICIENT_RESOURCES;
@@ -456,6 +576,11 @@ extern "win64" fn IoCreateDevice(
         let h = HOST.lock().unwrap();
         if !h.drivers.contains_key(&driver_object) {
             return STATUS_INVALID_PARAMETER;
+        }
+        if let Some(name) = &device_name {
+            if h.by_device.contains_key(name) {
+                return STATUS_OBJECT_NAME_COLLISION;
+            }
         }
     }
     let ext_offset = (abi::DEVICE_OBJECT_SIZE + 15) & !15;
@@ -466,31 +591,37 @@ extern "win64" fn IoCreateDevice(
     };
     {
         let mut h = HOST.lock().unwrap();
-        let Some(d) = h.drivers.get_mut(&driver_object) else {
-            drop(h);
-            mem::free_pages(block, block_size);
-            return STATUS_INVALID_PARAMETER;
-        };
-        // SAFETY: block is a fresh zeroed driver-host allocation.
-        unsafe {
-            w16(block, abi::DEVICE_OBJECT_TYPE, abi::IO_TYPE_DEVICE_OBJECT);
-            w16(block, abi::DEVICE_OBJECT_SIZE_FIELD, abi::DEVICE_OBJECT_SIZE as u16);
-            w32(block, abi::DEVICE_OBJECT_REFERENCE_COUNT, 1);
-            w64(block, abi::DEVICE_OBJECT_DRIVER_OBJECT, driver_object);
-            w32(block, abi::DEVICE_OBJECT_FLAGS, abi::DO_DEVICE_INITIALIZING);
-            w32(block, abi::DEVICE_OBJECT_CHARACTERISTICS, characteristics);
-            w64(block, abi::DEVICE_OBJECT_DEVICE_EXTENSION, block + ext_offset as u64);
-            w32(block, abi::DEVICE_OBJECT_DEVICE_TYPE, device_type);
-            // StackSize: one location for the driver's own dispatch.
-            *((block + abi::DEVICE_OBJECT_STACK_SIZE as u64) as *mut i8) = 1;
-            let old = r64(driver_object, abi::DRIVER_OBJECT_DEVICE_OBJECT);
-            w64(block, abi::DEVICE_OBJECT_NEXT_DEVICE, old);
-            w64(driver_object, abi::DRIVER_OBJECT_DEVICE_OBJECT, block);
-            // SAFETY: out pointer was checked non-null and is caller-provided.
-            *out_device = block;
+        {
+            let Some(d) = h.drivers.get_mut(&driver_object) else {
+                drop(h);
+                mem::free_pages(block, block_size);
+                return STATUS_INVALID_PARAMETER;
+            };
+            // SAFETY: block is a fresh zeroed driver-host allocation.
+            unsafe {
+                w16(block, abi::DEVICE_OBJECT_TYPE, abi::IO_TYPE_DEVICE_OBJECT);
+                w16(block, abi::DEVICE_OBJECT_SIZE_FIELD, abi::DEVICE_OBJECT_SIZE as u16);
+                w32(block, abi::DEVICE_OBJECT_REFERENCE_COUNT, 1);
+                w64(block, abi::DEVICE_OBJECT_DRIVER_OBJECT, driver_object);
+                w32(block, abi::DEVICE_OBJECT_FLAGS, abi::DO_DEVICE_INITIALIZING);
+                w32(block, abi::DEVICE_OBJECT_CHARACTERISTICS, characteristics);
+                w64(block, abi::DEVICE_OBJECT_DEVICE_EXTENSION, block + ext_offset as u64);
+                w32(block, abi::DEVICE_OBJECT_DEVICE_TYPE, device_type);
+                // StackSize: one location for the driver's own dispatch.
+                *((block + abi::DEVICE_OBJECT_STACK_SIZE as u64) as *mut i8) = 1;
+                let old = r64(driver_object, abi::DRIVER_OBJECT_DEVICE_OBJECT);
+                w64(block, abi::DEVICE_OBJECT_NEXT_DEVICE, old);
+                w64(driver_object, abi::DRIVER_OBJECT_DEVICE_OBJECT, block);
+                // SAFETY: out pointer was checked non-null and is caller-provided.
+                *out_device = block;
+            }
+            d.devices.push(block);
         }
-        d.devices.push(block);
-        h.devices.insert(block, DeviceRecord { driver: driver_object, block_base: block, block_size });
+        let rec_name = device_name.clone();
+        if let Some(name) = device_name {
+            h.by_device.insert(name, block);
+        }
+        h.devices.insert(block, DeviceRecord { driver: driver_object, block_base: block, block_size, name: rec_name });
     }
     STATUS_SUCCESS
 }
@@ -503,6 +634,11 @@ extern "win64" fn IoDeleteDevice(device_object: u64) {
         let mut h = HOST.lock().unwrap();
         let Some(dev) = h.devices.remove(&device_object) else { return };
         let driver_object = dev.driver;
+        if let Some(name) = &dev.name {
+            if h.by_device.get(name) == Some(&device_object) {
+                h.by_device.remove(name);
+            }
+        }
         if let Some(d) = h.drivers.get_mut(&driver_object) {
             d.devices.retain(|&p| p != device_object);
             // Unlink from DriverObject.DeviceObject singly linked list.
@@ -539,19 +675,20 @@ extern "win64" fn IoCreateSymbolicLink(link: u64, target: u64) -> u32 {
     if link_name.is_empty() || target_name.is_empty() {
         return STATUS_INVALID_PARAMETER;
     }
-    let key = link_name.to_ascii_lowercase();
+    let Some(key) = canonical_namespace_name(&link_name) else { return STATUS_OBJECT_NAME_INVALID };
+    let Some(target) = canonical_namespace_name(&target_name) else { return STATUS_OBJECT_NAME_INVALID };
     let owner = ACTIVE_DRIVER.load(Ordering::Relaxed);
     let mut h = HOST.lock().unwrap();
     if h.symlinks.contains_key(&key) {
         return STATUS_OBJECT_NAME_COLLISION;
     }
-    h.symlinks.insert(key, SymlinkRecord { _target: target_name, driver: owner });
+    h.symlinks.insert(key, SymlinkRecord { target, driver: owner });
     STATUS_SUCCESS
 }
 
 extern "win64" fn IoDeleteSymbolicLink(link: u64) -> u32 {
     let Some(link_name) = read_unicode_string(link) else { return STATUS_INVALID_PARAMETER };
-    let key = link_name.to_ascii_lowercase();
+    let Some(key) = canonical_namespace_name(&link_name) else { return STATUS_OBJECT_NAME_INVALID };
     if HOST.lock().unwrap().symlinks.remove(&key).is_some() {
         STATUS_SUCCESS
     } else {
@@ -646,6 +783,11 @@ fn free_device_and_driver_state(driver_object: u64) {
         let mut blocks = Vec::new();
         for dev in &record.devices {
             if let Some(d) = h.devices.remove(dev) {
+                if let Some(name) = &d.name {
+                    if h.by_device.get(name) == Some(dev) {
+                        h.by_device.remove(name);
+                    }
+                }
                 blocks.push((d.block_base, d.block_size));
             }
         }

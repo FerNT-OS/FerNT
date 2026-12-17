@@ -108,6 +108,24 @@ enum ArgKind {
     /// the host writes 8 bytes into a temporary, the 32-bit caller gets
     /// its low 4 bytes. A null pointer stays null.
     OutWide,
+    /// Pointer to an 8-byte x86 structure whose first four bytes are scalar
+    /// fields and whose second four bytes are a pointer (UNICODE_STRING,
+    /// ANSI_STRING, RTL_BITMAP): the host sees a 16-byte structure with the
+    /// pointer widened, and the low halves are copied back after the call.
+    PtrStruct,
+    /// Pointer to a credential/context handle pair (two 32-bit words on x86,
+    /// two pointer-sized words in the host).
+    HandlePair,
+    /// Pointer to an x86 OBJECT_ATTRIBUTES (24 bytes, pointer fields at 4-byte
+    /// offsets): converted to the host's 48-byte layout, including its
+    /// nested UNICODE_STRING.
+    ObjectAttributes,
+    /// Pointer to an x86 IO_STATUS_BLOCK (Status u32, Information u32):
+    /// converted to the host's 16-byte layout and copied back.
+    IoStatus,
+    /// Pointer to an x86 CLIENT_ID (two 32-bit handles): converted to two
+    /// pointer-sized handles for the host.
+    ClientId,
 }
 
 /// How the 64-bit result reaches 32-bit code.
@@ -140,6 +158,8 @@ use sigs::SIGNATURES;
 struct Entry {
     name: &'static str,
     host: u64,
+    /// Original implementation when `host` is a layout adapter that calls it.
+    original: u64,
     args: &'static [ArgKind],
     ret: RetKind,
     is_cdecl: bool,
@@ -507,10 +527,15 @@ impl Bridge {
             return Some(routine);
         }
         let signature = SIGNATURES.iter().find(|s| s.name == symbol)?;
-        let host = host_override(symbol).unwrap_or(host);
+        let (host, original) = match host_override(symbol) {
+            Some(wrapper) => (wrapper, if host_needs_original(symbol) { host } else { 0 }),
+            None => (host, 0),
+        };
         assert!(signature.args.len() <= MAX_ARG_SLOTS, "wow64: import signature has too many arguments");
         let mut entries = self.entries.lock().unwrap();
-        if let Some(index) = entries.iter().position(|e| e.name == signature.name && e.host == host) {
+        if let Some(index) =
+            entries.iter().position(|e| e.name == signature.name && e.host == host && e.original == original)
+        {
             return Some(STUB_PAGE + index as u32 * STUB_SIZE);
         }
         if entries.len() >= MAX_IMPORTS {
@@ -522,6 +547,7 @@ impl Bridge {
         entries.push(Entry {
             name: signature.name,
             host,
+            original,
             args: signature.args,
             ret: signature.ret,
             is_cdecl: signature.is_cdecl,
@@ -826,6 +852,36 @@ extern "win64" fn CreateRemoteThreadEx32(
     h
 }
 
+/// CreateRemoteThread for 32-bit callers: the start routine is 32-bit code.
+#[allow(non_snake_case, clippy::too_many_arguments)]
+extern "win64" fn CreateRemoteThread32(
+    process: u64,
+    attributes: u64,
+    stack: usize,
+    start: u64,
+    param: u64,
+    flags: u32,
+    tid: *mut u32,
+) -> u64 {
+    let arg =
+        alloc::boxed::Box::into_raw(alloc::boxed::Box::new(ThreadStart { start: start as u32, param: param as u32 }));
+    let h = crate::process::CreateRemoteThreadEx(
+        process,
+        attributes,
+        stack,
+        thread32_main as *const () as u64,
+        arg as u64,
+        flags,
+        0,
+        tid,
+    );
+    if h == 0 {
+        // SAFETY: not handed to any thread.
+        drop(unsafe { alloc::boxed::Box::from_raw(arg) });
+    }
+    h
+}
+
 extern "win64" fn thread32_main(arg: u64) -> u32 {
     // SAFETY: the Box made by CreateThread32 for this thread.
     let ThreadStart { start, param } = *unsafe { alloc::boxed::Box::from_raw(arg as *mut ThreadStart) };
@@ -1103,6 +1159,33 @@ extern "win64" fn CreateProcessAsUserW32(
     r
 }
 
+/// CreateProcessAsUserA for 32-bit callers: ANSI strings widen, then
+/// continue as CreateProcessAsUserW32.
+#[allow(non_snake_case, clippy::too_many_arguments)] // the Win32 name
+extern "win64" fn CreateProcessAsUserA32(
+    token: u64,
+    app: *const u8,
+    cmdline: *mut u8,
+    psa: u64,
+    tsa: u64,
+    inherit: i32,
+    flags: u32,
+    env: u64,
+    cwd: *const u8,
+    startup: *const u8,
+    info: *mut u32,
+) -> i32 {
+    // SAFETY: NULL or the caller's NUL-terminated strings.
+    let (app, mut cmd, cwd) =
+        unsafe { (crate::path::ansi_to_wide(app), crate::path::ansi_to_wide(cmdline), crate::path::ansi_to_wide(cwd)) };
+    if !cmdline.is_null() && cmd.is_none() {
+        return crate::kernel32::fail(206, 0); // ERROR_FILENAME_EXCED_RANGE
+    }
+    let ptr = |v: &Option<Vec<u16>>| v.as_ref().map_or(core::ptr::null(), |w| w.as_ptr());
+    let cmd_ptr = cmd.as_mut().map_or(core::ptr::null_mut(), |w| w.as_mut_ptr());
+    CreateProcessAsUserW32(token, ptr(&app), cmd_ptr, psa, tsa, inherit, flags, env, ptr(&cwd), startup, info)
+}
+
 /// CreateProcessWithTokenW for 32-bit callers: 68-byte STARTUPINFO and
 /// 16-byte PROCESS_INFORMATION.
 #[allow(non_snake_case, clippy::too_many_arguments)]
@@ -1202,10 +1285,12 @@ extern "win64" fn WaitForMultipleObjectsEx32(n: u32, handles: *const u32, all: i
 fn host_override(symbol: &str) -> Option<u64> {
     match symbol {
         "CreateThread" => Some(CreateThread32 as *const () as u64),
+        "CreateRemoteThread" => Some(CreateRemoteThread32 as *const () as u64),
         "CreateRemoteThreadEx" => Some(CreateRemoteThreadEx32 as *const () as u64),
         "CreateProcessW" => Some(CreateProcessW32 as *const () as u64),
         "CreateProcessA" => Some(CreateProcessA32 as *const () as u64),
         "CreateProcessAsUserW" => Some(CreateProcessAsUserW32 as *const () as u64),
+        "CreateProcessAsUserA" => Some(CreateProcessAsUserA32 as *const () as u64),
         "CreateProcessWithTokenW" => Some(CreateProcessWithTokenW32 as *const () as u64),
         "VirtualQueryEx" => Some(layouts::VirtualQueryEx32 as *const () as u64),
         "AddVectoredExceptionHandler" => Some(layouts::AddVectoredExceptionHandler32 as *const () as u64),
@@ -1241,14 +1326,78 @@ fn host_override(symbol: &str) -> Option<u64> {
         "WSASend" => Some(layouts::WSASend32 as *const () as u64),
         "WSARecvFrom" => Some(layouts::WSARecvFrom32 as *const () as u64),
         "WSASendTo" => Some(layouts::WSASendTo32 as *const () as u64),
-        "SetUnhandledExceptionFilter" => Some(layouts::SetUnhandledExceptionFilter32 as *const () as u64),
+        "SetUnhandledExceptionFilter" | "RtlSetUnhandledExceptionFilter" => {
+            Some(layouts::SetUnhandledExceptionFilter32 as *const () as u64)
+        }
         "RaiseException" => Some(layouts::RaiseException32 as *const () as u64),
         "RtlUnwind" => Some(layouts::RtlUnwind32 as *const () as u64),
+        "RtlEncodePointer" => Some(layouts::EncodePointer32 as *const () as u64),
+        "RtlDecodePointer" => Some(layouts::DecodePointer32 as *const () as u64),
+        "RtlInitializeSListHead" => Some(layouts::InitializeSListHead32 as *const () as u64),
+        "RtlInterlockedPushEntrySList" => Some(layouts::InterlockedPushEntrySList32 as *const () as u64),
+        "RtlInterlockedPopEntrySList" => Some(layouts::InterlockedPopEntrySList32 as *const () as u64),
+        "RtlInterlockedFlushSList" => Some(layouts::InterlockedFlushSList32 as *const () as u64),
+        "RtlQueryDepthSList" => Some(layouts::QueryDepthSList32 as *const () as u64),
+        "RtlFirstEntrySList" => Some(layouts::FirstEntrySList32 as *const () as u64),
+        "RtlAddVectoredExceptionHandler" => Some(layouts::AddVectoredExceptionHandler32 as *const () as u64),
+        "RtlRemoveVectoredExceptionHandler" => Some(layouts::RemoveVectoredExceptionHandler32 as *const () as u64),
+        "ReportEventA" => Some(layouts::ReportEventA32 as *const () as u64),
+        "wvsprintfA" => Some(layouts::WvsprintfA32 as *const () as u64),
+        "wvsprintfW" => Some(layouts::WvsprintfW32 as *const () as u64),
+        "PathFindOnPathA" => Some(layouts::PathFindOnPathA32 as *const () as u64),
+        "PathFindOnPathW" => Some(layouts::PathFindOnPathW32 as *const () as u64),
+        "SHGetStockIconInfo" => Some(layouts::SHGetStockIconInfo32 as *const () as u64),
+        "HttpOpenRequestA" => Some(layouts::HttpOpenRequestA32 as *const () as u64),
+        "HttpOpenRequestW" => Some(layouts::HttpOpenRequestW32 as *const () as u64),
+        "CoWaitForMultipleHandles" => Some(layouts::CoWaitForMultipleHandles32 as *const () as u64),
+        "CoWaitForMultipleObjects" => Some(layouts::CoWaitForMultipleObjects32 as *const () as u64),
+        "GetWriteWatch" => Some(layouts::GetWriteWatch32 as *const () as u64),
+        "NtWaitForMultipleObjects" | "ZwWaitForMultipleObjects" => {
+            Some(layouts::NtWaitForMultipleObjects32 as *const () as u64)
+        }
+        "WSAWaitForMultipleEvents" => Some(layouts::WSAWaitForMultipleEvents32 as *const () as u64),
+        "GetMenuBarInfo" => Some(layouts::GetMenuBarInfo32 as *const () as u64),
         "select" => Some(layouts::select32 as *const () as u64),
         "__WSAFDIsSet" => Some(layouts::WSAFDIsSet32 as *const () as u64),
         "WSAStartup" => Some(layouts::WSAStartup32 as *const () as u64),
         _ => None,
     }
+}
+
+/// Layout adapters that call the original host function need its address
+/// appended as one extra trailing Win64 argument.
+fn host_needs_original(symbol: &str) -> bool {
+    matches!(
+        symbol,
+        "ReportEventA"
+            | "PathFindOnPathA"
+            | "PathFindOnPathW"
+            | "SHGetStockIconInfo"
+            | "HttpOpenRequestA"
+            | "HttpOpenRequestW"
+            | "CoWaitForMultipleHandles"
+            | "CoWaitForMultipleObjects"
+            | "GetWriteWatch"
+            | "NtWaitForMultipleObjects"
+            | "ZwWaitForMultipleObjects"
+            | "WSAWaitForMultipleEvents"
+            | "GetMenuBarInfo"
+    )
+}
+
+/// Calls a host Win64 function with already-widened arguments; used by the
+/// layout adapters in `layouts.rs` to forward to the original implementation.
+pub(super) fn invoke_host(host: u64, args: &[u64]) -> u64 {
+    assert!(args.len() <= MAX_ARG_SLOTS + 1, "wow64: invoke_host has too many arguments");
+    // SAFETY: the caller passes the host signature's widened arguments.
+    unsafe { fernt_win64_invoke(host, args.as_ptr(), args.len() as u32) }
+}
+
+#[derive(Clone, Copy)]
+struct Adapt {
+    guest: u32,
+    kind: u8,
+    words: [u64; 8],
 }
 
 fn dispatch(bridge: &Bridge, index: u32, args: *const u32) -> (u64, u32, u32) {
@@ -1280,10 +1429,15 @@ fn dispatch(bridge: &Bridge, index: u32, args: *const u32) -> (u64, u32, u32) {
         return (result as u32 as u64, 0, 0);
     }
 
-    let mut values = [0u64; MAX_ARG_SLOTS];
+    let mut values = [0u64; MAX_ARG_SLOTS + 1];
     // Host-side temporaries for OutWide arguments: (guest address, value).
     let mut wide = [(0u32, 0u64); MAX_ARG_SLOTS];
     let mut nwide = 0;
+    // Host-side temporaries for pointer-to-structure arguments: guest address,
+    // layout code (1 PtrStruct, 2 HandlePair, 3 ObjectAttributes, 4 IoStatus,
+    // 5 ClientId) and the widened words the host sees.
+    let mut adapts = [Adapt { guest: 0, kind: 0, words: [0u64; 8] }; MAX_ARG_SLOTS];
+    let mut nadapt = 0;
     let mut guest_slot = 0usize;
     let mut out = 0usize;
     for &kind in entry.args {
@@ -1307,12 +1461,69 @@ fn dispatch(bridge: &Bridge, index: u32, args: *const u32) -> (u64, u32, u32) {
                     &mut wide[nwide - 1].1 as *mut u64 as u64
                 }
             },
+            ArgKind::PtrStruct
+            | ArgKind::HandlePair
+            | ArgKind::ObjectAttributes
+            | ArgKind::IoStatus
+            | ArgKind::ClientId => {
+                let guest = word(guest_slot);
+                if guest == 0 {
+                    0
+                } else {
+                    let code = match kind {
+                        ArgKind::PtrStruct => 1,
+                        ArgKind::HandlePair => 2,
+                        ArgKind::ObjectAttributes => 3,
+                        ArgKind::IoStatus => 4,
+                        ArgKind::ClientId => 5,
+                        _ => unreachable!(),
+                    };
+                    let idx = nadapt;
+                    nadapt += 1;
+                    adapts[idx] = Adapt { guest, kind: code, words: [0u64; 8] };
+                    // SAFETY: the guest owns the structure its signature describes.
+                    unsafe {
+                        let a = &mut adapts[idx];
+                        let g = guest as u64;
+                        match kind {
+                            ArgKind::PtrStruct | ArgKind::HandlePair | ArgKind::IoStatus | ArgKind::ClientId => {
+                                a.words[0] = core::ptr::read_unaligned(g as *const u32) as u64;
+                                a.words[1] = core::ptr::read_unaligned((g + 4) as *const u32) as u64;
+                            }
+                            ArgKind::ObjectAttributes => {
+                                let rd = |off: u64| core::ptr::read_unaligned((g + off) as *const u32);
+                                let (len, root, name, attrs, sd, qos) = (rd(0), rd(4), rd(8), rd(12), rd(16), rd(20));
+                                a.words[0] = len as u64;
+                                a.words[1] = (root as i32) as i64 as u64;
+                                let base = a.words.as_mut_ptr() as u64;
+                                if name != 0 {
+                                    let n = name as u64;
+                                    a.words[6] = core::ptr::read_unaligned(n as *const u32) as u64;
+                                    a.words[7] = core::ptr::read_unaligned((n + 4) as *const u32) as u64;
+                                    a.words[2] = base + 48;
+                                }
+                                a.words[3] = attrs as u64;
+                                a.words[4] = sd as u64;
+                                a.words[5] = qos as u64;
+                            }
+                            _ => {}
+                        }
+                        a.words.as_mut_ptr() as u64
+                    }
+                }
+            }
         };
         out += 1;
         guest_slot += match kind {
             ArgKind::U64 => 2,
             _ => 1,
         };
+    }
+    if entry.original != 0 {
+        // Layout adapters that call the original implementation get its
+        // address as one extra trailing Win64 argument.
+        values[out] = entry.original;
+        out += 1;
     }
 
     let cleanup = if entry.is_cdecl { 0 } else { (guest_slot * 4) as u32 };
@@ -1322,6 +1533,15 @@ fn dispatch(bridge: &Bridge, index: u32, args: *const u32) -> (u64, u32, u32) {
     for &(guest, value) in &wide[..nwide] {
         // SAFETY: as above; the 32-bit slot receives the low half.
         unsafe { core::ptr::write_unaligned(guest as *mut u32, value as u32) };
+    }
+    for &a in &adapts[..nadapt] {
+        if matches!(a.kind, 1 | 2 | 4) {
+            // SAFETY: the caller owns the 8-byte structure at `a.guest`.
+            unsafe {
+                core::ptr::write_unaligned(a.guest as *mut u32, a.words[0] as u32);
+                core::ptr::write_unaligned((a.guest as u64 + 4) as *mut u32, a.words[1] as u32);
+            }
+        }
     }
     let high = match entry.ret {
         RetKind::I64 => (result >> 32) as u32,
