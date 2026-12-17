@@ -684,6 +684,309 @@ extern "win64" fn GetPrinterDriverA(
     fail(ERROR_INVALID_HANDLE, 0)
 }
 
+/// The spooler cannot hand out a printer handle (FerNT has no printers),
+/// so job and device operations report ERROR_INVALID_HANDLE or
+/// ERROR_INVALID_LEVEL for levels Windows does not define.
+fn check_job_level(level: u32, max: u32) -> bool {
+    level >= 1 && level <= max
+}
+
+extern "win64" fn StartDocPrinterW(handle: u64, level: u32, doc: u64) -> u32 {
+    if !(1..=3).contains(&level) {
+        return fail(ERROR_INVALID_LEVEL, 0);
+    }
+    if doc == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let _ = handle;
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn StartDocPrinterA(handle: u64, level: u32, doc: u64) -> u32 {
+    StartDocPrinterW(handle, level, doc)
+}
+
+extern "win64" fn EndDocPrinter(_handle: u64) -> i32 {
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn StartPagePrinter(_handle: u64) -> i32 {
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn EndPagePrinter(_handle: u64) -> i32 {
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn AbortPrinter(_handle: u64) -> i32 {
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn WritePrinter(_handle: u64, _buf: *const u8, _count: u32, written: *mut u32) -> i32 {
+    if !written.is_null() {
+        // SAFETY: the caller out pointer.
+        unsafe { *written = 0 };
+    }
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+fn get_job(handle: u64, _job: u32, level: u32, _buf: *mut u8, _size: u32, needed: *mut u32) -> i32 {
+    if !check_job_level(level, 4) {
+        return fail(ERROR_INVALID_LEVEL, 0);
+    }
+    if needed.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: caller out pointer.
+    unsafe { *needed = 0 };
+    let _ = handle;
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn GetJobW(h: u64, job: u32, level: u32, buf: *mut u8, size: u32, needed: *mut u32) -> i32 {
+    get_job(h, job, level, buf, size, needed)
+}
+
+extern "win64" fn GetJobA(h: u64, job: u32, level: u32, buf: *mut u8, size: u32, needed: *mut u32) -> i32 {
+    get_job(h, job, level, buf, size, needed)
+}
+
+fn enum_jobs(
+    _handle: u64,
+    _first: u32,
+    _count: u32,
+    level: u32,
+    _buf: *mut u8,
+    _size: u32,
+    needed: *mut u32,
+    returned: *mut u32,
+) -> i32 {
+    if !check_job_level(level, 4) {
+        return fail(ERROR_INVALID_LEVEL, 0);
+    }
+    if needed.is_null() || returned.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: caller out pointers.
+    unsafe {
+        *needed = 0;
+        *returned = 0;
+    }
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn EnumJobsW(
+    h: u64,
+    first: u32,
+    count: u32,
+    level: u32,
+    buf: *mut u8,
+    size: u32,
+    needed: *mut u32,
+    returned: *mut u32,
+) -> i32 {
+    enum_jobs(h, first, count, level, buf, size, needed, returned)
+}
+
+extern "win64" fn EnumJobsA(
+    h: u64,
+    first: u32,
+    count: u32,
+    level: u32,
+    buf: *mut u8,
+    size: u32,
+    needed: *mut u32,
+    returned: *mut u32,
+) -> i32 {
+    enum_jobs(h, first, count, level, buf, size, needed, returned)
+}
+
+fn set_job(_handle: u64, _job: u32, level: u32, job: u64, _command: u32) -> i32 {
+    if level > 4 {
+        return fail(ERROR_INVALID_LEVEL, 0);
+    }
+    if level != 0 && job == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn SetJobW(h: u64, job: u32, level: u32, data: u64, command: u32) -> i32 {
+    set_job(h, job, level, data, command)
+}
+
+extern "win64" fn SetJobA(h: u64, job: u32, level: u32, data: u64, command: u32) -> i32 {
+    set_job(h, job, level, data, command)
+}
+
+fn get_printer_data(_handle: u64, name: *const u16, needed: *mut u32) -> u32 {
+    if name.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if !needed.is_null() {
+        // SAFETY: caller out pointer.
+        unsafe { *needed = 0 };
+    }
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn GetPrinterDataW(
+    h: u64,
+    name: *const u16,
+    _ty: *mut u32,
+    _data: *mut u8,
+    _size: u32,
+    needed: *mut u32,
+) -> u32 {
+    get_printer_data(h, name, needed)
+}
+
+extern "win64" fn GetPrinterDataA(
+    h: u64,
+    name: *const u8,
+    _ty: *mut u32,
+    _data: *mut u8,
+    _size: u32,
+    needed: *mut u32,
+) -> u32 {
+    if name.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let _ = h;
+    if !needed.is_null() {
+        // SAFETY: caller out pointer.
+        unsafe { *needed = 0 };
+    }
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn SetPrinterDataW(_h: u64, _name: *const u16, _ty: u32, _data: *const u8, _size: u32) -> u32 {
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn SetPrinterDataA(_h: u64, _name: *const u8, _ty: u32, _data: *const u8, _size: u32) -> u32 {
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn DeletePrinterDataW(_h: u64, _name: *const u16) -> u32 {
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn DeletePrinterDataA(_h: u64, _name: *const u8) -> u32 {
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+fn enum_forms(_handle: u64, level: u32, _buf: *mut u8, _size: u32, needed: *mut u32, returned: *mut u32) -> i32 {
+    if !(1..=2).contains(&level) {
+        return fail(ERROR_INVALID_LEVEL, 0);
+    }
+    if needed.is_null() || returned.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: caller out pointers.
+    unsafe {
+        *needed = 0;
+        *returned = 0;
+    }
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn EnumFormsW(h: u64, level: u32, buf: *mut u8, size: u32, needed: *mut u32, returned: *mut u32) -> i32 {
+    enum_forms(h, level, buf, size, needed, returned)
+}
+
+extern "win64" fn EnumFormsA(h: u64, level: u32, buf: *mut u8, size: u32, needed: *mut u32, returned: *mut u32) -> i32 {
+    enum_forms(h, level, buf, size, needed, returned)
+}
+
+fn get_form(_handle: u64, name: u64, level: u32, _buf: *mut u8, _size: u32, needed: *mut u32) -> i32 {
+    if !(1..=2).contains(&level) {
+        return fail(ERROR_INVALID_LEVEL, 0);
+    }
+    if name == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if !needed.is_null() {
+        // SAFETY: caller out pointer.
+        unsafe { *needed = 0 };
+    }
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn GetFormW(h: u64, name: *const u16, level: u32, buf: *mut u8, size: u32, needed: *mut u32) -> i32 {
+    get_form(h, name as u64, level, buf, size, needed)
+}
+
+extern "win64" fn GetFormA(h: u64, name: *const u8, level: u32, buf: *mut u8, size: u32, needed: *mut u32) -> i32 {
+    get_form(h, name as u64, level, buf, size, needed)
+}
+
+/// No printer ports exist: enumeration succeeds with zero entries.
+fn enum_ports(level: u32, needed: *mut u32, returned: *mut u32) -> i32 {
+    if !(1..=2).contains(&level) {
+        return fail(ERROR_INVALID_LEVEL, 0);
+    }
+    if needed.is_null() || returned.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: caller out pointers.
+    unsafe {
+        *needed = 0;
+        *returned = 0;
+    }
+    1
+}
+
+extern "win64" fn EnumPortsW(
+    _name: *const u16,
+    level: u32,
+    _buf: *mut u8,
+    _size: u32,
+    needed: *mut u32,
+    returned: *mut u32,
+) -> i32 {
+    enum_ports(level, needed, returned)
+}
+
+extern "win64" fn EnumPortsA(
+    _name: *const u8,
+    level: u32,
+    _buf: *mut u8,
+    _size: u32,
+    needed: *mut u32,
+    returned: *mut u32,
+) -> i32 {
+    enum_ports(level, needed, returned)
+}
+
+extern "win64" fn AddPrinterConnectionW(name: *const u16) -> i32 {
+    if name.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    fail(ERROR_INVALID_PRINTER_NAME, 0)
+}
+
+extern "win64" fn AddPrinterConnectionA(name: *const u8) -> i32 {
+    if name.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    fail(ERROR_INVALID_PRINTER_NAME, 0)
+}
+
+extern "win64" fn DeletePrinterConnectionW(name: *const u16) -> i32 {
+    if name.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    fail(ERROR_INVALID_PRINTER_NAME, 0)
+}
+
+extern "win64" fn DeletePrinterConnectionA(name: *const u8) -> i32 {
+    if name.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    fail(ERROR_INVALID_PRINTER_NAME, 0)
+}
+
 pub fn winspool_exports() -> Vec<(&'static str, u64)> {
     export_table![
         OpenPrinterW,
@@ -700,7 +1003,36 @@ pub fn winspool_exports() -> Vec<(&'static str, u64)> {
         GetPrinterW,
         GetPrinterA,
         GetPrinterDriverW,
-        GetPrinterDriverA
+        GetPrinterDriverA,
+        StartDocPrinterW,
+        StartDocPrinterA,
+        EndDocPrinter,
+        StartPagePrinter,
+        EndPagePrinter,
+        AbortPrinter,
+        WritePrinter,
+        GetJobW,
+        GetJobA,
+        EnumJobsW,
+        EnumJobsA,
+        SetJobW,
+        SetJobA,
+        GetPrinterDataW,
+        GetPrinterDataA,
+        SetPrinterDataW,
+        SetPrinterDataA,
+        DeletePrinterDataW,
+        DeletePrinterDataA,
+        EnumFormsW,
+        EnumFormsA,
+        GetFormW,
+        GetFormA,
+        EnumPortsW,
+        EnumPortsA,
+        AddPrinterConnectionW,
+        AddPrinterConnectionA,
+        DeletePrinterConnectionW,
+        DeletePrinterConnectionA
     ]
 }
 

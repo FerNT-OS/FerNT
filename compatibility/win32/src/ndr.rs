@@ -2,12 +2,17 @@
 //! proxy/stub DLLs: the standard IRpcStubBuffer implementation over
 //! CStdStubBuffer, the IUnknown proxy vtable entries, a minimal
 //! IPSFactoryBuffer, and the NDR OLE allocator.
+//!
+//! Both widths of the MIDL proxy/stub ABI are supported: CStdStubBuffer,
+//! CInterfaceStubHeader, StdProxyImpl, CStdPSFactoryBuffer and ProxyFileInfo
+//! shrink to 4-byte pointer fields in a 32-bit process, and COM calls back
+//! into generated 32-bit code go through the WoW64 bridge.
 
 #![allow(non_snake_case)]
 
 use crate::kernel32;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 const S_OK: i32 = 0;
 const S_FALSE: i32 = 1;
@@ -16,6 +21,7 @@ const E_NOINTERFACE: i32 = 0x8000_4002u32 as i32;
 const E_POINTER: i32 = 0x8000_4003u32 as i32;
 const E_HANDLE: i32 = 0x8007_0006u32 as i32;
 const E_INVALIDARG: i32 = 0x8007_0057u32 as i32;
+const E_OUTOFMEMORY: i32 = 0x8007_000Eu32 as i32;
 const CLASS_E_CLASSNOTAVAILABLE: i32 = 0x8004_0111u32 as i32;
 
 const IID_IUNKNOWN: [u8; 16] =
@@ -31,97 +37,167 @@ unsafe fn read_guid(p: *const u8) -> [u8; 16] {
     unsafe { core::ptr::read_unaligned(p as *const [u8; 16]) }
 }
 
-/// The CInterfaceStubHeader immediately before an IRpcStubBufferVtbl.
-#[repr(C)]
-struct StubHeader {
-    piid: *const u8,
-    p_server_info: *const u8,
-    dispatch_table_count: u32,
-    p_dispatch_table: *const u64,
+fn narrow() -> bool {
+    crate::wow64::is_active()
 }
 
-const _: () = assert!(core::mem::size_of::<StubHeader>() == 32);
-
-/// CStdStubBuffer as declared in rpcproxy.h (x64).
-#[repr(C)]
-struct CStdStubBuffer {
-    lp_vtbl: *const u8,
-    ref_count: i32,
-    pv_server_object: *mut u8,
-    p_call_factory_vtbl: *const u8,
-    p_async_iid: *const u8,
-    p_ps_factory: *mut u8,
-    p_rmb_vtbl: *const u8,
+/// Pointer width of the calling process's MIDL/COM structures.
+fn psize() -> usize {
+    if narrow() {
+        4
+    } else {
+        8
+    }
 }
 
-const _: () = assert!(core::mem::size_of::<CStdStubBuffer>() == 56);
-const _: () = assert!(core::mem::offset_of!(CStdStubBuffer, ref_count) == 8);
-const _: () = assert!(core::mem::offset_of!(CStdStubBuffer, pv_server_object) == 16);
+unsafe fn read_u32_at(at: u64) -> u32 {
+    // SAFETY: caller's structure has a DWORD there.
+    unsafe { core::ptr::read_unaligned(at as *const u32) }
+}
 
-fn stub_header(this: *mut CStdStubBuffer) -> Option<*const StubHeader> {
+unsafe fn write_u32_at(at: u64, v: u32) {
+    // SAFETY: caller's structure has a DWORD there.
+    unsafe { core::ptr::write_unaligned(at as *mut u32, v) };
+}
+
+unsafe fn read_ptr_at(base: *const u8, off: usize) -> u64 {
+    // SAFETY: base has a pointer-sized field at off for the caller's width.
+    unsafe {
+        if narrow() {
+            core::ptr::read_unaligned(base.add(off) as *const u32) as u64
+        } else {
+            core::ptr::read_unaligned(base.add(off) as *const u64)
+        }
+    }
+}
+
+unsafe fn write_ptr_at(base: *mut u8, off: usize, v: u64) {
+    // SAFETY: base has a pointer-sized field at off for the caller's width.
+    unsafe {
+        if narrow() {
+            core::ptr::write_unaligned(base.add(off) as *mut u32, v as u32);
+        } else {
+            core::ptr::write_unaligned(base.add(off) as *mut u64, v);
+        }
+    }
+}
+
+/// Writes an output interface pointer in the caller's pointer width.
+fn write_out_ptr(out: *mut u8, value: u64) {
+    if !out.is_null() {
+        // SAFETY: caller's out pointer is pointer-sized.
+        unsafe { write_ptr_at(out, 0, value) };
+    }
+}
+
+/// The CInterfaceStubHeader immediately before an IRpcStubBufferVtbl: four
+/// pointer-sized slots (piid, pServerInfo, DispatchTableCount + padding,
+/// pDispatchTable), so its size is 4 * psize.
+fn stub_header(this: *mut u8) -> Option<u64> {
     if this.is_null() {
         return None;
     }
     // SAFETY: the caller passes an IRpcStubBuffer whose lpVtbl points into
     // its CInterfaceStubVtbl.
-    let vtbl = unsafe { (*this).lp_vtbl };
-    if vtbl.is_null() || (vtbl as usize) < core::mem::size_of::<StubHeader>() {
+    let vtbl = unsafe { read_ptr_at(this as *const u8, 0) };
+    let size = 4 * psize() as u64;
+    if vtbl == 0 || vtbl < size {
         return None;
     }
-    Some(unsafe { (vtbl as *const u8).sub(core::mem::size_of::<StubHeader>()) as *const StubHeader })
+    Some(vtbl - size)
 }
 
-unsafe fn refs(this: *mut CStdStubBuffer) -> &'static AtomicI32 {
-    // SAFETY: the field is a LONG at offset 8 in the caller's object.
-    unsafe { &*((this as *mut u8).add(8) as *const AtomicI32) }
+unsafe fn refs(this: *mut u8) -> &'static AtomicI32 {
+    // SAFETY: RefCount is a LONG at offset psize (8 on x64, 4 on x86).
+    unsafe { &*((this as *mut u8).add(psize()) as *const AtomicI32) }
 }
 
-unsafe fn server_slot(this: *mut CStdStubBuffer) -> &'static AtomicU64 {
-    // SAFETY: the field is an IUnknown pointer at offset 16.
-    unsafe { &*((this as *mut u8).add(16) as *const AtomicU64) }
+unsafe fn server_swap(this: *mut u8, new: u64) -> u64 {
+    // SAFETY: pvServerObject is an atomic pointer field at 2 * psize.
+    unsafe {
+        let at = (this as *mut u8).add(2 * psize());
+        if narrow() {
+            (*(at as *const AtomicU32)).swap(new as u32, Ordering::SeqCst) as u64
+        } else {
+            (*(at as *const AtomicU64)).swap(new, Ordering::SeqCst)
+        }
+    }
 }
 
 /// Reads virtual method `slot` of a COM object's vtable.
-unsafe fn vtable_slot(obj: *mut u8, slot: usize) -> Option<u64> {
-    if obj.is_null() {
+unsafe fn vtable_slot(obj: u64, slot: usize) -> Option<u64> {
+    if obj == 0 {
         return None;
     }
     // SAFETY: a COM object starts with its vtable pointer.
-    let vtbl = unsafe { *(obj as *const *const u64) };
-    if vtbl.is_null() {
+    let vtbl = unsafe { read_ptr_at(obj as *const u8, 0) };
+    if vtbl == 0 {
         return None;
     }
-    Some(unsafe { *vtbl.add(slot) })
+    let at = vtbl + (slot * psize()) as u64;
+    // SAFETY: the vtable has at least `slot` entries.
+    Some(unsafe { read_ptr_at(at as *const u8, 0) })
 }
 
-fn unknown_qi(unk: *mut u8, riid: *const u8, out: *mut *mut u8) -> i32 {
-    if unk.is_null() || riid.is_null() || out.is_null() {
+/// Calls IUnknown::QueryInterface with an output slot of the caller's width.
+fn unknown_qi_into(unk: u64, riid: u64, out: u64) -> i32 {
+    if unk == 0 || riid == 0 || out == 0 {
         return E_POINTER;
     }
     let Some(entry) = (unsafe { vtable_slot(unk, 0) }) else { return E_POINTER };
-    // SAFETY: IUnknown::QueryInterface signature.
-    let f: extern "win64" fn(*mut u8, *const u8, *mut *mut u8) -> i32 = unsafe { core::mem::transmute(entry) };
-    f(unk, riid, out)
+    if narrow() {
+        crate::wow64::call32(entry as u32, &[unk as u32, riid as u32, out as u32]) as i32
+    } else {
+        // SAFETY: IUnknown::QueryInterface signature.
+        let f: extern "win64" fn(u64, u64, u64) -> i32 = unsafe { core::mem::transmute(entry as usize) };
+        f(unk, riid, out)
+    }
 }
 
-fn unknown_add_ref(unk: *mut u8) -> u32 {
-    if unk.is_null() {
+/// Calls IUnknown::QueryInterface and returns the interface pointer.
+fn unknown_qi_result(unk: u64, riid: u64) -> (i32, u64) {
+    if narrow() {
+        let Some(tmp) = kernel32::heap_alloc(4, false) else { return (E_OUTOFMEMORY, 0) };
+        // SAFETY: fresh 4-byte low block.
+        unsafe { write_u32_at(tmp, 0) };
+        let hr = unknown_qi_into(unk, riid, tmp);
+        // SAFETY: QueryInterface wrote a 4-byte pointer there.
+        let p = unsafe { read_u32_at(tmp) } as u64;
+        kernel32::heap_free(tmp);
+        (hr, p)
+    } else {
+        let mut out = 0u64;
+        let hr = unknown_qi_into(unk, riid, &mut out as *mut u64 as u64);
+        (hr, out)
+    }
+}
+
+fn unknown_add_ref(unk: u64) -> u32 {
+    if unk == 0 {
         return 0;
     }
     let Some(entry) = (unsafe { vtable_slot(unk, 1) }) else { return 0 };
-    // SAFETY: IUnknown::AddRef signature.
-    let f: extern "win64" fn(*mut u8) -> u32 = unsafe { core::mem::transmute(entry) };
-    f(unk)
+    if narrow() {
+        crate::wow64::call32(entry as u32, &[unk as u32])
+    } else {
+        // SAFETY: IUnknown::AddRef signature.
+        let f: extern "win64" fn(u64) -> u32 = unsafe { core::mem::transmute(entry as usize) };
+        f(unk)
+    }
 }
 
-fn unknown_release(unk: *mut u8) -> u32 {
-    if unk.is_null() {
+fn unknown_release(unk: u64) -> u32 {
+    if unk == 0 {
         return 0;
     }
     let Some(entry) = (unsafe { vtable_slot(unk, 2) }) else { return 0 };
-    // SAFETY: IUnknown::Release signature.
-    let f: extern "win64" fn(*mut u8) -> u32 = unsafe { core::mem::transmute(entry) };
-    f(unk)
+    if narrow() {
+        crate::wow64::call32(entry as u32, &[unk as u32])
+    } else {
+        // SAFETY: IUnknown::Release signature.
+        let f: extern "win64" fn(u64) -> u32 = unsafe { core::mem::transmute(entry as usize) };
+        f(unk)
+    }
 }
 
 // ---- CStdStubBuffer -----------------------------------------------------------------
@@ -134,12 +210,10 @@ extern "win64" fn CStdStubBuffer_QueryInterface(iface: *mut u8, riid: *const u8,
     let iid = unsafe { read_guid(riid) };
     if iid == IID_IUNKNOWN || iid == IID_IRPCSTUBBUFFER {
         CStdStubBuffer_AddRef(iface);
-        // SAFETY: caller's out pointer.
-        unsafe { *obj = iface };
+        write_out_ptr(obj as *mut u8, iface as u64);
         S_OK
     } else {
-        // SAFETY: caller's out pointer.
-        unsafe { *obj = core::ptr::null_mut() };
+        write_out_ptr(obj as *mut u8, 0);
         E_NOINTERFACE
     }
 }
@@ -149,7 +223,7 @@ extern "win64" fn CStdStubBuffer_AddRef(iface: *mut u8) -> u32 {
         return 0;
     }
     // SAFETY: iface is the stub buffer pointer.
-    let old = unsafe { refs(iface as *mut CStdStubBuffer).fetch_add(1, Ordering::SeqCst) };
+    let old = unsafe { refs(iface).fetch_add(1, Ordering::SeqCst) };
     old.wrapping_add(1) as u32
 }
 
@@ -157,18 +231,16 @@ extern "win64" fn CStdStubBuffer_Connect(iface: *mut u8, unk_server: *mut u8) ->
     if iface.is_null() {
         return E_POINTER;
     }
-    let this = iface as *mut CStdStubBuffer;
-    let Some(header) = stub_header(this) else { return E_POINTER };
-    // SAFETY: header is the caller's stub header.
-    let piid = unsafe { (*header).piid };
-    if piid.is_null() || unk_server.is_null() {
+    let Some(header) = stub_header(iface) else { return E_POINTER };
+    // SAFETY: header is the caller's stub header; piid is its first pointer.
+    let piid = unsafe { read_ptr_at(header as *const u8, 0) };
+    if piid == 0 || unk_server.is_null() {
         return E_POINTER;
     }
-    let mut new_server: *mut u8 = core::ptr::null_mut();
-    let hr = unknown_qi(unk_server, piid, &mut new_server);
+    let (hr, new_server) = unknown_qi_result(unk_server as u64, piid);
     // SAFETY: pvServerObject is an atomic pointer field.
-    let old = unsafe { server_slot(this).swap(new_server as u64, Ordering::SeqCst) } as *mut u8;
-    if !old.is_null() {
+    let old = unsafe { server_swap(iface, new_server) };
+    if old != 0 {
         unknown_release(old);
     }
     hr
@@ -179,8 +251,8 @@ extern "win64" fn CStdStubBuffer_Disconnect(iface: *mut u8) {
         return;
     }
     // SAFETY: pvServerObject is an atomic pointer field.
-    let old = unsafe { server_slot(iface as *mut CStdStubBuffer).swap(0, Ordering::SeqCst) } as *mut u8;
-    if !old.is_null() {
+    let old = unsafe { server_swap(iface, 0) };
+    if old != 0 {
         unknown_release(old);
     }
 }
@@ -189,28 +261,36 @@ extern "win64" fn CStdStubBuffer_Invoke(iface: *mut u8, p_msg: *mut u8, p_channe
     if iface.is_null() || p_msg.is_null() {
         return E_POINTER;
     }
-    let this = iface as *mut CStdStubBuffer;
-    let Some(header) = stub_header(this) else { return E_POINTER };
+    let Some(header) = stub_header(iface) else { return E_POINTER };
     // SAFETY: header belongs to the target stub vtable.
-    let (count, dispatch) = unsafe { ((*header).dispatch_table_count as usize, (*header).p_dispatch_table) };
-    if dispatch.is_null() {
+    let count = unsafe { read_u32_at(header + (2 * psize()) as u64) } as usize;
+    let dispatch = unsafe { read_ptr_at((header + (3 * psize()) as u64) as *const u8, 0) };
+    if dispatch == 0 {
         return E_NOTIMPL;
     }
-    // RPCOLEMESSAGE::iMethod is at offset 28 on x64.
-    // SAFETY: caller's RPCOLEMESSAGE.
-    let method = unsafe { *((p_msg as *const u8).add(28) as *const u32) } as usize;
+    // RPCOLEMESSAGE::iMethod is at offset 28 on x64 and 16 on x86.
+    let method_off = if narrow() { 16 } else { 28 };
+    let method = unsafe { read_u32_at(p_msg as u64 + method_off as u64) } as usize;
     if method >= count {
         return E_INVALIDARG;
     }
     // SAFETY: method is within the dispatch table.
-    let entry = unsafe { *dispatch.add(method) };
+    let entry = unsafe { read_ptr_at((dispatch + method as u64 * psize() as u64) as *const u8, 0) };
     if entry == 0 {
         return E_NOTIMPL;
     }
-    // SAFETY: PRPC_STUB_FUNCTION signature.
-    let f: extern "win64" fn(*mut u8, *mut u8, *mut u8, *mut u32) = unsafe { core::mem::transmute(entry) };
-    let mut phase: u32 = 0; // STUB_UNMARSHAL
-    f(iface, p_channel, p_msg, &mut phase);
+    if narrow() {
+        let Some(tmp) = kernel32::heap_alloc(4, false) else { return E_OUTOFMEMORY };
+        // SAFETY: fresh 4-byte low block for STUB_UNMARSHAL == 0.
+        unsafe { write_u32_at(tmp, 0) };
+        crate::wow64::call32(entry as u32, &[iface as u32, p_channel as u32, p_msg as u32, tmp as u32]);
+        kernel32::heap_free(tmp);
+    } else {
+        // SAFETY: PRPC_STUB_FUNCTION signature.
+        let f: extern "win64" fn(u64, u64, u64, u64) = unsafe { core::mem::transmute(entry as usize) };
+        let mut phase: u32 = 0; // STUB_UNMARSHAL
+        f(iface as u64, p_channel as u64, p_msg as u64, &mut phase as *mut u32 as u64);
+    }
     S_OK
 }
 
@@ -218,16 +298,14 @@ extern "win64" fn CStdStubBuffer_IsIIDSupported(iface: *mut u8, riid: *const u8)
     if iface.is_null() || riid.is_null() {
         return core::ptr::null_mut();
     }
-    let Some(header) = stub_header(iface as *mut CStdStubBuffer) else {
-        return core::ptr::null_mut();
-    };
+    let Some(header) = stub_header(iface) else { return core::ptr::null_mut() };
     // SAFETY: header is the caller's stub header.
-    let piid = unsafe { (*header).piid };
-    if piid.is_null() {
+    let piid = unsafe { read_ptr_at(header as *const u8, 0) };
+    if piid == 0 {
         return core::ptr::null_mut();
     }
     // SAFETY: both point to 16-byte IIDs.
-    let (a, b) = unsafe { (read_guid(piid), read_guid(riid)) };
+    let (a, b) = unsafe { (read_guid(piid as *const u8), read_guid(riid)) };
     if a == b {
         iface
     } else {
@@ -240,14 +318,11 @@ extern "win64" fn CStdStubBuffer_CountRefs(iface: *mut u8) -> u32 {
         return 0;
     }
     // SAFETY: iface is the stub buffer pointer.
-    unsafe { refs(iface as *mut CStdStubBuffer).load(Ordering::SeqCst) as u32 }
+    unsafe { refs(iface).load(Ordering::SeqCst) as u32 }
 }
 
 extern "win64" fn CStdStubBuffer_DebugServerQueryInterface(_iface: *mut u8, ppv: *mut *mut u8) -> i32 {
-    if !ppv.is_null() {
-        // SAFETY: caller's out pointer.
-        unsafe { *ppv = core::ptr::null_mut() };
-    }
+    write_out_ptr(ppv as *mut u8, 0);
     S_OK
 }
 
@@ -257,61 +332,57 @@ extern "win64" fn NdrCStdStubBuffer_Release(iface: *mut u8, p_ps_factory: *mut u
     if iface.is_null() {
         return 0;
     }
-    let this = iface as *mut CStdStubBuffer;
     // SAFETY: iface is the stub buffer pointer.
-    let old = unsafe { refs(this).fetch_sub(1, Ordering::SeqCst) };
+    let old = unsafe { refs(iface).fetch_sub(1, Ordering::SeqCst) };
     let new_count = old.wrapping_sub(1);
     if new_count == 0 {
         CStdStubBuffer_Disconnect(iface);
         let factory = if !p_ps_factory.is_null() {
-            p_ps_factory
+            p_ps_factory as u64
         } else {
-            // SAFETY: the stub's factory pointer field.
-            unsafe { (*this).p_ps_factory }
+            // SAFETY: pPSFactory is at 5 * psize in the stub object.
+            unsafe { read_ptr_at(iface as *const u8, 5 * psize()) }
         };
-        if !factory.is_null() {
+        if factory != 0 {
             unknown_release(factory);
         }
-        kernel32::heap_free(this as u64);
+        kernel32::heap_free(iface as u64);
     }
     new_count as u32
 }
 
 // ---- IUnknown proxy -----------------------------------------------------------------
 
-/// StdProxyImpl::pUnkOuter is 24 bytes after the PVtbl/iface pointer.
+/// StdProxyImpl::pUnkOuter follows the vtable, refcount and IID pointer: 3
+/// pointer-width slots (24 bytes on x64, 12 on x86).
 fn proxy_outer(iface: *mut u8) -> *mut u8 {
     if iface.is_null() {
         return core::ptr::null_mut();
     }
-    // SAFETY: MIDL proxy object layout (StdProxyImpl): the caller pointer is
-    // &PVtbl, pUnkOuter follows RefCount and piid.
-    unsafe { *((iface as *const u8).add(24) as *const *mut u8) }
+    // SAFETY: MIDL proxy object layout (StdProxyImpl).
+    unsafe { read_ptr_at(iface as *const u8, 3 * psize()) as *mut u8 }
 }
 
 extern "win64" fn IUnknown_QueryInterface_Proxy(iface: *mut u8, riid: *const u8, ppv: *mut *mut u8) -> i32 {
-    let outer = proxy_outer(iface);
-    if outer.is_null() {
-        if !ppv.is_null() {
-            // SAFETY: caller's out pointer.
-            unsafe { *ppv = core::ptr::null_mut() };
-        }
+    let outer = proxy_outer(iface) as u64;
+    if outer == 0 {
+        write_out_ptr(ppv as *mut u8, 0);
         return E_POINTER;
     }
-    unknown_qi(outer, riid, ppv)
+    unknown_qi_into(outer, riid as u64, ppv as u64)
 }
 
 extern "win64" fn IUnknown_AddRef_Proxy(iface: *mut u8) -> u32 {
-    unknown_add_ref(proxy_outer(iface))
+    unknown_add_ref(proxy_outer(iface) as u64)
 }
 
 extern "win64" fn IUnknown_Release_Proxy(iface: *mut u8) -> u32 {
-    unknown_release(proxy_outer(iface))
+    unknown_release(proxy_outer(iface) as u64)
 }
 
 // ---- proxy/stub factory and DLL entry points ---------------------------------------
 
-/// CStdPSFactoryBuffer as declared in rpcproxy.h (x64).
+/// CStdPSFactoryBuffer as declared in rpcproxy.h (x64 layout).
 #[repr(C)]
 struct PsFactoryBuffer {
     lp_vtbl: *const PsFactoryVtable,
@@ -356,8 +427,8 @@ struct PsFactoryVtable {
 }
 
 unsafe fn psfactory_refs(this: *mut PsFactoryBuffer) -> &'static AtomicI32 {
-    // SAFETY: LONG RefCount at offset 8.
-    unsafe { &*((this as *mut u8).add(8) as *const AtomicI32) }
+    // SAFETY: LONG RefCount at offset psize (8 on x64, 4 on x86).
+    unsafe { &*((this as *mut u8).add(psize()) as *const AtomicI32) }
 }
 
 unsafe extern "win64" fn psfactory_query_interface(
@@ -365,10 +436,7 @@ unsafe extern "win64" fn psfactory_query_interface(
     riid: *const u8,
     obj: *mut *mut u8,
 ) -> i32 {
-    if !obj.is_null() {
-        // SAFETY: caller's out pointer.
-        unsafe { *obj = core::ptr::null_mut() };
-    }
+    write_out_ptr(obj as *mut u8, 0);
     if this.is_null() || riid.is_null() || obj.is_null() {
         return E_POINTER;
     }
@@ -377,8 +445,8 @@ unsafe extern "win64" fn psfactory_query_interface(
     if iid == IID_IUNKNOWN || iid == IID_IPSFACTORYBUFFER {
         unsafe {
             psfactory_refs(this).fetch_add(1, Ordering::SeqCst);
-            *obj = this as *mut u8;
         }
+        write_out_ptr(obj as *mut u8, this as u64);
         S_OK
     } else {
         E_NOINTERFACE
@@ -410,14 +478,8 @@ unsafe extern "win64" fn psfactory_create_proxy(
     pp_proxy: *mut *mut u8,
     ppv: *mut *mut u8,
 ) -> i32 {
-    if !pp_proxy.is_null() {
-        // SAFETY: caller's out pointer.
-        unsafe { *pp_proxy = core::ptr::null_mut() };
-    }
-    if !ppv.is_null() {
-        // SAFETY: caller's out pointer.
-        unsafe { *ppv = core::ptr::null_mut() };
-    }
+    write_out_ptr(pp_proxy as *mut u8, 0);
+    write_out_ptr(ppv as *mut u8, 0);
     E_NOTIMPL
 }
 
@@ -427,10 +489,7 @@ unsafe extern "win64" fn psfactory_create_stub(
     _unk_server: *mut u8,
     pp_stub: *mut *mut u8,
 ) -> i32 {
-    if !pp_stub.is_null() {
-        // SAFETY: caller's out pointer.
-        unsafe { *pp_stub = core::ptr::null_mut() };
-    }
+    write_out_ptr(pp_stub as *mut u8, 0);
     E_NOTIMPL
 }
 
@@ -442,14 +501,49 @@ static PSFACTORY_VTABLE: PsFactoryVtable = PsFactoryVtable {
     create_stub: psfactory_create_stub,
 };
 
-unsafe fn init_psfactory(psf: *mut PsFactoryBuffer, list: *const *const ProxyFileInfo) {
-    // SAFETY: caller's CStdPSFactoryBuffer storage.
-    unsafe {
-        (*psf).lp_vtbl = &PSFACTORY_VTABLE;
-        psfactory_refs(psf).store(0, Ordering::SeqCst);
-        (*psf).p_proxy_file_list = list;
-        (*psf).filler1 = 0;
+/// The 32-bit vtable for an x86 IPSFactoryBuffer object: each entry is a
+/// WoW64 bridge stub that calls the matching host method above.
+static X86_PSFACTORY_VTABLE: [AtomicU32; 5] =
+    [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+
+fn x86_psfactory_vtable() -> Option<u32> {
+    let hosts: [(&str, u64); 5] = [
+        ("NdrPSFactory_QueryInterface", psfactory_query_interface as *const () as u64),
+        ("NdrPSFactory_AddRef", psfactory_add_ref as *const () as u64),
+        ("NdrPSFactory_Release", psfactory_release as *const () as u64),
+        ("NdrPSFactory_CreateProxy", psfactory_create_proxy as *const () as u64),
+        ("NdrPSFactory_CreateStub", psfactory_create_stub as *const () as u64),
+    ];
+    for (i, (name, host)) in hosts.iter().enumerate() {
+        if X86_PSFACTORY_VTABLE[i].load(Ordering::Relaxed) == 0 {
+            let stub = crate::wow64::import_active(name, *host)?;
+            X86_PSFACTORY_VTABLE[i].store(stub, Ordering::Relaxed);
+        }
     }
+    let at = X86_PSFACTORY_VTABLE.as_ptr() as usize;
+    if at >= 1usize << 32 {
+        return None;
+    }
+    Some(at as u32)
+}
+
+unsafe fn init_psfactory(psf: *mut PsFactoryBuffer, list: *const *const ProxyFileInfo) -> bool {
+    let vtbl = if narrow() {
+        match x86_psfactory_vtable() {
+            Some(v) => v as u64,
+            None => return false,
+        }
+    } else {
+        &PSFACTORY_VTABLE as *const PsFactoryVtable as u64
+    };
+    // SAFETY: caller's CStdPSFactoryBuffer storage (both widths).
+    unsafe {
+        write_ptr_at(psf as *mut u8, 0, vtbl);
+        psfactory_refs(psf).store(0, Ordering::SeqCst);
+        write_ptr_at(psf as *mut u8, 2 * psize(), list as u64);
+        write_u32_at(psf as u64 + (3 * psize()) as u64, 0);
+    }
+    true
 }
 
 /// Looks up rclsid in a MIDL ProxyFileInfo list through each table's
@@ -458,26 +552,36 @@ unsafe fn find_proxy_info(list: *const *const ProxyFileInfo, rclsid: *const u8) 
     if list.is_null() || rclsid.is_null() {
         return false;
     }
-    let mut current = list;
+    let mut current = list as u64;
     loop {
         // SAFETY: ProxyFileInfo** is NUL-terminated.
-        let info = unsafe { *current };
-        if info.is_null() {
+        let info = unsafe { read_ptr_at(current as *const u8, 0) };
+        if info == 0 {
             return false;
         }
-        // SAFETY: ProxyFileInfo::pIIDLookupRtn is at offset 32.
-        let lookup = unsafe { (*info).p_iid_lookup_rtn };
+        // SAFETY: ProxyFileInfo::pIIDLookupRtn is 4 pointers in.
+        let lookup = unsafe { read_ptr_at(info as *const u8, 4 * psize()) };
         if lookup != 0 {
-            // SAFETY: generated IIDLookupRtn function.
-            let f: extern "win64" fn(*const u8, *mut i32) -> i32 = unsafe { core::mem::transmute(lookup) };
-            let mut index = 0i32;
-            // SAFETY: rclsid is a 16-byte IID/CLSID and index is writable.
-            if f(rclsid, &mut index) != 0 {
+            let found = if narrow() {
+                let Some(tmp) = kernel32::heap_alloc(4, false) else { return false };
+                // SAFETY: fresh low int for generated IIDLookupRtn.
+                unsafe { write_u32_at(tmp, 0) };
+                let r = crate::wow64::call32(lookup as u32, &[rclsid as u32, tmp as u32]);
+                kernel32::heap_free(tmp);
+                r != 0
+            } else {
+                // SAFETY: generated IIDLookupRtn function.
+                let f: extern "win64" fn(*const u8, *mut i32) -> i32 = unsafe { core::mem::transmute(lookup as usize) };
+                let mut index = 0i32;
+                // SAFETY: rclsid is a 16-byte IID/CLSID and index is writable.
+                f(rclsid, &mut index) != 0
+            };
+            if found {
                 return true;
             }
         }
-        // SAFETY: next element of the NUL-terminated list.
-        current = unsafe { current.add(1) };
+        // SAFETY: next pointer-sized element of the NUL-terminated list.
+        current += psize() as u64;
     }
 }
 
@@ -489,15 +593,15 @@ extern "win64" fn NdrDllGetClassObject(
     p_clsid: *const u8,
     p_ps_factory_buffer: *mut PsFactoryBuffer,
 ) -> i32 {
-    if !ppv.is_null() {
-        // SAFETY: caller's out pointer.
-        unsafe { *ppv = core::ptr::null_mut() };
-    }
+    write_out_ptr(ppv as *mut u8, 0);
     if ppv.is_null() || rclsid.is_null() || p_ps_factory_buffer.is_null() {
         return E_POINTER;
     }
-    if unsafe { (*p_ps_factory_buffer).lp_vtbl.is_null() } {
-        unsafe { init_psfactory(p_ps_factory_buffer, p_proxy_file_list) };
+    // SAFETY: the factory's lpVtbl is its first pointer-sized field.
+    if unsafe { read_ptr_at(p_ps_factory_buffer as *const u8, 0) } == 0 {
+        if !unsafe { init_psfactory(p_ps_factory_buffer, p_proxy_file_list) } {
+            return E_OUTOFMEMORY;
+        }
     }
     let mut matches = false;
     if !p_clsid.is_null() {
@@ -518,8 +622,8 @@ extern "win64" fn NdrDllCanUnloadNow(p_ps_factory_buffer: *mut PsFactoryBuffer) 
     if p_ps_factory_buffer.is_null() {
         return S_OK;
     }
-    // SAFETY: RefCount is an aligned LONG at offset 8 of CStdPSFactoryBuffer.
-    let count = unsafe { (*((p_ps_factory_buffer as *const u8).add(8) as *const AtomicI32)).load(Ordering::SeqCst) };
+    // SAFETY: RefCount is an aligned LONG at offset psize.
+    let count = unsafe { (*psfactory_refs(p_ps_factory_buffer)).load(Ordering::SeqCst) };
     if count != 0 {
         S_FALSE
     } else {
@@ -535,7 +639,7 @@ extern "win64" fn NdrDllRegisterProxy(
     if h_dll == 0 {
         return E_HANDLE;
     }
-    if p_proxy_file_list.is_null() || unsafe { (*p_proxy_file_list).is_null() } {
+    if p_proxy_file_list.is_null() || unsafe { read_ptr_at(p_proxy_file_list as *const u8, 0) } == 0 {
         return E_NOINTERFACE;
     }
     // Proxy registration is optional for loading; FerNT keeps no registry
@@ -548,7 +652,7 @@ extern "win64" fn NdrDllUnregisterProxy(
     p_proxy_file_list: *const *const ProxyFileInfo,
     _p_clsid: *const u8,
 ) -> i32 {
-    if p_proxy_file_list.is_null() || unsafe { (*p_proxy_file_list).is_null() } {
+    if p_proxy_file_list.is_null() || unsafe { read_ptr_at(p_proxy_file_list as *const u8, 0) } == 0 {
         return E_NOINTERFACE;
     }
     S_OK

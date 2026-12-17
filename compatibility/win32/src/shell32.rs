@@ -1351,15 +1351,53 @@ extern "win64" fn SHOpenFolderAndSelectItems(folder: u64, _count: u32, _items: u
     }
 }
 
-extern "win64" fn SHParseDisplayName(_name: *const u16, _bind: u64, pidl: *mut u64, _in: u32, out: *mut u32) -> u32 {
-    if !pidl.is_null() {
-        // SAFETY: the caller's out pointers.
-        unsafe { *pidl = 0 };
+extern "win64" fn SHParseDisplayName(name: *const u16, _bind: u64, pidl: *mut u64, _in: u32, out: *mut u32) -> u32 {
+    if pidl.is_null() || name.is_null() {
+        if !pidl.is_null() {
+            unsafe { *pidl = 0 };
+        }
+        if !out.is_null() {
+            unsafe { *out = 0 };
+        }
+        return E_INVALIDARG;
     }
-    if !out.is_null() {
-        unsafe { *out = 0 };
+    // SAFETY: caller's out pointers.
+    unsafe {
+        *pidl = 0;
+        if !out.is_null() {
+            *out = 0;
+        }
     }
-    E_NOTIMPL
+    // SAFETY: NUL-terminated parsing name.
+    let Some(win) = (unsafe { path::wide_to_string(name) }) else { return E_INVALIDARG };
+    if win.is_empty() {
+        return E_INVALIDARG;
+    }
+    match kernel32::locate(&win) {
+        Ok((fernt, true)) => {
+            let id = crate::commdlg::allocate_pidl(&fernt);
+            if id == 0 {
+                return E_OUTOFMEMORY;
+            }
+            // SAFETY: caller's PIDL output.
+            unsafe { *pidl = id };
+            if !out.is_null() {
+                let mut flags = SFGAO_FILESYSTEM;
+                if let Ok(st) = os_sys::stat(&fernt) {
+                    if st.kind == fernt_abi::KIND_DIR {
+                        flags |= SFGAO_FOLDER | SFGAO_FILESYSANCESTOR;
+                    } else {
+                        flags |= SFGAO_STREAM;
+                    }
+                }
+                unsafe { *out = flags };
+            }
+            S_OK
+        }
+        Ok((_, false)) => HRESULT_FILE_NOT_FOUND,
+        Err(e) if e == 2 || e == 3 => HRESULT_FILE_NOT_FOUND,
+        Err(e) => hresult(e),
+    }
 }
 
 extern "win64" fn SHCreateItemFromParsingName(_name: *const u16, _bind: u64, _riid: *const u8, out: *mut u64) -> u32 {
@@ -2222,7 +2260,7 @@ extern "win64" fn IsUserAnAdmin() -> i32 {
 pub fn ordinals() -> Vec<(u16, u64)> {
     alloc::vec![
         (89, SHCloneSpecialIDList as *const () as u64),
-        (155, crate::commdlg::il_free_address()),
+        (155, ILFree as *const () as u64),
         (190, ILCreateFromPathW as *const () as u64),
         (680, IsUserAnAdmin as *const () as u64),
     ]
@@ -2236,6 +2274,576 @@ extern "win64" fn SHGetDesktopFolder(out: *mut u64) -> u32 {
         unsafe { *out = 0 };
     }
     E_NOTIMPL
+}
+
+// ---- PIDLs, shell folders, directories and disk space ---------------------------------------
+
+fn pidl_cb(p: u64) -> usize {
+    if p == 0 {
+        return 0;
+    }
+    // SAFETY: caller's SHITEMID / PIDL.
+    unsafe { core::ptr::read_unaligned(p as *const u16) as usize }
+}
+
+/// Total bytes of a PIDL including its terminating empty SHITEMID.
+fn pidl_total(p: u64) -> usize {
+    if p == 0 {
+        return 0;
+    }
+    let mut at = p;
+    let mut total = 0usize;
+    for _ in 0..65535 {
+        let cb = pidl_cb(at);
+        if cb == 0 {
+            return total + 2;
+        }
+        if cb < 2 || total + cb > (1 << 24) {
+            return 0;
+        }
+        total += cb;
+        at = at.wrapping_add(cb as u64);
+    }
+    0
+}
+
+fn pidl_item_count(p: u64) -> usize {
+    if p == 0 {
+        return 0;
+    }
+    let mut at = p;
+    let mut n = 0usize;
+    for _ in 0..65535 {
+        let cb = pidl_cb(at);
+        if cb == 0 {
+            return n;
+        }
+        if cb < 2 {
+            return 0;
+        }
+        n += 1;
+        at = at.wrapping_add(cb as u64);
+    }
+    0
+}
+
+fn pidl_last_item(p: u64) -> u64 {
+    if p == 0 {
+        return 0;
+    }
+    let mut at = p;
+    let mut last = 0u64;
+    for _ in 0..65535 {
+        let cb = pidl_cb(at);
+        if cb == 0 {
+            return last;
+        }
+        if cb < 2 {
+            return 0;
+        }
+        last = at;
+        at = at.wrapping_add(cb as u64);
+    }
+    0
+}
+
+fn copy_pidl_bytes(p: u64, total: usize) -> u64 {
+    let Some(dst) = CoTaskMemAllocLocal(total.max(2)) else { return 0 };
+    // SAFETY: both blocks hold total bytes; the tail is the zero terminator.
+    unsafe {
+        if total > 2 {
+            core::ptr::copy_nonoverlapping(p as *const u8, dst as *mut u8, total - 2);
+        } else if total == 2 {
+            // no items
+        }
+        core::ptr::write_unaligned((dst + (total - 2) as u64) as *mut u16, 0);
+    }
+    dst
+}
+
+fn CoTaskMemAllocLocal(size: usize) -> Option<u64> {
+    let p = crate::ole32::CoTaskMemAlloc(size);
+    if p == 0 {
+        None
+    } else {
+        Some(p)
+    }
+}
+
+extern "win64" fn ILFree(pidl: u64) {
+    if pidl != 0 {
+        crate::ole32::CoTaskMemFree(pidl);
+    }
+}
+
+extern "win64" fn ILGetSize(pidl: u64) -> u32 {
+    pidl_total(pidl) as u32
+}
+
+extern "win64" fn ILClone(pidl: u64) -> u64 {
+    let total = pidl_total(pidl);
+    if total < 2 {
+        return 0;
+    }
+    copy_pidl_bytes(pidl, total)
+}
+
+extern "win64" fn ILCloneFirst(pidl: u64) -> u64 {
+    let cb = pidl_cb(pidl);
+    if cb < 2 {
+        return 0;
+    }
+    let Some(dst) = CoTaskMemAllocLocal(cb + 2) else { return 0 };
+    // SAFETY: caller's item has cb bytes; destination cb + 2 bytes.
+    unsafe {
+        core::ptr::copy_nonoverlapping(pidl as *const u8, dst as *mut u8, cb);
+        core::ptr::write_unaligned((dst + cb as u64) as *mut u16, 0);
+    }
+    dst
+}
+
+extern "win64" fn ILGetNext(pidl: u64) -> u64 {
+    let cb = pidl_cb(pidl);
+    if cb < 2 {
+        return 0;
+    }
+    let next = pidl.wrapping_add(cb as u64);
+    if pidl_cb(next) == 0 {
+        0
+    } else {
+        next
+    }
+}
+
+extern "win64" fn ILFindLastID(pidl: u64) -> u64 {
+    pidl_last_item(pidl)
+}
+
+extern "win64" fn ILRemoveLastID(pidl: u64) -> i32 {
+    if pidl == 0 || pidl_cb(pidl) < 2 {
+        return 0;
+    }
+    let mut at = pidl;
+    let mut prev = 0u64;
+    for _ in 0..65535 {
+        let cb = pidl_cb(at);
+        if cb == 0 {
+            break;
+        }
+        if cb < 2 {
+            return 0;
+        }
+        let next = at.wrapping_add(cb as u64);
+        if pidl_cb(next) == 0 {
+            if prev == 0 {
+                // SAFETY: pidl points to the SHITEMID being cleared.
+                unsafe { core::ptr::write_unaligned(pidl as *mut u16, 0) };
+            } else {
+                // SAFETY: prev is the previous SHITEMID in the same PIDL.
+                unsafe { core::ptr::write_unaligned(prev as *mut u16, 0) };
+            }
+            return 1;
+        }
+        prev = at;
+        at = next;
+    }
+    0
+}
+
+extern "win64" fn ILCombine(first: u64, second: u64) -> u64 {
+    if first == 0 {
+        return ILClone(second);
+    }
+    if second == 0 {
+        return ILClone(first);
+    }
+    let (t1, t2) = (pidl_total(first), pidl_total(second));
+    if t1 < 2 || t2 < 2 {
+        return 0;
+    }
+    let total = t1 + t2 - 2;
+    let Some(dst) = CoTaskMemAllocLocal(total) else { return 0 };
+    // SAFETY: copy both item sequences into the fresh block, then terminate.
+    unsafe {
+        core::ptr::copy_nonoverlapping(first as *const u8, dst as *mut u8, t1 - 2);
+        core::ptr::copy_nonoverlapping(second as *const u8, (dst + (t1 - 2) as u64) as *mut u8, t2 - 2);
+        core::ptr::write_unaligned((dst + (total - 2) as u64) as *mut u16, 0);
+    }
+    dst
+}
+
+extern "win64" fn ILAppendID(pidl: u64, item: u64, delete: i32) -> u64 {
+    let cb = pidl_cb(item);
+    if cb < 2 {
+        return 0;
+    }
+    let old_total = pidl_total(pidl);
+    if pidl != 0 && old_total < 2 {
+        return 0;
+    }
+    let old_items = if pidl == 0 { 0 } else { old_total - 2 };
+    let total = old_items + cb + 2;
+    let Some(dst) = CoTaskMemAllocLocal(total) else { return 0 };
+    // SAFETY: fresh block total bytes; copy existing items and appended item.
+    unsafe {
+        if old_items > 0 {
+            core::ptr::copy_nonoverlapping(pidl as *const u8, dst as *mut u8, old_items);
+        }
+        core::ptr::copy_nonoverlapping(item as *const u8, (dst + old_items as u64) as *mut u8, cb);
+        core::ptr::write_unaligned((dst + (old_items + cb) as u64) as *mut u16, 0);
+    }
+    if delete != 0 && pidl != 0 {
+        crate::ole32::CoTaskMemFree(pidl);
+    }
+    dst
+}
+
+fn norm_fernt_path(s: &str) -> String {
+    let t = s.trim_end_matches(['/', '\\']);
+    if t.is_empty() {
+        String::from("/")
+    } else {
+        String::from(t)
+    }
+}
+
+fn path_components(s: &str) -> Vec<String> {
+    let t = s.trim_end_matches(['/', '\\']);
+    t.split(['/', '\\']).filter(|p| !p.is_empty()).map(|p| p.to_ascii_lowercase()).collect()
+}
+
+fn pidl_items_equal(a: u64, b: u64) -> bool {
+    let (mut pa, mut pb) = (a, b);
+    for _ in 0..65535 {
+        let ca = pidl_cb(pa);
+        let cb = pidl_cb(pb);
+        if ca == 0 && cb == 0 {
+            return true;
+        }
+        if ca != cb || ca < 2 {
+            return false;
+        }
+        // SAFETY: both items have ca bytes.
+        let sa = unsafe { core::slice::from_raw_parts(pa as *const u8, ca) };
+        let sb = unsafe { core::slice::from_raw_parts(pb as *const u8, cb) };
+        if !sa.iter().zip(sb).all(|(x, y)| x.eq_ignore_ascii_case(y)) {
+            return false;
+        }
+        pa = pa.wrapping_add(ca as u64);
+        pb = pb.wrapping_add(cb as u64);
+    }
+    false
+}
+
+extern "win64" fn ILIsEqual(a: u64, b: u64) -> i32 {
+    if let (Some(x), Some(y)) = (crate::commdlg::pidl_file_path(a), crate::commdlg::pidl_file_path(b)) {
+        return norm_fernt_path(&x).eq_ignore_ascii_case(&norm_fernt_path(&y)) as i32;
+    }
+    pidl_items_equal(a, b) as i32
+}
+
+extern "win64" fn ILIsParent(parent: u64, child: u64, immediate: i32) -> i32 {
+    if parent == 0 || child == 0 {
+        return 0;
+    }
+    if let (Some(x), Some(y)) = (crate::commdlg::pidl_file_path(parent), crate::commdlg::pidl_file_path(child)) {
+        let (a, b) = (path_components(&x), path_components(&y));
+        if a.is_empty() || a.len() >= b.len() || a.iter().zip(&b).any(|(p, q)| p != q) {
+            return 0;
+        }
+        return if immediate != 0 { (b.len() == a.len() + 1) as i32 } else { 1 };
+    }
+    let (na, nb) = (pidl_item_count(parent), pidl_item_count(child));
+    if na == 0 || na >= nb {
+        return 0;
+    }
+    if immediate != 0 && nb != na + 1 {
+        return 0;
+    }
+    let mut pa = parent;
+    let mut pb = child;
+    for _ in 0..na {
+        let ca = pidl_cb(pa);
+        let cb = pidl_cb(pb);
+        if ca != cb || ca < 2 {
+            return 0;
+        }
+        let sa = unsafe { core::slice::from_raw_parts(pa as *const u8, ca) };
+        let sb = unsafe { core::slice::from_raw_parts(pb as *const u8, cb) };
+        if !sa.iter().zip(sb).all(|(x, y)| x.eq_ignore_ascii_case(y)) {
+            return 0;
+        }
+        pa = pa.wrapping_add(ca as u64);
+        pb = pb.wrapping_add(cb as u64);
+    }
+    1
+}
+
+extern "win64" fn ILFindChild(parent: u64, child: u64) -> u64 {
+    if ILIsParent(parent, child, 0) == 0 {
+        return 0;
+    }
+    // Only a child with real additional SHITEMIDs has a relative child item.
+    if crate::commdlg::pidl_file_path(parent).is_some() && crate::commdlg::pidl_file_path(child).is_some() {
+        return 0;
+    }
+    pidl_last_item(child)
+}
+
+extern "win64" fn SHGetPathFromIDListW(pidl: u64, out: *mut u16) -> i32 {
+    if pidl == 0 || out.is_null() {
+        return 0;
+    }
+    let Some(fernt) = crate::commdlg::pidl_file_path(pidl) else { return 0 };
+    let win = path::to_windows(&fernt);
+    let units: Vec<u16> = win.encode_utf16().collect();
+    if units.len() >= MAX_PATH {
+        return 0;
+    }
+    // SAFETY: caller's MAX_PATH buffer.
+    unsafe {
+        core::ptr::copy_nonoverlapping(units.as_ptr(), out, units.len());
+        *out.add(units.len()) = 0;
+    }
+    1
+}
+
+extern "win64" fn SHGetPathFromIDListA(pidl: u64, out: *mut u8) -> i32 {
+    if pidl == 0 || out.is_null() {
+        return 0;
+    }
+    let Some(fernt) = crate::commdlg::pidl_file_path(pidl) else { return 0 };
+    let win = path::to_windows(&fernt);
+    if win.as_bytes().len() >= MAX_PATH {
+        return 0;
+    }
+    kernel32::out_a(&win, out, MAX_PATH as u32);
+    1
+}
+
+extern "win64" fn SHCreateDirectoryExW(_hwnd: u64, psz_path: *const u16, _attrs: u64) -> i32 {
+    if psz_path.is_null() {
+        return crate::error::ERROR_INVALID_PARAMETER as i32;
+    }
+    let Some(win) = (unsafe { path::wide_to_string(psz_path) }) else {
+        return crate::error::ERROR_INVALID_PARAMETER as i32;
+    };
+    if win.is_empty() {
+        return crate::error::ERROR_INVALID_PARAMETER as i32;
+    }
+    if win.encode_utf16().count() > 32767 {
+        return crate::error::ERROR_FILENAME_EXCED_RANGE as i32;
+    }
+    match kernel32::locate(&win) {
+        Ok((fernt, true)) => {
+            return if os_sys::stat(&fernt).is_ok_and(|s| s.kind == fernt_abi::KIND_DIR) {
+                crate::error::ERROR_ALREADY_EXISTS as i32
+            } else {
+                crate::error::ERROR_FILE_EXISTS as i32
+            };
+        }
+        Ok((_, false)) => {}
+        Err(e) if e == 2 || e == 3 => {}
+        Err(e) => return e as i32,
+    }
+    match create_all(&win) {
+        Ok(()) => crate::error::ERROR_SUCCESS as i32,
+        Err(e) => {
+            crate::teb::set_last_error(e);
+            e as i32
+        }
+    }
+}
+
+extern "win64" fn SHCreateDirectoryExA(_hwnd: u64, psz_path: *const u8, attrs: u64) -> i32 {
+    // SAFETY: NULL or NUL-terminated ANSI path.
+    let wide = unsafe { path::ansi_to_wide(psz_path) };
+    SHCreateDirectoryExW(0, wide.as_ref().map_or(core::ptr::null(), |w| w.as_ptr()), attrs)
+}
+
+extern "win64" fn SHCreateDirectory(hwnd: u64, psz_path: *const u16) -> i32 {
+    SHCreateDirectoryExW(hwnd, psz_path, 0)
+}
+
+extern "win64" fn SHGetFolderPathA(hwnd: u64, csidl: u32, token: u64, kind: u32, out: *mut u8) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    let mut wide = [0u16; MAX_PATH];
+    let hr = SHGetFolderPathW(hwnd, csidl, token, kind, wide.as_mut_ptr());
+    if hr != S_OK {
+        return hr;
+    }
+    // SAFETY: caller's MAX_PATH ANSI buffer; path is shorter than MAX_PATH units.
+    let Some(text) = (unsafe { path::wide_to_string(wide.as_ptr()) }) else { return E_INVALIDARG };
+    kernel32::out_a(&text, out, MAX_PATH as u32);
+    S_OK
+}
+
+extern "win64" fn SHGetFolderPathAndSubDirW(
+    hwnd: u64,
+    csidl: u32,
+    token: u64,
+    kind: u32,
+    subdir: *const u16,
+    out: *mut u16,
+) -> u32 {
+    if out.is_null() || kind > 1 {
+        return E_INVALIDARG;
+    }
+    // SAFETY: caller's buffer, cleared on failure.
+    unsafe { *out = 0 };
+    let mut base = [0u16; MAX_PATH];
+    let hr = SHGetFolderPathW(hwnd, csidl, token, kind, base.as_mut_ptr());
+    if hr != S_OK {
+        return hr;
+    }
+    // SAFETY: NULL or NUL-terminated subdirectory.
+    let sub = unsafe { path::wide_to_string(subdir) }.unwrap_or_default();
+    let mut win = unsafe { path::wide_to_string(base.as_ptr()) }.unwrap_or_default();
+    if !sub.is_empty() {
+        let sub_trim = sub.trim_start_matches(['\\', '/']);
+        if !sub_trim.is_empty() {
+            if !win.ends_with(['\\', '/']) {
+                win.push('\\');
+            }
+            win.push_str(sub_trim);
+        }
+    }
+    if subdir != core::ptr::null() {
+        if csidl & CSIDL_FLAG_CREATE != 0 {
+            if let Err(e) = create_all(&win) {
+                return hresult(e);
+            }
+        } else if csidl & CSIDL_FLAG_DONT_VERIFY == 0 && !exists(&win).unwrap_or(false) {
+            return HRESULT_FILE_NOT_FOUND;
+        }
+    }
+    let units: Vec<u16> = win.encode_utf16().collect();
+    if units.len() >= MAX_PATH {
+        return hresult(206);
+    }
+    // SAFETY: caller's MAX_PATH buffer.
+    unsafe {
+        core::ptr::copy_nonoverlapping(units.as_ptr(), out, units.len());
+        *out.add(units.len()) = 0;
+    }
+    S_OK
+}
+
+extern "win64" fn SHGetFolderPathAndSubDirA(
+    hwnd: u64,
+    csidl: u32,
+    token: u64,
+    kind: u32,
+    subdir: *const u8,
+    out: *mut u8,
+) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    let mut wide = [0u16; MAX_PATH];
+    // SAFETY: NULL or NUL-terminated ANSI subdir.
+    let sub_w = unsafe { path::ansi_to_wide(subdir) };
+    let hr = SHGetFolderPathAndSubDirW(
+        hwnd,
+        csidl,
+        token,
+        kind,
+        sub_w.as_ref().map_or(core::ptr::null(), |w| w.as_ptr()),
+        wide.as_mut_ptr(),
+    );
+    if hr != S_OK {
+        return hr;
+    }
+    let Some(text) = (unsafe { path::wide_to_string(wide.as_ptr()) }) else { return E_INVALIDARG };
+    kernel32::out_a(&text, out, MAX_PATH as u32);
+    S_OK
+}
+
+extern "win64" fn SHGetFolderLocation(hwnd: u64, csidl: u32, token: u64, flags: u32, pidl: *mut u64) -> u32 {
+    if pidl.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: caller's PIDL output, NULL on failure.
+    unsafe { *pidl = 0 };
+    if flags != 0 {
+        return E_INVALIDARG;
+    }
+    let mut buf = [0u16; MAX_PATH];
+    let hr = SHGetFolderPathW(hwnd, csidl, token, 0, buf.as_mut_ptr());
+    if hr != S_OK {
+        return hr;
+    }
+    match ILCreateFromPathW(buf.as_ptr()) {
+        0 => E_OUTOFMEMORY,
+        id => {
+            // SAFETY: caller's out pointer.
+            unsafe { *pidl = id };
+            S_OK
+        }
+    }
+}
+
+extern "win64" fn SHGetKnownFolderIDList(id: *const u8, flags: u32, token: u64, pidl: *mut u64) -> u32 {
+    if id.is_null() || pidl.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: caller's PIDL output, NULL on failure.
+    unsafe { *pidl = 0 };
+    let mut path_ptr = 0u64;
+    let hr = known_folder_path(id, flags, token, &mut path_ptr);
+    if hr != S_OK {
+        return hr;
+    }
+    // SAFETY: known_folder_path allocated a NUL-terminated UTF-16 task block.
+    let win = unsafe { path::wide_to_string(path_ptr as *const u16) }.unwrap_or_default();
+    crate::ole32::CoTaskMemFree(path_ptr);
+    if win.is_empty() {
+        return HRESULT_FILE_NOT_FOUND;
+    }
+    let fernt = match path::to_fernt(&win, &kernel32::cwd_win()) {
+        Ok(p) => p,
+        Err(e) => return hresult(e),
+    };
+    let idlist = crate::commdlg::allocate_pidl(&fernt);
+    if idlist == 0 {
+        return E_OUTOFMEMORY;
+    }
+    // SAFETY: caller's out pointer.
+    unsafe { *pidl = idlist };
+    S_OK
+}
+
+extern "win64" fn SHGetDiskFreeSpaceExW(root: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32 {
+    crate::volumes::GetDiskFreeSpaceExW(root, avail, total, free)
+}
+
+extern "win64" fn SHGetDiskFreeSpaceExA(root: *const u8, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32 {
+    // SAFETY: NULL or NUL-terminated ANSI path.
+    let wide = unsafe { path::ansi_to_wide(root) };
+    crate::volumes::GetDiskFreeSpaceExW(wide.as_ref().map_or(core::ptr::null(), |w| w.as_ptr()), avail, total, free)
+}
+
+extern "win64" fn DragQueryPoint(drop: u64, point: *mut i32) -> i32 {
+    if drop == 0 || point.is_null() {
+        return 0;
+    }
+    // SAFETY: HDROP is a global memory block at least 20 bytes.
+    let len = kernel32::heap_size(drop);
+    if len < 20 {
+        return 0;
+    }
+    let data = unsafe { core::slice::from_raw_parts(drop as *const u8, len) };
+    let x = i32::from_le_bytes([data[4], data[5], data[6], data[7]]);
+    let y = i32::from_le_bytes([data[8], data[9], data[10], data[11]]);
+    let not_client = data[12] != 0;
+    // SAFETY: caller's POINT (two LONGs).
+    unsafe {
+        *point = x;
+        *point.add(1) = y;
+    }
+    (!not_client) as i32
 }
 
 pub fn exports() -> Vec<(&'static str, u64)> {
@@ -2278,6 +2886,31 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         GetCurrentProcessExplicitAppUserModelID,
         SetCurrentProcessExplicitAppUserModelID,
         SHGetPropertyStoreForWindow,
+        ILFree,
+        ILGetSize,
+        ILClone,
+        ILCloneFirst,
+        ILGetNext,
+        ILFindLastID,
+        ILRemoveLastID,
+        ILCombine,
+        ILAppendID,
+        ILIsEqual,
+        ILIsParent,
+        ILFindChild,
+        SHGetPathFromIDListW,
+        SHGetPathFromIDListA,
+        SHCreateDirectoryExW,
+        SHCreateDirectoryExA,
+        SHCreateDirectory,
+        SHGetFolderPathA,
+        SHGetFolderPathAndSubDirW,
+        SHGetFolderPathAndSubDirA,
+        SHGetFolderLocation,
+        SHGetKnownFolderIDList,
+        SHGetDiskFreeSpaceExW,
+        SHGetDiskFreeSpaceExA,
+        DragQueryPoint,
     ]
     .into_iter()
     .chain([("DragAcceptFiles", crate::user32::DragAcceptFiles as *const () as u64)])

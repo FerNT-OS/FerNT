@@ -1561,11 +1561,327 @@ fn join_win(base: &str, leaf: &str) -> String {
     format!("{}\\{}", base.trim_end_matches('\\'), leaf)
 }
 
+// ---- class name/description, INF class and extra setup helpers -----------------------------
+
+const ERROR_CLASS_DOES_NOT_EXIST: u32 = 1411;
+
+fn find_class_guid(name: &str) -> Option<[u8; 16]> {
+    if let Some((_, g)) = CLASSES.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
+        return Some(*g);
+    }
+    if name.eq_ignore_ascii_case("Wireless") {
+        return CLASSES.iter().find(|(n, _)| *n == "Net").map(|(_, g)| *g);
+    }
+    None
+}
+
+fn class_name_by_guid(guid: &[u8; 16]) -> Option<&'static str> {
+    CLASSES.iter().find(|(_, g)| g == guid).map(|(n, _)| *n)
+}
+
+fn guid_to_string(g: &[u8; 16]) -> String {
+    let a = u32::from_le_bytes([g[0], g[1], g[2], g[3]]);
+    let b = u16::from_le_bytes([g[4], g[5]]);
+    let c = u16::from_le_bytes([g[6], g[7]]);
+    format!(
+        "{{{a:08X}-{b:04X}-{c:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
+        g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]
+    )
+}
+
+fn parse_guid_text(text: &str) -> Option<[u8; 16]> {
+    let t = text.trim().trim_matches('"').trim();
+    let t = t.strip_prefix('{').and_then(|x| x.strip_suffix('}')).unwrap_or(t);
+    let p: Vec<&str> = t.split('-').collect();
+    if p.len() != 5 || p[0].len() != 8 || p[1].len() != 4 || p[2].len() != 4 || p[3].len() != 4 || p[4].len() != 12 {
+        return None;
+    }
+    let a = u32::from_str_radix(p[0], 16).ok()?;
+    let b = u16::from_str_radix(p[1], 16).ok()?;
+    let c = u16::from_str_radix(p[2], 16).ok()?;
+    let mut g = [0u8; 16];
+    g[0..4].copy_from_slice(&a.to_le_bytes());
+    g[4..6].copy_from_slice(&b.to_le_bytes());
+    g[6..8].copy_from_slice(&c.to_le_bytes());
+    for i in 0..2 {
+        g[8 + i] = u8::from_str_radix(&p[3][i * 2..i * 2 + 2], 16).ok()?;
+    }
+    for i in 0..6 {
+        g[10 + i] = u8::from_str_radix(&p[4][i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(g)
+}
+
+fn put_setup_w(s: &str, out: *mut u16, size: u32, required: *mut u32) -> i32 {
+    let n = s.encode_utf16().count() as u32 + 1;
+    if !required.is_null() {
+        // SAFETY: caller's out pointer.
+        unsafe { *required = n };
+    }
+    if out.is_null() || size < n {
+        return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+    }
+    out_w(s, out, size);
+    1
+}
+
+fn put_setup_a(s: &str, out: *mut u8, size: u32, required: *mut u32) -> i32 {
+    let n = s.as_bytes().len() as u32 + 1;
+    if !required.is_null() {
+        // SAFETY: caller's out pointer.
+        unsafe { *required = n };
+    }
+    if out.is_null() || size < n {
+        return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+    }
+    crate::kernel32::out_a(s, out, size);
+    1
+}
+
+extern "win64" fn SetupDiClassNameFromGuidW(guid: u64, out: *mut u16, size: u32, required: *mut u32) -> i32 {
+    let Some(g) = read_guid(guid) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    let Some(name) = class_name_by_guid(&g) else { return fail(ERROR_CLASS_DOES_NOT_EXIST, 0) };
+    put_setup_w(name, out, size, required)
+}
+
+extern "win64" fn SetupDiClassNameFromGuidA(guid: u64, out: *mut u8, size: u32, required: *mut u32) -> i32 {
+    let Some(g) = read_guid(guid) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    let Some(name) = class_name_by_guid(&g) else { return fail(ERROR_CLASS_DOES_NOT_EXIST, 0) };
+    put_setup_a(name, out, size, required)
+}
+
+fn class_description(g: &[u8; 16]) -> Option<String> {
+    let name = class_name_by_guid(g)?;
+    let path = format!("System\\CurrentControlSet\\Control\\Class\\{}", guid_to_string(g));
+    for (k, v) in registry::machine_strings(&path) {
+        if (k.is_empty() || k.eq_ignore_ascii_case("Class")) && !v.is_empty() {
+            return Some(v);
+        }
+    }
+    Some(String::from(name))
+}
+
+extern "win64" fn SetupDiGetClassDescriptionW(guid: u64, out: *mut u16, size: u32, required: *mut u32) -> i32 {
+    let Some(g) = read_guid(guid) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    let Some(desc) = class_description(&g) else { return fail(ERROR_CLASS_DOES_NOT_EXIST, 0) };
+    put_setup_w(&desc, out, size, required)
+}
+
+extern "win64" fn SetupDiGetClassDescriptionA(guid: u64, out: *mut u8, size: u32, required: *mut u32) -> i32 {
+    let Some(g) = read_guid(guid) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    let Some(desc) = class_description(&g) else { return fail(ERROR_CLASS_DOES_NOT_EXIST, 0) };
+    put_setup_a(&desc, out, size, required)
+}
+
+fn inf_read_version_value(inf: &InfFile, key: &str) -> Option<String> {
+    let sec = inf.sections.iter().find(|s| s.name.eq_ignore_ascii_case("Version"))?;
+    for line in &sec.lines {
+        if line_key(line).eq_ignore_ascii_case(key) {
+            let v = line_value(line).trim().trim_matches('"').trim();
+            return Some(String::from(v));
+        }
+    }
+    None
+}
+
+extern "win64" fn SetupDiGetINFClassW(
+    inf_name: *const u16,
+    class_guid: *mut u8,
+    class_name: *mut u16,
+    class_name_size: u32,
+    required: *mut u32,
+) -> i32 {
+    if inf_name.is_null() || class_guid.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: caller's NUL-terminated INF path.
+    let Some(name) = (unsafe { path::wide_to_string(inf_name) }) else {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    };
+    if name.is_empty() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let h = match open_inf_path(&name) {
+        Ok(h) => h,
+        Err(e) => return fail(e, 0),
+    };
+    let inf = INFS.lock().unwrap().get(&h).cloned().unwrap_or_default();
+    INFS.lock().unwrap().remove(&h);
+    let Some(class) = inf_read_version_value(&inf, "Class") else {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    };
+    if class.is_empty() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let guid = match inf_read_version_value(&inf, "ClassGuid").and_then(|s| parse_guid_text(&s)) {
+        Some(g) => g,
+        None => match find_class_guid(&class) {
+            Some(g) => g,
+            None => return fail(ERROR_CLASS_DOES_NOT_EXIST, 0),
+        },
+    };
+    // SAFETY: caller's GUID output.
+    unsafe { core::ptr::copy_nonoverlapping(guid.as_ptr(), class_guid, 16) };
+    put_setup_w(&class, class_name, class_name_size, required)
+}
+
+extern "win64" fn SetupDiGetINFClassA(
+    inf_name: *const u8,
+    class_guid: *mut u8,
+    class_name: *mut u8,
+    class_name_size: u32,
+    required: *mut u32,
+) -> i32 {
+    if inf_name.is_null() || class_guid.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: caller's NUL-terminated INF path.
+    let Some(name) = (unsafe { path::ansi_to_string(inf_name) }) else {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    };
+    let wide: Vec<u16> = name.encode_utf16().chain(core::iter::once(0)).collect();
+    let h = match open_inf_path(&name) {
+        Ok(h) => h,
+        Err(e) => return fail(e, 0),
+    };
+    let inf = INFS.lock().unwrap().get(&h).cloned().unwrap_or_default();
+    INFS.lock().unwrap().remove(&h);
+    let Some(class) = inf_read_version_value(&inf, "Class") else {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    };
+    if class.is_empty() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let guid = match inf_read_version_value(&inf, "ClassGuid").and_then(|s| parse_guid_text(&s)) {
+        Some(g) => g,
+        None => match find_class_guid(&class) {
+            Some(g) => g,
+            None => return fail(ERROR_CLASS_DOES_NOT_EXIST, 0),
+        },
+    };
+    // SAFETY: caller's GUID output.
+    unsafe { core::ptr::copy_nonoverlapping(guid.as_ptr(), class_guid, 16) };
+    let _ = wide;
+    put_setup_a(&class, class_name, class_name_size, required)
+}
+
+extern "win64" fn SetupDiSetDeviceRegistryPropertyA(
+    set: u64,
+    data: u64,
+    prop: u32,
+    kind: u32,
+    buf: *const u8,
+    bytes: u32,
+) -> i32 {
+    if data == 0
+        || unsafe { teb::get::<u32>(data, 0) } != data_size()
+        || (buf.is_null() && bytes != 0)
+        || bytes > 0x10000
+    {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let eff_kind = if kind != 0 {
+        kind
+    } else if matches!(prop, 1 | 2) {
+        7
+    } else if prop == 8 {
+        3
+    } else if matches!(prop, 15 | 20 | 21) {
+        4
+    } else {
+        1
+    };
+    if buf.is_null() || bytes == 0 {
+        return SetupDiSetDeviceRegistryPropertyW(set, data, prop, eff_kind, buf, bytes);
+    }
+    // SAFETY: caller's buffer of bytes bytes.
+    let raw = unsafe { core::slice::from_raw_parts(buf, bytes as usize) };
+    let converted: Vec<u8> = match eff_kind {
+        1 | 2 => {
+            let text = String::from_utf8_lossy(raw);
+            let text = text.trim_end_matches('\0');
+            text.encode_utf16().chain(core::iter::once(0)).flat_map(u16::to_le_bytes).collect()
+        }
+        7 => {
+            let mut out = Vec::new();
+            let mut i = 0usize;
+            while i < raw.len() && raw[i] != 0 {
+                let start = i;
+                while i < raw.len() && raw[i] != 0 {
+                    i += 1;
+                }
+                let text = String::from_utf8_lossy(&raw[start..i]);
+                out.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+                out.extend_from_slice(&[0, 0]);
+                i += 1;
+            }
+            out.extend_from_slice(&[0, 0]);
+            out
+        }
+        _ => raw.to_vec(),
+    };
+    SetupDiSetDeviceRegistryPropertyW(set, data, prop, eff_kind, converted.as_ptr(), converted.len() as u32)
+}
+
+extern "win64" fn SetupDiGetDevicePropertyKeys(
+    set: u64,
+    data: u64,
+    keys: *mut u8,
+    key_count: u32,
+    required: *mut u32,
+    flags: u32,
+) -> i32 {
+    if data == 0 || unsafe { teb::get::<u32>(data, 0) } != data_size() || flags != 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    const DEVICE_GUID: [u8; 16] = guid(0xa45c254e, 0xdf1c, 0x4efd, [0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0]);
+    const INSTANCE_GUID: [u8; 16] = guid(0x78c34fc8, 0x104a, 0x4aca, [0x9e, 0xa4, 0x52, 0x4d, 0x52, 0x99, 0x6e, 0x57]);
+    let sets = SETS.lock().unwrap();
+    let Some(s) = sets.get(&set) else { return fail(ERROR_INVALID_HANDLE, 0) };
+    let index = unsafe { reserved(data) } as usize;
+    let Some(d) = s.devices.get(index) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    let mut list: Vec<[u8; 20]> = Vec::new();
+    for pid in [2u32, 3, 4, 8, 9, 11, 12, 14] {
+        let mut k = [0u8; 20];
+        k[..16].copy_from_slice(&DEVICE_GUID);
+        k[16..].copy_from_slice(&pid.to_le_bytes());
+        if devprop_bytes(d, index, &k).is_some() {
+            list.push(k);
+        }
+    }
+    let mut k = [0u8; 20];
+    k[..16].copy_from_slice(&INSTANCE_GUID);
+    k[16..].copy_from_slice(&256u32.to_le_bytes());
+    if devprop_bytes(d, index, &k).is_some() {
+        list.push(k);
+    }
+    if !required.is_null() {
+        // SAFETY: caller's out pointer.
+        unsafe { *required = list.len() as u32 };
+    }
+    if keys.is_null() || key_count < list.len() as u32 {
+        return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+    }
+    for (i, k) in list.iter().enumerate() {
+        // SAFETY: caller's array of key_count DEVPROPKEYs.
+        unsafe { core::ptr::copy_nonoverlapping(k.as_ptr(), keys.add(i * 20), 20) };
+    }
+    1
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         CM_Locate_DevNodeA,
         CM_Locate_DevNodeW,
         SetupDiGetClassDevsA,
+        SetupDiClassNameFromGuidW,
+        SetupDiClassNameFromGuidA,
+        SetupDiGetClassDescriptionW,
+        SetupDiGetClassDescriptionA,
+        SetupDiGetINFClassW,
+        SetupDiGetINFClassA,
+        SetupDiSetDeviceRegistryPropertyA,
+        SetupDiGetDevicePropertyKeys,
         SetupDiGetDeviceInterfaceDetailA,
         SetupDiGetDeviceRegistryPropertyA,
         SetupDiGetDeviceInstanceIdW,

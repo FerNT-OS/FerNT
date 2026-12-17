@@ -218,6 +218,11 @@ extern "win64" fn _stricmp(a: *const u8, b: *const u8) -> i32 {
     compare(a, b, usize::MAX, lower)
 }
 
+/// Legacy MSVCRT spelling of _stricmp.
+extern "win64" fn _strcmpi(a: *const u8, b: *const u8) -> i32 {
+    _stricmp(a, b)
+}
+
 extern "win64" fn _strnicmp(a: *const u8, b: *const u8, n: usize) -> i32 {
     validate!(!a.is_null() && !b.is_null(), EINVAL, NLSCMPERROR);
     compare(a, b, n, lower)
@@ -766,8 +771,8 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         isupper, islower, isdigit, isxdigit, isspace, ispunct, isalpha, isalnum, isprint, isgraph, iscntrl, isblank,
         tolower, toupper, _tolower, _toupper, towlower, towupper, iswspace, iswdigit, iswalpha, iswupper, iswlower,
         iswxdigit, iswalnum, iswpunct, iswcntrl, strlen, wcslen, wcschr, strnlen, wcsnlen, __strncnt, __wcsncnt,
-        strcmp, strncmp, wcscmp, wcsncmp, _stricmp, _strnicmp, _wcsicmp, _wcsnicmp, strcoll, wcscoll, strcpy, wcscpy,
-        strcat, wcscat, strncpy, wcsncpy, strncat, wcsncat, strcpy_s, wcscpy_s, strcat_s, wcscat_s, strncpy_s,
+        strcmp, strncmp, wcscmp, wcsncmp, _stricmp, _strcmpi, _strnicmp, _wcsicmp, _wcsnicmp, strcoll, wcscoll, strcpy,
+        wcscpy, strcat, wcscat, strncpy, wcsncpy, strncat, wcsncat, strcpy_s, wcscpy_s, strcat_s, wcscat_s, strncpy_s,
         wcsncpy_s, strncat_s, wcsncat_s, memcpy_s, memmove_s, _strdup, _wcsdup, _strupr_s, _strlwr_s, _wcsupr_s,
         _wcslwr_s, _strupr, _strlwr, _wcsupr, _wcslwr, strspn, strcspn, wcsspn, wcscspn, strpbrk, wcspbrk, strtok,
         wcstok, strtok_s, wcstok_s, strxfrm,

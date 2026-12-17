@@ -36,7 +36,7 @@ pub(crate) fn process_info(pid: u64) -> Result<fernt_abi::ipc::ProcInfo, u32> {
 }
 
 /// The session every FerNT process runs in (the interactive console).
-const SESSION: u32 = 1;
+pub(crate) const SESSION: u32 = 1;
 
 fn is_thread(h: u64) -> bool {
     h == objects::CURRENT_THREAD || matches!(objects::get(h), Some(Object::Thread(_)))
@@ -533,6 +533,15 @@ extern "win64" fn GetErrorMode() -> u32 {
     ERROR_MODE.load(Ordering::Relaxed)
 }
 
+extern "win64" fn GetThreadErrorMode() -> u32 {
+    THREAD_ERROR_MODES
+        .lock()
+        .unwrap()
+        .get(&os_sys::gettid())
+        .copied()
+        .unwrap_or_else(|| ERROR_MODE.load(Ordering::Relaxed))
+}
+
 /// SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX and SEM_NOOPENFILEERRORBOX
 /// are the thread-settable modes.
 extern "win64" fn SetThreadErrorMode(mode: u32, old: *mut u32) -> i32 {
@@ -825,7 +834,7 @@ fn working_set_protection(writable: bool, executable: bool) -> u64 {
 /// low bits). Pages are reported unshared (share count 0): the kernel does
 /// not count the sharers of a frame. A buffer that is too small gets the
 /// count and ERROR_BAD_LENGTH, as on Windows.
-extern "win64" fn K32QueryWorkingSet(h: u64, buf: *mut u8, len: u32) -> i32 {
+pub(crate) extern "win64" fn K32QueryWorkingSet(h: u64, buf: *mut u8, len: u32) -> i32 {
     let pid = match objects::get(h) {
         Some(Object::Process(p)) => p.pid,
         _ if h == objects::CURRENT_PROCESS => kernel32::pid(),
@@ -862,7 +871,7 @@ const ERROR_BAD_LENGTH_P: u32 = 24;
 /// K32QueryWorkingSetEx: for each PSAPI_WORKING_SET_EX_INFORMATION (an
 /// address and its attributes) whether the page is resident, and its
 /// protection. Resident pages are unshared, as in K32QueryWorkingSet.
-extern "win64" fn K32QueryWorkingSetEx(h: u64, buf: *mut u8, len: u32) -> i32 {
+pub(crate) extern "win64" fn K32QueryWorkingSetEx(h: u64, buf: *mut u8, len: u32) -> i32 {
     let pid = match objects::get(h) {
         Some(Object::Process(p)) => p.pid,
         _ if h == objects::CURRENT_PROCESS => kernel32::pid(),
@@ -908,7 +917,7 @@ extern "win64" fn K32QueryWorkingSetEx(h: u64, buf: *mut u8, len: u32) -> i32 {
 
 /// The file mapped at `addr` in NT device form: a loaded image or a view
 /// of a file. Private memory maps no file.
-extern "win64" fn K32GetMappedFileNameW(h: u64, addr: u64, buf: *mut u16, size: u32) -> u32 {
+pub(crate) extern "win64" fn K32GetMappedFileNameW(h: u64, addr: u64, buf: *mut u16, size: u32) -> u32 {
     const ERROR_FILE_INVALID: u32 = 1006;
     if crate::process::handle_pid(h) != Some(kernel32::pid()) {
         return fail(if is_process(h) { ERROR_ACCESS_DENIED } else { ERROR_INVALID_HANDLE }, 0);
@@ -931,7 +940,7 @@ extern "win64" fn K32GetMappedFileNameW(h: u64, addr: u64, buf: *mut u16, size: 
 /// from the kernel's counters (FerNT does not page, so the commit limit is
 /// physical memory and committed memory is what is in use), and the
 /// processes and threads of the process table.
-extern "win64" fn K32GetPerformanceInfo(out: *mut u8, cb: u32) -> i32 {
+pub(crate) extern "win64" fn K32GetPerformanceInfo(out: *mut u8, cb: u32) -> i32 {
     if out.is_null() || cb < 104 {
         return fail(ERROR_BAD_LENGTH_P, 0);
     }
@@ -1031,7 +1040,7 @@ extern "win64" fn NtQueryInformationThread(
 }
 
 /// The image path in NT device form (\Device\HarddiskVolume1\...).
-extern "win64" fn K32GetProcessImageFileNameW(h: u64, buf: *mut u16, size: u32) -> u32 {
+pub(crate) extern "win64" fn K32GetProcessImageFileNameW(h: u64, buf: *mut u16, size: u32) -> u32 {
     if crate::process::handle_pid(h) != Some(kernel32::pid()) {
         return fail(ERROR_ACCESS_DENIED, 0);
     }
@@ -1082,7 +1091,7 @@ fn host_name() -> String {
 }
 
 /// The NetBIOS form: upper case, at most 15 characters.
-fn netbios() -> String {
+pub(crate) fn netbios() -> String {
     host_name().to_uppercase().chars().take(15).collect()
 }
 
@@ -1169,6 +1178,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         SetErrorMode,
         GetErrorMode,
         SetThreadErrorMode,
+        GetThreadErrorMode,
         GetLogicalProcessorInformation,
         GetSystemCpuSetInformation,
         GetSystemPowerStatus,

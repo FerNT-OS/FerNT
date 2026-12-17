@@ -1,138 +1,134 @@
 {
-  "generated": "2026-10-31T16:26:14Z",
-  "commit": "ab5a1af1ab",
+  "generated": "2026-12-17T19:55:42Z",
+  "commit": "b2d6c60664",
   "windows": "10.0.26100.9711",
   "x64": {
     "reference_exports": 20632,
-    "coverage": 13.4,
-    "strict": 12.9,
-    "behaviour": 7.6,
-    "implemented": 2661,
-    "partial": 97,
-    "stubs": 0,
-    "unsupported": 1,
-    "unknown": 0,
-    "missing": 17873,
+    "coverage": 31.8,
+    "strict": 31.0,
+    "behaviour": null,
+    "implemented": 6389,
+    "partial": 177,
+    "stubs": 124,
+    "unsupported": 20,
+    "unknown": 92,
+    "missing": 13830,
     "dlls": [
       {
         "dll": "ntdll.dll",
         "total": 2522,
-        "coverage": 3.6,
-        "behaviour": 0.9
+        "coverage": 19.5,
+        "behaviour": null
       },
       {
         "dll": "ucrtbase.dll",
         "total": 2484,
-        "coverage": 20.4,
-        "behaviour": 9.5
+        "coverage": 40.3,
+        "behaviour": null
       },
       {
         "dll": "kernelbase.dll",
         "total": 2037,
-        "coverage": 19.6,
-        "behaviour": 14.1
+        "coverage": 35.8,
+        "behaviour": null
       },
       {
         "dll": "kernel32.dll",
         "total": 1698,
-        "coverage": 26.1,
-        "behaviour": 18.0
+        "coverage": 50.6,
+        "behaviour": null
       },
       {
         "dll": "msvcrt.dll",
         "total": 1330,
-        "coverage": 27.4,
-        "behaviour": 12.0
+        "coverage": 55.3,
+        "behaviour": null
       },
       {
         "dll": "user32.dll",
         "total": 1050,
-        "coverage": 26.7,
-        "behaviour": 14.9
+        "coverage": 42.0,
+        "behaviour": null
       },
       {
         "dll": "gdi32.dll",
         "total": 995,
-        "coverage": 9.0,
-        "behaviour": 8.0
+        "coverage": 14.7,
+        "behaviour": null
       },
       {
         "dll": "advapi32.dll",
         "total": 853,
-        "coverage": 13.7,
-        "behaviour": 11.0
+        "coverage": 31.5,
+        "behaviour": null
       }
     ]
   },
   "x86": {
     "reference_exports": 20647,
-    "coverage": 2.6,
-    "strict": 2.6,
-    "behaviour": 1.2,
-    "implemented": 529,
-    "partial": 8,
-    "stubs": 0,
-    "unsupported": 0,
-    "unknown": 0,
-    "missing": 20110,
+    "coverage": 28.5,
+    "strict": 27.8,
+    "behaviour": null,
+    "implemented": 5730,
+    "partial": 151,
+    "stubs": 110,
+    "unsupported": 19,
+    "unknown": 92,
+    "missing": 14545,
     "dlls": [
       {
         "dll": "ucrtbase.dll",
         "total": 2542,
-        "coverage": 1.4,
-        "behaviour": 0.2
+        "coverage": 29.1,
+        "behaviour": null
       },
       {
         "dll": "ntdll.dll",
         "total": 2523,
-        "coverage": 0.2,
-        "behaviour": 0.0
+        "coverage": 16.9,
+        "behaviour": null
       },
       {
         "dll": "kernelbase.dll",
         "total": 2037,
-        "coverage": 6.4,
-        "behaviour": 3.3
+        "coverage": 34.6,
+        "behaviour": null
       },
       {
         "dll": "kernel32.dll",
         "total": 1670,
-        "coverage": 8.3,
-        "behaviour": 4.1
+        "coverage": 49.2,
+        "behaviour": null
       },
       {
         "dll": "msvcrt.dll",
         "total": 1440,
-        "coverage": 3.1,
-        "behaviour": 0.6
+        "coverage": 43.5,
+        "behaviour": null
       },
       {
         "dll": "user32.dll",
         "total": 1043,
-        "coverage": 9.4,
-        "behaviour": 4.6
+        "coverage": 41.6,
+        "behaviour": null
       },
       {
         "dll": "gdi32.dll",
         "total": 995,
-        "coverage": 0.9,
-        "behaviour": 0.2
+        "coverage": 14.7,
+        "behaviour": null
       },
       {
         "dll": "advapi32.dll",
         "total": 853,
-        "coverage": 3.9,
-        "behaviour": 2.6
+        "coverage": 30.0,
+        "behaviour": null
       }
     ]
   },
-  "tests": {
-    "programs": 48,
-    "checks_ok": 2745,
-    "checks_fail": 3
-  },
+  "tests": null,
   "profiles": {
-    "steam": 100.0,
-    "zen": 100.0
+    "steam": null,
+    "zen": null
   }
 }

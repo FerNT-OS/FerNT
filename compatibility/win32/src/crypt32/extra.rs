@@ -149,7 +149,7 @@ const CERT_STORE_ADD_NEWER_INHERIT_PROPERTIES: u32 = 7;
 
 /// CertAddEncodedCertificateToStore. A certificate with the same encoding
 /// is the existing one; with no store, only the context is made.
-extern "win64" fn CertAddEncodedCertificateToStore(
+pub(super) extern "win64" fn CertAddEncodedCertificateToStore(
     store: u64,
     _encoding: u32,
     data: *const u8,
@@ -523,11 +523,70 @@ fn out_blob(out: u64, data: &[u8]) -> Result<(), u32> {
     Ok(())
 }
 
-/// CryptProtectData: the data encrypted (ChaCha20) and authenticated
-/// (HMAC-SHA256) under the user's or the machine's master key and the
-/// optional entropy. The blob is "OSXD", a version, the flags, the
-/// description's length, a random nonce, the description (UTF-16), the
-/// ciphertext and the MAC of all of that. There is no UI to prompt with.
+/// Encrypts `data` under the user's or machine's master key and optional
+/// entropy, with a UTF-16LE description. The format is "OSXD", version 1,
+/// the machine flag, the description length, a nonce, the description, the
+/// ChaCha20 ciphertext and the HMAC-SHA256 of all of that.
+pub(crate) fn protect_bytes(data: &[u8], desc: &[u8], entropy: &[u8], machine: bool) -> Result<Vec<u8>, u32> {
+    if desc.len() > u16::MAX as usize {
+        return Err(ERROR_INVALID_PARAMETER);
+    }
+    let mut master = master_key(machine)?;
+    let mut nonce = [0u8; 12];
+    if !crate::ucrt::entropy(&mut nonce) {
+        crate::bcrypt::zeroize(&mut master);
+        return Err(NTE_BAD_DATA);
+    }
+    let (mut enc, mut mac) = blob_keys(&master, entropy);
+    let mut buf = data.to_vec();
+    chacha20(&enc, &nonce, &mut buf);
+    let mut b = Vec::with_capacity(20 + desc.len() + buf.len() + 32);
+    b.extend_from_slice(MAGIC);
+    b.push(1);
+    b.push(machine as u8);
+    b.extend_from_slice(&(desc.len() as u16).to_le_bytes());
+    b.extend_from_slice(&nonce);
+    b.extend_from_slice(desc);
+    b.extend_from_slice(&buf);
+    let tag = hmac(&mac, &[&b]);
+    b.extend_from_slice(&tag);
+    crate::bcrypt::zeroize(&mut master);
+    crate::bcrypt::zeroize(&mut enc);
+    crate::bcrypt::zeroize(&mut mac);
+    crate::bcrypt::zeroize(&mut buf);
+    Ok(b)
+}
+
+/// Decrypts a blob from `protect_bytes`: (plaintext, UTF-16LE description).
+pub(crate) fn unprotect_bytes(blob: &[u8], entropy: &[u8]) -> Result<(Vec<u8>, Vec<u8>), u32> {
+    if blob.len() < 20 + 32 || &blob[..4] != MAGIC || blob[4] != 1 {
+        return Err(ERROR_INVALID_DATA);
+    }
+    let desc_len = u16::from_le_bytes([blob[6], blob[7]]) as usize;
+    if 20 + desc_len + 32 > blob.len() {
+        return Err(ERROR_INVALID_DATA);
+    }
+    let mut master = master_key(blob[5] != 0)?;
+    let (mut enc, mut mac) = blob_keys(&master, entropy);
+    let (body, tag) = blob.split_at(blob.len() - 32);
+    // Compared in constant time.
+    let mac_ok = hmac(&mac, &[body]).iter().zip(tag).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0;
+    crate::bcrypt::zeroize(&mut master);
+    crate::bcrypt::zeroize(&mut enc);
+    if !mac_ok {
+        crate::bcrypt::zeroize(&mut mac);
+        return Err(NTE_BAD_DATA);
+    }
+    let nonce: [u8; 12] = body[8..20].try_into().unwrap();
+    let mut data = body[20 + desc_len..].to_vec();
+    chacha20(&enc, &nonce, &mut data);
+    crate::bcrypt::zeroize(&mut mac);
+    Ok((data, body[20..20 + desc_len].to_vec()))
+}
+
+/// CryptProtectData: ChaCha20 + HMAC-SHA256 under the user's or the
+/// machine's master key and the optional entropy. There is no UI to prompt
+/// with.
 extern "win64" fn CryptProtectData(
     input: u64,
     desc: *const u16,
@@ -541,40 +600,22 @@ extern "win64" fn CryptProtectData(
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
     let machine = flags & CRYPTPROTECT_LOCAL_MACHINE != 0;
-    let mut master = match master_key(machine) {
-        Ok(k) => k,
-        Err(e) => return fail(e, 0),
-    };
     // SAFETY: the caller's DATA_BLOBs and NUL-terminated description.
     let (mut data, mut entropy, desc) = unsafe {
         let d: Vec<u8> =
             path::wide_to_string(desc).unwrap_or_default().encode_utf16().flat_map(u16::to_le_bytes).collect();
         (blob_at(input), if entropy == 0 { Vec::new() } else { blob_at(entropy) }, d)
     };
-    if desc.len() > u16::MAX as usize {
-        return fail(ERROR_INVALID_PARAMETER, 0);
-    }
-    let mut nonce = [0u8; 12];
-    if !crate::ucrt::entropy(&mut nonce) {
-        return fail(NTE_BAD_DATA, 0);
-    }
-    let (mut enc, mut mac) = blob_keys(&master, &entropy);
-    chacha20(&enc, &nonce, &mut data);
-    let mut b = Vec::with_capacity(20 + desc.len() + data.len() + 32);
-    b.extend_from_slice(MAGIC);
-    b.push(1);
-    b.push(machine as u8);
-    b.extend_from_slice(&(desc.len() as u16).to_le_bytes());
-    b.extend_from_slice(&nonce);
-    b.extend_from_slice(&desc);
-    b.extend_from_slice(&data);
-    let tag = hmac(&mac, &[&b]);
-    b.extend_from_slice(&tag);
-    crate::bcrypt::zeroize(&mut master);
-    crate::bcrypt::zeroize(&mut entropy);
-    crate::bcrypt::zeroize(&mut enc);
-    crate::bcrypt::zeroize(&mut mac);
+    let mut b = match protect_bytes(&data, &desc, &entropy, machine) {
+        Ok(b) => b,
+        Err(e) => {
+            crate::bcrypt::zeroize(&mut data);
+            crate::bcrypt::zeroize(&mut entropy);
+            return fail(e, 0);
+        }
+    };
     crate::bcrypt::zeroize(&mut data);
+    crate::bcrypt::zeroize(&mut entropy);
     match out_blob(out, &b) {
         Ok(()) => 1,
         Err(e) => {
@@ -598,43 +639,25 @@ extern "win64" fn CryptUnprotectData(
     }
     // SAFETY: the caller's DATA_BLOBs.
     let (b, mut entropy) = unsafe { (blob_at(input), if entropy == 0 { Vec::new() } else { blob_at(entropy) }) };
-    if b.len() < 20 + 32 || &b[..4] != MAGIC || b[4] != 1 {
-        return fail(ERROR_INVALID_DATA, 0);
-    }
-    let desc_len = u16::from_le_bytes([b[6], b[7]]) as usize;
-    if 20 + desc_len + 32 > b.len() {
-        return fail(ERROR_INVALID_DATA, 0);
-    }
-    let mut master = match master_key(b[5] != 0) {
-        Ok(k) => k,
-        Err(e) => return fail(e, 0),
+    let (mut data, desc_bytes) = match unprotect_bytes(&b, &entropy) {
+        Ok(v) => v,
+        Err(e) => {
+            crate::bcrypt::zeroize(&mut entropy);
+            return fail(e, 0);
+        }
     };
-    let (mut enc, mut mac) = blob_keys(&master, &entropy);
-    let (body, tag) = b.split_at(b.len() - 32);
-    // Compared in constant time.
-    let mac_ok = hmac(&mac, &[body]).iter().zip(tag).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0;
-    crate::bcrypt::zeroize(&mut master);
     crate::bcrypt::zeroize(&mut entropy);
-    crate::bcrypt::zeroize(&mut enc);
-    if !mac_ok {
-        crate::bcrypt::zeroize(&mut mac);
-        return fail(NTE_BAD_DATA, 0);
-    }
-    let nonce: [u8; 12] = body[8..20].try_into().unwrap();
-    let mut data = body[20 + desc_len..].to_vec();
-    chacha20(&enc, &nonce, &mut data);
     let saved = out_blob(out, &data);
     crate::bcrypt::zeroize(&mut data);
-    crate::bcrypt::zeroize(&mut mac);
     if let Err(e) = saved {
         return fail(e, 0);
     }
     if !desc.is_null() {
-        if desc_len == 0 {
+        if desc_bytes.is_empty() {
             // SAFETY: the caller's out pointer.
             unsafe { *desc = 0 };
         } else {
-            let mut units: Vec<u8> = body[20..20 + desc_len].to_vec();
+            let mut units: Vec<u8> = desc_bytes;
             units.extend_from_slice(&[0, 0]);
             let Some(p) = kernel32::heap_alloc(units.len(), false) else { return fail(ERROR_NOT_ENOUGH_MEMORY, 0) };
             // SAFETY: a fresh block; the caller's out pointer.

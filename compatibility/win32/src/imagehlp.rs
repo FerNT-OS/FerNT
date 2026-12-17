@@ -299,6 +299,70 @@ extern "win64" fn ImageDirectoryEntryToData(
     crate::rtl::RtlImageDirectoryEntryToData(base, mapped_as_image, directory, size)
 }
 
+unsafe fn hdr_u16(p: *const u8, at: usize) -> u16 {
+    // SAFETY: caller's mapped image headers at p.
+    unsafe { core::ptr::read_unaligned(p.add(at) as *const u16) }
+}
+
+unsafe fn hdr_u32(p: *const u8, at: usize) -> u32 {
+    // SAFETY: caller's mapped image headers at p.
+    unsafe { core::ptr::read_unaligned(p.add(at) as *const u32) }
+}
+
+/// ImageDirectoryEntryToDataEx: the directory's data and, when requested,
+/// the section header containing it. The image base may be mapped as an
+/// image or mapped as a raw file.
+pub(crate) extern "win64" fn ImageDirectoryEntryToDataEx(
+    base: *mut u8,
+    mapped_as_image: u8,
+    directory: u16,
+    size: *mut u32,
+    header: *mut *const u8,
+) -> *mut u8 {
+    if !header.is_null() {
+        // SAFETY: the caller's optional out pointer.
+        unsafe { *header = core::ptr::null() };
+    }
+    let mut mapped = mapped_as_image != 0;
+    let mut b = base as usize;
+    if b & 1 != 0 {
+        mapped = false;
+    }
+    b &= !3;
+    let base = b as *mut u8;
+    let nt = crate::rtl::RtlImageNtHeader(base);
+    if nt.is_null() || size.is_null() {
+        return core::ptr::null_mut();
+    }
+    // SAFETY: nt was validated by RtlImageNtHeader.
+    unsafe {
+        let magic = hdr_u16(nt, 24);
+        let (num_off, dir_off) = match magic {
+            0x10B => (92usize, 96usize),
+            0x20B => (108usize, 112usize),
+            _ => return core::ptr::null_mut(),
+        };
+        if directory as u32 >= hdr_u32(nt, 24 + num_off) {
+            return core::ptr::null_mut();
+        }
+        let entry = nt.add(24 + dir_off + directory as usize * 8);
+        let rva = hdr_u32(entry, 0);
+        if rva == 0 {
+            return core::ptr::null_mut();
+        }
+        *size = hdr_u32(entry, 4);
+        if !header.is_null() {
+            *header = crate::rtl::RtlImageRvaToSection(nt, base, rva);
+        }
+        let size_of_headers = hdr_u32(nt, 24 + 60);
+        if mapped || rva < size_of_headers {
+            base.add(rva as usize)
+        } else {
+            crate::rtl::RtlImageRvaToVa(nt, base, rva, core::ptr::null_mut())
+        }
+    }
+}
+
 extern "win64" fn ImageRvaToSection(nt: *const u8, base: *const u8, rva: u32) -> *const u8 {
     crate::rtl::RtlImageRvaToSection(nt, base, rva)
 }
@@ -429,6 +493,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         ImageRemoveCertificate,
         ImageNtHeader,
         ImageDirectoryEntryToData,
+        ImageDirectoryEntryToDataEx,
         ImageRvaToSection,
         ImageRvaToVa,
         CheckSumMappedFile,

@@ -29,6 +29,70 @@ fn wide_z(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(core::iter::once(0)).collect()
 }
 
+/// A gdi32 export by name (for ImageList bitmap copying and cleanup). The
+/// host tests compile this module without the gdi32 module, so they get 0 and
+/// fall back to the caller-owned bitmap handles.
+#[cfg(not(test))]
+fn gdi_proc(name: &'static str) -> u64 {
+    static GDI_CACHE: Mutex<BTreeMap<&'static str, u64>> = Mutex::new(BTreeMap::new());
+    if let Some(p) = GDI_CACHE.lock().unwrap().get(name).copied() {
+        return p;
+    }
+    let p = crate::user32::gdi_exports().into_iter().find(|(n, _)| *n == name).map_or(0, |(_, p)| p);
+    GDI_CACHE.lock().unwrap().insert(name, p);
+    p
+}
+
+#[cfg(test)]
+fn gdi_proc(_name: &'static str) -> u64 {
+    0
+}
+
+fn copy_bitmap(bitmap: u64) -> u64 {
+    if bitmap == 0 {
+        return 0;
+    }
+    let p = user32_proc("CopyImage");
+    if p == 0 {
+        return 0;
+    }
+    // SAFETY: user32 CopyImage(HANDLE, UINT, int, int, UINT).
+    let f: extern "win64" fn(u64, u32, i32, i32, u32) -> u64 = unsafe { core::mem::transmute(p) };
+    f(bitmap, 0, 0, 0, 0) // IMAGE_BITMAP
+}
+
+fn delete_object(obj: u64) {
+    if obj == 0 {
+        return;
+    }
+    let p = gdi_proc("DeleteObject");
+    if p == 0 {
+        return;
+    }
+    // SAFETY: gdi32 DeleteObject(HGDIOBJ).
+    let f: extern "win64" fn(u64) -> i32 = unsafe { core::mem::transmute(p) };
+    let _ = f(obj);
+}
+
+fn bitmap_size(bitmap: u64) -> Option<(i32, i32)> {
+    if bitmap == 0 {
+        return None;
+    }
+    let p = gdi_proc("GetObjectW");
+    if p == 0 {
+        return None;
+    }
+    // SAFETY: gdi32 GetObjectW(HGDIOBJ, int, LPVOID) with x64 BITMAP (32 bytes).
+    let f: extern "win64" fn(u64, i32, *mut u8) -> i32 = unsafe { core::mem::transmute(p) };
+    let mut b = [0u8; 32];
+    if f(bitmap, 32, b.as_mut_ptr()) < 12 {
+        return None;
+    }
+    let w = i32::from_le_bytes(b[4..8].try_into().ok()?);
+    let h = i32::from_le_bytes(b[8..12].try_into().ok()?);
+    (w > 0 && h > 0).then_some((w, h))
+}
+
 // ---- extra common-control classes -------------------------------------------------------
 //
 // user32 registers progress, list view, tree view and rich edit classes.
@@ -84,12 +148,15 @@ pub(crate) fn register_extra_classes() {
 
 // ---- ImageList --------------------------------------------------------------------------
 
+#[derive(Clone)]
 struct ImageMeta {
     cx: i32,
     cy: i32,
     count: i32,
     bk: u32,
     flags: u32,
+    /// Source bitmap, mask colour and whether comctl owns a private copy.
+    bitmaps: Vec<(u64, u32, bool)>,
 }
 
 static IMAGE_LISTS: Mutex<BTreeMap<u64, ImageMeta>> = Mutex::new(BTreeMap::new());
@@ -97,23 +164,41 @@ static IMAGE_LISTS: Mutex<BTreeMap<u64, ImageMeta>> = Mutex::new(BTreeMap::new()
 extern "win64" fn ImageList_Create(cx: i32, cy: i32, flags: u32, initial: i32, grow: i32) -> u64 {
     let h = crate::user32::image_list_create(cx, cy, initial, grow);
     if h != 0 {
-        let meta = ImageMeta { cx, cy, count: 0, bk: 0xffff_ffff, flags };
+        let meta = ImageMeta { cx, cy, count: 0, bk: 0xffff_ffff, flags, bitmaps: Vec::new() };
         IMAGE_LISTS.lock().unwrap().insert(h, meta);
     }
     h
 }
 
 extern "win64" fn ImageList_Destroy(list: u64) -> i32 {
-    IMAGE_LISTS.lock().unwrap().remove(&list);
+    let meta = IMAGE_LISTS.lock().unwrap().remove(&list);
+    if let Some(meta) = meta {
+        for (bitmap, _, owned) in meta.bitmaps {
+            if owned {
+                delete_object(bitmap);
+            }
+        }
+    }
     crate::user32::image_list_destroy(list)
 }
 
 extern "win64" fn ImageList_AddMasked(list: u64, bitmap: u64, mask: u32) -> i32 {
     let index = crate::user32::image_list_add_masked(list, bitmap, mask);
     if index >= 0 {
+        let copy = copy_bitmap(bitmap);
+        let stored = if copy != 0 { (copy, mask, true) } else { (bitmap, mask, false) };
+        let size = bitmap_size(bitmap);
         let mut lists = IMAGE_LISTS.lock().unwrap();
         if let Some(m) = lists.get_mut(&list) {
-            m.count = m.count.max(index + 1);
+            let added = match size {
+                Some((w, _)) if m.cx > 0 && w % m.cx == 0 => (w / m.cx).max(1),
+                _ => 1,
+            };
+            m.count = m.count.max(index + added);
+            m.bitmaps.push(stored);
+        } else if stored.2 {
+            drop(lists);
+            delete_object(stored.0);
         }
     }
     index
@@ -121,6 +206,87 @@ extern "win64" fn ImageList_AddMasked(list: u64, bitmap: u64, mask: u32) -> i32 
 
 extern "win64" fn ImageList_Add(list: u64, bitmap: u64, _mask_bitmap: u64) -> i32 {
     ImageList_AddMasked(list, bitmap, 0)
+}
+
+/// ImageList_Duplicate: a new list with the same geometry, metadata and a
+/// copy of every stored bitmap strip.
+#[cfg_attr(test, allow(dead_code))]
+extern "win64" fn ImageList_Duplicate(list: u64) -> u64 {
+    let Some(src) = IMAGE_LISTS.lock().unwrap().get(&list).cloned() else { return 0 };
+    let new_list = ImageList_Create(src.cx, src.cy, src.flags, src.count.max(1), 1);
+    if new_list == 0 {
+        return 0;
+    }
+    for (bitmap, mask, _) in &src.bitmaps {
+        if ImageList_AddMasked(new_list, *bitmap, *mask) < 0 {
+            ImageList_Destroy(new_list);
+            return 0;
+        }
+    }
+    if let Some(dst) = IMAGE_LISTS.lock().unwrap().get_mut(&new_list) {
+        dst.count = src.count;
+        dst.bk = src.bk;
+        dst.flags = src.flags;
+    }
+    new_list
+}
+
+/// ImageList_LoadImageW: load a bitmap strip with user32's LoadImage and add
+/// it with the requested mask colour. Non-bitmap image types are not
+/// supported (0).
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn ImageList_LoadImageW(
+    inst: u64,
+    name: u64,
+    cx: i32,
+    grow: i32,
+    mask: u32,
+    kind: u32,
+    flags: u32,
+) -> u64 {
+    if cx <= 0 || kind != 0 {
+        return 0;
+    }
+    let p = user32_proc("LoadImageW");
+    if p == 0 {
+        return 0;
+    }
+    // SAFETY: user32 LoadImageW(HINSTANCE, LPCWSTR, UINT, int, int, UINT).
+    let load: extern "win64" fn(u64, u64, u32, i32, i32, u32) -> u64 = unsafe { core::mem::transmute(p) };
+    let bitmap = load(inst, name, 0, 0, 0, flags);
+    if bitmap == 0 {
+        return 0;
+    }
+    let cy = bitmap_size(bitmap).map_or(cx, |(_, h)| h);
+    let list = ImageList_Create(cx, cy, if mask == u32::MAX { 0 } else { 1 }, 1, grow.max(1));
+    if list == 0 {
+        delete_object(bitmap);
+        return 0;
+    }
+    let added = ImageList_AddMasked(list, bitmap, mask);
+    delete_object(bitmap);
+    if added < 0 {
+        ImageList_Destroy(list);
+        return 0;
+    }
+    list
+}
+
+extern "win64" fn ImageList_LoadImageA(
+    inst: u64,
+    name: u64,
+    cx: i32,
+    grow: i32,
+    mask: u32,
+    kind: u32,
+    flags: u32,
+) -> u64 {
+    if name < 0x10000 {
+        return ImageList_LoadImageW(inst, name, cx, grow, mask, kind, flags);
+    }
+    let Some(s) = (unsafe { path::ansi_to_string(name as *const u8) }) else { return 0 };
+    let units = wide_z(&s);
+    ImageList_LoadImageW(inst, units.as_ptr() as u64, cx, grow, mask, kind, flags)
 }
 
 extern "win64" fn ImageList_AddIcon(list: u64, _icon: u64) -> i32 {
@@ -1024,28 +1190,7 @@ extern "win64" fn ImageList_GetImageInfo(_list: u64, _index: i32, _info: u64) ->
 extern "win64" fn ImageList_GetImageRect(_list: u64, _index: i32, _rect: u64) -> i32 {
     FALSE
 }
-extern "win64" fn ImageList_LoadImageW(
-    _inst: u64,
-    _name: u64,
-    _cx: i32,
-    _grow: i32,
-    _mask: u32,
-    _type: u32,
-    _flags: u32,
-) -> u64 {
-    0
-}
-extern "win64" fn ImageList_LoadImageA(
-    _inst: u64,
-    _name: u64,
-    _cx: i32,
-    _grow: i32,
-    _mask: u32,
-    _type: u32,
-    _flags: u32,
-) -> u64 {
-    0
-}
+
 extern "win64" fn ImageList_Merge(_list1: u64, _i1: i32, _list2: u64, _i2: i32, _dx: i32, _dy: i32) -> u64 {
     0
 }
@@ -1106,8 +1251,61 @@ extern "win64" fn FlatSB_GetScrollPropPtr(_hwnd: u64, _prop: i32, _value: u64) -
 }
 
 extern "win64" fn GetEffectiveClientRect(_hwnd: u64, _rect: u64, _info: u64) {}
-extern "win64" fn DrawStatusTextW(_dc: u64, _rect: u64, _text: u64, _flags: u32) {}
-extern "win64" fn DrawStatusTextA(_dc: u64, _rect: u64, _text: u64, _flags: u32) {}
+/// DrawStatusTextW: draw the status-bar text in one line, vertically
+/// centred, through user32 DrawTextW. The sunken border is purely decorative
+/// and is not drawn.
+extern "win64" fn DrawStatusTextW(dc: u64, rect: u64, text: u64, _flags: u32) {
+    let p = user32_proc("DrawTextW");
+    if p == 0 || dc == 0 || rect == 0 || text == 0 {
+        return;
+    }
+    // SAFETY: user32 DrawTextW(HDC, LPCWSTR, int, LPRECT, UINT).
+    let draw: extern "win64" fn(u64, u64, i32, u64, u32) -> i32 = unsafe { core::mem::transmute(p) };
+    let _ = draw(dc, text, -1, rect, 0x20 | 0x4 | 0x8000); // DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX
+}
+
+extern "win64" fn DrawStatusTextA(dc: u64, rect: u64, text: u64, flags: u32) {
+    if text == 0 {
+        return;
+    }
+    let Some(s) = (unsafe { path::ansi_to_string(text as *const u8) }) else { return };
+    let units = wide_z(&s);
+    DrawStatusTextW(dc, rect, units.as_ptr() as u64, flags);
+}
+
+/// DllGetVersion for comctl32: reports version 6.10 of the common controls.
+extern "win64" fn DllGetVersion(version: *mut u8) -> u32 {
+    if version.is_null() {
+        return 0x8007_0057; // E_INVALIDARG
+    }
+    let p = version as u64;
+    // SAFETY: the caller's DLLVERSIONINFO starts with cbSize.
+    if unsafe { core::ptr::read_unaligned(version as *const u32) } != 20 {
+        return 0x8007_0057;
+    }
+    // SAFETY: the caller's 20-byte DLLVERSIONINFO.
+    unsafe {
+        core::ptr::write_unaligned((p + 4) as *mut u32, 6); // dwMajorVersion
+        core::ptr::write_unaligned((p + 8) as *mut u32, 10); // dwMinorVersion
+        core::ptr::write_unaligned((p + 12) as *mut u32, 0); // dwBuildNumber
+        core::ptr::write_unaligned((p + 16) as *mut u32, 2); // dwPlatformID (Win32 NT)
+    }
+    0
+}
+
+// Undocumented legacy names exported by comctl32: the ANSI forms.
+extern "win64" fn CreateStatusWindowLegacy(style: u32, text: *const u8, parent: u64, id: u32) -> u64 {
+    CreateStatusWindowA(style, text, parent, id)
+}
+extern "win64" fn DrawStatusTextLegacy(dc: u64, rect: u64, text: u64, flags: u32) {
+    DrawStatusTextA(dc, rect, text, flags)
+}
+extern "win64" fn PropertySheetLegacy(header: u64) -> i64 {
+    PropertySheetA(header)
+}
+extern "win64" fn CreatePropertySheetPageLegacy(page: u64) -> u64 {
+    CreatePropertySheetPageA(page)
+}
 extern "win64" fn MenuHelp(_msg: u32, _wparam: u64, _lparam: i64, _main: u64, _inst: u64, _help: u64) {}
 extern "win64" fn ShowHideMenuCtl(_hwnd: u64, _flags: u64, _info: u64) -> i32 {
     FALSE
@@ -1156,6 +1354,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         ImageList_AddIcon,
         ImageList_ReplaceIcon,
         ImageList_Destroy,
+        ImageList_Duplicate,
         ImageList_GetImageCount,
         ImageList_GetIconSize,
         ImageList_SetIconSize,
@@ -1267,7 +1466,17 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         RegisterClassNameW,
         Str_SetPtrW,
         DPA_GetSize,
+        DllGetVersion,
     ]
+    .into_iter()
+    .chain([
+        ("ImageList_LoadImage", ImageList_LoadImageA as *const () as usize as u64),
+        ("CreateStatusWindow", CreateStatusWindowLegacy as *const () as usize as u64),
+        ("DrawStatusText", DrawStatusTextLegacy as *const () as usize as u64),
+        ("PropertySheet", PropertySheetLegacy as *const () as usize as u64),
+        ("CreatePropertySheetPage", CreatePropertySheetPageLegacy as *const () as usize as u64),
+    ])
+    .collect()
 }
 
 pub fn ordinals() -> Vec<(u16, u64)> {

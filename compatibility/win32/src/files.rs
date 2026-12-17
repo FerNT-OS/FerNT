@@ -12,8 +12,8 @@ use crate::{
     kernel32::{self, fail},
     objects, path, teb,
 };
-use alloc::{string::String, vec::Vec};
-use core::sync::atomic::Ordering;
+use alloc::{collections::BTreeMap, string::String, sync::Arc, vec::Vec};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 const KNOWN_ATTRIBUTES: u32 = kernel32::FILE_ATTRIBUTE_READONLY
     | kernel32::FILE_ATTRIBUTE_HIDDEN
@@ -420,7 +420,16 @@ fn final_path_string(f: &objects::FileObj, flags: u32) -> Result<String, u32> {
     let rest = win.get(2..).unwrap_or("\\");
     match flags & 0x7 {
         0 => Ok(alloc::format!("\\\\?\\{win}")), // VOLUME_NAME_DOS
-        VOLUME_NAME_GUID => Err(ERROR_NOT_SUPPORTED),
+        VOLUME_NAME_GUID => {
+            let st = os_sys::fstat(f.fd).map_err(errno_to_win32)?;
+            // The volume GUID path of the volume holding the file, from
+            // its device id, matching GetVolumeNameForVolumeMountPointW.
+            Ok(alloc::format!(
+                "\\\\?\\Volume{{{:08x}-0000-0000-0000-{:012x}}}{rest}",
+                st.dev as u32,
+                (st.dev >> 32) & 0xFFFF_FFFF_FFFF
+            ))
+        }
         2 => Ok(path::nt_path(&win)), // VOLUME_NAME_NT
         4 => Ok(String::from(rest)),  // VOLUME_NAME_NONE
         _ => Err(ERROR_INVALID_PARAMETER),
@@ -1055,6 +1064,174 @@ extern "win64" fn GetCompressedFileSizeA(name_a: *const u8, high: *mut u32) -> u
     GetCompressedFileSizeW(w.as_ptr(), high)
 }
 
+// ---- directory change notifications ----------------------------------------------
+//
+// FerNT has no file system change notification. Like ReadDirectoryChangesW,
+// the notification handles poll their directory: a watcher thread compares
+// listings and signals the handle's event when the requested kind of entry
+// changes. FindNextChangeNotification resets the event and starts a fresh
+// baseline.
+
+type WatchListing = BTreeMap<String, (bool, u64, i64, i64, i64, u32)>;
+
+struct ChangeWatch {
+    generation: AtomicU64,
+}
+
+static CHANGE_WATCHES: os_std::sync::Mutex<BTreeMap<u64, Arc<ChangeWatch>>> = os_std::sync::Mutex::new(BTreeMap::new());
+
+fn watch_list_dir(root: &str, rel: &str, subtree: bool, depth: u32, out: &mut WatchListing) {
+    let dir = if rel.is_empty() { String::from(root) } else { alloc::format!("{root}/{}", rel.replace('\\', "/")) };
+    let Ok(entries) = os_std::fs::read_dir(&dir) else { return };
+    for e in entries {
+        let name = e.file_name();
+        let full = alloc::format!("{dir}/{name}");
+        let Ok(st) = os_sys::stat(&full) else { continue };
+        let is_dir = st.kind == fernt_abi::KIND_DIR;
+        let key = if rel.is_empty() { String::from(name) } else { alloc::format!("{rel}\\{name}") };
+        out.insert(key.clone(), (is_dir, st.size, st.mtime_ns, st.atime_ns, st.ctime_ns, kernel32::attributes(&st)));
+        if is_dir && subtree && depth < 32 {
+            watch_list_dir(root, &key, subtree, depth + 1, out);
+        }
+    }
+}
+
+fn watch_changed(old: &WatchListing, new: &WatchListing, filter: u32) -> bool {
+    const FILE_NOTIFY_CHANGE_FILE_NAME: u32 = 0x1;
+    const FILE_NOTIFY_CHANGE_DIR_NAME: u32 = 0x2;
+    const FILE_NOTIFY_CHANGE_ATTRIBUTES: u32 = 0x4;
+    const FILE_NOTIFY_CHANGE_SIZE: u32 = 0x8;
+    const FILE_NOTIFY_CHANGE_LAST_WRITE: u32 = 0x10;
+    const FILE_NOTIFY_CHANGE_LAST_ACCESS: u32 = 0x20;
+    const FILE_NOTIFY_CHANGE_CREATION: u32 = 0x40;
+    for (name, n) in new {
+        match old.get(name) {
+            None => {
+                let flag = if n.0 { FILE_NOTIFY_CHANGE_DIR_NAME } else { FILE_NOTIFY_CHANGE_FILE_NAME };
+                if filter & flag != 0 {
+                    return true;
+                }
+            }
+            Some(o) => {
+                if (filter & FILE_NOTIFY_CHANGE_SIZE != 0 && !n.0 && o.1 != n.1)
+                    || (filter & FILE_NOTIFY_CHANGE_LAST_WRITE != 0 && o.2 != n.2)
+                    || (filter & FILE_NOTIFY_CHANGE_LAST_ACCESS != 0 && o.3 != n.3)
+                    || (filter & FILE_NOTIFY_CHANGE_CREATION != 0 && o.4 != n.4)
+                    || (filter & FILE_NOTIFY_CHANGE_ATTRIBUTES != 0 && o.5 != n.5)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    for (name, o) in old {
+        if !new.contains_key(name) {
+            let flag = if o.0 { FILE_NOTIFY_CHANGE_DIR_NAME } else { FILE_NOTIFY_CHANGE_FILE_NAME };
+            if filter & flag != 0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn change_watch_thread(handle: u64, dir: String, subtree: bool, filter: u32, state: Arc<ChangeWatch>) {
+    let mut generation = state.generation.load(Ordering::Acquire);
+    let mut baseline = WatchListing::new();
+    watch_list_dir(&dir, "", subtree, 0, &mut baseline);
+    let gen_after = state.generation.load(Ordering::Acquire);
+    if gen_after != generation {
+        generation = gen_after;
+        baseline.clear();
+        watch_list_dir(&dir, "", subtree, 0, &mut baseline);
+    }
+    loop {
+        if objects::get(handle).is_none() {
+            break;
+        }
+        let current_gen = state.generation.load(Ordering::Acquire);
+        if current_gen != generation {
+            generation = current_gen;
+            baseline.clear();
+            watch_list_dir(&dir, "", subtree, 0, &mut baseline);
+        }
+        let mut current = WatchListing::new();
+        watch_list_dir(&dir, "", subtree, 0, &mut current);
+        let changed = watch_changed(&baseline, &current, filter);
+        baseline = current;
+        if changed && state.generation.load(Ordering::Acquire) == generation {
+            kernel32::set_event(handle);
+        }
+        os_std::thread::sleep(core::time::Duration::from_millis(100));
+    }
+    CHANGE_WATCHES.lock().unwrap().remove(&handle);
+}
+
+fn first_change(win: Option<String>, subtree: i32, filter: u32) -> u64 {
+    const KNOWN_FILTER: u32 = 0x17F;
+    if filter == 0 || filter & !KNOWN_FILTER != 0 {
+        return fail(ERROR_INVALID_PARAMETER, u64::MAX);
+    }
+    let Some(win) = win else { return fail(ERROR_INVALID_PARAMETER, u64::MAX) };
+    let dir = match kernel32::locate(&win) {
+        Ok((p, true)) => p,
+        Ok((_, false)) => return fail(ERROR_FILE_NOT_FOUND, u64::MAX),
+        Err(e) => return fail(e, u64::MAX),
+    };
+    match os_sys::stat(&dir) {
+        Ok(st) if st.kind == fernt_abi::KIND_DIR => {}
+        Ok(_) => return fail(ERROR_DIRECTORY, u64::MAX),
+        Err(e) => return fail(errno_to_win32(e), u64::MAX),
+    }
+    let handle = kernel32::new_event(true, false);
+    let state = Arc::new(ChangeWatch { generation: AtomicU64::new(0) });
+    CHANGE_WATCHES.lock().unwrap().insert(handle, state.clone());
+    let watcher_dir = dir;
+    let spawned = os_std::thread::Builder::new().stack_size(64 * 1024).spawn(move || {
+        change_watch_thread(handle, watcher_dir, subtree != 0, filter, state);
+    });
+    if spawned.is_err() {
+        CHANGE_WATCHES.lock().unwrap().remove(&handle);
+        kernel32::CloseHandle(handle);
+        return fail(ERROR_NOT_ENOUGH_MEMORY, u64::MAX);
+    }
+    teb::set_last_error(ERROR_SUCCESS);
+    handle
+}
+
+extern "win64" fn FindFirstChangeNotificationW(path: *const u16, subtree: i32, filter: u32) -> u64 {
+    first_change(name(path), subtree, filter)
+}
+
+extern "win64" fn FindFirstChangeNotificationA(path: *const u8, subtree: i32, filter: u32) -> u64 {
+    // SAFETY: NULL or the caller's NUL-terminated ANSI path.
+    first_change(unsafe { path::ansi_to_string(path) }, subtree, filter)
+}
+
+extern "win64" fn FindNextChangeNotification(handle: u64) -> i32 {
+    let state = match CHANGE_WATCHES.lock().unwrap().get(&handle).cloned() {
+        Some(s) => s,
+        None => return fail(ERROR_INVALID_HANDLE, 0),
+    };
+    if objects::get(handle).is_none() {
+        CHANGE_WATCHES.lock().unwrap().remove(&handle);
+        return fail(ERROR_INVALID_HANDLE, 0);
+    }
+    kernel32::reset_event(handle);
+    state.generation.fetch_add(1, Ordering::AcqRel);
+    1
+}
+
+extern "win64" fn FindCloseChangeNotification(handle: u64) -> i32 {
+    if CHANGE_WATCHES.lock().unwrap().remove(&handle).is_none() {
+        return fail(ERROR_INVALID_HANDLE, 0);
+    }
+    if kernel32::CloseHandle(handle) == 0 {
+        return fail(ERROR_INVALID_HANDLE, 0);
+    }
+    1
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         AreFileApisANSI,
@@ -1090,5 +1267,9 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         SetFileTime,
         GetFileInformationByHandleEx,
         SetFileInformationByHandle,
+        FindFirstChangeNotificationW,
+        FindFirstChangeNotificationA,
+        FindNextChangeNotification,
+        FindCloseChangeNotification,
     ]
 }

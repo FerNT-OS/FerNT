@@ -36,6 +36,7 @@ pub(crate) mod dialogs;
 mod extra;
 mod gdi;
 mod keyboard;
+mod more;
 mod palette;
 pub(crate) use gdi::GetObjectW32;
 use gdi::{Bitmap, GdiPath, Region, Xform};
@@ -192,6 +193,11 @@ struct Win {
     z: u64,
     /// Scroll positions for SB_HORZ, SB_VERT and SB_CTL.
     scroll_pos: [i32; 3],
+    /// Scroll ranges, pages and visibility for the same three bars.
+    scroll_min: [i32; 3],
+    scroll_max: [i32; 3],
+    scroll_page: [u32; 3],
+    scroll_show: [bool; 3],
 }
 
 impl Win {
@@ -1787,6 +1793,10 @@ fn create_window(
                 menu: if style & WS_CHILD == 0 && g.menus.contains_key(&menu) { menu } else { 0 },
                 z: next_z(),
                 scroll_pos: [0; 3],
+                scroll_min: [0; 3],
+                scroll_max: [0; 3],
+                scroll_page: [0; 3],
+                scroll_show: [true; 3],
             },
         );
         Ok(hwnd)
@@ -5655,14 +5665,8 @@ extern "win64" fn DrawFocusRect(dc: u64, r: *const i32) -> Bool {
     .map_or(FALSE, |_| TRUE)
 }
 
-/// Keyboard navigation (TAB, arrows, mnemonics) of dialog boxes is not
-/// implemented: no message is consumed, so the caller dispatches every
-/// message itself. Only the window handle is validated.
 extern "win64" fn IsDialogMessageW(dialog: u64, msg: *const u8) -> Bool {
-    if msg.is_null() || with(|g| !g.windows.contains_key(&dialog)) {
-        return fail(ERROR_INVALID_WINDOW_HANDLE, FALSE);
-    }
-    FALSE
+    more::is_dialog_message_w(dialog, msg)
 }
 
 // ---- fonts and text -----------------------------------------------------------------
@@ -7502,8 +7506,8 @@ extern "win64" fn FindWindowW(class: *const u16, title: *const u16) -> u64 {
     })
 }
 
-extern "win64" fn FindWindowExW(_parent: u64, _after: u64, class: *const u16, title: *const u16) -> u64 {
-    FindWindowW(class, title)
+extern "win64" fn FindWindowExW(parent: u64, after: u64, class: *const u16, title: *const u16) -> u64 {
+    more::find_window_ex_w(parent, after, class, title)
 }
 
 // ---- displays ----------------------------------------------------------------------------
@@ -10108,6 +10112,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
     .chain(client::exports())
     .chain(extra::exports())
     .chain(cefui::exports())
+    .chain(more::exports())
     .collect()
 }
 

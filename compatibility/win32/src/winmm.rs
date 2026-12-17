@@ -9,6 +9,7 @@ use alloc::{collections::BTreeMap, vec::Vec};
 use os_std::sync::Mutex;
 
 mod mixer;
+mod play;
 
 const TIMERR_NOERROR: u32 = 0;
 const TIMERR_NOCANDO: u32 = 97;
@@ -22,7 +23,6 @@ const TIME_PERIODIC: u32 = 0x0001;
 const TIME_CALLBACK_EVENT_SET: u32 = 0x0010;
 const TIME_CALLBACK_EVENT_PULSE: u32 = 0x0020;
 const TIME_KILL_SYNCHRONOUS: u32 = 0x0100;
-const SND_PURGE: u32 = 0x40;
 
 /// Outstanding timeBeginPeriod requests by period.
 static PERIODS: Mutex<BTreeMap<u32, u32>> = Mutex::new(BTreeMap::new());
@@ -66,35 +66,24 @@ extern "win64" fn timeGetDevCaps(caps: *mut u32, size: u32) -> u32 {
     TIMERR_NOERROR
 }
 
-/// FerNT has no sound output: stopping (no sound, or SND_PURGE) succeeds and
-/// every sound fails to play, as when Windows cannot find or open it.
-extern "win64" fn PlaySoundW(sound: *const u16, _module: u64, flags: u32) -> i32 {
-    (sound.is_null() || flags & SND_PURGE != 0) as i32
+extern "win64" fn PlaySoundW(sound: *const u16, module: u64, flags: u32) -> i32 {
+    play::play_sound_w(sound, module, flags)
 }
 
 extern "win64" fn PlaySoundA(sound: *const u8, module: u64, flags: u32) -> i32 {
-    PlaySoundW(sound as *const u16, module, flags)
+    play::play_sound_a(sound, module, flags)
 }
 
 extern "win64" fn PlaySound(sound: *const u8, module: u64, flags: u32) -> i32 {
     PlaySoundA(sound, module, flags)
 }
 
-const SND_ASYNC: u32 = 0x1;
-const SND_PURGE_SOUND: u32 = 0x40;
-
 extern "win64" fn sndPlaySoundW(sound: *const u16, flags: u32) -> i32 {
-    // Memory playback, synchronous or asynchronous, is still output.
-    if sound.is_null() || flags & SND_PURGE_SOUND != 0 {
-        1
-    } else {
-        let _ = SND_ASYNC;
-        0
-    }
+    play::snd_play_sound_w(sound, flags)
 }
 
 extern "win64" fn sndPlaySoundA(sound: *const u8, flags: u32) -> i32 {
-    sndPlaySoundW(sound as *const u16, flags)
+    play::snd_play_sound_a(sound, flags)
 }
 
 /// timeGetSystemTime returns the monotonic clock in milliseconds.
@@ -2094,6 +2083,35 @@ mod tests {
         assert_eq!(midi_length(0xC0), Some(1)); // program change
         assert_eq!(midi_length(0xF0), None); // sysex start
         assert_eq!(midi_length(0xF8), Some(0));
+    }
+
+    #[test]
+    fn wav_parser_accepts_pcm_and_extensible() {
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36u32 + 8).to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+        wav.extend_from_slice(&22050u32.to_le_bytes());
+        wav.extend_from_slice(&44100u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&8u32.to_le_bytes());
+        for i in 0..4u16 {
+            wav.extend_from_slice(&(i * 100).to_le_bytes());
+        }
+        let parsed = play::parse_wav(&wav).expect("PCM WAV parses");
+        assert_eq!(parsed.format.rate, 22050);
+        assert_eq!(parsed.format.channels, 1);
+        assert_eq!(parsed.format.bits, 16);
+        assert_eq!(parsed.data.len(), 8);
+        assert!(play::parse_wav(&wav[..20]).is_none());
+        wav[0] = b'X';
+        assert!(play::parse_wav(&wav).is_none());
     }
 
     #[test]

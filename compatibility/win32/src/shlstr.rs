@@ -1005,15 +1005,56 @@ extern "win64" fn PathIsDirectoryA(p: *const u8) -> i32 {
     PathIsDirectoryW(unsafe { widen(p) }.as_ptr())
 }
 
+extern "win64" fn PathFileExistsW(p: *const u16) -> i32 {
+    if p.is_null() {
+        return 0;
+    }
+    // SAFETY: the caller's NUL-terminated path.
+    let Some(win) = (unsafe { crate::path::wide_to_string(p) }) else { return 0 };
+    matches!(kernel32::locate(&win), Ok((_, true))) as i32
+}
+
 extern "win64" fn PathFileExistsA(p: *const u8) -> i32 {
     if p.is_null() {
         return 0;
     }
     // SAFETY: the caller's NUL-terminated path.
     let wide = unsafe { widen(p) };
-    // SAFETY: a NUL-terminated name.
-    let Some(win) = (unsafe { crate::path::wide_to_string(wide.as_ptr()) }) else { return 0 };
-    matches!(kernel32::locate(&win), Ok((_, true))) as i32
+    PathFileExistsW(wide.as_ptr())
+}
+
+extern "win64" fn PathFileExistsAndAttributesW(p: *const u16, attrs: *mut u32) -> i32 {
+    const INVALID_FILE_ATTRIBUTES: u32 = 0xffff_ffff;
+    if !attrs.is_null() {
+        unsafe { *attrs = INVALID_FILE_ATTRIBUTES };
+    }
+    if p.is_null() {
+        return 0;
+    }
+    let Some(win) = (unsafe { crate::path::wide_to_string(p) }) else { return 0 };
+    match kernel32::locate(&win) {
+        Ok((path, true)) => match os_sys::stat(&path) {
+            Ok(st) => {
+                if !attrs.is_null() {
+                    unsafe { *attrs = kernel32::attributes(&st) };
+                }
+                1
+            }
+            Err(_) => 0,
+        },
+        _ => 0,
+    }
+}
+
+extern "win64" fn PathFileExistsAndAttributesA(p: *const u8, attrs: *mut u32) -> i32 {
+    if p.is_null() {
+        if !attrs.is_null() {
+            unsafe { *attrs = 0xffff_ffff };
+        }
+        return 0;
+    }
+    let wide = unsafe { widen(p) };
+    PathFileExistsAndAttributesW(wide.as_ptr(), attrs)
 }
 
 extern "win64" fn PathFindFileNameA(p: *const u8) -> *const u8 {
@@ -3525,12 +3566,12 @@ extern "win64" fn SHRegGetValueW(
     hkey: u64,
     sub: *const u16,
     value: *const u16,
-    _flags: u32,
+    flags: u32,
     kind: *mut u32,
     data: *mut u8,
     size: *mut u32,
 ) -> u32 {
-    SHGetValueW(hkey, sub, value, kind, data, size)
+    crate::registry::RegGetValueW(hkey, sub, value, flags, kind, data, size)
 }
 
 extern "win64" fn SHRegGetValueA(
@@ -3607,7 +3648,10 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         PathIsUNCA,
         PathIsURLA,
         PathIsDirectoryA,
+        PathFileExistsW,
         PathFileExistsA,
+        PathFileExistsAndAttributesW,
+        PathFileExistsAndAttributesA,
         PathFindFileNameA,
         PathFindExtensionA,
         PathGetArgsA,

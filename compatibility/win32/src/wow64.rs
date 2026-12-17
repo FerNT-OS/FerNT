@@ -1360,6 +1360,16 @@ fn host_override(symbol: &str) -> Option<u64> {
         "select" => Some(layouts::select32 as *const () as u64),
         "__WSAFDIsSet" => Some(layouts::WSAFDIsSet32 as *const () as u64),
         "WSAStartup" => Some(layouts::WSAStartup32 as *const () as u64),
+        "InternetCrackUrlW" => Some(layouts::InternetCrackUrlW32 as *const () as u64),
+        "InternetCrackUrlA" => Some(layouts::InternetCrackUrlA32 as *const () as u64),
+        "HttpSendRequestExW" => Some(layouts::HttpSendRequestExW32 as *const () as u64),
+        "HttpSendRequestExA" => Some(layouts::HttpSendRequestExA32 as *const () as u64),
+        "InternetReadFileExW" => Some(layouts::InternetReadFileExW32 as *const () as u64),
+        "InternetReadFileExA" => Some(layouts::InternetReadFileExA32 as *const () as u64),
+        "CryptProtectData" => Some(layouts::CryptProtectData32 as *const () as u64),
+        "CryptUnprotectData" => Some(layouts::CryptUnprotectData32 as *const () as u64),
+        "GetAddrInfoW" => Some(layouts::GetAddrInfoW32 as *const () as u64),
+        "FreeAddrInfoW" => Some(layouts::FreeAddrInfoW32 as *const () as u64),
         _ => None,
     }
 }
@@ -1382,6 +1392,15 @@ fn host_needs_original(symbol: &str) -> bool {
             | "ZwWaitForMultipleObjects"
             | "WSAWaitForMultipleEvents"
             | "GetMenuBarInfo"
+            | "InternetCrackUrlW"
+            | "InternetCrackUrlA"
+            | "HttpSendRequestExW"
+            | "HttpSendRequestExA"
+            | "InternetReadFileExW"
+            | "InternetReadFileExA"
+            | "CryptProtectData"
+            | "CryptUnprotectData"
+            | "GetAddrInfoW"
     )
 }
 

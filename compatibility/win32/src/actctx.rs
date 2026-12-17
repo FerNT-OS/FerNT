@@ -19,6 +19,7 @@ const ERROR_SECTION_NOT_FOUND: u32 = 1515;
 const ERROR_NOT_SUPPORTED: u32 = 50;
 const DEACTIVATE_FORCE_EARLY: u32 = 1;
 const ACTCTX_FLAG_RESOURCE_NAME_VALID: u32 = 0x0000_0008;
+const ACTCTX_FLAG_HMODULE_VALID: u32 = 0x0000_0080;
 
 struct Context {
     refs: u32,
@@ -27,10 +28,46 @@ struct Context {
     assembly_dir: Option<String>,
     resource_name: Option<String>,
     application_name: Option<String>,
-    module_name: Option<String>,
     hmodule: u64,
-    manifest: Vec<u8>,
     manifest_path: Option<String>,
+    runlevel: u32,
+    ui_access: u32,
+}
+
+/// Reads the requestedExecutionLevel element of a manifest (UTF-8 or
+/// UTF-16LE) into ACTCTX_REQUESTED_RUN_LEVEL and the UiAccess flag.
+fn manifest_runlevel(manifest: &[u8]) -> (u32, u32) {
+    let text: String = if manifest.starts_with(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = manifest[2..].chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(manifest).into_owned()
+    };
+    let Some(at) = text.find("requestedExecutionLevel") else { return (0, 0) };
+    let tail = &text[at..];
+    let Some(end) = tail.find('>') else { return (0, 0) };
+    let tag = &tail[..end];
+    let attr = |name: &str| -> Option<&str> {
+        let p = tag.find(name)? + name.len();
+        let rest = tag[p..].trim_start().strip_prefix('=')?.trim_start();
+        let quote = rest.chars().next()?;
+        if quote != '"' && quote != '\'' {
+            return None;
+        }
+        let body = &rest[quote.len_utf8()..];
+        body.find(quote).map(|e| &body[..e])
+    };
+    let level = match attr("level") {
+        Some("asInvoker") => 1,
+        Some("highestAvailable") => 2,
+        Some("requireAdministrator") => 3,
+        _ => 0,
+    };
+    let ui = match attr("uiAccess") {
+        Some(v) if v.eq_ignore_ascii_case("true") => 1,
+        _ => 0,
+    };
+    (level, ui)
 }
 
 struct State {
@@ -81,10 +118,6 @@ fn write_ptr(out: *mut u8, value: u64, narrow: bool) -> bool {
         }
     }
     true
-}
-
-fn read_size(ptr: *mut u8, narrow: bool) -> bool {
-    ptr.is_null() || narrow && unsafe { core::ptr::read_unaligned(ptr as *const u32) != 0 }
 }
 
 fn write_size(out: *mut u8, value: usize, narrow: bool) {
@@ -155,16 +188,19 @@ fn create_context(wide: bool, ptr: *const u8) -> u64 {
     }
     let nar = narrow();
     let cb_size = unsafe { core::ptr::read_unaligned(ptr as *const u32) } as usize;
-    let (flags, src_off, asm_off, res_off, app_off, mod_off, hm_off, min_size) = if nar {
-        (unsafe { core::ptr::read_unaligned(ptr.add(4) as *const u32) }, 8, 16, 20, 24, 28, 32, 36)
+    // ACTCTXW/A: cbSize, dwFlags, lpSource, wProcessorArchitecture, wLangId,
+    // lpAssemblyDirectory, lpResourceName, lpApplicationName, hModule.
+    let (flags, src_off, asm_off, res_off, app_off, hm_off, min_size) = if nar {
+        (unsafe { core::ptr::read_unaligned(ptr.add(4) as *const u32) }, 8, 16, 20, 24, 28, 32)
     } else {
-        (unsafe { core::ptr::read_unaligned(ptr.add(4) as *const u32) }, 8, 24, 32, 40, 48, 56, 64)
+        (unsafe { core::ptr::read_unaligned(ptr.add(4) as *const u32) }, 8, 24, 32, 40, 48, 56)
     };
-    if cb_size < min_size.min(36) {
+    if cb_size < min_size {
         return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE);
     }
+    let ptr_width = if nar { 4 } else { 8 };
     let str_at = |off: usize| -> Option<String> {
-        if cb_size < off + if nar { 4 } else { 8 } {
+        if cb_size < off + ptr_width {
             return None;
         }
         let p = read_ptr(ptr, off, nar);
@@ -179,19 +215,61 @@ fn create_context(wide: bool, ptr: *const u8) -> u64 {
     };
     let source = str_at(src_off);
     let assembly_dir = str_at(asm_off);
-    let resource_name = if flags & ACTCTX_FLAG_RESOURCE_NAME_VALID != 0 || cb_size >= res_off + if nar { 4 } else { 8 }
-    {
-        str_at(res_off)
+    let raw_res = if cb_size >= res_off + ptr_width { read_ptr(ptr, res_off, nar) } else { 0 };
+    let resource_valid = flags & ACTCTX_FLAG_RESOURCE_NAME_VALID != 0 && raw_res != 0;
+    let resource_name = if resource_valid && raw_res >= 0x10000 {
+        if wide {
+            wide_at(raw_res)
+        } else {
+            ansi_at(raw_res)
+        }
     } else {
         None
     };
     let application_name = str_at(app_off);
-    let module_name = str_at(mod_off);
-    let hmodule = if cb_size >= hm_off + if nar { 4 } else { 8 } { read_ptr(ptr, hm_off, nar) } else { 0 };
+    let hmodule = if cb_size >= hm_off + ptr_width { read_ptr(ptr, hm_off, nar) } else { 0 };
     let exe_dir = application_name
         .as_deref()
         .and_then(|p| p.rsplit_once('/').map(|(d, _)| d).or_else(|| p.rsplit_once('\\').map(|(d, _)| d)));
-    let (manifest, manifest_path) = read_manifest(&source, &assembly_dir, exe_dir);
+    let (manifest, manifest_path) = if resource_valid {
+        let rid = if raw_res < 0x10000 {
+            crate::loader::ResId::Id(raw_res as u16)
+        } else {
+            let Some(text) = (if wide { wide_at(raw_res) } else { ansi_at(raw_res) }) else {
+                return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE);
+            };
+            crate::loader::ResId::Name(text.encode_utf16().collect())
+        };
+        if flags & ACTCTX_FLAG_HMODULE_VALID != 0 {
+            match crate::loader::resource_data(hmodule, &crate::loader::ResId::Id(24), &rid) {
+                Ok(data) => (data, None),
+                Err(e) => return fail(e, INVALID_HANDLE_VALUE),
+            }
+        } else if let Some(src) = source.as_deref() {
+            // lpSource naming an EXE/DLL file: read RT_MANIFEST directly
+            // from that PE image instead of the running executable.
+            let path = crate::kernel32::locate(src.trim_matches('"')).ok().map(|(p, _)| p);
+            let data = path.and_then(|p| os_std::fs::read(&p).ok()).and_then(|bytes| {
+                let pe = fernt_pe::PeFile::parse_any(&bytes).ok()?;
+                match &rid {
+                    crate::loader::ResId::Id(id) => pe.resource(24, Some(*id), None).ok().flatten().map(|d| d.to_vec()),
+                    crate::loader::ResId::Name(_) => None,
+                }
+            });
+            match data {
+                Some(data) => (data, None),
+                None => return fail(1812, INVALID_HANDLE_VALUE),
+            }
+        } else {
+            match crate::loader::resource_data(0, &crate::loader::ResId::Id(24), &rid) {
+                Ok(data) => (data, None),
+                Err(e) => return fail(e, INVALID_HANDLE_VALUE),
+            }
+        }
+    } else {
+        read_manifest(&source, &assembly_dir, exe_dir)
+    };
+    let (runlevel, ui_access) = manifest_runlevel(&manifest);
     let mut state = STATE.lock().unwrap();
     while state.contexts.contains_key(&state.next_handle) {
         state.next_handle = state.next_handle.wrapping_add(4).max(0x4000_0000);
@@ -207,10 +285,10 @@ fn create_context(wide: bool, ptr: *const u8) -> u64 {
             assembly_dir,
             resource_name,
             application_name,
-            module_name,
             hmodule,
-            manifest,
             manifest_path,
+            runlevel,
+            ui_access,
         },
     );
     crate::teb::set_last_error(0);
@@ -320,6 +398,11 @@ extern "win64" fn GetCurrentActCtx(out: *mut u8) -> i32 {
                     break candidate;
                 }
             };
+            // The process manifest is normally RT_MANIFEST resource 1 of the
+            // executable; parse it so QueryActCtxW reports the real runlevel.
+            let manifest = crate::loader::resource_data(0, &crate::loader::ResId::Id(24), &crate::loader::ResId::Id(1))
+                .unwrap_or_default();
+            let (runlevel, ui_access) = manifest_runlevel(&manifest);
             state.contexts.insert(
                 h,
                 Context {
@@ -329,10 +412,10 @@ extern "win64" fn GetCurrentActCtx(out: *mut u8) -> i32 {
                     assembly_dir: None,
                     resource_name: None,
                     application_name: None,
-                    module_name: None,
                     hmodule: 0,
-                    manifest: Vec::new(),
                     manifest_path: None,
+                    runlevel,
+                    ui_access,
                 },
             );
             state.default_context = Some(h);
@@ -360,10 +443,10 @@ extern "win64" fn QueryActCtxW(
     written_out: *mut u8,
 ) -> i32 {
     let nar = narrow();
-    let (handle, manifest_len) = {
+    let (handle, manifest_path, runlevel, ui_access) = {
         let state = STATE.lock().unwrap();
         match state.contexts.get(&h) {
-            Some(ctx) => (h, ctx.manifest.len()),
+            Some(ctx) => (h, ctx.manifest_path.clone().or_else(|| ctx.source.clone()), ctx.runlevel, ctx.ui_access),
             None => return fail(ERROR_INVALID_HANDLE, 0),
         }
     };
@@ -384,16 +467,72 @@ extern "win64" fn QueryActCtxW(
             }
             1
         }
+        // ActivationContextDetailedInformation: no assemblies; the root
+        // manifest path (when known) follows the fixed structure.
+        2 => {
+            let header = if nar { 48 } else { 64 };
+            let path: Vec<u16> = manifest_path
+                .as_deref()
+                .map(|p| p.encode_utf16().chain(core::iter::once(0)).collect())
+                .unwrap_or_default();
+            let path_bytes = path.len() * 2;
+            let size = header + path_bytes;
+            write_size(written_out, size, nar);
+            if buffer.is_null() || cb < size {
+                return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+            }
+            // SAFETY: buffer holds at least size bytes; header offsets are
+            // the DWORD fields followed by three pointer-sized fields.
+            unsafe {
+                core::ptr::write_bytes(buffer, 0, size);
+                let put = |o: usize, v: u32| core::ptr::write_unaligned(buffer.add(o) as *mut u32, v);
+                put(0, 0);
+                put(4, 1);
+                put(8, 0);
+                if !path.is_empty() {
+                    put(12, 1);
+                    put(16, path.len() as u32);
+                    let at = header;
+                    core::ptr::copy_nonoverlapping(path.as_ptr() as *const u8, buffer.add(at), path_bytes);
+                    if !write_ptr(buffer.add(if nar { 36 } else { 40 }), (buffer as u64) + at as u64, nar) {
+                        return fail(ERROR_INVALID_PARAMETER, 0);
+                    }
+                }
+            }
+            1
+        }
+        // RunlevelInformationInActivationContext:
+        // ACTCTX_RUN_LEVEL_INFORMATION { ulFlags, RequestedExecutionLevel, UiAccess }.
+        5 => {
+            let size = 12;
+            write_size(written_out, size, nar);
+            if buffer.is_null() || cb < size {
+                return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+            }
+            // SAFETY: buffer holds at least 12 bytes.
+            unsafe {
+                core::ptr::write_bytes(buffer, 0, size);
+                core::ptr::write_unaligned(buffer as *mut u32, 0);
+                core::ptr::write_unaligned(buffer.add(4) as *mut u32, runlevel);
+                core::ptr::write_unaligned(buffer.add(8) as *mut u32, ui_access);
+            }
+            1
+        }
+        // CompatibilityInformationInActivationContext: no compatibility
+        // elements, so only ElementCount (0) is returned.
+        6 => {
+            let size = 4;
+            write_size(written_out, size, nar);
+            if buffer.is_null() || cb < size {
+                return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+            }
+            // SAFETY: buffer holds at least 4 bytes.
+            unsafe { core::ptr::write_unaligned(buffer as *mut u32, 0) };
+            1
+        }
         // ActivationContextManifestResourceName: return the manifest source string.
         7 => {
-            let text = {
-                let state = STATE.lock().unwrap();
-                state
-                    .contexts
-                    .get(&h)
-                    .and_then(|c| c.manifest_path.clone().or_else(|| c.source.clone()))
-                    .unwrap_or_default()
-            };
+            let text = manifest_path.unwrap_or_default();
             let units: Vec<u16> = text.encode_utf16().chain(core::iter::once(0)).collect();
             let bytes = units.len() * 2;
             write_size(written_out, bytes, nar);
@@ -402,26 +541,6 @@ extern "win64" fn QueryActCtxW(
             }
             // SAFETY: buffer has bytes length.
             unsafe { core::ptr::copy_nonoverlapping(units.as_ptr() as *const u8, buffer, bytes) };
-            1
-        }
-        // ActivationContextDetailedInformation: only report zero assemblies and manifest size.
-        2 => {
-            let size = if nar { 24 } else { 48 };
-            write_size(written_out, size, nar);
-            if buffer.is_null() || cb < size {
-                return fail(ERROR_INSUFFICIENT_BUFFER, 0);
-            }
-            // SAFETY: zero the fixed output header.
-            unsafe { core::ptr::write_bytes(buffer, 0, size) };
-            unsafe {
-                if nar {
-                    core::ptr::write_unaligned(buffer.add(0) as *mut u32, 1);
-                    core::ptr::write_unaligned(buffer.add(4) as *mut u32, manifest_len as u32);
-                } else {
-                    core::ptr::write_unaligned(buffer.add(0) as *mut u32, 1);
-                    core::ptr::write_unaligned(buffer.add(4) as *mut u32, manifest_len as u32);
-                }
-            }
             1
         }
         _ => fail(ERROR_INVALID_PARAMETER, 0),
@@ -475,15 +594,35 @@ extern "win64" fn FindActCtxSectionGuid(
     fail(ERROR_SECTION_NOT_FOUND, 0)
 }
 
+extern "win64" fn AddRefActCtxWorker(h: u64) {
+    AddRefActCtx(h)
+}
+
+extern "win64" fn ReleaseActCtxWorker(h: u64) {
+    ReleaseActCtx(h)
+}
+
+extern "win64" fn ActivateActCtxWorker(h: u64, cookie_out: *mut u8) -> i32 {
+    ActivateActCtx(h, cookie_out)
+}
+
+extern "win64" fn DeactivateActCtxWorker(flags: u32, cookie: u64) -> i32 {
+    DeactivateActCtx(flags, cookie)
+}
+
 pub fn kernel32_exports() -> Vec<(&'static str, u64)> {
     alloc::vec![
         ("CreateActCtxW", CreateActCtxW as *const () as u64),
         ("CreateActCtxA", CreateActCtxA as *const () as u64),
         ("AddRefActCtx", AddRefActCtx as *const () as u64),
         ("ReleaseActCtx", ReleaseActCtx as *const () as u64),
+        ("AddRefActCtxWorker", AddRefActCtxWorker as *const () as u64),
+        ("ReleaseActCtxWorker", ReleaseActCtxWorker as *const () as u64),
         ("ZombifyActCtx", ZombifyActCtx as *const () as u64),
         ("ActivateActCtx", ActivateActCtx as *const () as u64),
         ("DeactivateActCtx", DeactivateActCtx as *const () as u64),
+        ("ActivateActCtxWorker", ActivateActCtxWorker as *const () as u64),
+        ("DeactivateActCtxWorker", DeactivateActCtxWorker as *const () as u64),
         ("GetCurrentActCtx", GetCurrentActCtx as *const () as u64),
         ("QueryActCtxW", QueryActCtxW as *const () as u64),
         ("QueryActCtxSettingsW", QueryActCtxSettingsW as *const () as u64),

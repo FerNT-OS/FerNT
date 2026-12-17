@@ -30,6 +30,10 @@ const NTE_INVALID_PARAMETER: SecStatus = 0x8009_0027;
 const NTE_BUFFER_TOO_SMALL: SecStatus = 0x8009_0028;
 const NTE_NOT_SUPPORTED: SecStatus = 0x8009_0029;
 const NTE_FAIL: SecStatus = 0x8009_0020;
+const NTE_BAD_FLAGS: SecStatus = 0x8009_0009;
+const NTE_NO_MEMORY: SecStatus = 0x8009_000e;
+const NTE_NO_MORE_ITEMS: SecStatus = 0x8009_002a;
+const NCRYPT_SILENT_FLAG: u32 = 0x40;
 const NCRYPT_PAD_PKCS1_FLAG: u32 = 0x2;
 const NCRYPT_PAD_OAEP_FLAG: u32 = 0x4;
 /// An unknown provider name: Windows answers with this NTSTATUS.
@@ -1437,6 +1441,213 @@ extern "win64" fn NCryptDeriveKey(
     derive_key(secret, &kdf, out, cap, result, flags)
 }
 
+// ---- enumeration and handle queries -------------------------------------------------------------
+
+const NCRYPT_ASYMMETRIC_ENCRYPTION_INTERFACE: u32 = 3;
+const NCRYPT_SECRET_AGREEMENT_INTERFACE: u32 = 4;
+const NCRYPT_SIGNATURE_INTERFACE: u32 = 5;
+const NCRYPT_ASYMMETRIC_ENCRYPTION_OPERATION: u32 = 0x4;
+const NCRYPT_SECRET_AGREEMENT_OPERATION: u32 = 0x8;
+const NCRYPT_SIGNATURE_OPERATION: u32 = 0x10;
+
+/// NCryptIsKeyHandle: whether `h` is a key handle (provider and secret
+/// handles answer FALSE).
+extern "win64" fn NCryptIsKeyHandle(h: u64) -> i32 {
+    matches!(OBJECTS.lock().unwrap().get(&h), Some(Object::Key(_))) as i32
+}
+
+/// NCryptFreeBuffer: frees enumeration buffers and provider/key names.
+extern "win64" fn NCryptFreeBuffer(buffer: *mut u8) -> SecStatus {
+    if !buffer.is_null() {
+        crate::kernel32::heap_free(buffer as u64);
+    }
+    0
+}
+
+/// The KSP's algorithms: (name, interface class, operation mask).
+fn alg_classes(a: Algo) -> (u32, u32) {
+    match a {
+        Algo::Rsa => (
+            NCRYPT_ASYMMETRIC_ENCRYPTION_INTERFACE,
+            NCRYPT_ASYMMETRIC_ENCRYPTION_OPERATION | NCRYPT_SIGNATURE_OPERATION,
+        ),
+        Algo::EcdsaP256 | Algo::EcdsaP384 => (NCRYPT_SIGNATURE_INTERFACE, NCRYPT_SIGNATURE_OPERATION),
+        Algo::EcdhP256 | Algo::EcdhP384 => (NCRYPT_SECRET_AGREEMENT_INTERFACE, NCRYPT_SECRET_AGREEMENT_OPERATION),
+    }
+}
+
+/// NCryptEnumStorageProviders: FerNT has the software key storage
+/// provider.
+extern "win64" fn NCryptEnumStorageProviders(count: *mut u32, list: *mut *mut u8, flags: u32) -> SecStatus {
+    if count.is_null() || list.is_null() {
+        return NTE_INVALID_PARAMETER;
+    }
+    if flags & !NCRYPT_SILENT_FLAG != 0 {
+        return NTE_BAD_FLAGS;
+    }
+    const COMMENT: &str = "Microsoft Software Key Storage Provider";
+    let name: Vec<u16> = KSP_NAME.encode_utf16().chain(core::iter::once(0)).collect();
+    let comment: Vec<u16> = COMMENT.encode_utf16().chain(core::iter::once(0)).collect();
+    let total = 16 + name.len() * 2 + comment.len() * 2;
+    let Some(base) = crate::kernel32::heap_alloc(total, true) else { return NTE_NO_MEMORY };
+    let mut at = base + 16;
+    // SAFETY: fresh block; write NCryptProviderName { pszName, pszComment }
+    // and the two strings after it.
+    unsafe {
+        core::ptr::write_unaligned(base as *mut u64, at);
+        core::ptr::copy_nonoverlapping(name.as_ptr() as *const u8, at as *mut u8, name.len() * 2);
+        at += (name.len() * 2) as u64;
+        core::ptr::write_unaligned((base + 8) as *mut u64, at);
+        core::ptr::copy_nonoverlapping(comment.as_ptr() as *const u8, at as *mut u8, comment.len() * 2);
+        *count = 1;
+        *list = base as *mut u8;
+    }
+    0
+}
+
+/// NCryptEnumAlgorithms: algorithms of the software KSP matching the
+/// requested operation mask.
+extern "win64" fn NCryptEnumAlgorithms(
+    provider: u64,
+    alg_operations: u32,
+    count: *mut u32,
+    list: *mut *mut u8,
+    flags: u32,
+) -> SecStatus {
+    if !is_provider(provider) {
+        return NTE_INVALID_HANDLE;
+    }
+    if count.is_null() || list.is_null() {
+        return NTE_INVALID_PARAMETER;
+    }
+    if flags & !NCRYPT_SILENT_FLAG != 0 {
+        return NTE_BAD_FLAGS;
+    }
+    let chosen: Vec<Algo> =
+        Algo::ALL.into_iter().filter(|&a| alg_operations == 0 || alg_classes(a).1 & alg_operations != 0).collect();
+    let entry_size = 24usize;
+    let strings: usize = chosen.iter().map(|a| (a.name().len() + 1) * 2).sum();
+    let Some(base) = crate::kernel32::heap_alloc(entry_size * chosen.len() + strings, true) else {
+        return NTE_NO_MEMORY;
+    };
+    let mut at = entry_size * chosen.len();
+    for (i, algo) in chosen.iter().enumerate() {
+        let e = base + (i * entry_size) as u64;
+        let (class, ops) = alg_classes(*algo);
+        let units: Vec<u16> = algo.name().encode_utf16().chain(core::iter::once(0)).collect();
+        // SAFETY: fresh block; entry and name offsets are in bounds.
+        unsafe {
+            core::ptr::write_unaligned(e as *mut u64, base + at as u64);
+            core::ptr::write_unaligned((e + 8) as *mut u32, class);
+            core::ptr::write_unaligned((e + 12) as *mut u32, ops);
+            core::ptr::write_unaligned((e + 16) as *mut u32, 0);
+            core::ptr::copy_nonoverlapping(units.as_ptr() as *const u8, (base + at as u64) as *mut u8, units.len() * 2);
+        }
+        at += units.len() * 2;
+    }
+    // SAFETY: caller's out pointers.
+    unsafe {
+        *count = chosen.len() as u32;
+        *list = base as *mut u8;
+    }
+    0
+}
+
+const ENUM_MAGIC: u64 = 0x4e43_4b45_4e55_4d31;
+
+/// The persisted keys in one scope: (name, algorithm), sorted by name.
+fn persisted_keys(machine: bool) -> Vec<(String, Algo)> {
+    let mut keys = Vec::new();
+    let Ok(entries) = os_std::fs::read_dir(key_dir(machine)) else { return keys };
+    for entry in entries {
+        let file = entry.file_name();
+        let Some(hex) = file.strip_suffix(".key") else { continue };
+        if hex.len() < 2 || hex.len() % 2 != 0 {
+            continue;
+        }
+        let bytes: Option<Vec<u8>> =
+            (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok()).collect();
+        let Some(name) = bytes.and_then(|b| String::from_utf8(b).ok()) else { continue };
+        let Ok(data) = os_std::fs::read(entry.path()) else { continue };
+        if data.len() < 9 || &data[..8] != FILE_MAGIC {
+            continue;
+        }
+        let Some(algo) = Algo::ALL.get(data[8] as usize).copied() else { continue };
+        keys.push((name, algo));
+    }
+    keys.sort_by(|a, b| a.0.cmp(&b.0));
+    keys
+}
+
+/// NCryptEnumKeys: one persisted key per call, with an opaque heap state
+/// freed by NCryptFreeBuffer.
+extern "win64" fn NCryptEnumKeys(
+    provider: u64,
+    scope: *const u16,
+    out_name: *mut *mut u8,
+    enum_state: *mut *mut u8,
+    flags: u32,
+) -> SecStatus {
+    if !is_provider(provider) {
+        return NTE_INVALID_HANDLE;
+    }
+    if !scope.is_null() || out_name.is_null() || enum_state.is_null() {
+        return NTE_INVALID_PARAMETER;
+    }
+    if flags & !(NCRYPT_MACHINE_KEY_FLAG | NCRYPT_SILENT_FLAG) != 0 {
+        return NTE_BAD_FLAGS;
+    }
+    let machine = flags & NCRYPT_MACHINE_KEY_FLAG != 0;
+    // SAFETY: caller's out pointer.
+    unsafe { *out_name = core::ptr::null_mut() };
+    // SAFETY: caller's in/out state pointer.
+    let state = unsafe { *enum_state };
+    let state = if state.is_null() {
+        let Some(p) = crate::kernel32::heap_alloc(16, true) else { return NTE_NO_MEMORY };
+        // SAFETY: fresh 16-byte block.
+        unsafe {
+            core::ptr::write_unaligned(p as *mut u64, ENUM_MAGIC);
+            core::ptr::write_unaligned((p + 8) as *mut u64, 0);
+            *enum_state = p as *mut u8;
+        }
+        p
+    } else {
+        // SAFETY: state is the block this function allocated.
+        unsafe {
+            if core::ptr::read_unaligned(state as *const u64) != ENUM_MAGIC {
+                return NTE_INVALID_PARAMETER;
+            }
+        }
+        state as u64
+    };
+    // SAFETY: valid state block.
+    let index = unsafe { core::ptr::read_unaligned((state + 8) as *const u64) } as usize;
+    let keys = persisted_keys(machine);
+    if index >= keys.len() {
+        return NTE_NO_MORE_ITEMS;
+    }
+    let (name, algo) = &keys[index];
+    let name_units: Vec<u16> = name.encode_utf16().chain(core::iter::once(0)).collect();
+    let alg_units: Vec<u16> = algo.name().encode_utf16().chain(core::iter::once(0)).collect();
+    let total = 24 + name_units.len() * 2 + alg_units.len() * 2;
+    let Some(base) = crate::kernel32::heap_alloc(total, true) else { return NTE_NO_MEMORY };
+    let mut at = base + 24;
+    // SAFETY: fresh block; write NCryptKeyName { pszName, pszAlgid,
+    // dwLegacyKeySpec, dwFlags } and the strings after it.
+    unsafe {
+        core::ptr::write_unaligned(base as *mut u64, at);
+        core::ptr::copy_nonoverlapping(name_units.as_ptr() as *const u8, at as *mut u8, name_units.len() * 2);
+        at += (name_units.len() * 2) as u64;
+        core::ptr::write_unaligned((base + 8) as *mut u64, at);
+        core::ptr::copy_nonoverlapping(alg_units.as_ptr() as *const u8, at as *mut u8, alg_units.len() * 2);
+        core::ptr::write_unaligned((base + 16) as *mut u32, 0);
+        core::ptr::write_unaligned((base + 20) as *mut u32, if machine { NCRYPT_MACHINE_KEY_FLAG } else { 0 });
+        core::ptr::write_unaligned((state + 8) as *mut u64, index as u64 + 1);
+        *out_name = base as *mut u8;
+    }
+    0
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         NCryptIsAlgSupported,
@@ -1456,6 +1667,11 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         NCryptDecrypt,
         NCryptSecretAgreement,
         NCryptDeriveKey,
+        NCryptIsKeyHandle,
+        NCryptFreeBuffer,
+        NCryptEnumStorageProviders,
+        NCryptEnumAlgorithms,
+        NCryptEnumKeys,
     ]
 }
 

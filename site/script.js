@@ -15,7 +15,7 @@ fetch('winparity.json').then(r => r.ok ? r.json() : Promise.reject()).then(d => 
   document.getElementById('parity-cards').innerHTML =
     card('x64 COVERAGE', pct(d.x64.coverage), `${d.x64.implemented + d.x64.partial} of ${d.x64.reference_exports} exports`) +
     card('x86 / WOW64', pct(d.x86.coverage), `${d.x86.implemented + d.x86.partial} of ${d.x86.reference_exports} exports`) +
-    card('BEHAVIOUR (x64)', pct(d.x64.behaviour), `${d.tests.checks_ok} checks passed, ${d.tests.programs} test programs`) +
+    card('BEHAVIOUR (x64)', pct(d.x64.behaviour), d.tests ? `${d.tests.checks_ok} checks passed, ${d.tests.programs} test programs` : 'not measured') +
     card('STUBS', String(d.x64.stubs + d.x86.stubs), `${d.x64.unsupported + d.x86.unsupported} error-only, ${d.x64.unknown + d.x86.unknown} unknown`);
   const table = (title, a) => `<div class="parity-table"><h3>${title}</h3>` + a.dlls.map(x =>
     `<div class="parity-row"><span>${x.dll}</span><span class="parity-bar"><i style="width:${Math.min(100, x.coverage)}%"></i></span><span>${pct(x.coverage)}</span></div>`).join('') + '</div>';

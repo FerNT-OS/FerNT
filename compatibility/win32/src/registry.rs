@@ -890,7 +890,7 @@ fn utf16_string(data: &[u8]) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn RegGetValueW(
+pub(crate) extern "win64" fn RegGetValueW(
     hkey: u64,
     sub: *const u16,
     name: *const u16,
@@ -1942,10 +1942,232 @@ extern "win64" fn RegCreateKeyW(hkey: u64, sub: *const u16, out: *mut u64) -> u3
     RegCreateKeyExW(hkey, sub, 0, core::ptr::null(), 0, 0x000f_003f, 0, out, core::ptr::null_mut())
 }
 
+extern "win64" fn RegDeleteValueA(hkey: u64, name: *const u8) -> u32 {
+    match aw(name) {
+        Some(w) => RegDeleteValueW(hkey, w.as_ptr()),
+        None => ERROR_INVALID_PARAMETER,
+    }
+}
+
+extern "win64" fn RegDeleteTreeA(hkey: u64, sub: *const u8) -> u32 {
+    match aw(sub) {
+        Some(w) => RegDeleteTreeW(hkey, w.as_ptr()),
+        None => ERROR_INVALID_PARAMETER,
+    }
+}
+
+extern "win64" fn RegCopyTreeA(hsrc: u64, sub: *const u8, hdst: u64) -> u32 {
+    match aw(sub) {
+        Some(w) => RegCopyTreeW(hsrc, w.as_ptr(), hdst),
+        None => ERROR_INVALID_PARAMETER,
+    }
+}
+
+extern "win64" fn RegCreateKeyA(hkey: u64, sub: *const u8, out: *mut u64) -> u32 {
+    match aw(sub) {
+        Some(w) => RegCreateKeyW(hkey, w.as_ptr(), out),
+        None => ERROR_INVALID_PARAMETER,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn RegEnumKeyExA(
+    hkey: u64,
+    index: u32,
+    name: *mut u8,
+    name_len: *mut u32,
+    reserved: *const u32,
+    class: *mut u8,
+    class_len: *mut u32,
+    written: *mut u64,
+) -> u32 {
+    if !reserved.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    if name_len.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let mut cap = 1024usize;
+    loop {
+        let mut wbuf = alloc::vec![0u16; cap];
+        let mut wlen = cap as u32;
+        let mut wclass = alloc::vec![0u16; 256];
+        let mut wclass_len = 256u32;
+        let e = RegEnumKeyExW(
+            hkey,
+            index,
+            wbuf.as_mut_ptr(),
+            &mut wlen,
+            reserved,
+            if class.is_null() { core::ptr::null_mut() } else { wclass.as_mut_ptr() },
+            if class.is_null() || class_len.is_null() { core::ptr::null_mut() } else { &mut wclass_len as *mut u32 },
+            written,
+        );
+        if e == ERROR_MORE_DATA && wlen as usize > cap {
+            cap = wlen as usize + 1;
+            continue;
+        }
+        if e != ERROR_SUCCESS {
+            return e;
+        }
+        let text = String::from_utf16_lossy(&wbuf[..wlen as usize]);
+        let bytes = text.as_bytes();
+        let cap_a = unsafe { *name_len } as usize;
+        if name.is_null() || cap_a <= bytes.len() {
+            unsafe { *name_len = bytes.len() as u32 + 1 };
+            return ERROR_MORE_DATA;
+        }
+        // SAFETY: caller's buffer holds cap_a bytes, checked above.
+        unsafe {
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), name, bytes.len());
+            *name.add(bytes.len()) = 0;
+            *name_len = bytes.len() as u32;
+            if !class.is_null() && !class_len.is_null() && *class_len > 0 {
+                *class = 0;
+                *class_len = 0;
+            }
+        }
+        return ERROR_SUCCESS;
+    }
+}
+
+extern "win64" fn RegEnumKeyA(hkey: u64, index: u32, name: *mut u8, name_len: u32) -> u32 {
+    let mut len = name_len;
+    RegEnumKeyExA(
+        hkey,
+        index,
+        name,
+        &mut len,
+        core::ptr::null(),
+        core::ptr::null_mut(),
+        core::ptr::null_mut(),
+        core::ptr::null_mut(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn RegEnumValueA(
+    hkey: u64,
+    index: u32,
+    name: *mut u8,
+    name_len: *mut u32,
+    reserved: *const u32,
+    kind: *mut u32,
+    data: *mut u8,
+    data_len: *mut u32,
+) -> u32 {
+    if !reserved.is_null() || name_len.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    if !data.is_null() && data_len.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let mut cap = 1024usize;
+    loop {
+        let mut wname = alloc::vec![0u16; cap];
+        let mut wname_len = cap as u32;
+        let mut wkind = 0u32;
+        let mut need = 0u32;
+        let e = RegEnumValueW(
+            hkey,
+            index,
+            wname.as_mut_ptr(),
+            &mut wname_len,
+            reserved,
+            &mut wkind,
+            core::ptr::null_mut(),
+            &mut need,
+        );
+        if e == ERROR_MORE_DATA && wname_len as usize > cap {
+            cap = wname_len as usize + 1;
+            continue;
+        }
+        if e != ERROR_SUCCESS {
+            return e;
+        }
+        let mut wdata = alloc::vec![0u8; need as usize];
+        wname_len = cap as u32;
+        let e = RegEnumValueW(
+            hkey,
+            index,
+            wname.as_mut_ptr(),
+            &mut wname_len,
+            reserved,
+            &mut wkind,
+            if need == 0 { core::ptr::null_mut() } else { wdata.as_mut_ptr() },
+            &mut need,
+        );
+        if e != ERROR_SUCCESS {
+            return e;
+        }
+        if !kind.is_null() {
+            // SAFETY: caller's out pointer.
+            unsafe { *kind = wkind };
+        }
+        let name_text = String::from_utf16_lossy(&wname[..wname_len as usize]);
+        let name_bytes = name_text.as_bytes();
+        let out_data = if matches!(wkind, REG_SZ_A | REG_EXPAND_SZ_A | REG_MULTI_SZ_A) && !wdata.is_empty() {
+            let units: Vec<u16> = wdata.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let text = String::from_utf16_lossy(&units);
+            if wkind == REG_MULTI_SZ_A {
+                let mut out: Vec<u8> = text
+                    .split('\0')
+                    .filter(|x| !x.is_empty())
+                    .flat_map(|part| part.bytes().chain(core::iter::once(0)))
+                    .collect();
+                out.push(0);
+                out
+            } else {
+                text.trim_end_matches('\0').bytes().chain(core::iter::once(0)).collect()
+            }
+        } else {
+            wdata
+        };
+        let cap_name = unsafe { *name_len } as usize;
+        if name.is_null() || cap_name <= name_bytes.len() {
+            // SAFETY: caller's in/out lengths.
+            unsafe {
+                *name_len = name_bytes.len() as u32 + 1;
+                if !data_len.is_null() {
+                    *data_len = out_data.len() as u32;
+                }
+            }
+            return ERROR_MORE_DATA;
+        }
+        if data_len.is_null() {
+            // SAFETY: caller's name buffer of cap_name bytes.
+            unsafe {
+                core::ptr::copy_nonoverlapping(name_bytes.as_ptr(), name, name_bytes.len());
+                *name.add(name_bytes.len()) = 0;
+                *name_len = name_bytes.len() as u32;
+            }
+            return ERROR_SUCCESS;
+        }
+        let cap_data = unsafe { *data_len } as usize;
+        // SAFETY: caller's output lengths and name buffer.
+        unsafe {
+            *name_len = name_bytes.len() as u32;
+            *data_len = out_data.len() as u32;
+            core::ptr::copy_nonoverlapping(name_bytes.as_ptr(), name, name_bytes.len());
+            *name.add(name_bytes.len()) = 0;
+        }
+        if data.is_null() {
+            return ERROR_SUCCESS;
+        }
+        if cap_data < out_data.len() {
+            return ERROR_MORE_DATA;
+        }
+        // SAFETY: caller's data buffer of cap_data bytes.
+        unsafe { core::ptr::copy_nonoverlapping(out_data.as_ptr(), data, out_data.len()) };
+        return ERROR_SUCCESS;
+    }
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         RegOpenKeyW,
         RegCreateKeyW,
+        RegCreateKeyA,
         RegOpenKeyExW,
         RegCreateKeyExW,
         RegCloseKey,
@@ -1953,15 +2175,20 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         RegGetValueW,
         RegSetValueExW,
         RegDeleteValueW,
+        RegDeleteValueA,
         RegDeleteKeyExW,
         RegDeleteKeyW,
         RegDisablePredefinedCache,
         RegDisablePredefinedCacheEx,
         RegEnumKeyExW,
+        RegEnumKeyExA,
+        RegEnumKeyA,
         RegEnumKeyW,
         RegEnumValueW,
+        RegEnumValueA,
         RegQueryInfoKeyW,
         RegDeleteTreeW,
+        RegDeleteTreeA,
         RegDeleteKeyValueW,
         RegSetKeyValueW,
         RegRenameKey,
@@ -1969,6 +2196,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         RegNotifyChangeKeyValue,
         RegFlushKey,
         RegCopyTreeW,
+        RegCopyTreeA,
         RegOpenCurrentUser,
         RegDisableReflectionKey,
         RegEnableReflectionKey,

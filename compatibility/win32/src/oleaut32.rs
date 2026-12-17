@@ -3117,6 +3117,413 @@ extern "win64" fn BstrFromVector(sa: u64, out: *mut u64) -> u32 {
     S_OK
 }
 
+// ---- VARIANT arithmetic, comparisons, UDATE and custom data --------------------------------
+
+const DISP_E_DIVBYZERO: u32 = 0x8002_0012;
+
+fn variant_vt(p: *const u8) -> u16 {
+    unsafe { core::ptr::read_unaligned(p as *const u16) }
+}
+
+fn variant_to_f64(p: *const u8) -> Result<f64, u32> {
+    let mut tmp = [0u8; 24];
+    let hr = coerce::VariantChangeTypeEx(tmp.as_mut_ptr(), p, 0x0409, 0, VT_R8);
+    if hr != S_OK {
+        return Err(hr);
+    }
+    Ok(unsafe { core::ptr::read_unaligned(tmp.as_ptr().add(8) as *const f64) })
+}
+
+fn numeric_target(a: u16, b: u16) -> u16 {
+    let (a, b) = (a & 0x0fff, b & 0x0fff);
+    if a == VT_R8 || b == VT_R8 {
+        return VT_R8;
+    }
+    if a == VT_R4 || b == VT_R4 {
+        return VT_R4;
+    }
+    if a == VT_CY || b == VT_CY {
+        return VT_CY;
+    }
+    if a == VT_DATE || b == VT_DATE {
+        return VT_DATE;
+    }
+    if a == VT_UI8 || b == VT_UI8 {
+        return VT_UI8;
+    }
+    if a == VT_I8 || b == VT_I8 {
+        return VT_I8;
+    }
+    if matches!(a, VT_UI4 | VT_UINT) || matches!(b, VT_UI4 | VT_UINT) {
+        return VT_UI4;
+    }
+    if matches!(a, VT_I4 | VT_INT | VT_ERROR) || matches!(b, VT_I4 | VT_INT | VT_ERROR) {
+        return VT_I4;
+    }
+    if a == VT_UI2 || b == VT_UI2 {
+        return VT_UI2;
+    }
+    if a == VT_I2 || b == VT_I2 {
+        return VT_I2;
+    }
+    if a == VT_UI1 || b == VT_UI1 {
+        return VT_UI1;
+    }
+    if a == VT_I1 || b == VT_I1 {
+        return VT_I1;
+    }
+    if a == VT_BOOL || b == VT_BOOL {
+        return VT_I4;
+    }
+    VT_R8
+}
+
+fn store_f64_as(out: *mut u8, target: u16, value: f64) -> u32 {
+    let mut tmp = [0u8; 24];
+    // SAFETY: local VARIANT storage.
+    unsafe {
+        *(tmp.as_mut_ptr() as *mut u16) = VT_R8;
+        core::ptr::write_unaligned(tmp.as_mut_ptr().add(8) as *mut f64, value);
+    }
+    coerce::VariantChangeTypeEx(out, tmp.as_ptr(), 0x0409, 0, target)
+}
+
+#[derive(Clone, Copy)]
+enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    IDiv,
+}
+
+fn var_binop(left: *const u8, right: *const u8, out: *mut u8, op: BinOp) -> u32 {
+    if left.is_null() || right.is_null() || out.is_null() {
+        return E_INVALIDARG;
+    }
+    let (lv, rv) = (variant_vt(left), variant_vt(right));
+    if lv & VT_BYREF != 0 || rv & VT_BYREF != 0 || lv & VT_ARRAY != 0 || rv & VT_ARRAY != 0 {
+        return DISP_E_BADVARTYPE;
+    }
+    let mut target = numeric_target(lv, rv);
+    if matches!(op, BinOp::Div) && target != VT_R4 && target != VT_R8 {
+        target = VT_R8;
+    }
+    if matches!(op, BinOp::Mod | BinOp::IDiv) && matches!(target, VT_R4 | VT_R8 | VT_DATE | VT_CY) {
+        target = VT_I4;
+    }
+    let a = match variant_to_f64(left) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let b = match variant_to_f64(right) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let value = match op {
+        BinOp::Add => a + b,
+        BinOp::Sub => a - b,
+        BinOp::Mul => a * b,
+        BinOp::Div => {
+            if b == 0.0 {
+                return DISP_E_DIVBYZERO;
+            }
+            a / b
+        }
+        BinOp::Mod => {
+            if b == 0.0 {
+                return DISP_E_DIVBYZERO;
+            }
+            a % b
+        }
+        BinOp::IDiv => {
+            if b == 0.0 {
+                return DISP_E_DIVBYZERO;
+            }
+            crate::ucrt::math::trunc_f(a / b)
+        }
+    };
+    store_f64_as(out, target, value)
+}
+
+extern "win64" fn VarAdd(left: *const u8, right: *const u8, out: *mut u8) -> u32 {
+    var_binop(left, right, out, BinOp::Add)
+}
+
+extern "win64" fn VarSub(left: *const u8, right: *const u8, out: *mut u8) -> u32 {
+    var_binop(left, right, out, BinOp::Sub)
+}
+
+extern "win64" fn VarMul(left: *const u8, right: *const u8, out: *mut u8) -> u32 {
+    var_binop(left, right, out, BinOp::Mul)
+}
+
+extern "win64" fn VarDiv(left: *const u8, right: *const u8, out: *mut u8) -> u32 {
+    var_binop(left, right, out, BinOp::Div)
+}
+
+extern "win64" fn VarMod(left: *const u8, right: *const u8, out: *mut u8) -> u32 {
+    var_binop(left, right, out, BinOp::Mod)
+}
+
+extern "win64" fn VarIdiv(left: *const u8, right: *const u8, out: *mut u8) -> u32 {
+    var_binop(left, right, out, BinOp::IDiv)
+}
+
+fn unary_target(vt: u16) -> u16 {
+    let base = vt & 0x0fff;
+    match base {
+        VT_R4 => VT_R4,
+        VT_R8 => VT_R8,
+        VT_DATE => VT_DATE,
+        VT_CY => VT_CY,
+        VT_I1 => VT_I1,
+        VT_UI1 => VT_UI1,
+        VT_I2 => VT_I2,
+        VT_UI2 => VT_UI2,
+        VT_I4 | VT_INT => VT_I4,
+        VT_UI4 | VT_UINT => VT_UI4,
+        VT_I8 => VT_I8,
+        VT_UI8 => VT_UI8,
+        VT_BOOL => VT_I4,
+        _ => VT_R8,
+    }
+}
+
+extern "win64" fn VarNeg(src: *const u8, out: *mut u8) -> u32 {
+    if src.is_null() || out.is_null() {
+        return E_INVALIDARG;
+    }
+    let vt = variant_vt(src);
+    if vt == VT_EMPTY || vt == VT_NULL {
+        return DISP_E_TYPEMISMATCH;
+    }
+    let v = match variant_to_f64(src) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    store_f64_as(out, unary_target(vt), -v)
+}
+
+extern "win64" fn VarAbs(src: *const u8, out: *mut u8) -> u32 {
+    if src.is_null() || out.is_null() {
+        return E_INVALIDARG;
+    }
+    let vt = variant_vt(src);
+    if vt == VT_EMPTY || vt == VT_NULL {
+        return DISP_E_TYPEMISMATCH;
+    }
+    let v = match variant_to_f64(src) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    store_f64_as(out, unary_target(vt), v.abs())
+}
+
+fn variant_bstr_ptr(p: *const u8) -> u64 {
+    unsafe {
+        if crate::wow64::is_active() {
+            core::ptr::read_unaligned(p.add(8) as *const u32) as u64
+        } else {
+            core::ptr::read_unaligned(p.add(8) as *const u64)
+        }
+    }
+}
+
+fn store_bstr_variant(out: *mut u8, b: u64) -> u32 {
+    let hr = VariantClear(out);
+    if hr != S_OK {
+        SysFreeString(b);
+        return hr;
+    }
+    let narrow = crate::wow64::is_active();
+    let n = if narrow { 16 } else { 24 };
+    unsafe {
+        core::ptr::write_bytes(out, 0, n);
+        *(out as *mut u16) = VT_BSTR;
+        if narrow {
+            *(out.add(8) as *mut u32) = b as u32;
+        } else {
+            *(out.add(8) as *mut u64) = b;
+        }
+    }
+    S_OK
+}
+
+extern "win64" fn VarCat(left: *const u8, right: *const u8, out: *mut u8) -> u32 {
+    if left.is_null() || right.is_null() || out.is_null() {
+        return E_INVALIDARG;
+    }
+    let mut a = [0u8; 24];
+    let mut b = [0u8; 24];
+    let hr = coerce::VariantChangeTypeEx(a.as_mut_ptr(), left, 0x0409, 0, VT_BSTR);
+    if hr != S_OK {
+        return hr;
+    }
+    let hr = coerce::VariantChangeTypeEx(b.as_mut_ptr(), right, 0x0409, 0, VT_BSTR);
+    if hr != S_OK {
+        let _ = VariantClear(a.as_mut_ptr());
+        return hr;
+    }
+    let pa = variant_bstr_ptr(a.as_ptr());
+    let pb = variant_bstr_ptr(b.as_ptr());
+    let la = if pa == 0 { 0 } else { SysStringLen(pa) as usize };
+    let lb = if pb == 0 { 0 } else { SysStringLen(pb) as usize };
+    let combined = SysAllocStringLen(core::ptr::null(), (la + lb) as u32);
+    if combined == 0 && la + lb != 0 {
+        let _ = VariantClear(a.as_mut_ptr());
+        let _ = VariantClear(b.as_mut_ptr());
+        return E_OUTOFMEMORY;
+    }
+    if combined != 0 {
+        unsafe {
+            if la != 0 {
+                core::ptr::copy_nonoverlapping(pa as *const u16, combined as *mut u16, la);
+            }
+            if lb != 0 {
+                core::ptr::copy_nonoverlapping(pb as *const u16, (combined as *mut u16).add(la), lb);
+            }
+        }
+    }
+    let _ = VariantClear(a.as_mut_ptr());
+    let _ = VariantClear(b.as_mut_ptr());
+    if combined == 0 {
+        return store_bstr_variant(out, 0);
+    }
+    store_bstr_variant(out, combined)
+}
+
+extern "win64" fn VarCmp(left: *const u8, right: *const u8, lcid: u32, flags: u32) -> u32 {
+    if left.is_null() || right.is_null() {
+        return E_INVALIDARG;
+    }
+    let (lv, rv) = (variant_vt(left), variant_vt(right));
+    if lv == VT_NULL && rv == VT_NULL {
+        return 1; // VARCMP_EQ
+    }
+    if lv == VT_NULL || rv == VT_NULL {
+        return 3; // VARCMP_NULL
+    }
+    if lv == VT_BSTR || rv == VT_BSTR {
+        let mut a = [0u8; 24];
+        let mut b = [0u8; 24];
+        let hr = coerce::VariantChangeTypeEx(a.as_mut_ptr(), left, lcid, 0, VT_BSTR);
+        if hr != S_OK {
+            return hr;
+        }
+        let hr = coerce::VariantChangeTypeEx(b.as_mut_ptr(), right, lcid, 0, VT_BSTR);
+        if hr != S_OK {
+            let _ = VariantClear(a.as_mut_ptr());
+            return hr;
+        }
+        let pa = variant_bstr_ptr(a.as_ptr());
+        let pb = variant_bstr_ptr(b.as_ptr());
+        let cmp = VarBstrCmp(pa, pb, lcid, flags);
+        let _ = VariantClear(a.as_mut_ptr());
+        let _ = VariantClear(b.as_mut_ptr());
+        return cmp;
+    }
+    let a = match variant_to_f64(left) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let b = match variant_to_f64(right) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    if a < b {
+        0 // VARCMP_LT
+    } else if a > b {
+        2 // VARCMP_GT
+    } else {
+        1 // VARCMP_EQ
+    }
+}
+
+fn read_udate_st(ud: *const u8) -> [u16; 8] {
+    let mut st = [0u16; 8];
+    for (i, slot) in st.iter_mut().enumerate() {
+        *slot = unsafe { core::ptr::read_unaligned(ud.add(i * 2) as *const u16) };
+    }
+    st
+}
+
+extern "win64" fn VarDateFromUdate(ud: *const u8, _flags: u32, out: *mut f64) -> u32 {
+    if ud.is_null() || out.is_null() {
+        return E_INVALIDARG;
+    }
+    let st = read_udate_st(ud);
+    let mut date = 0f64;
+    if SystemTimeToVariantTime(&st, &mut date) == 0 {
+        return E_INVALIDARG;
+    }
+    // SAFETY: caller's DATE output.
+    unsafe { *out = date };
+    S_OK
+}
+
+extern "win64" fn VarDateFromUdateEx(ud: *const u8, _lcid: u32, flags: u32, out: *mut f64) -> u32 {
+    VarDateFromUdate(ud, flags, out)
+}
+
+extern "win64" fn VarUdateFromDate(date: f64, _flags: u32, out: *mut u8) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    let mut st = [0u16; 8];
+    if VariantTimeToSystemTime(date, &mut st) == 0 {
+        return E_INVALIDARG;
+    }
+    let mut day_of_year = 0u16;
+    if st[0] >= 100 && st[1] >= 1 && st[1] <= 12 && st[3] >= 1 && st[3] <= 31 {
+        let d = fernt_ui::time::days_from_civil(st[0] as i64, st[1] as u32, st[3] as u32) as i64;
+        let jan1 = fernt_ui::time::days_from_civil(st[0] as i64, 1, 1) as i64;
+        day_of_year = (d - jan1 + 1).clamp(1, 366) as u16;
+    }
+    // SAFETY: caller's UDATE (SYSTEMTIME + USHORT wDayOfYear).
+    unsafe {
+        for (i, v) in st.iter().enumerate() {
+            core::ptr::write_unaligned(out.add(i * 2) as *mut u16, *v);
+        }
+        core::ptr::write_unaligned(out.add(16) as *mut u16, day_of_year);
+    }
+    S_OK
+}
+
+extern "win64" fn ClearCustData(data: *mut u8) {
+    if data.is_null() {
+        return;
+    }
+    let narrow = crate::wow64::is_active();
+    let count = unsafe { core::ptr::read_unaligned(data as *const u32) };
+    let ptr = unsafe {
+        if narrow {
+            core::ptr::read_unaligned(data.add(4) as *const u32) as u64
+        } else {
+            core::ptr::read_unaligned(data.add(8) as *const u64)
+        }
+    };
+    if ptr != 0 {
+        let item_size = if narrow { 32u64 } else { 40u64 };
+        for i in 0..count as u64 {
+            let item = (ptr + i * item_size) as *mut u8;
+            if !item.is_null() {
+                VariantClear(unsafe { item.add(16) });
+            }
+        }
+        crate::ole32::CoTaskMemFree(ptr);
+    }
+    unsafe {
+        core::ptr::write_unaligned(data as *mut u32, 0);
+        if narrow {
+            core::ptr::write_unaligned(data.add(4) as *mut u32, 0);
+        } else {
+            core::ptr::write_unaligned(data.add(8) as *mut u64, 0);
+        }
+    }
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         VariantChangeType,
@@ -3372,7 +3779,21 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         VarCyFromStr,
         VarDateFromStr,
         VarBstrCat,
-        VarUI4FromStr
+        VarUI4FromStr,
+        VarAdd,
+        VarSub,
+        VarMul,
+        VarDiv,
+        VarMod,
+        VarIdiv,
+        VarNeg,
+        VarAbs,
+        VarCat,
+        VarCmp,
+        VarDateFromUdate,
+        VarDateFromUdateEx,
+        VarUdateFromDate,
+        ClearCustData
     ]
 }
 

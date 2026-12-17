@@ -47,6 +47,32 @@ extern "win64" fn WSAEnumNameSpaceProvidersW(len: *mut u32, buf: *mut u8) -> i32
     1
 }
 
+/// WSAEnumNameSpaceProvidersA: the ANSI form of the DNS namespace entry
+/// (WSANAMESPACE_INFOA, 40 bytes plus the identifier).
+extern "win64" fn WSAEnumNameSpaceProvidersA(len: *mut u32, buf: *mut u8) -> i32 {
+    if len.is_null() {
+        return err(WSAEFAULT, SOCKET_ERROR);
+    }
+    let name = b"Tcpip\0";
+    let need = 40 + name.len();
+    // SAFETY: the caller's in/out length and buffer of that size.
+    unsafe {
+        if buf.is_null() || (*len as usize) < need {
+            *len = need as u32;
+            return err(WSAEFAULT, SOCKET_ERROR);
+        }
+        core::ptr::write_bytes(buf, 0, need);
+        let p = buf as u64;
+        core::ptr::copy_nonoverlapping(DNS_PROVIDER_ID.as_ptr(), buf, 16);
+        teb::put(p, 16, NS_DNS);
+        teb::put(p, 20, 1i32);
+        teb::put(p, 24, 1u32);
+        teb::put(p, 32, p + 40);
+        core::ptr::copy_nonoverlapping(name.as_ptr(), buf.add(40), name.len());
+    }
+    1
+}
+
 /// SVCID_HOSTNAME {0002A800-0000-0000-C000-000000000046}: the local host
 /// name; SVCID_INET_HOSTADDRBYNAME (0002A803-...): a name's addresses.
 const SVCID_HOSTNAME: [u8; 16] = [0x00, 0xa8, 0x02, 0x00, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
@@ -367,6 +393,7 @@ extern "win64" fn WSAGetOverlappedResult(s: u64, ov: *const u8, transfer: *mut u
 pub(super) fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         WSAEnumNameSpaceProvidersW,
+        WSAEnumNameSpaceProvidersA,
         WSALookupServiceBeginW,
         WSALookupServiceNextW,
         WSALookupServiceEnd,

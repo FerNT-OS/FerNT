@@ -378,6 +378,23 @@ extern "win64" fn _utime32(p: *const u8, times: *const [i32; 2]) -> i32 {
     _wutime32(fs::widen_path(p).as_ptr(), times)
 }
 
+// Legacy MSVCRT names: time_t is 64-bit on x64, so they take _utimbuf64.
+extern "win64" fn _utime(p: *const u8, times: *const [i64; 2]) -> i32 {
+    _utime64(p, times)
+}
+
+extern "win64" fn utime(p: *const u8, times: *const [i64; 2]) -> i32 {
+    _utime64(p, times)
+}
+
+extern "win64" fn _wutime(p: *const u16, times: *const [i64; 2]) -> i32 {
+    _wutime64(p, times)
+}
+
+extern "win64" fn _futime(fd: i32, times: *const [i64; 2]) -> i32 {
+    _futime64(fd, times)
+}
+
 /// Choose an absent name; like the UCRT this does not create a file.
 /// The caller must still create it atomically (e.g. _O_CREAT|_O_EXCL).
 fn mktemp<T: Copy + Into<u32> + From<u8>>(p: *mut T, cap: usize) -> i32 {
@@ -488,8 +505,12 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         _utime64,
         _wutime32,
         _utime32,
+        _utime,
+        utime,
+        _wutime,
         _futime64,
         _futime32,
+        _futime,
         _mktemp_s,
         _wmktemp_s,
         _mktemp,

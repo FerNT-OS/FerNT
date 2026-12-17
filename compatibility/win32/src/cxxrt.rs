@@ -379,6 +379,342 @@ extern "win64" fn __dllonexit(func: u64, pfirst: *mut *mut u64, plast: *mut *mut
     }
 }
 
+// ---- type_info methods (msvcrt layout) ------------------------------------------------
+
+fn raw_name(this: *const TypeInfo) -> *const u8 {
+    if this.is_null() {
+        core::ptr::null()
+    } else {
+        // SAFETY: the decorated name follows the vtable and name fields at 16.
+        unsafe { (this as *const u8).add(16) }
+    }
+}
+
+fn cstr_cmp(a: *const u8, b: *const u8) -> i32 {
+    if a.is_null() || b.is_null() {
+        return if a == b {
+            0
+        } else if a.is_null() {
+            -1
+        } else {
+            1
+        };
+    }
+    let mut i = 0usize;
+    loop {
+        // SAFETY: the caller passes NUL-terminated strings; stop at NUL.
+        let (x, y) = unsafe { (*a.add(i), *b.add(i)) };
+        if x != y {
+            return x as i32 - y as i32;
+        }
+        if x == 0 {
+            return 0;
+        }
+        i += 1;
+    }
+}
+
+/// `??8type_info@@QEBAHAEBV0@@Z`: operator== compares the decorated names.
+extern "win64" fn type_info_equal(this: *const TypeInfo, other: *const TypeInfo) -> i32 {
+    (cstr_cmp(raw_name(this), raw_name(other)) == 0) as i32
+}
+
+/// `??9type_info@@QEBAHAEBV0@@Z`.
+extern "win64" fn type_info_not_equal(this: *const TypeInfo, other: *const TypeInfo) -> i32 {
+    (cstr_cmp(raw_name(this), raw_name(other)) != 0) as i32
+}
+
+/// `?before@type_info@@QEBAHAEBV1@@Z`: ordering by decorated name.
+extern "win64" fn type_info_before(this: *const TypeInfo, other: *const TypeInfo) -> i32 {
+    (cstr_cmp(raw_name(this), raw_name(other)) < 0) as i32
+}
+
+/// `?raw_name@type_info@@QEBAPEBDXZ`.
+extern "win64" fn type_info_raw_name(this: *const TypeInfo) -> *const u8 {
+    raw_name(this)
+}
+
+/// `?name@type_info@@QEBAPEBDXZ`: the cached undecorated name, or the
+/// decorated name if no cache exists.
+extern "win64" fn type_info_name(this: *const TypeInfo) -> *const u8 {
+    if this.is_null() {
+        return core::ptr::null();
+    }
+    // SAFETY: caller's type_info object.
+    let name = unsafe { (*this).name };
+    if name.is_null() {
+        raw_name(this)
+    } else {
+        name
+    }
+}
+
+/// `?name@type_info@@QEBAPEBDPEAU__type_info_node@@@Z`.
+extern "win64" fn type_info_name_node(this: *const TypeInfo, _node: *mut u8) -> *const u8 {
+    type_info_name(this)
+}
+
+// ---- vcruntime/UCRT C++ runtime helpers -----------------------------------------------
+
+/// The newer C++ runtime layout: __std_type_info_data is an undecorated-name
+/// pointer followed at the pointer-width offset by the decorated name array;
+/// the decorated string's first byte is the type kind, so names start at
+/// `_DecoratedName + 1`.
+fn type_info_stride() -> u64 {
+    if crate::wow64::is_active() {
+        4
+    } else {
+        8
+    }
+}
+
+unsafe fn std_type_info_decorated(data: *const u8) -> *const u8 {
+    if data.is_null() {
+        return core::ptr::null();
+    }
+    // SAFETY: caller's __std_type_info_data.
+    unsafe { data.add(type_info_stride() as usize + 1) }
+}
+
+fn cstr_underlying_len(p: *const u8) -> usize {
+    let mut n = 0;
+    while !p.is_null() && unsafe { *p.add(n) } != 0 {
+        n += 1;
+    }
+    n
+}
+
+/// `__std_type_info_compare`.
+extern "win64" fn std_type_info_compare(lhs: *const u8, rhs: *const u8) -> i32 {
+    if lhs == rhs {
+        return 0;
+    }
+    if lhs.is_null() || rhs.is_null() {
+        return 1;
+    }
+    cstr_cmp(unsafe { std_type_info_decorated(lhs) }, unsafe { std_type_info_decorated(rhs) })
+}
+
+/// `__std_type_info_hash`: FNV-1a over the decorated name, folded to 32 bits
+/// on x64 as in the MSVC runtime.
+extern "win64" fn std_type_info_hash(data: *const u8) -> usize {
+    if data.is_null() {
+        return 0;
+    }
+    let name = unsafe { std_type_info_decorated(data) };
+    let wide = type_info_stride() == 8;
+    let (mut hash, prime): (u64, u64) =
+        if wide { (14695981039346656037, 1099511628211) } else { (2166136261, 16777619) };
+    let len = cstr_underlying_len(name);
+    for i in 0..len {
+        // SAFETY: decorated string is NUL-terminated and len bounds it.
+        let b = unsafe { *name.add(i) } as u64;
+        hash ^= b;
+        hash = hash.wrapping_mul(prime);
+    }
+    if wide {
+        hash ^= hash >> 32;
+    }
+    hash as usize
+}
+
+/// Names allocated by __std_type_info_name, per root __type_info_node.
+static TYPE_INFO_NAMES: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+
+/// A small type-only MSVC decorated-name demangler for the common RTTI forms
+/// (?AVClass@@, ?AUStruct@@, ?AVOuter@Inner@@...).  Complex templates keep
+/// their decorator text rather than failing the whole name.
+fn demangle_type_name(decorated: &[u8]) -> Vec<u8> {
+    let mut s = decorated;
+    if let Some(rest) = s.strip_prefix(b"?A") {
+        if !rest.is_empty() && matches!(rest[0], b'V' | b'U' | b'W' | b'T') {
+            s = &rest[1..];
+        } else {
+            s = rest;
+        }
+    }
+    let body = if let Some(at) = s.windows(2).rposition(|w| w == b"@@") { &s[..at] } else { s };
+    let mut parts: Vec<Vec<u8>> = body
+        .split(|&c| c == b'@')
+        .filter(|p| !p.is_empty())
+        .map(|p| if let Some(t) = p.strip_prefix(b"?$") { t.to_vec() } else { p.to_vec() })
+        .collect();
+    if parts.is_empty() {
+        return decorated.to_vec();
+    }
+    if parts.len() > 1 {
+        // MSVC stores the innermost component first.
+        parts.reverse();
+    }
+    let mut out = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        if i != 0 {
+            out.extend_from_slice(b"::");
+        }
+        out.extend_from_slice(part);
+    }
+    out
+}
+
+/// `__std_type_info_name`: lazily demangle and cache the type name.
+extern "win64" fn std_type_info_name(data: *mut u8, root: *mut u8) -> *const u8 {
+    if data.is_null() {
+        return core::ptr::null();
+    }
+    let narrow = type_info_stride() == 4;
+    // SAFETY: caller's __std_type_info_data; the first word is the cache.
+    let cached = unsafe {
+        if narrow {
+            core::ptr::read_unaligned(data as *const u32) as *const u8
+        } else {
+            core::ptr::read_unaligned(data as *const u64) as *const u8
+        }
+    };
+    if !cached.is_null() {
+        return cached;
+    }
+    let name = unsafe { std_type_info_decorated(data) };
+    if name.is_null() {
+        return core::ptr::null();
+    }
+    let len = cstr_underlying_len(name);
+    let dename = demangle_type_name(unsafe { core::slice::from_raw_parts(name, len) });
+    let alloc = ucrt::crt_malloc(dename.len() + 1);
+    if alloc.is_null() {
+        return core::ptr::null();
+    }
+    // SAFETY: alloc is dename.len() + 1 bytes.
+    unsafe {
+        core::ptr::copy_nonoverlapping(dename.as_ptr(), alloc, dename.len());
+        *alloc.add(dename.len()) = 0;
+    }
+    let ptr = alloc as *const u8;
+    // SAFETY: the cache slot is pointer-sized inside the caller's data.
+    unsafe {
+        if narrow {
+            core::ptr::write_unaligned(data as *mut u32, ptr as u32);
+        } else {
+            core::ptr::write_unaligned(data as *mut u64, ptr as u64);
+        }
+    }
+    TYPE_INFO_NAMES.lock().unwrap().push((root as u64, alloc as u64));
+    ptr
+}
+
+/// `__std_type_info_destroy_list`: release names cached under a node.
+extern "win64" fn std_type_info_destroy_list(root: *mut u8) {
+    let key = root as u64;
+    let taken: Vec<u64> = {
+        let mut names = TYPE_INFO_NAMES.lock().unwrap();
+        let mut mine = Vec::new();
+        let mut keep = Vec::new();
+        for &(r, p) in names.iter() {
+            if r == key {
+                mine.push(p);
+            } else {
+                keep.push((r, p));
+            }
+        }
+        *names = keep;
+        mine
+    };
+    for p in taken {
+        ucrt::crt_free(p as *mut u8);
+    }
+}
+
+/// `__std_exception_copy`: duplicate the message into the destination.
+extern "win64" fn std_exception_copy(src: *const u8, dst: *mut u8) {
+    if src.is_null() || dst.is_null() {
+        return;
+    }
+    let narrow = type_info_stride() == 4;
+    // SAFETY: caller's __std_exception_data values.
+    let (what, do_free) = unsafe {
+        let p = if narrow {
+            core::ptr::read_unaligned(src as *const u32) as *const u8
+        } else {
+            core::ptr::read_unaligned(src as *const u64) as *const u8
+        };
+        let f = *src.add(type_info_stride() as usize);
+        (p, f)
+    };
+    let _ = do_free;
+    let (copy, owned) = if what.is_null() {
+        (core::ptr::null_mut(), 0u8)
+    } else {
+        let n = cstr_underlying_len(what) + 1;
+        let c = ucrt::crt_malloc(n);
+        if c.is_null() {
+            (core::ptr::null_mut(), 0u8)
+        } else {
+            // SAFETY: c has n bytes, what has at least n bytes.
+            unsafe { core::ptr::copy_nonoverlapping(what, c, n) };
+            (c, 1u8)
+        }
+    };
+    // SAFETY: write the destination fields in the caller's width.
+    unsafe {
+        if narrow {
+            core::ptr::write_unaligned(dst as *mut u32, copy as u32);
+        } else {
+            core::ptr::write_unaligned(dst as *mut u64, copy as u64);
+        }
+        *dst.add(type_info_stride() as usize) = owned;
+    }
+}
+
+/// `__std_exception_destroy`: free the copied message when owned.
+extern "win64" fn std_exception_destroy(data: *mut u8) {
+    if data.is_null() {
+        return;
+    }
+    let narrow = type_info_stride() == 4;
+    // SAFETY: caller's __std_exception_data.
+    let (what, do_free) = unsafe {
+        let p = if narrow {
+            core::ptr::read_unaligned(data as *const u32) as *mut u8
+        } else {
+            core::ptr::read_unaligned(data as *const u64) as *mut u8
+        };
+        (p, *data.add(type_info_stride() as usize))
+    };
+    if !what.is_null() && do_free & 1 != 0 {
+        ucrt::crt_free(what);
+    }
+    // SAFETY: clear the structure's pointer and ownership flag.
+    unsafe {
+        if narrow {
+            core::ptr::write_unaligned(data as *mut u32, 0);
+        } else {
+            core::ptr::write_unaligned(data as *mut u64, 0);
+        }
+        *data.add(type_info_stride() as usize) = 0;
+    }
+}
+
+/// `__std_terminate`: no terminate handler chain is installed; end the
+/// process with the failure status Windows uses.
+extern "win64" fn std_terminate() -> ! {
+    kernel32::ExitProcess(AMSG_EXIT_CODE)
+}
+
+/// `__CxxFrameHandler4`: modern MSVC catch dispatch (FuncInfo v4) is not
+/// decoded yet; continue the search like __CxxFrameHandler3.
+extern "win64" fn __CxxFrameHandler4(_record: *mut u8, _frame: u64, _context: *mut u8, _dispatcher: *mut u8) -> i32 {
+    EXCEPTION_DISPOSITION_CONTINUE_SEARCH
+}
+
+/// `__CxxFrameHandler` and `__CxxFrameHandler2`: older MSVC frame handlers
+/// use the same documented fallback here.
+extern "win64" fn __CxxFrameHandler(_record: *mut u8, _frame: u64, _context: *mut u8, _dispatcher: *mut u8) -> i32 {
+    EXCEPTION_DISPOSITION_CONTINUE_SEARCH
+}
+
+extern "win64" fn __CxxFrameHandler2(_record: *mut u8, _frame: u64, _context: *mut u8, _dispatcher: *mut u8) -> i32 {
+    EXCEPTION_DISPOSITION_CONTINUE_SEARCH
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     alloc::vec![
         ("??_7exception@@6B@", &EXCEPTION_VTABLE as *const _ as u64),
@@ -391,10 +727,38 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         ("??4exception@@QEAAAEAV0@AEBV0@@Z", exception_assign as *const () as u64),
         ("?what@exception@@UEBAPEBDXZ", exception_what as *const () as u64),
         ("??1type_info@@UEAA@XZ", type_info_dtor as *const () as u64),
+        ("??8type_info@@QEBAHAEBV0@@Z", type_info_equal as *const () as u64),
+        ("??9type_info@@QEBAHAEBV0@@Z", type_info_not_equal as *const () as u64),
+        ("?before@type_info@@QEBAHAEBV1@@Z", type_info_before as *const () as u64),
+        ("?name@type_info@@QEBAPEBDXZ", type_info_name as *const () as u64),
+        ("?name@type_info@@QEBAPEBDPEAU__type_info_node@@@Z", type_info_name_node as *const () as u64),
+        ("?raw_name@type_info@@QEBAPEBDXZ", type_info_raw_name as *const () as u64),
         ("_CxxThrowException", _CxxThrowException as *const () as u64),
+        ("__CxxFrameHandler", __CxxFrameHandler as *const () as u64),
+        ("__CxxFrameHandler2", __CxxFrameHandler2 as *const () as u64),
         ("__CxxFrameHandler3", __CxxFrameHandler3 as *const () as u64),
+        ("__CxxFrameHandler4", __CxxFrameHandler4 as *const () as u64),
         ("_XcptFilter", _XcptFilter as *const () as u64),
         ("_amsg_exit", _amsg_exit as *const () as u64),
         ("__dllonexit", __dllonexit as *const () as u64),
+    ]
+}
+
+/// The C++ runtime exports ucrtbase.dll carries (modern MSVC programs import
+/// these from the UCRT rather than the legacy msvcrt).
+pub fn ucrt_exports() -> Vec<(&'static str, u64)> {
+    alloc::vec![
+        ("__std_type_info_compare", std_type_info_compare as *const () as u64),
+        ("__std_type_info_hash", std_type_info_hash as *const () as u64),
+        ("__std_type_info_name", std_type_info_name as *const () as u64),
+        ("__std_type_info_destroy_list", std_type_info_destroy_list as *const () as u64),
+        ("__std_exception_copy", std_exception_copy as *const () as u64),
+        ("__std_exception_destroy", std_exception_destroy as *const () as u64),
+        ("__std_terminate", std_terminate as *const () as u64),
+        ("_CxxThrowException", _CxxThrowException as *const () as u64),
+        ("__CxxFrameHandler", __CxxFrameHandler as *const () as u64),
+        ("__CxxFrameHandler2", __CxxFrameHandler2 as *const () as u64),
+        ("__CxxFrameHandler3", __CxxFrameHandler3 as *const () as u64),
+        ("__CxxFrameHandler4", __CxxFrameHandler4 as *const () as u64),
     ]
 }

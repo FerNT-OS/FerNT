@@ -638,8 +638,27 @@ extern "win64" fn D3DCompile(
     S_OK
 }
 
+extern "win64" fn DXGIDeclareAdapterRemovalSupport() -> u32 {
+    crate::dxgi::declare_adapter_removal_support()
+}
+
+extern "win64" fn DXGIGetDebugInterface1(flags: u32, riid: *const crate::dxgi::Guid, out: *mut u64) -> u32 {
+    crate::dxgi::get_debug_interface1(flags, riid, out)
+}
+
+extern "win64" fn DXGIDisableVBlankVirtualization() -> u32 {
+    crate::dxgi::disable_vblank_virtualization()
+}
+
 pub fn dxgi_exports() -> Vec<(&'static str, u64)> {
-    export_table![CreateDXGIFactory, CreateDXGIFactory1, CreateDXGIFactory2]
+    export_table![
+        CreateDXGIFactory,
+        CreateDXGIFactory1,
+        CreateDXGIFactory2,
+        DXGIDeclareAdapterRemovalSupport,
+        DXGIGetDebugInterface1,
+        DXGIDisableVBlankVirtualization
+    ]
 }
 
 pub fn d3d11_exports() -> Vec<(&'static str, u64)> {
