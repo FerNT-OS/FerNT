@@ -30,6 +30,7 @@ mod display;
 mod drivers;
 mod earlycon;
 mod exec;
+mod fastmem;
 mod filecache;
 mod filemap;
 mod firmware;

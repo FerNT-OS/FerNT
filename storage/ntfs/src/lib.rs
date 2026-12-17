@@ -116,6 +116,21 @@ pub struct Ntfs<D: BlockDevice> {
     pub(crate) mounted_dirty: bool,
 }
 
+/// Finds the run holding vcn and returns its starting LCN (None for a
+/// sparse run) plus how many clusters of that run remain from vcn on.
+fn run_extent_at(runs: &[Run], vcn: u64) -> Option<(Option<u64>, u64)> {
+    let mut start = 0u64;
+    for run in runs {
+        let end = start.checked_add(run.len)?;
+        if vcn >= start && vcn < end {
+            let lcn = run.lcn.map(|l| l + (vcn - start));
+            return Some((lcn, end - vcn));
+        }
+        start = end;
+    }
+    None
+}
+
 fn set_bit(bits: &mut [u8], bit: u64) {
     let byte = (bit / 8) as usize;
     if byte < bits.len() {
@@ -752,22 +767,33 @@ impl<D: BlockDevice> Ntfs<D> {
                     return Ok(0);
                 }
                 let want = core::cmp::min(out.len() as u64, data_size - offset) as usize;
-                let runs = runs.clone();
                 let mut done = 0usize;
-                let mut pos = offset;
                 while done < want {
+                    let pos = offset + done as u64;
                     let vcn = pos / CLUSTER_SIZE as u64;
                     let in_cluster = (pos % CLUSTER_SIZE as u64) as usize;
-                    let lcn = run_lcn_at(&runs, vcn).ok_or(FsError::Corrupt("runlist gap"))?;
-                    let take = core::cmp::min(want - done, CLUSTER_SIZE as usize - in_cluster);
-                    if let Some(l) = lcn {
-                        let cluster = self.read_cluster(l)?;
-                        out[done..done + take].copy_from_slice(&cluster[in_cluster..in_cluster + take]);
+                    let (lcn, clusters) = run_extent_at(runs, vcn).ok_or(FsError::Corrupt("runlist gap"))?;
+                    let available = clusters as usize * CLUSTER_SIZE as usize - in_cluster;
+                    let take = core::cmp::min(want - done, available);
+                    if let Some(lcn) = lcn {
+                        let cluster_bytes = CLUSTER_SIZE as usize;
+                        if in_cluster == 0 && take >= cluster_bytes {
+                            // Whole clusters from one run go to the disk in one request.
+                            let whole = take / cluster_bytes;
+                            let bytes = whole * cluster_bytes;
+                            let lba = lcn * self.geo.sectors_per_cluster as u64;
+                            self.disk.read_sectors(lba, &mut out[done..done + bytes])?;
+                            done += bytes;
+                        } else {
+                            let cluster = self.read_cluster(lcn)?;
+                            let n = take.min(cluster_bytes - in_cluster);
+                            out[done..done + n].copy_from_slice(&cluster[in_cluster..in_cluster + n]);
+                            done += n;
+                        }
                     } else {
                         out[done..done + take].fill(0);
+                        done += take;
                     }
-                    done += take;
-                    pos += take as u64;
                 }
                 Ok(done)
             }
@@ -780,18 +806,29 @@ impl<D: BlockDevice> Ntfs<D> {
             AttrData::Resident(_) => return Err(FsError::InvalidInput("resident attr write")),
         };
         let mut done = 0usize;
-        let mut pos = offset;
         while done < data.len() {
+            let pos = offset + done as u64;
             let vcn = pos / CLUSTER_SIZE as u64;
             let in_cluster = (pos % CLUSTER_SIZE as u64) as usize;
-            let lcn = run_lcn_at(&runs, vcn).ok_or(FsError::Corrupt("runlist gap"))?;
+            let (lcn, clusters) = run_extent_at(&runs, vcn).ok_or(FsError::Corrupt("runlist gap"))?;
             let lcn = lcn.ok_or(FsError::Unsupported("write to sparse run"))?;
-            let take = core::cmp::min(data.len() - done, CLUSTER_SIZE as usize - in_cluster);
-            let mut cluster = self.read_cluster(lcn)?;
-            cluster[in_cluster..in_cluster + take].copy_from_slice(&data[done..done + take]);
-            self.write_cluster(lcn, &cluster)?;
-            done += take;
-            pos += take as u64;
+            let available = clusters as usize * CLUSTER_SIZE as usize - in_cluster;
+            let take = core::cmp::min(data.len() - done, available);
+            let cluster_bytes = CLUSTER_SIZE as usize;
+            if in_cluster == 0 && take >= cluster_bytes {
+                // Whole clusters inside one run: one write request, no read-modify-write.
+                let whole = take / cluster_bytes;
+                let bytes = whole * cluster_bytes;
+                let lba = lcn * self.geo.sectors_per_cluster as u64;
+                self.disk.write_sectors(lba, &data[done..done + bytes])?;
+                done += bytes;
+            } else {
+                let n = take.min(cluster_bytes - in_cluster);
+                let mut cluster = self.read_cluster(lcn)?;
+                cluster[in_cluster..in_cluster + n].copy_from_slice(&data[done..done + n]);
+                self.write_cluster(lcn, &cluster)?;
+                done += n;
+            }
         }
         Ok(())
     }
@@ -844,11 +881,19 @@ impl<D: BlockDevice> Ntfs<D> {
             }
         }
         self.bitmap_save(&bits)?;
-        let zeros = vec![0u8; CLUSTER_SIZE as usize];
+        // Clear whole runs in 64 KiB batches instead of one 4 KiB request per cluster.
+        const ZERO_CLUSTERS: u64 = 16;
+        let zeros = vec![0u8; (ZERO_CLUSTERS * CLUSTER_SIZE as u64) as usize];
         for run in &runs {
             if let Some(l) = run.lcn {
-                for c in l..l + run.len {
-                    self.write_cluster(c, &zeros)?;
+                let mut c = l;
+                let end = l + run.len;
+                while c < end {
+                    let n = (end - c).min(ZERO_CLUSTERS) as usize;
+                    let bytes = n * CLUSTER_SIZE as usize;
+                    let lba = c * self.geo.sectors_per_cluster as u64;
+                    self.disk.write_sectors(lba, &zeros[..bytes])?;
+                    c += n as u64;
                 }
             }
         }

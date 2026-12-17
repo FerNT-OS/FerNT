@@ -27,6 +27,7 @@ impl ByteIn {
         ByteIn { src, buf: vec![0; 64 * 1024], at: 0, len: 0 }
     }
 
+    #[inline]
     pub(crate) fn byte(&mut self) -> Result<u8> {
         if self.at == self.len {
             self.len = self.src.read(&mut self.buf)?;
@@ -87,6 +88,7 @@ impl RangeDecoder {
         Ok(bit)
     }
 
+    #[inline]
     fn direct(&mut self, bits: u32) -> Result<u32> {
         let mut res = 0u32;
         for _ in 0..bits {
@@ -103,6 +105,7 @@ impl RangeDecoder {
         Ok(res)
     }
 
+    #[inline]
     fn tree(&mut self, probs: &mut [u16], bits: u32) -> Result<u32> {
         let mut m = 1usize;
         for _ in 0..bits {
@@ -111,6 +114,7 @@ impl RangeDecoder {
         Ok(m as u32 - (1 << bits))
     }
 
+    #[inline]
     fn reverse_tree(&mut self, probs: &mut [u16], bits: u32) -> Result<u32> {
         let mut m = 1usize;
         let mut sym = 0u32;
@@ -244,6 +248,50 @@ impl Lzma {
         *n += 1;
     }
 
+    /// Copies count bytes of the current LZMA match (reps[0] + 1 back),
+    /// updating the circular dictionary and output.
+    fn copy_match(&mut self, count: usize, out: &mut [u8], n: &mut usize) {
+        let dist = self.reps[0] as usize + 1;
+        let dict_len = self.dict.len();
+        let mut pos = self.pos;
+        let mut left = count;
+        while left > 0 {
+            let chunk = left.min(dict_len - pos).min(out.len() - *n);
+            if chunk == 0 {
+                break;
+            }
+            if dist >= chunk && pos >= dist && pos + chunk <= dict_len {
+                let src_start = pos - dist;
+                self.dict.copy_within(src_start..src_start + chunk, pos);
+                out[*n..*n + chunk].copy_from_slice(&self.dict[pos..pos + chunk]);
+                pos += chunk;
+                *n += chunk;
+                left -= chunk;
+                self.total += chunk as u64;
+            } else {
+                for i in 0..chunk {
+                    let src = if dist <= pos { pos - dist } else { dict_len + pos - dist };
+                    let b = self.dict[src];
+                    self.dict[pos] = b;
+                    out[*n + i] = b;
+                    pos += 1;
+                    if pos == dict_len {
+                        pos = 0;
+                        self.full = true;
+                    }
+                }
+                *n += chunk;
+                left -= chunk;
+                self.total += chunk as u64;
+            }
+            if pos == dict_len {
+                pos = 0;
+                self.full = true;
+            }
+        }
+        self.pos = pos;
+    }
+
     fn check_dist(&self, dist: u32) -> Result<()> {
         let avail = if self.full { self.dict.len() as u64 } else { self.pos as u64 };
         if dist as u64 >= avail {
@@ -276,9 +324,9 @@ impl Stream for Lzma {
         let mut n = 0;
         while n < out.len() && self.total < self.size {
             if self.pending > 0 {
-                let b = self.back(self.reps[0] as usize + 1);
-                self.put(b, out, &mut n);
-                self.pending -= 1;
+                let take = (out.len() - n).min(self.pending as usize);
+                self.copy_match(take, out, &mut n);
+                self.pending -= take as u32;
                 continue;
             }
             let pos_state = (self.total as usize) & ((1 << self.pb) - 1);

@@ -746,23 +746,13 @@ fn read_file(handle: u64, buf: u64, len: u64) -> Option<Result<u64, Errno>> {
     if !f.cache_readable() {
         return None;
     }
-    let mut k = alloc::vec![0u8; len.min(FILE_CHUNK)];
-    let mut done = 0;
-    while done < len {
-        let want = (len - done).min(k.len());
-        let read = f.read(&mut k[..want]);
-        let n = match read.and_then(|n| copy_to_user(buf + done as u64, &k[..n]).map(|_| n)) {
-            Ok(n) => n,
-            Err(e) if done == 0 => return Some(Err(e)),
-            Err(_) => break,
-        };
-        f.advance(n);
-        done += n;
-        if n < want {
-            break;
+    Some(match f.read_to_user(buf, len) {
+        Ok(n) => {
+            f.advance(n);
+            Ok(n as u64)
         }
-    }
-    Some(Ok(done as u64))
+        Err(e) => Err(e),
+    })
 }
 
 /// Reads in chunks; after a chunk has been delivered, a later failure ends
@@ -802,12 +792,13 @@ fn sys_read(handle: u64, buf: u64, len: u64) -> Result<u64, Errno> {
 
 fn write_file(handle: u64, buf: u64, len: usize) -> Result<u64, Errno> {
     with_file(handle, |o| {
-        let mut k = alloc::vec![0u8; len.min(FILE_CHUNK)];
         let mut done = 0;
         while done < len {
-            let n = (len - done).min(k.len());
-            let r = copy_from_user(&mut k[..n], buf + done as u64).and_then(|_| o.write(&k[..n]));
-            match r {
+            let n = (len - done).min(FILE_CHUNK);
+            // Copy from user without zeroing the buffer first; copy_vec_from_user
+            // leaves the bytes uninitialised until the copy fills them.
+            let k = crate::fixup::copy_vec_from_user(buf + done as u64, n)?;
+            match o.write(&k) {
                 Ok(w) => {
                     done += w;
                     if w < n {

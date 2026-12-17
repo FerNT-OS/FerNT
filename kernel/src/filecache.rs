@@ -185,7 +185,11 @@ pub fn update_write(key: Key, offset: u64, data: &[u8]) {
 /// Records bytes just written to `key`, so `read` can serve them while they
 /// are still the newest content of the file.
 pub fn note_write(key: Key, offset: u64, data: &[u8]) {
-    if data.is_empty() || data.len() >= RECENT_FILE {
+    // Large sequential writes (archive extraction, installers) are unlikely
+    // to be read back through the overlay; copying them would only burn CPU
+    // and evict the small SQLite/WAL pages the overlay is meant to keep.
+    const RECENT_WRITE_MAX: usize = 64 * 1024;
+    if data.is_empty() || data.len() >= RECENT_FILE || data.len() > RECENT_WRITE_MAX {
         return;
     }
     let mut r = RECENT.lock();
@@ -213,6 +217,79 @@ pub fn note_write(key: Key, offset: u64, data: &[u8]) {
     }
     r.bytes = r.entries.values().map(|e| e.1.len()).sum();
     recent_evict_extra(&mut r, key);
+}
+
+/// Reads at offset through the cache directly into user memory at dst,
+/// avoiding a bounce buffer and an extra copy for large sequential reads.
+/// The caller must have checked that dst is mapped writable for len bytes;
+/// a fault still becomes an error through copy_to_user.
+pub fn read_to_user(
+    key: Key,
+    offset: u64,
+    dst: u64,
+    len: usize,
+    fill: impl Fn(u64, &mut [u8]) -> Result<usize, Errno>,
+    source: Option<&Source>,
+) -> Result<usize, Errno> {
+    if len == 0 {
+        return Ok(0);
+    }
+    if len <= mem::PAGE_SIZE as usize {
+        let mut buf = [0u8; mem::PAGE_SIZE as usize];
+        if recent_snapshot(key, offset, &mut buf[..len]) {
+            let r = crate::fixup::copy_to_user(dst, &buf[..len]).map(|_| len);
+            if r.is_ok() {
+                RECENT_HITS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            }
+            return r;
+        }
+    }
+    let mut done = 0usize;
+    let mut tmp = [0u8; mem::PAGE_SIZE as usize];
+    while done < len {
+        let at = offset + done as u64;
+        let index = at / mem::PAGE_SIZE;
+        let within = (at % mem::PAGE_SIZE) as usize;
+        let cached = match page(key, index, &fill, source) {
+            Ok(p) => p,
+            Err(e) => return if done == 0 { Err(e) } else { Ok(done) },
+        };
+        let Some((page, page_len)) = cached else {
+            // Cache refused (no memory) or the file ended: stream the rest
+            // directly through a small kernel buffer.
+            while done < len {
+                let want = (len - done).min(tmp.len());
+                let n = match fill(offset + done as u64, &mut tmp[..want]) {
+                    Ok(n) => n,
+                    Err(e) => return if done == 0 { Err(e) } else { Ok(done) },
+                };
+                if n == 0 {
+                    break;
+                }
+                if let Err(e) = crate::fixup::copy_to_user(dst + done as u64, &tmp[..n]) {
+                    return if done == 0 { Err(e) } else { Ok(done) };
+                }
+                done += n;
+                if n < want {
+                    break;
+                }
+            }
+            return Ok(done);
+        };
+        if within >= page_len {
+            break;
+        }
+        let n = (page_len - within).min(len - done);
+        // SAFETY: the SharedMemory keeps this RAM page mapped and alive while
+        // the reference counted page is held here.
+        let src =
+            unsafe { core::slice::from_raw_parts((mem::phys_to_virt(page.frames()[0]) as *const u8).add(within), n) };
+        if let Err(e) = crate::fixup::copy_to_user(dst + done as u64, src) {
+            return if done == 0 { Err(e) } else { Ok(done) };
+        }
+        done += n;
+    }
+    Ok(done)
 }
 
 /// Reads `out` at `offset` through the cache; `fill` is the file system's
@@ -338,16 +415,17 @@ pub fn read_cached_to_user(key: Key, offset: u64, dst: u64, len: usize) -> Optio
 /// doubles with every sequential miss. The reader gets the first pages of the
 /// window before its read returns; a background thread reads the rest, so a
 /// long run does not make the reader wait behind the disk.
-const READAHEAD_START: u64 = 8;
-const READAHEAD_MAX: u64 = 128;
+const READAHEAD_START: u64 = 16;
+const READAHEAD_MAX: u64 = 256;
 /// Pages a sequential miss reads before returning; the rest of the window is
-/// queued for the read-ahead thread.
-const READAHEAD_SYNC: u64 = 8;
-/// Pages per background read-ahead run: 64 pages = 256 KiB, matching
-/// `filemap::FAULT_READ_RUN`. That gives the file system and block layer the
-/// same large requests as a page-fault fill, while a 128-page window is at
-/// most two runs; one scratch buffer of this size is reused by the thread.
-const READAHEAD_RUN: u64 = 64;
+/// queued for the read-ahead thread. One synchronous fill of 64 pages gives
+/// the file system and block layer a 256 KiB sequential read instead of a
+/// stream of tiny 4-32 KiB requests.
+const READAHEAD_SYNC: u64 = 64;
+/// Pages per background read-ahead run: 128 pages = 512 KiB, matching the
+/// block layer's large requests. One scratch buffer of this size is reused
+/// by the thread.
+const READAHEAD_RUN: u64 = 128;
 
 /// Missing pages of `first..first + count` as a bitmask; touches the entry
 /// once if any page is cached. `count` is at most `READAHEAD_RUN` (64), so

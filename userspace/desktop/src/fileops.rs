@@ -107,10 +107,43 @@ pub fn pack(dir: &str, names: &[String], out: &str) -> Result<usize, String> {
     }
 }
 
-fn write_file(dest: &str, rel: &str, data: &[u8], mode: u32) -> Result<(), String> {
+/// Directories already created while extracting one archive: repeated
+/// files in the same folder then skip the mkdir/stat syscalls create_dir_all
+/// would do for every path component.
+struct DirCache {
+    known: BTreeSet<String>,
+}
+
+impl DirCache {
+    fn new(dest: &str) -> DirCache {
+        let mut known = BTreeSet::new();
+        known.insert(String::from(dest));
+        known.insert(String::from("/"));
+        DirCache { known }
+    }
+
+    fn ensure(&mut self, dir: &str) -> Result<(), String> {
+        if dir.is_empty() || self.known.contains(dir) {
+            return Ok(());
+        }
+        fs::create_dir_all(dir).map_err(|e| format!("{dir}: {e}"))?;
+        self.known.insert(String::from(dir));
+        let mut cur = dir;
+        while let Some((parent, _)) = cur.rsplit_once('/') {
+            if parent.is_empty() {
+                break;
+            }
+            self.known.insert(String::from(parent));
+            cur = parent;
+        }
+        Ok(())
+    }
+}
+
+fn write_file(dirs: &mut DirCache, dest: &str, rel: &str, data: &[u8], mode: u32) -> Result<(), String> {
     let target = join(dest, rel);
     if let Some((parent, _)) = target.rsplit_once('/') {
-        fs::create_dir_all(parent).map_err(|e| format!("{parent}: {e}"))?;
+        dirs.ensure(parent)?;
     }
     fs::write(&target, data).map_err(|e| format!("{target}: {e}"))?;
     if mode & 0o111 != 0 {
@@ -142,6 +175,7 @@ impl fernt_7z::Source for SevenSource {
 
 struct SevenSink {
     dest: String,
+    dirs: DirCache,
     file: Option<fs::File>,
     count: usize,
 }
@@ -151,7 +185,8 @@ impl fernt_7z::Sink for SevenSink {
         if !tar::safe_path(path) {
             return Err(fernt_7z::Error::Sink);
         }
-        fs::create_dir_all(join(&self.dest, path)).map_err(|_| fernt_7z::Error::Sink)
+        let target = join(&self.dest, path);
+        self.dirs.ensure(&target).map_err(|_| fernt_7z::Error::Sink)
     }
     fn file_start(&mut self, path: &str, _size: u64) -> fernt_7z::Result<()> {
         if !tar::safe_path(path) {
@@ -159,7 +194,7 @@ impl fernt_7z::Sink for SevenSink {
         }
         let target = join(&self.dest, path);
         if let Some((parent, _)) = target.rsplit_once('/') {
-            fs::create_dir_all(parent).map_err(|_| fernt_7z::Error::Sink)?;
+            self.dirs.ensure(parent).map_err(|_| fernt_7z::Error::Sink)?;
         }
         self.file = Some(fs::File::create(&target).map_err(|_| fernt_7z::Error::Sink)?);
         self.count += 1;
@@ -184,13 +219,14 @@ pub fn extract(path: &str, dest: &str) -> Result<usize, String> {
     let name = path.rsplit('/').next().unwrap_or(path);
     let fernt_filekit::Kind::Archive(kind) = classify(name) else { return Err(format!("{name} is not an archive")) };
     fs::create_dir(dest).map_err(|e| format!("{dest}: {e}"))?;
+    let mut dirs = DirCache::new(dest);
     let result = (|| -> Result<usize, String> {
         match kind {
             fernt_filekit::kind::ArchiveKind::Gz => {
                 let (data, stored) = fernt_filekit::gzip::decompress(&read_limited(path)?, DECOMPRESSED_LIMIT)?;
                 let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
                 let file = stored.filter(|n| tar::safe_path(n)).unwrap_or_else(|| String::from(stem));
-                write_file(dest, &file, &data, 0o644)?;
+                write_file(&mut dirs, dest, &file, &data, 0o644)?;
                 Ok(1)
             }
             fernt_filekit::kind::ArchiveKind::Tar | fernt_filekit::kind::ArchiveKind::TarGz => {
@@ -208,10 +244,10 @@ pub fn extract(path: &str, dest: &str) -> Result<usize, String> {
                     }
                     match e.kind {
                         EntryKind::Dir => {
-                            fs::create_dir_all(join(dest, &e.path)).map_err(|er| format!("{}: {er}", e.path))?
+                            dirs.ensure(&join(dest, &e.path)).map_err(|er| format!("{}: {er}", e.path))?
                         }
                         EntryKind::File => {
-                            write_file(dest, &e.path, &data[e.data.clone()], e.mode)?;
+                            write_file(&mut dirs, dest, &e.path, &data[e.data.clone()], e.mode)?;
                             n += 1;
                         }
                     }
@@ -227,9 +263,9 @@ pub fn extract(path: &str, dest: &str) -> Result<usize, String> {
                         return Err(format!("{}: unsafe path in the archive", e.path));
                     }
                     if e.is_dir {
-                        fs::create_dir_all(join(dest, &e.path)).map_err(|er| format!("{}: {er}", e.path))?;
+                        dirs.ensure(&join(dest, &e.path)).map_err(|er| format!("{}: {er}", e.path))?;
                     } else {
-                        write_file(dest, &e.path, &zip::extract(&data, e)?, 0o644)?;
+                        write_file(&mut dirs, dest, &e.path, &zip::extract(&data, e)?, 0o644)?;
                         n += 1;
                     }
                 }
@@ -240,7 +276,7 @@ pub fn extract(path: &str, dest: &str) -> Result<usize, String> {
                 let len = file.metadata().map_err(|e| format!("{path}: {e}"))?.len();
                 let mut src = SevenSource(file, len);
                 let base = fernt_7z::find(&mut src, 8 << 20).map_err(|e| format!("{name}: {e}"))?;
-                let mut sink = SevenSink { dest: String::from(dest), file: None, count: 0 };
+                let mut sink = SevenSink { dest: String::from(dest), dirs: DirCache::new(dest), file: None, count: 0 };
                 fernt_7z::extract(src, base, &mut sink).map_err(|e| format!("{name}: {e}"))?;
                 Ok(sink.count)
             }

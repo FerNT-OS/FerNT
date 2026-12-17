@@ -24,9 +24,9 @@ fn le32(b: &[u8], o: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?))
 }
 
-const CRC32_TABLE: [u32; 256] = {
-    let mut t = [0u32; 256];
-    let mut i = 0;
+const CRC32_TABLES: [[u32; 256]; 8] = {
+    let mut tables = [[0u32; 256]; 8];
+    let mut i = 0usize;
     while i < 256 {
         let mut c = i as u32;
         let mut k = 0;
@@ -34,16 +34,39 @@ const CRC32_TABLE: [u32; 256] = {
             c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
             k += 1;
         }
-        t[i] = c;
+        tables[0][i] = c;
         i += 1;
     }
-    t
+    let mut t = 1usize;
+    while t < 8 {
+        let mut i = 0usize;
+        while i < 256 {
+            let prev = tables[t - 1][i];
+            tables[t][i] = tables[0][(prev & 0xFF) as usize] ^ (prev >> 8);
+            i += 1;
+        }
+        t += 1;
+    }
+    tables
 };
 
 pub fn crc32(data: &[u8]) -> u32 {
     let mut c = 0xFFFF_FFFFu32;
-    for &b in data {
-        c = CRC32_TABLE[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8);
+    let mut chunks = data.chunks_exact(8);
+    for chunk in &mut chunks {
+        let one = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) ^ c;
+        let two = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+        c = CRC32_TABLES[7][(one & 0xFF) as usize]
+            ^ CRC32_TABLES[6][((one >> 8) & 0xFF) as usize]
+            ^ CRC32_TABLES[5][((one >> 16) & 0xFF) as usize]
+            ^ CRC32_TABLES[4][((one >> 24) & 0xFF) as usize]
+            ^ CRC32_TABLES[3][(two & 0xFF) as usize]
+            ^ CRC32_TABLES[2][((two >> 8) & 0xFF) as usize]
+            ^ CRC32_TABLES[1][((two >> 16) & 0xFF) as usize]
+            ^ CRC32_TABLES[0][((two >> 24) & 0xFF) as usize];
+    }
+    for &byte in chunks.remainder() {
+        c = CRC32_TABLES[0][((c ^ byte as u32) & 0xFF) as usize] ^ (c >> 8);
     }
     !c
 }
