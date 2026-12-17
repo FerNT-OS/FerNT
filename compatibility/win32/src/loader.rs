@@ -219,6 +219,7 @@ fn builtin(name: &'static str, mut exports: Vec<(&'static str, u64)>, mut ordina
 fn builtins() -> Vec<Arc<Builtin>> {
     let k32 = [
         crate::kernel32::exports(),
+        crate::actctx::kernel32_exports(),
         crate::apc::exports(),
         crate::apiextra::kernel32_exports(),
         crate::clientapi::kernel32_exports(),
