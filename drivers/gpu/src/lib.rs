@@ -3,12 +3,18 @@
 //! Shared GPU copy-engine contract for the compositor and kernel drivers.
 //!
 //! The UEFI GOP framebuffer stays the display fallback until a vendor engine
-//! passes its bounded self-test. This crate holds only the common request
-//! type, the [`GpuCopyEngine`] trait and the fallback-selection policy; AMD
-//! SDMA and NVIDIA CE bring-up live in the vendor drivers.
+//! passes its bounded self-test. This crate holds the common request type,
+//! the [`GpuCopyEngine`] trait, the fallback-selection policy and host-tested
+//! GPU memory-management primitives (apertures, leaf page tables, GPUVM/GART
+//! mapping, buffer heap and DMA window bounds). AMD SDMA and NVIDIA CE
+//! bring-up live in the vendor drivers.
 
 #![no_std]
 #![forbid(unsafe_code)]
+
+extern crate alloc;
+
+pub mod memory;
 
 /// Failures reported by a GPU copy engine or its bring-up path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

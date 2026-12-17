@@ -17,6 +17,7 @@
 // Register constants kept their upstream names when ported from TrustOS.
 #![allow(non_upper_case_globals)]
 
+pub mod dcn;
 pub mod regs;
 pub mod sdma;
 

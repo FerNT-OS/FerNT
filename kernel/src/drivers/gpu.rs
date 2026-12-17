@@ -20,6 +20,7 @@ use crate::sync::KMutex;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use fernt_gpu::memory::{GpuMemoryKind, GpuMemoryMap, MemoryError, MemoryRegion, GPU_PAGE_SIZE};
 use fernt_gpu::{CopyError, EngineSelection, GpuCopyEngine, GpuRuntime, LinearSurface, UnavailableReason};
 
 /// Upper bound on one firmware image loaded through the VFS.
@@ -112,6 +113,11 @@ impl DmaBuffer {
         phys_to_virt(self.phys)
     }
 
+    /// Allocated page-rounded capacity in bytes.
+    pub fn capacity(&self) -> u64 {
+        self.pages * PAGE_SIZE
+    }
+
     pub fn as_slice(&self) -> &[u8] {
         // SAFETY: the HHDM maps the owned contiguous frames and `len` bytes
         // were initialised in `from_bytes`.
@@ -189,6 +195,23 @@ impl GpuCopyEngine for NativeRenderEngine {
     }
 }
 
+impl NativeRenderEngine {
+    /// Registers the current contiguous staging/GART range with the vendor
+    /// engine so it can bounds-check submissions.
+    pub fn set_gart_region(&mut self, region: MemoryRegion) {
+        if let Self::Amd(engine) = self {
+            engine.set_gart_region(region);
+        }
+    }
+
+    /// Registers the current scanout surface range with the vendor engine.
+    pub fn set_target_region(&mut self, region: MemoryRegion) {
+        if let Self::Amd(engine) = self {
+            engine.set_target_region(region);
+        }
+    }
+}
+
 struct GpuState {
     runtime: GpuRuntime,
     engine: Option<NativeRenderEngine>,
@@ -196,15 +219,63 @@ struct GpuState {
     /// copies (system-memory GTT backing; replaced only when a larger one is
     /// needed, and never while a fenced engine command is in flight).
     staging: Option<DmaBuffer>,
+    /// Registered DMA-accessible windows used to bounds-check GPU requests
+    /// before submission. A request outside every window stays on CPU.
+    memory: GpuMemoryMap,
+    staging_region: Option<MemoryRegion>,
     fills: u64,
     blits: u64,
+    memory_rejections: u64,
 }
 
 /// Largest single staging buffer; larger rectangles are split by the caller.
 pub const MAX_STAGING_BYTES: usize = 2 * 1024 * 1024;
 
-static GPU_STATE: KMutex<GpuState> =
-    KMutex::new(GpuState { runtime: GpuRuntime::new(), engine: None, staging: None, fills: 0, blits: 0 });
+static GPU_STATE: KMutex<GpuState> = KMutex::new(GpuState {
+    runtime: GpuRuntime::new(),
+    engine: None,
+    staging: None,
+    memory: GpuMemoryMap::new(),
+    staging_region: None,
+    fills: 0,
+    blits: 0,
+    memory_rejections: 0,
+});
+
+/// Registers a DMA-accessible VRAM or GART window with the shared GPU memory
+/// map. Probes register the BAR0 VRAM aperture; the render path registers its
+/// staging buffer and scanout surface.
+pub fn register_memory_window(region: MemoryRegion, kind: GpuMemoryKind) -> Result<(), MemoryError> {
+    GPU_STATE.lock().memory.insert(region, kind)
+}
+
+fn surface_window(surface: &LinearSurface) -> Result<(MemoryRegion, u64), CopyError> {
+    surface.validate_rect(0, 0, surface.width, surface.height)?;
+    if surface.phys == 0 {
+        return Err(CopyError::InvalidArgument);
+    }
+    let span =
+        u64::from(surface.stride_bytes).checked_mul(u64::from(surface.height)).ok_or(CopyError::InvalidArgument)?;
+    let end = surface.phys.checked_add(span).ok_or(CopyError::InvalidArgument)?;
+    let base = surface.phys & !(GPU_PAGE_SIZE - 1);
+    let total = end.checked_sub(base).ok_or(CopyError::InvalidArgument)?;
+    let size = total.checked_add(GPU_PAGE_SIZE - 1).ok_or(CopyError::InvalidArgument)? & !(GPU_PAGE_SIZE - 1);
+    let region = MemoryRegion::new(base, size).map_err(|_| CopyError::InvalidArgument)?;
+    Ok((region, span))
+}
+
+fn register_surface(
+    memory: &mut GpuMemoryMap,
+    engine: &mut NativeRenderEngine,
+    surface: &LinearSurface,
+) -> Result<(MemoryRegion, u64), CopyError> {
+    let (region, span) = surface_window(surface)?;
+    if memory.contains(surface.phys, span).is_none() {
+        memory.insert(region, GpuMemoryKind::Vram).map_err(|_| CopyError::NotReady)?;
+    }
+    engine.set_target_region(region);
+    Ok((region, span))
+}
 
 /// Applies firmware/bring-up state to the shared GPU runtime and returns the
 /// resulting copy-engine selection. Until hardware bring-up is implemented the
@@ -262,9 +333,16 @@ pub fn fill_rect(
     canonical_color: u32,
 ) -> Result<(), CopyError> {
     let request = surface.fill_request(x, y, w, h, canonical_color)?;
+    let dst_span =
+        u64::from(request.dst_stride).checked_mul(u64::from(request.height)).ok_or(CopyError::InvalidArgument)?;
     let mut guard = GPU_STATE.lock();
-    let GpuState { runtime, engine, fills, .. } = &mut *guard;
+    let GpuState { runtime, engine, memory, fills, memory_rejections, .. } = &mut *guard;
     let Some(engine) = engine.as_mut() else { return Err(CopyError::NotReady) };
+    register_surface(memory, engine, surface)?;
+    if memory.contains(request.dst_phys, dst_span).is_none() {
+        *memory_rejections = memory_rejections.saturating_add(1);
+        return Err(CopyError::InvalidArgument);
+    }
     let result = runtime.fill_fb(engine, &request);
     if result.is_ok() {
         *fills = fills.saturating_add(1);
@@ -292,27 +370,48 @@ pub fn copy_rect(surface: &LinearSurface, x: u32, y: u32, w: u32, h: u32, pixels
         return Err(CopyError::InvalidArgument);
     }
     let mut guard = GPU_STATE.lock();
-    let GpuState { runtime, engine, staging, blits, .. } = &mut *guard;
+    let GpuState { runtime, engine, staging, memory, staging_region, blits, memory_rejections, .. } = &mut *guard;
     if !runtime.selection().use_gpu {
         return Err(CopyError::NotReady);
     }
-    let Some(engine) = engine.as_mut() else { return Err(CopyError::NotReady) };
-    if !engine.is_ready() {
+    if engine.as_ref().is_none_or(|engine| !engine.is_ready()) {
         return Err(CopyError::NotReady);
     }
-    let buffer = ensure_staging(staging, total)?;
-    {
-        let dst = buffer.as_mut_slice();
-        for row in 0..h as usize {
-            let src_row = &pixels[row * w as usize..][..w as usize];
-            let out = &mut dst[row * row_bytes as usize..][..row_bytes as usize];
-            for (index, &pixel) in src_row.iter().enumerate() {
-                let device = fernt_gpu::canonical_to_device(pixel, surface.rgb);
-                out[index * 4..index * 4 + 4].copy_from_slice(&device.to_le_bytes());
+    let region = {
+        let buffer = ensure_staging(staging, total)?;
+        {
+            let dst = buffer.as_mut_slice();
+            for row in 0..h as usize {
+                let src_row = &pixels[row * w as usize..][..w as usize];
+                let out = &mut dst[row * row_bytes as usize..][..row_bytes as usize];
+                for (index, &pixel) in src_row.iter().enumerate() {
+                    let device = fernt_gpu::canonical_to_device(pixel, surface.rgb);
+                    out[index * 4..index * 4 + 4].copy_from_slice(&device.to_le_bytes());
+                }
             }
         }
+        MemoryRegion::new(buffer.phys(), buffer.capacity()).map_err(|_| CopyError::InvalidArgument)?
+    };
+    if *staging_region != Some(region) {
+        if let Some(old) = *staging_region {
+            memory.remove(old);
+        }
+        memory.insert(region, GpuMemoryKind::Gart).map_err(|_| CopyError::NotReady)?;
+        *staging_region = Some(region);
     }
-    let request = surface.copy_request(buffer.phys(), row_bytes, x, y, w, h)?;
+    let request = surface.copy_request(region.base(), row_bytes, x, y, w, h)?;
+    let Some(engine) = engine.as_mut() else { return Err(CopyError::NotReady) };
+    let (surface_region, _) = register_surface(memory, engine, surface)?;
+    let src_span =
+        u64::from(request.src_stride).checked_mul(u64::from(request.height)).ok_or(CopyError::InvalidArgument)?;
+    let dst_span =
+        u64::from(request.dst_stride).checked_mul(u64::from(request.height)).ok_or(CopyError::InvalidArgument)?;
+    if memory.contains(request.src_phys, src_span).is_none() || memory.contains(request.dst_phys, dst_span).is_none() {
+        *memory_rejections = memory_rejections.saturating_add(1);
+        return Err(CopyError::InvalidArgument);
+    }
+    engine.set_gart_region(region);
+    engine.set_target_region(surface_region);
     let result = runtime.copy_buffer_to_fb(engine, &request);
     if result.is_ok() {
         *blits = blits.saturating_add(1);
@@ -329,7 +428,7 @@ pub fn log_runtime() {
         let engine = state.engine.as_ref().map(|engine| engine.name()).unwrap_or("none");
         let staging = state.staging.as_ref().map(|buffer| buffer.len()).unwrap_or(0);
         crate::kprintln!(
-            "gpu: runtime firmware_loaded={} copy_engine={} engine={} reason={} submitted={} fallbacks={} failures={} self_tests={} fills={} blits={} staging={}",
+            "gpu: runtime firmware_loaded={} copy_engine={} engine={} reason={} submitted={} fallbacks={} failures={} self_tests={} fills={} blits={} staging={} windows={} memory_rejections={}",
             stats.firmware_loaded,
             if stats.engine_ready { "gpu" } else { "cpu/gop-fallback" },
             engine,
@@ -340,7 +439,9 @@ pub fn log_runtime() {
             stats.self_tests,
             state.fills,
             state.blits,
-            staging
+            staging,
+            state.memory.len(),
+            state.memory_rejections
         );
     }
 }
