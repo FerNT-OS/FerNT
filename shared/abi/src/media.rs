@@ -25,7 +25,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
-pub const STATUS_PATH: &str = "/run/media.status";
+pub const STATUS_PATH: &str = "/ProgramData/FerNT/Run/media.status";
 pub const CONTROL_PATH: &str = r"\Device\Media";
 
 /// The owner of the files on a mounted FAT32 or exFAT volume: the desktop

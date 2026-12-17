@@ -294,11 +294,37 @@ pub(crate) extern "win64" fn ConnectEx(
 }
 
 /// DisconnectEx: ends the connection (both directions); TF_REUSE_SOCKET
-/// is accepted, the handle stays valid either way.
-pub(crate) extern "win64" fn DisconnectEx(s: u64, overlapped: *mut u8, _flags: u32, _reserved: u32) -> i32 {
+/// gives the handle a fresh unconnected endpoint so ConnectEx/AcceptEx
+/// can reuse it, as on Windows.
+pub(crate) extern "win64" fn DisconnectEx(s: u64, overlapped: *mut u8, flags: u32, _reserved: u32) -> i32 {
     let r = (|| {
-        let (fd, _) = fd(s)?;
-        os_sys::sock_ctl(fd, net::ctl::SHUTDOWN_WRITE, 0).map_err(wsa)?;
+        let st = socket_state(s)?;
+        os_sys::sock_ctl(st.fd, net::ctl::SHUTDOWN_WRITE, 0).map_err(wsa)?;
+        if flags & 1 != 0 && st.stream {
+            let nfd = os_sys::socket(net::SOCK_STREAM).map_err(wsa)?;
+            if st.nonblocking {
+                if let Err(e) = os_sys::sock_ctl(nfd, net::ctl::NONBLOCK, 1) {
+                    let _ = os_sys::close(nfd);
+                    return Err(wsa(e));
+                }
+            }
+            let old = {
+                let mut socks = SOCKETS.lock().unwrap();
+                let Some(k) = socks.get_mut(&s) else {
+                    let _ = os_sys::close(nfd);
+                    return Err(WSAENOTSOCK);
+                };
+                let old = k.fd;
+                k.fd = nfd;
+                k.read_shutdown = false;
+                k.write_shutdown = false;
+                old
+            };
+            if super::service::release_fd(old) {
+                let _ = os_sys::close(old);
+            }
+            return Ok(0);
+        }
         if let Some(k) = SOCKETS.lock().unwrap().get_mut(&s) {
             k.read_shutdown = true;
             k.write_shutdown = true;
@@ -308,6 +334,113 @@ pub(crate) extern "win64" fn DisconnectEx(s: u64, overlapped: *mut u8, _flags: u
     complete(s, r, core::ptr::null_mut(), overlapped)
 }
 
+/// WSARecvMsg: WSARecvFrom through a WSAMSG, returning the sender in
+/// msg.name and clearing msg.Control (ancillary data is not supported).
+pub(crate) extern "win64" fn WSARecvMsg(
+    s: u64,
+    msg: *const u8,
+    received: *mut u32,
+    overlapped: *mut u8,
+    completion: u64,
+) -> i32 {
+    if msg.is_null() {
+        return err(WSAEFAULT, SOCKET_ERROR);
+    }
+    let m = msg as u64;
+    // SAFETY: the caller's WSAMSG (x64 layout: 56 bytes).
+    let (name, namelen, bufs, count, control_p, flags_p) = unsafe {
+        (
+            teb::get::<u64>(m, 0),
+            teb::get::<u32>(m, 8),
+            teb::get::<u64>(m, 16),
+            teb::get::<u32>(m, 24),
+            teb::get::<u32>(m, 32) != 0,
+            m + 48,
+        )
+    };
+    if let Err(e) = fd(s) {
+        return err(e, SOCKET_ERROR);
+    }
+    if let Err(e) = check_shutdown(s, true) {
+        return err(e, SOCKET_ERROR);
+    }
+    if completion != 0 {
+        return err(WSAEOPNOTSUPP, SOCKET_ERROR);
+    }
+    // SAFETY: the caller's WSAMSG flags.
+    let user_flags = unsafe { teb::get::<i32>(flags_p, 0) };
+    let fl = match flags(user_flags) {
+        Ok(f) => f,
+        Err(e) => return err(e, SOCKET_ERROR),
+    };
+    if name != 0 && (namelen as i32) < addr_size(s) {
+        return err(WSAEFAULT, SOCKET_ERROR);
+    }
+    if !overlapped.is_null() {
+        // SAFETY: the caller's WSAMSG out fields.
+        unsafe {
+            teb::put(m, 8, addr_size(s) as u32);
+            teb::put(m, 32, 0u32);
+            teb::put(flags_p, 0, 0i32);
+        }
+        // SAFETY: offset 8 of the caller's WSAMSG is its namelen field.
+        let len_ptr = unsafe { (msg as *mut u8).add(8) as *mut i32 };
+        return overlapped::receive(
+            s,
+            bufs as *const u8,
+            count,
+            fl,
+            overlapped,
+            if name == 0 { core::ptr::null_mut() } else { name as *mut u8 },
+            if name == 0 { core::ptr::null_mut() } else { len_ptr },
+        );
+    }
+    let (fd, stream) = match fd(s) {
+        Ok(v) => v,
+        Err(e) => return err(e, SOCKET_ERROR),
+    };
+    let (n, peer, truncated) = match wsa_receive(fd, bufs as *const u8, count, fl, stream) {
+        Ok(v) => v,
+        Err(e) => return err(e, SOCKET_ERROR),
+    };
+    // SAFETY: the caller's WSAMSG out fields.
+    unsafe {
+        teb::put(m, 8, addr_size(s) as u32);
+        teb::put(m, 32, 0u32);
+        teb::put(flags_p, 0, 0i32);
+    }
+    if name != 0 {
+        let mut l = addr_size(s);
+        write_addr(&peer, name as *mut u8, &mut l, s);
+    }
+    // SAFETY: the caller's received count.
+    if !received.is_null() {
+        unsafe { *received = n as u32 };
+    }
+    let _ = control_p;
+    if truncated {
+        return err(WSAEMSGSIZE, SOCKET_ERROR);
+    }
+    0
+}
+
+/// WSARecvEx: a receive with flags (MSG_PARTIAL is reported as zero: the
+/// stream is never split by the provider).
+extern "win64" fn WSARecvEx(s: u64, buf: *mut u8, len: i32, flags: *mut i32) -> i32 {
+    if flags.is_null() {
+        return err(WSAEFAULT, SOCKET_ERROR);
+    }
+    // SAFETY: the caller's flags.
+    let f = unsafe { *flags };
+    let peek = if f & MSG_PEEK != 0 { MSG_PEEK } else { 0 };
+    let r = recv(s, buf, len, peek);
+    if r >= 0 {
+        // SAFETY: the caller's flags.
+        unsafe { *flags = 0 };
+    }
+    r
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
-    export_table![AcceptEx, GetAcceptExSockaddrs]
+    export_table![AcceptEx, GetAcceptExSockaddrs, ConnectEx, DisconnectEx, WSARecvMsg, WSARecvEx]
 }

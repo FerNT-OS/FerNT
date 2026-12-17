@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#07111f">
+  <meta name="description" content="Kernel — FerNT documentation">
+  <title>Kernel · FerNT documentation</title>
+  <link rel="icon" type="image/png" href="../assets/mark.png">
+  <script>
+    (() => {
+      const choice = localStorage.getItem('fernt.theme') || 'system';
+      document.documentElement.dataset.theme = choice === 'dark' || (choice === 'system' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+      document.documentElement.dataset.bsTheme = document.documentElement.dataset.theme;
+      const storedLang = localStorage.getItem('fernt.lang');
+      const lang = storedLang || ((navigator.language || '').toLowerCase().startsWith('pl') ? 'pl' : 'en');
+      document.documentElement.lang = lang;
+    })();
+  </script>
+  <link rel="stylesheet" href="../style.css?v=fernt-7">
+  <script src="../script.js?v=fernt-7" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="a11y.skip">Skip to content</a>
+<header class="topbar-wrap">
+    <div class="topbar">
+      <a class="topbar-brand" href="../index.html" aria-label="FerNT home">
+        <img src="../assets/mark.png" alt="" width="26" height="26">
+        <span>FerNT</span>
+      </a>
+      <button class="nav-toggle" id="nav-toggle" type="button" aria-controls="site-nav" aria-expanded="false" data-i18n="nav.menu">Menu</button>
+      <nav id="site-nav" class="site-nav" aria-label="Main navigation" data-i18n-aria="a11y.nav">
+        <div class="nav-primary">
+          <a href="../index.html#about" data-i18n="nav.system">System</a>
+          <a href="../index.html#winparity" data-i18n="nav.parity">Win Parity</a>
+          <a href="../index.html#showcase" data-i18n="nav.showcase">Showcase</a>
+          <a href="../index.html#download" data-i18n="nav.download">Download</a>
+          <a href="../index.html#get-started" data-i18n="nav.start">Get started</a>
+        </div>
+        <div class="nav-secondary">
+          <a href="../docs/roadmap.html" data-i18n="nav.roadmap">Roadmap</a>
+          <a href="index.html" aria-current="page" data-i18n="nav.docs">Docs</a>
+        </div>
+      </nav>
+      <div class="topbar-controls">
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.theme">Theme</span>
+          <select id="theme-choice" aria-label="Theme">
+            <option value="system" data-i18n="theme.system">System</option>
+            <option value="light" data-i18n="theme.light">Light</option>
+            <option value="dark" data-i18n="theme.dark">Dark</option>
+          </select>
+        </label>
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.language">Language</span>
+          <select id="language-choice" aria-label="Language">
+            <option value="en" lang="en">EN</option>
+            <option value="pl" lang="pl">PL</option>
+          </select>
+        </label>
+      </div>
+      <a class="btn topbar-cta" href="https://github.com/sponsors/v3nn7" data-i18n="nav.support">Support</a>
+    </div>
+  </header>
+  <main id="main">
+<div class="site-width docs-layout">
+      <aside class="docs-sidebar" aria-label="Documentation">
+        <p class="docs-crumb"><a href="../index.html">FerNT</a> · <a href="index.html" data-i18n="nav.docs">Docs</a></p>
+        <h2 class="docs-side-title" data-i18n="docs.contents">Documentation</h2><ul class="docs-side-list"><li><a href="overview.html">FerNT: detailed overview</a></li><li><a href="architecture.html">Architecture</a></li><li><a href="kernel.html" aria-current="page">Kernel</a></li><li><a href="boot-protocol.html">Boot protocol (BootInfo v3)</a></li><li><a href="storage.html">Storage and file systems</a></li><li><a href="memory.html">Memory management</a></li><li><a href="process-memory-locks.html">Per-process mapping locks</a></li><li><a href="syscall-abi.html">System call ABI (version 14)</a></li><li><a href="user-exceptions.html">Resumable user exceptions</a></li><li><a href="graphics.html">Graphics, input and the desktop</a></li><li><a href="installer.html">FerNT Setup (installer)</a></li><li><a href="packages.html">Packages</a></li><li><a href="windows-compatibility.html">Windows compatibility</a></li><li><a href="win-parity.html">Win Parity Check</a></li><li><a href="pe-loader.html">PE32+ parser and loader</a></li><li><a href="wow64.html">32-bit (PE32) Windows programs: plan and status</a></li><li><a href="interrupts.html">Wired interrupts through the I/O APIC</a></li><li><a href="i2c-hid.html">HID over I2C</a></li><li><a href="lan-sharing.html">Local names and file sharing</a></li><li><a href="rust-std.html">FerNT Std and Rust std</a></li><li><a href="cpp-interop.html">C++23 interoperability</a></li><li><a href="testing.html">Testing</a></li><li><a href="roadmap.html">Roadmap</a></li></ul><h2 class="docs-side-title" data-i18n="docs.research">Research notes</h2><ul class="docs-side-list"><li><a href="research/amd-display.html">Native AMD DCN modesetting</a></li><li><a href="research/browser-sandbox-design.html">Browser content sandbox: implementation notes</a></li><li><a href="research/gpu-drivers.html">AMD and NVIDIA GPU drivers (firmware and bring-up status)</a></li><li><a href="research/performance-profile.html">Zen performance profile (2026-10-30)</a></li><li><a href="research/windows11-apiset-and-forwarding.html">Windows 11: API set schema and export forwarding (loader inputs)</a></li><li><a href="research/zen-bringup.html">Zen Browser Windows x64 bring-up</a></li><li><a href="research/zen-ucrt-completion.html">Zen: extended UCRT imports</a></li></ul>
+      </aside>
+      <article class="doc-prose">
+        <p class="stack-step">Documentation</p>
+        <h1>Kernel</h1>
+        <p class="doc-meta"><span data-i18n="docs.updated">Updated</span> 2026-12-16 · <a href="https://github.com/FerNT-OS/FerNT/blob/main/docs/kernel.md"><span data-i18n="docs.source">Source on GitHub</span></a></p>
+        <nav class="doc-toc" aria-label="On this page" data-i18n-aria="docs.onThisPage"><h2 data-i18n="docs.onThisPage">On this page</h2><ul><li><a href="#initialisation-order-kernelsrcmainrs">Initialisation order (kernel/src/main.rs)</a></li><li><a href="#interrupts-and-exceptions">Interrupts and exceptions</a></li><li><a href="#locking">Locking</a></li><li><a href="#threads-and-scheduling-schedrs">Threads and scheduling (sched.rs)</a></li><li><a href="#processes-processrs">Processes (process.rs)</a></li><li><a href="#program-loader">Program loader</a></li><li><a href="#self-tests-run-on-every-boot">Self-tests (run on every boot)</a></li><li><a href="#not-implemented-yet">Not implemented yet</a></li></ul></nav>
+        <p><code>kernel/</code> is a <code>#![no_std]</code>, <code>#![no_main]</code> Rust binary for <code>x86_64-unknown-none</code> (kernel code model, no red zone, soft-float), linked as a static ELF at <code>0xFFFF_FFFF_8000_0000</code> with three W^X segments (<code>kernel/linker.ld</code>).</p><h2 id="initialisation-order-kernelsrcmainrs">Initialisation order (<code>kernel/src/main.rs</code>)</h2><ol><li>COM1 serial, BootInfo validation, copy of BootInfo / memory map / command line into kernel memory.</li><li>GDT with TSS (IST stacks for #DF, NMI, #MC), IDT (256 gates), SYSCALL MSRs.</li><li>CPU identification, <code>CR0.WP</code> set; SMEP and SMAP enabled when the CPU has them (on every CPU, see "Supervisor protection" below).</li><li>Frame allocator, paging state (NX, kernel root, pre-allocated upper-half PDPTs), removal of the boot identity map.</li><li>Kernel heap; boot modules copied; bootloader memory reclaimed.</li><li>PIC remapped (vectors 32–47), PIT at 1 kHz, interrupts enabled, SSE enabled for user code, scheduler started (the boot flow becomes thread 1, <code>kmain</code>; thread 2 is <code>idle</code>).</li><li>PCI enumeration; wall clock from the CMOS RTC (<code>time.rs</code>); virtio-blk disks (<code>vda</code>, …) and their GPT partitions (<code>vda1</code>, …); <code>/dev/random</code> seeded (<code>random.rs</code>); device nodes registered (<code>devices.rs</code>); the file system tree mounted: NTFS <code>/</code>, devfs, tmpfs <code>/tmp</code> <code>/run</code>, FAT32 <code>/boot</code> (<a href="storage.html">storage.md</a>).</li><li>Secondary CPUs discovered through ACPI MADT are started with INIT/SIPI. Each gets CPU-local GS state, GDT/TSS, an idle thread and an APIC timer. Kernel entries acquire a common lock with interrupts disabled; SYSCALL enables interrupts only after acquiring it, so a waiter cannot migrate while retaining another CPU's identity. User threads execute in parallel.</li><li>Framebuffer status screen, self-tests when <code>init.args=tests</code>, <code>/bin/init</code> from the root file system spawned (<code>init=</code> picks another program, <code>init.args=a,b</code> adds arguments; environment <code>PATH=/bin:/usr/bin HOME=/ TERM=fernt</code>) and waited for, then <code>kmain</code> animates the status screen (sleeping between frames). With <code>test.exit</code> every volume is unmounted cleanly before QEMU is stopped (<code>test.power-cut</code> skips that to simulate a power loss).</li></ol><h2 id="interrupts-and-exceptions">Interrupts and exceptions</h2><ul><li><code>arch/idt.rs</code>: 16-byte stubs per vector push a uniform <code>TrapFrame</code>.</li><li>Kernel-mode #PF/#GP at an instruction listed in the <code>.fernt_fixup</code> table resume at its recovery address (<code>fixup.rs</code>); this backs <code>probe_*</code> and <code>copy_from_user</code>/<code>copy_to_user</code>.</li><li>Supervisor protection: with SMEP (<code>CR4</code> bit 20) the kernel cannot execute user pages; with SMAP (<code>CR4</code> bit 21) it cannot read or write them while <code>RFLAGS.AC</code> is clear. Only the <code>fixup.rs</code> routines set AC (<code>stac</code> before the instruction that touches user memory, <code>clac</code> on the normal and the recovery path); <code>SYSCALL</code> masks AC and the interrupt entry clears it, so user code cannot hand the kernel an open window. A kernel fault on a present user page outside a window is never repaired (no copy-on-write): it recovers through a fixup or stops the system. The boot log prints <code>cpu: SMEP on, SMAP on</code>; the self-test "supervisor protection" checks that a plain kernel read of a mapped user page faults.</li><li>Other kernel-mode exceptions print name, error code, decoded page-fault cause, CR2/CR3 and all registers, then panic.</li><li>User-mode exceptions terminate the process with status <code>0x4000_0000 | vector</code>; the kernel keeps running.</li></ul><h2 id="locking">Locking</h2><p><code>sync.rs</code> provides <code>SpinLock</code>, <code>IrqSpinLock</code> (interrupts disabled while held), <code>BootCell</code> and <code>KMutex</code>, a sleeping mutex for long operations (file system and disk I/O): waiters block in the scheduler instead of spinning, and the holder may be preempted. Spinlocked data uses <code>IrqSpinLock</code>, so a thread is never preempted while holding a spinlock. A <code>KMutex</code> is never taken while a spinlock is held. Lock order (outer → inner): <code>KMutex (open file → volume → disk) → BLOCK/MOUNTS → process TABLE → FUTEX → KMutex state → SCHED → OUTPUT_TAIL → HEAP → PAGING → MMIO → FRAMES → PCI → SERIAL</code>. The SMP kernel entry lock precedes these locks. NMI TLB shootdowns do not acquire any lock and acknowledge invalidation before frames can be reused. The panic path may force-unlock SERIAL and only try-locks the display.</p><h2 id="threads-and-scheduling-schedrs">Threads and scheduling (<code>sched.rs</code>)</h2><ul><li>Threads: 64 KiB kernel stack each (the boot thread keeps the loader's stack), saved RSP, 512-byte FXSAVE area, state Ready/Running/Blocked/Dead.</li><li><code>fernt_switch</code> saves callee-saved registers and RFLAGS and switches stacks; new threads start in a trampoline that calls <code>entry(a, b)</code>.</li><li>Round robin with a 10 ms time slice (ten ticks of the 1 kHz local APIC timer). The timer handler wakes sleepers and, when the slice is used up and another thread is ready, switches from inside the interrupt; the preempted thread resumes in that handler later. <code>idle</code> (<code>sti; hlt</code>) runs only when nothing is ready.</li><li>x87/SSE state is saved and restored on every switch (eager FXSAVE); SSE is enabled in CR0/CR4. The kernel itself is compiled soft-float.</li><li>CR3, TSS.RSP0, the SYSCALL stack and the FS base (user TLS) follow the incoming thread.</li><li>Kill requests: a flag on the thread (set when its process exits) that is checked at safe points: the end of every system call and every interrupt that returns to ring 3. Blocked threads are woken so they reach one.</li><li><code>sleep_ticks</code>, <code>yield_now</code>, <code>join</code>, and a block/wake protocol whose "register wake-up, mark blocked, schedule" sequence runs with interrupts disabled so wake-ups cannot be lost on one CPU. On SMP a waker may run between the condition check and the registration: waiters re-check after registering, and a wake that arrives just before the thread blocks is kept as <code>wake_pending</code> so the next block is skipped and the condition re-checked. A dead thread's stack is freed by the next thread right after the switch.</li></ul><h2 id="processes-processrs">Processes (<code>process.rs</code>)</h2><ul><li>Created by <code>spawn(parent, request)</code> from an executable file (see <a href="#program-loader">Program loader</a>) with one main thread; <code>thread_spawn</code> adds more (up to 64). Each process has its own address space: ELF segments with their permissions, a 512 KiB stack that ends at most 16 GiB below <code>0x7FFF_FFFF_0000</code>, null guard below 64 KiB, System V initial stack (<code>argc</code>, <code>argv</code>, <code>envp</code>, <code>auxv</code>). <code>execve</code> swaps in a new address space (below). The stack top and the start of the anonymous mappings are chosen at random for every program image (<code>spawn</code> and <code>execve</code>): 22 and 24 bits from the kernel's random source. Program segments stay at their link addresses (<code>ET_EXEC</code> only), so code addresses are not randomised.</li><li><code>exit</code> (or a fatal CPU exception in any thread) records the exit status and asks the other threads to stop; <code>thread_exit</code> ends one thread. The last thread to end destroys the address space, drops the process's futex registrations and leaves a zombie with the exit status; the parent's waiting threads are woken. <code>wait(parent, pid | 0)</code> returns and releases a zombie.</li><li>Futexes (<code>futex.rs</code>): waiters keyed by (pid, address), FIFO wake-up, timeouts through the scheduler's sleep mechanism.</li><li>Children of an exiting process become kernel orphans and are released as soon as they exit.</li><li>Frame accounting: every frame a process causes (root, page tables, pages) is counted; teardown checks that exactly that many come back and logs <code>FRAME LEAK</code> otherwise.</li><li>File handles: a per-process table (<code>3..</code>, at most 64) of open VFS files; whatever is still open when the last thread ends is closed.</li><li>Identity: <code>uid</code>/<code>gid</code> (root for <code>init</code>; <code>setuid</code> lets root drop to a user, permanently) and the current directory; children inherit both.</li><li>Anonymous memory (<code>map</code>, <code>map_ex</code>) is demand-zero: a mapping reserves address space, and each page gets a zeroed frame on its first access (from user code or a kernel copy to/from user memory). <code>protect</code> applies to touched pages at once and to the others when touched; <code>discard</code> returns pages' frames while keeping the mapping.</li><li>Limits: 512 processes, 256 threads per process, 64 GiB of <code>map</code> address space per process (frames bounded by physical memory), 128 KiB of arguments and environment (4096 strings each), 64 MiB executables, 64 open handles.</li></ul><h2 id="program-loader">Program loader</h2><p><code>exec.rs</code> finds and reads programs; <code>process.rs</code> maps them.</p><ul><li><strong>Lookup</strong>: a name without <code>/</code> is tried as <code>/bin/&lt;name&gt;</code>, then <code>/usr/bin/&lt;name&gt;</code> (<code>fernt_abi::PROGRAM_PATH</code>); a path with <code>/</code> is resolved from the caller's current directory. <code>vfs::open_exec</code> requires a regular file with execute permission for the caller (root: any <code>x</code> bit), not read permission. Missing everywhere → <code>NotFound</code>; found only without permission → <code>PermissionDenied</code>.</li><li><strong>Reading</strong>: the ELF header and program header table are read first; then only the header range and the file data of each <code>PT_LOAD</code> segment (debug information is never read). Anything that does not look like a sane header table is read whole, so the parser reports precisely what is wrong.</li><li><strong>Validation</strong> (<code>fernt-elf</code>, user policy): ELF64, x86-64, <code>ET_EXEC</code>, no <code>PT_INTERP</code>/<code>PT_DYNAMIC</code>, page-aligned, non-overlapping W^X segments in <code>[64 KiB, 0x1000_0000_0000)</code> (below the anonymous-memory area), entry in an executable segment. Failures are <code>BadExecutable</code> and logged.</li><li><strong>Mapping</strong> into a fresh address space: segments page by page (file bytes, then zeros), 512 KiB stack, then the start-up data built by <code>fernt_abi::startup</code> (argv, envp, auxv with <code>AT_PHDR</code>, <code>AT_ENTRY</code>, <code>AT_RANDOM</code>, <code>AT_EXECFN</code>, …; see <a href="syscall-abi.html">syscall-abi.md</a>).</li><li><strong><code>execve</code></strong>: refused with <code>Busy</code> if the process has other threads. The new image is complete before anything changes; then, with interrupts off, the process table entry gets the new space (anonymous regions reset, name updated), CR3 and the thread's root are switched, FS base is zeroed, x87/SSE state reset, the old space destroyed with its frame accounting checked (<code>old image released N frames, no leak</code>), and the thread enters ring 3 at the new entry with <code>iretq</code>. The system call's kernel stack is abandoned; nothing on it owns memory at that point.</li><li><strong>Scripts</strong>: an executable file that starts with <code>#!</code> runs the interpreter named on its first line (<code>#!interpreter [argument]</code>, at most 255 bytes; everything after the interpreter is one argument). The interpreter is found like any program (a name without <code>/</code> is searched in <code>/bin</code> and <code>/usr/bin</code>) and gets <code>argv</code> = interpreter, the argument, the script's canonical path, then the caller's arguments after <code>argv[0]</code>. An interpreter may be a script itself, four levels deep; a longer chain fails with <code>Loop</code>, a malformed line with <code>BadExecutable</code>. The process keeps the script's name. <code>/bin/axis</code> runs AXIS scripts this way.</li><li><strong>Boot modules</strong> (<code>\EFI\FERNT\BIN</code>) are only used when there is no usable root partition: they are installed into <code>/bin</code> of the fallback tmpfs root.</li><li>Disk requests are polled: the virtio queue spins briefly before it starts yielding, because a yield to a CPU-bound thread costs a whole time slice.</li></ul><h2 id="self-tests-run-on-every-boot">Self-tests (run on every boot)</h2><p>boot memory map · frame allocator · page map/unmap (+ error cases) · exception fixups (#GP and #PF) · identity map removed · kernel W^X · kernel heap (including growth) · breakpoint exception · timer interrupts · user copy validation · address space lifecycle · preemptive kernel threads (two threads that never yield both make progress) · sleep and join · FPU/SSE state per thread · FS base per thread · PCI enumeration · block device I/O · VFS on tmpfs · symlinks, cwd, permissions and case-insensitive lookup · mount, unmount and limits · devfs and <code>/dev/random</code> · FAT32 <code>/boot</code> · NTFS <code>/</code> · concurrent writers on tmpfs, FAT32 and NTFS followed by volume checks · program loader (search path, execute permission, directories, non-ELF files, relative paths, argument limits). Tests of volumes that are not mounted skip with a log line.</p><h2 id="not-implemented-yet">Not implemented yet</h2><p>Thread priorities, fine-grained parallel kernel execution (SMP currently serializes kernel entries while user threads run in parallel), local IOAPIC, ACPI AML parsing, PCIe ECAM, device interrupts/MSI-X, storage controllers other than virtio-blk, NTFS, keyboard input, XSAVE (AVX state), dynamically linked or position-independent (<code>ET_DYN</code>) programs, set-user-ID programs, close-on-exec handles, demand paging of program images.</p>
+      </article>
+    </div>
+  </main>
+<footer class="site-footer">
+    <div class="site-width footer-grid">
+      <div class="footer-about">
+        <a class="footer-brand" href="../index.html"><img src="../assets/mark.png" alt="" width="22" height="22"><span>FerNT</span></a>
+        <p data-i18n="footer.tagline">An independent operating system.<br>Made for the curious.</p>
+      </div>
+      <div>
+        <h2 data-i18n="footer.explore">Explore</h2>
+        <a href="../index.html">FerNT</a>
+        <a href="../index.html#download" data-i18n="footer.releases">Downloads</a>
+        <a href="../docs/roadmap.html" data-i18n="footer.roadmap">Roadmap</a>
+        <a href="index.html" data-i18n="footer.docs">Documentation</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.project">Project</h2>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/CONTRIBUTING.md" data-i18n="footer.contribute">Contribute</a>
+        <a href="https://github.com/FerNT-OS/FerNT/issues" data-i18n="footer.issues">Issues</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE" data-i18n="footer.license">MPL-2.0 license</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/TRADEMARK.md" data-i18n="footer.trademark">Trademark &amp; assets</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.support">Support</h2>
+        <a href="https://github.com/sponsors/v3nn7">GitHub Sponsors</a>
+        <a href="https://ko-fi.com/v3nn7">Ko-fi</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/STATUS.md" data-i18n="footer.status">Project status</a>
+      </div>
+    </div>
+    <div class="site-width footer-bottom">
+      <span data-i18n="footer.copyright">© FerNT contributors · Assets All Rights Reserved</span>
+      <nav class="footer-legal" aria-label="Legal">
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE">MPL-2.0</a>
+        <a href="../index.html" data-i18n="footer.top">Back to top</a>
+      </nav>
+    </div>
+    <div class="site-width footer-note">
+      <p data-i18n="footer.microsoft">Windows is a trademark of the Microsoft group of companies. FerNT is independent and is not affiliated with or endorsed by Microsoft.</p>
+    </div>
+  </footer>
+</body>
+</html>

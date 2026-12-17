@@ -28,11 +28,13 @@ DesignWare signature (`IC_COMP_TYPE`) and only then talks to a device.
   controller is refused.
 * Devices: report descriptor parsed with the USB HID parser
   (`fernt_usb::hid`). Keyboards (modifiers, key arrays, key bitmaps), mice
-  (relative X/Y, buttons, wheels) and precision touchpads. Precision
-  touchpads start in mouse mode (as the Windows Precision Touchpad
+  (relative X/Y, buttons, wheels), precision touchpads and touchscreens.
+  Precision touchpads start in mouse mode (as the Windows Precision Touchpad
   specification requires), so motion and clicks work without a mode switch;
   a touchpad that reports only contacts gets one-finger pointer motion scaled
-  by the pad's physical size, and its button 1 as the left button.
+  by the pad's physical size, and its button 1 as the left button. A
+  digitizer without a button is a touchscreen: its primary contact drives
+  absolute input events and its tip is button 1.
 * Power: `SET_POWER ON` and `RESET` at start, `SET_POWER SLEEP` on power off
   and reboot (`drivers::i2c::quiesce`). FerNT has no suspend.
 
@@ -47,11 +49,9 @@ DesignWare signature (`IC_COMP_TYPE`) and only then talks to a device.
   about 15 % at 400 kHz for a 64-byte report). A device is polled only if it
   answers an empty read by a zero length or a NACK; one that repeats its last
   report is refused, because the pointer would drift by itself.
-* Touchscreens (the input core has absolute events since the USB tablet
-  driver, but this driver does not send them yet), gestures (tap,
-  scroll), consumer-control hot keys, GET/SET_REPORT, output reports (LEDs),
-  10-bit addressing, fast-mode plus and high speed, controllers behind PCI
-  bridges.
+* Multi-touch beyond the primary contact, gestures (tap, scroll),
+  consumer-control hot keys, GET/SET_REPORT, output reports (LEDs), 10-bit
+  addressing, fast-mode plus and high speed, controllers behind PCI bridges.
 
 Anything that cannot be driven is logged with its reason and left alone:
 `i2chidd: <path>: skipped: ...` (discovery) or `i2c: ... not claimed: ...` /

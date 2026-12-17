@@ -99,6 +99,113 @@ impl BootKeyboard {
     }
 }
 
+/// Where a report-protocol keyboard keeps its modifiers and keys, parsed
+/// from its report descriptor (usage page 0x07): modifier bits (0xE0..0xE7),
+/// a key array (usage 0, e.g. six 8-bit usage bytes) and/or a key bitmap
+/// (one bit per usage, for NKRO keyboards). Report IDs are honoured.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyboardLayout {
+    pub report_id: u8,
+    modifiers: Vec<(u8, Field)>,
+    arrays: Vec<Field>,
+    bitmap: Vec<(u8, Field)>,
+}
+
+impl KeyboardLayout {
+    /// Finds a keyboard report in parsed fields. `None` if the descriptor
+    /// has no modifier bits, key array or key bitmap.
+    pub fn from_fields(fields: &[Field]) -> Option<KeyboardLayout> {
+        let keys = |f: &&Field| f.page == PAGE_KEYBOARD && !f.relative;
+        let report_id = fields.iter().filter(keys).find(|f| f.usage == 0 || (4..=0xE7).contains(&f.usage))?.report_id;
+        let mut k = KeyboardLayout { report_id, modifiers: Vec::new(), arrays: Vec::new(), bitmap: Vec::new() };
+        for f in fields.iter().filter(keys).filter(|f| f.report_id == report_id) {
+            match f.usage {
+                0 if f.size >= 8 => k.arrays.push(*f),
+                0xE0..=0xE7 if f.size == 1 => k.modifiers.push((f.usage as u8, *f)),
+                4..=0xDF if f.size == 1 => k.bitmap.push((f.usage as u8, *f)),
+                _ => {}
+            }
+        }
+        (!k.modifiers.is_empty() || !k.arrays.is_empty() || !k.bitmap.is_empty()).then_some(k)
+    }
+
+    /// Bytes of a report (including the id byte, if the descriptor uses ids).
+    pub fn report_len(&self) -> usize {
+        let bits = self
+            .modifiers
+            .iter()
+            .map(|(_, f)| f)
+            .chain(self.arrays.iter())
+            .chain(self.bitmap.iter().map(|(_, f)| f))
+            .map(|f| f.offset + f.size)
+            .max()
+            .unwrap_or(0);
+        bits.div_ceil(8) as usize + usize::from(self.report_id != 0)
+    }
+
+    /// The keys held according to `report` (modifiers first in field order,
+    /// then keys by usage). An array rollover value is `Rollover`.
+    pub fn pressed(&self, report: &[u8]) -> Result<Vec<u8>, ReportError> {
+        let data = if self.report_id != 0 {
+            match report.split_first() {
+                Some((&id, rest)) if id == self.report_id => rest,
+                Some(_) => return Err(ReportError::UnknownReportId),
+                None => return Err(ReportError::Truncated),
+            }
+        } else {
+            report
+        };
+        let mut now = Vec::new();
+        for (usage, f) in &self.modifiers {
+            if f.read(data).ok_or(ReportError::Truncated)? != 0 {
+                now.push(*usage);
+            }
+        }
+        let keys_from = now.len();
+        for f in &self.arrays {
+            let v = f.read(data).ok_or(ReportError::Truncated)?;
+            match v {
+                0 => {}
+                // ErrorRollOver, POSTFail, ErrorUndefined.
+                1..=3 => return Err(ReportError::Rollover),
+                4..=0xFF => now.push(v as u8),
+                _ => {}
+            }
+        }
+        for (usage, f) in &self.bitmap {
+            if f.read(data).ok_or(ReportError::Truncated)? != 0 {
+                now.push(*usage);
+            }
+        }
+        let mut keys = now.split_off(keys_from);
+        keys.sort_unstable();
+        keys.dedup();
+        now.extend(keys);
+        Ok(now)
+    }
+
+    /// Decodes one report into key changes since `held` and updates `held`.
+    /// A malformed report leaves `held` untouched.
+    pub fn decode(&self, report: &[u8], held: &mut Vec<u8>, out: &mut Vec<KeyChange>) -> Result<(), ReportError> {
+        let now = self.pressed(report)?;
+        for &usage in held.iter().filter(|u| !now.contains(u)) {
+            out.push(KeyChange { usage, pressed: false });
+        }
+        for &usage in now.iter().filter(|u| !held.contains(u)) {
+            out.push(KeyChange { usage, pressed: true });
+        }
+        *held = now;
+        Ok(())
+    }
+
+    /// Releases everything in `held`.
+    pub fn release_all(&self, held: &mut Vec<u8>, out: &mut Vec<KeyChange>) {
+        for usage in held.drain(..) {
+            out.push(KeyChange { usage, pressed: false });
+        }
+    }
+}
+
 /// Keyboard LED output report bits.
 pub mod led {
     pub const NUM_LOCK: u8 = 1 << 0;
@@ -664,6 +771,54 @@ mod tests {
         let mut kb = BootKeyboard::new();
         kb.update(&[0, 0, 0x2C], &mut v).unwrap();
         assert_eq!(v, [down(0x2C)]);
+    }
+
+    #[test]
+    fn report_protocol_keyboard_layout() {
+        // Report id 1: 8 modifier bits, 1 reserved byte, a 6-key array and
+        // an 8-bit bitmap for usages 4..11 (NKRO).
+        #[rustfmt::skip]
+        let desc: Vec<u8> = [
+            0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, 0x01,
+            0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
+            0x95, 0x01, 0x75, 0x08, 0x81, 0x01,
+            0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x25, 0x65, 0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x81, 0x00,
+            0x19, 0x04, 0x29, 0x0B, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
+            0xC0,
+        ]
+        .to_vec();
+        let fields = parse_report_descriptor(&desc).unwrap();
+        let layout = KeyboardLayout::from_fields(&fields).unwrap();
+        assert_eq!(layout.report_id, 1);
+        assert_eq!(layout.report_len(), 10);
+        let mut held = Vec::new();
+        let mut out = Vec::new();
+        // Report id 1, left shift, A + B in the array, usage 4 and 6 in the bitmap.
+        let report = [1, 0x02, 0, 0x04, 0x05, 0, 0, 0, 0, 0b0000_0101];
+        layout.decode(&report, &mut held, &mut out).unwrap();
+        assert_eq!(out, [down(0xE1), down(0x04), down(0x05), down(0x06)]);
+        assert_eq!(held, [0xE1, 0x04, 0x05, 0x06]);
+        // Same state again: nothing; a rollover leaves the state alone.
+        out.clear();
+        layout.decode(&report, &mut held, &mut out).unwrap();
+        assert!(out.is_empty());
+        let rollover = [1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        assert_eq!(layout.decode(&rollover, &mut held, &mut out), Err(ReportError::Rollover));
+        assert_eq!(held, [0xE1, 0x04, 0x05, 0x06]);
+        assert_eq!(
+            layout.decode(&[2, 0, 0, 0, 0, 0, 0, 0, 0, 0], &mut held, &mut out),
+            Err(ReportError::UnknownReportId)
+        );
+        assert_eq!(layout.decode(&[1, 0], &mut held, &mut out), Err(ReportError::Truncated));
+        // Releasing everything reports each held key once.
+        let release = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        layout.decode(&release, &mut held, &mut out).unwrap();
+        assert_eq!(out, [up(0xE1), up(0x04), up(0x05), up(0x06)]);
+        layout.decode(&report, &mut held, &mut out).unwrap();
+        out.clear();
+        layout.release_all(&mut held, &mut out);
+        assert_eq!(out.len(), 4);
+        assert!(held.is_empty());
     }
 
     #[test]

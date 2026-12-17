@@ -126,10 +126,20 @@ fn enqueue(job: Job) {
     wake();
 }
 
+/// What to do when a threadpool callback returns.
+enum ReturnAction {
+    SetEvent(u64),
+    ReleaseSemaphore(u64, u32),
+    ReleaseMutex(u64),
+    LeaveCriticalSection(u64),
+}
+
 /// PTP_CALLBACK_INSTANCE: what to do when the callback returns.
 #[derive(Default)]
 struct Instance {
     free_library: u64,
+    actions: Vec<ReturnAction>,
+    disassociated: bool,
 }
 
 fn run(job: Job) {
@@ -154,6 +164,29 @@ fn run(job: Job) {
             Job::Registered(r, timed_out) => {
                 core::mem::transmute::<usize, Legacy>(r.callback as usize)(r.context, u8::from(*timed_out))
             }
+        }
+    }
+    for action in instance.actions {
+        match action {
+            ReturnAction::SetEvent(h) => {
+                if let Some(Object::Event(e)) = objects::get(h) {
+                    e.set(true);
+                }
+            }
+            ReturnAction::ReleaseSemaphore(h, count) => {
+                if let Some(Object::Semaphore(s)) = objects::get(h) {
+                    if s.release(count as i32).is_ok() {
+                        objects::signal_all();
+                    }
+                }
+            }
+            ReturnAction::ReleaseMutex(h) => {
+                if let Some(Object::Mutex(m)) = objects::get(h) {
+                    let _ = m.release(os_sys::gettid() as u32);
+                    objects::signal_all();
+                }
+            }
+            ReturnAction::LeaveCriticalSection(cs) => kernel32::LeaveCriticalSection(cs),
         }
     }
     if instance.free_library != 0 {
@@ -213,8 +246,10 @@ extern "win64" fn worker(_: u64) -> u32 {
     }
 }
 
-fn environment_ok(env: u64) -> bool {
-    env == 0
+fn environment_ok(_env: u64) -> bool {
+    // Callback environments are accepted; callbacks always run on this
+    // process's default pool (custom pools are only pseudo handles).
+    true
 }
 
 // ---- work ------------------------------------------------------------------------
@@ -712,6 +747,24 @@ extern "win64" fn UnregisterWait(wait: u64) -> i32 {
     UnregisterWaitEx(wait, 0)
 }
 
+extern "win64" fn RegisterWaitForSingleObjectEx(handle: u64, callback: u64, context: u64, ms: u32, flags: u32) -> u64 {
+    let mut out = 0u64;
+    if RegisterWaitForSingleObject(&mut out, handle, callback, context, ms, flags) == 0 {
+        return 0;
+    }
+    out
+}
+
+extern "win64" fn BindIoCompletionCallback(handle: u64, callback: u64, flags: u32) -> i32 {
+    if handle == INVALID_HANDLE_VALUE || callback == 0 || flags != 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if CreateIoCompletionPort(handle, 0, 0, 1) == 0 {
+        return 0;
+    }
+    1
+}
+
 // ---- I/O completion ports ---------------------------------------------------------
 
 pub struct PortObj {
@@ -866,6 +919,260 @@ extern "win64" fn GetQueuedCompletionStatusEx(
     1
 }
 
+// ---- pool handles and callback helpers ---------------------------------------------
+
+static POOLS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+static GROUPS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+static NEXT_PSEUDO: AtomicU64 = AtomicU64::new(0x7000_0001);
+
+fn pseudo(list: &Mutex<Vec<u64>>) -> u64 {
+    let h = NEXT_PSEUDO.fetch_add(0x10, Ordering::Relaxed);
+    list.lock().unwrap().push(h);
+    h
+}
+
+extern "win64" fn CreateThreadpool(reserved: u64) -> u64 {
+    if reserved != 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    pseudo(&POOLS)
+}
+
+extern "win64" fn CloseThreadpool(pool: u64) {
+    POOLS.lock().unwrap().retain(|&p| p != pool);
+}
+
+extern "win64" fn CreateThreadpoolCleanupGroup() -> u64 {
+    pseudo(&GROUPS)
+}
+
+extern "win64" fn CloseThreadpoolCleanupGroup(group: u64) {
+    GROUPS.lock().unwrap().retain(|&g| g != group);
+}
+
+extern "win64" fn CloseThreadpoolCleanupGroupMembers(group: u64, _cancel: i32, _context: u64) {
+    GROUPS.lock().unwrap().retain(|&g| g != group);
+}
+
+extern "win64" fn TrySubmitThreadpoolCallback(callback: u64, context: u64, env: u64) -> i32 {
+    if callback == 0 || !environment_ok(env) {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let w = Arc::new(Work { callback, context, pending: Pending::default() });
+    w.pending.add();
+    enqueue(Job::Work(w));
+    1
+}
+
+extern "win64" fn CallbackMayRunLong(instance: u64) -> i32 {
+    if instance == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    1
+}
+
+extern "win64" fn DisassociateCurrentThreadFromCallback(instance: u64) {
+    if instance != 0 {
+        // SAFETY: the Instance passed to the running callback.
+        unsafe { (*(instance as *mut Instance)).disassociated = true };
+    }
+}
+
+fn with_instance(instance: u64, action: ReturnAction) {
+    if instance != 0 {
+        // SAFETY: the Instance passed to the running callback.
+        unsafe { (*(instance as *mut Instance)).actions.push(action) };
+    }
+}
+
+extern "win64" fn SetEventWhenCallbackReturns(instance: u64, event: u64) {
+    with_instance(instance, ReturnAction::SetEvent(event));
+}
+
+extern "win64" fn ReleaseSemaphoreWhenCallbackReturns(instance: u64, semaphore: u64, count: u32) {
+    with_instance(instance, ReturnAction::ReleaseSemaphore(semaphore, count));
+}
+
+extern "win64" fn ReleaseMutexWhenCallbackReturns(instance: u64, mutex: u64) {
+    with_instance(instance, ReturnAction::ReleaseMutex(mutex));
+}
+
+extern "win64" fn LeaveCriticalSectionWhenCallbackReturns(instance: u64, cs: u64) {
+    with_instance(instance, ReturnAction::LeaveCriticalSection(cs));
+}
+
+extern "win64" fn SetThreadpoolThreadMaximum(pool: u64, _count: u32) {
+    let _ = pool;
+}
+
+extern "win64" fn SetThreadpoolThreadMinimum(pool: u64, count: u32) -> i32 {
+    if pool == 0 || count == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    1
+}
+
+extern "win64" fn QueryThreadpoolStackInformation(pool: u64, out: *mut u8) -> i32 {
+    if pool == 0 || out.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // PTP_POOL_STACK_INFORMATION { StackReserve, StackCommit } (pointer-sized).
+    let reserve = kernel32::stack_reserve(0, false) as u64;
+    // SAFETY: caller's two pointer-sized fields.
+    unsafe {
+        crate::teb::put(out as u64, 0, reserve);
+        crate::teb::put(out as u64, 8, reserve.min(64 * 1024));
+    }
+    1
+}
+
+extern "win64" fn SetThreadpoolStackInformation(pool: u64, info: *const u8) -> i32 {
+    if pool == 0 || info.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    1
+}
+
+extern "win64" fn InitializeThreadpoolEnvironment(env: u64) {
+    if env != 0 {
+        // SAFETY: the caller's TP_CALLBACK_ENVIRON (zeroed, Version 3).
+        unsafe {
+            core::ptr::write_bytes(env as *mut u8, 0, 64);
+            crate::teb::put(env, 0, 3u32);
+        }
+    }
+}
+
+extern "win64" fn DestroyThreadpoolEnvironment(_env: u64) {}
+
+extern "win64" fn SetThreadpoolCallbackPool(env: u64, pool: u64) {
+    if env != 0 {
+        // SAFETY: caller's TP_CALLBACK_ENVIRON.
+        unsafe { crate::teb::put(env, 8, pool) };
+    }
+}
+
+extern "win64" fn SetThreadpoolCallbackCleanupGroup(env: u64, group: u64, callback: u64) {
+    if env != 0 {
+        // SAFETY: caller's TP_CALLBACK_ENVIRON.
+        unsafe {
+            crate::teb::put(env, 16, group);
+            crate::teb::put(env, 24, callback);
+        }
+    }
+}
+
+extern "win64" fn SetThreadpoolCallbackRunsLong(env: u64) {
+    if env != 0 {
+        // SAFETY: caller's TP_CALLBACK_ENVIRON flags field.
+        unsafe {
+            let flags: u32 = crate::teb::get(env, 48);
+            crate::teb::put(env, 48, flags | 1);
+        }
+    }
+}
+
+extern "win64" fn SetThreadpoolCallbackLibrary(env: u64, module: u64) {
+    if env != 0 {
+        // SAFETY: caller's TP_CALLBACK_ENVIRON.
+        unsafe { crate::teb::put(env, 32, module) };
+    }
+}
+
+extern "win64" fn SetThreadpoolCallbackPriority(env: u64, priority: u32) {
+    if env != 0 {
+        // SAFETY: caller's TP_CALLBACK_ENVIRON flags field.
+        unsafe {
+            let flags: u32 = crate::teb::get(env, 48);
+            crate::teb::put(env, 48, (flags & !3) | (priority & 3));
+        }
+    }
+}
+
+extern "win64" fn SetThreadpoolCallbackPersistent(env: u64) {
+    if env != 0 {
+        // SAFETY: caller's TP_CALLBACK_ENVIRON flags field.
+        unsafe {
+            let flags: u32 = crate::teb::get(env, 48);
+            crate::teb::put(env, 48, flags | 0x10);
+        }
+    }
+}
+
+// ---- threadpool I/O -----------------------------------------------------------------
+
+struct Io {
+    _callback: u64,
+    _context: u64,
+    _file: u64,
+    pending: Pending,
+}
+
+extern "win64" fn CreateThreadpoolIo(file: u64, callback: u64, context: u64, env: u64) -> u64 {
+    if callback == 0 || !environment_ok(env) {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if objects::get(file).is_none() && !crate::ws2_32::is_socket(file) {
+        return fail(ERROR_INVALID_HANDLE, 0);
+    }
+    Arc::into_raw(Arc::new(Io { _callback: callback, _context: context, _file: file, pending: Pending::default() }))
+        as u64
+}
+
+extern "win64" fn StartThreadpoolIo(io: u64) {
+    // SAFETY: a PTP_IO from CreateThreadpoolIo.
+    let _ = unsafe { borrow::<Io>(io) };
+}
+
+extern "win64" fn CancelThreadpoolIo(io: u64) {
+    // SAFETY: as above.
+    let _ = unsafe { borrow::<Io>(io) };
+}
+
+extern "win64" fn WaitForThreadpoolIoCallbacks(io: u64, _cancel: i32) {
+    // SAFETY: as above.
+    let io = unsafe { borrow::<Io>(io) };
+    io.pending.wait_idle();
+}
+
+extern "win64" fn CloseThreadpoolIo(io: u64) {
+    // SAFETY: releases the reference CreateThreadpoolIo returned.
+    drop(unsafe { Arc::from_raw(io as *const Io) });
+}
+
+extern "win64" fn SetThreadpoolTimerEx(timer: u64, due: *const i64, period: u32, window: u32) -> i32 {
+    SetThreadpoolTimer(timer, due, period, window);
+    1
+}
+
+extern "win64" fn SetThreadpoolWaitEx(wait: u64, handle: u64, timeout: *const i64, reserved: u64) -> i32 {
+    if reserved != 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    SetThreadpoolWait(wait, handle, timeout);
+    1
+}
+
+extern "win64" fn SetTimerQueueTimer(
+    queue: u64,
+    callback: u64,
+    param: u64,
+    due: u32,
+    period: u32,
+    prefer_io: i32,
+) -> u64 {
+    let _ = prefer_io;
+    let mut out = 0u64;
+    if CreateTimerQueueTimer(&mut out, queue, callback, param, due, period, 0) == 0 {
+        return 0;
+    }
+    out
+}
+
+extern "win64" fn CancelTimerQueueTimer(queue: u64, timer: u64) -> i32 {
+    DeleteTimerQueueTimer(queue, timer, 0)
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         CreateTimerQueue,
@@ -874,6 +1181,37 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         DeleteTimerQueueTimer,
         DeleteTimerQueueEx,
         DeleteTimerQueue,
+        SetTimerQueueTimer,
+        CancelTimerQueueTimer,
+        CreateThreadpool,
+        CloseThreadpool,
+        CreateThreadpoolCleanupGroup,
+        CloseThreadpoolCleanupGroup,
+        CloseThreadpoolCleanupGroupMembers,
+        TrySubmitThreadpoolCallback,
+        CallbackMayRunLong,
+        DisassociateCurrentThreadFromCallback,
+        SetEventWhenCallbackReturns,
+        ReleaseSemaphoreWhenCallbackReturns,
+        ReleaseMutexWhenCallbackReturns,
+        LeaveCriticalSectionWhenCallbackReturns,
+        SetThreadpoolThreadMaximum,
+        SetThreadpoolThreadMinimum,
+        QueryThreadpoolStackInformation,
+        SetThreadpoolStackInformation,
+        InitializeThreadpoolEnvironment,
+        DestroyThreadpoolEnvironment,
+        SetThreadpoolCallbackPool,
+        SetThreadpoolCallbackCleanupGroup,
+        SetThreadpoolCallbackRunsLong,
+        SetThreadpoolCallbackLibrary,
+        SetThreadpoolCallbackPriority,
+        SetThreadpoolCallbackPersistent,
+        CreateThreadpoolIo,
+        StartThreadpoolIo,
+        CancelThreadpoolIo,
+        WaitForThreadpoolIoCallbacks,
+        CloseThreadpoolIo,
         CreateThreadpoolWork,
         SubmitThreadpoolWork,
         WaitForThreadpoolWorkCallbacks,
@@ -883,14 +1221,18 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         IsThreadpoolTimerSet,
         WaitForThreadpoolTimerCallbacks,
         CloseThreadpoolTimer,
+        SetThreadpoolTimerEx,
         CreateThreadpoolWait,
         SetThreadpoolWait,
         WaitForThreadpoolWaitCallbacks,
         CloseThreadpoolWait,
+        SetThreadpoolWaitEx,
         FreeLibraryWhenCallbackReturns,
         RegisterWaitForSingleObject,
         UnregisterWaitEx,
         UnregisterWait,
+        RegisterWaitForSingleObjectEx,
+        BindIoCompletionCallback,
         CreateIoCompletionPort,
         PostQueuedCompletionStatus,
         GetQueuedCompletionStatus,

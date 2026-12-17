@@ -55,11 +55,30 @@ pub fn unpack() -> Result<usize, &'static str> {
     }
     let started = crate::interrupts::uptime_ms();
     let raw = if &data[..8] == MAGIC_ZSTD {
-        let mut out = Vec::with_capacity(declared as usize);
-        ruzstd::decoding::FrameDecoder::new().decode_all_to_vec(&data[HEADER_LEN..], &mut out).map_err(|e| {
-            kprintln!("live: zstd failed: {e:?}");
+        use ruzstd::io::Read as _;
+        let mut src = &data[HEADER_LEN..];
+        let mut dec = ruzstd::decoding::StreamingDecoder::new(&mut src).map_err(|e| {
+            kprintln!("live: zstd header failed: {e:?}");
             "rootfs.z does not decompress"
         })?;
+        let limit = declared as usize;
+        let mut out = Vec::with_capacity(limit);
+        let mut chunk = alloc::vec![0u8; 64 * 1024];
+        loop {
+            match dec.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if out.len().saturating_add(n) > limit {
+                        return Err("rootfs.z exceeds declared size");
+                    }
+                    out.extend_from_slice(&chunk[..n]);
+                }
+                Err(e) => {
+                    kprintln!("live: zstd failed: {e:?}");
+                    return Err("rootfs.z does not decompress");
+                }
+            }
+        }
         out
     } else {
         miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&data[HEADER_LEN..], declared as usize).map_err(

@@ -107,6 +107,123 @@ static void app_ids(void) {
     check_eq("clear explicit AppUserModelID",set_app_id(L""),S_OK);
 }
 
+static void put16(unsigned char *b, int *n, unsigned value) {
+    b[(*n)++] = (unsigned char)(value & 0xff);
+    b[(*n)++] = (unsigned char)((value >> 8) & 0xff);
+}
+
+static void put32(unsigned char *b, int *n, unsigned value) {
+    for (int i = 0; i < 4; i++) b[(*n)++] = (unsigned char)((value >> (8 * i)) & 0xff);
+}
+
+static int write_ico_fixture(const WCHAR *path) {
+    unsigned char buf[6 + 16 + 40 + 16 * 16 * 4 + 16 * 4];
+    int n = 0;
+    put16(buf, &n, 0); /* reserved */
+    put16(buf, &n, 1); /* icon */
+    put16(buf, &n, 1); /* one image */
+    put16(buf, &n, 16); /* width */
+    put16(buf, &n, 16); /* height */
+    buf[n++] = 0; buf[n++] = 0; /* colours, reserved */
+    put16(buf, &n, 1); /* planes */
+    put16(buf, &n, 32); /* bpp */
+    put32(buf, &n, 40 + 16 * 16 * 4 + 16 * 4); /* image bytes */
+    put32(buf, &n, 6 + 16); /* image offset */
+    put32(buf, &n, 40); /* BITMAPINFOHEADER size */
+    put32(buf, &n, 16); /* width */
+    put32(buf, &n, 32); /* height: XOR + AND */
+    put16(buf, &n, 1); /* planes */
+    put16(buf, &n, 32); /* bpp */
+    put32(buf, &n, 0); /* BI_RGB */
+    put32(buf, &n, 16 * 16 * 4);
+    put32(buf, &n, 0);
+    put32(buf, &n, 0);
+    put32(buf, &n, 0);
+    put32(buf, &n, 0);
+    for (int i = 0; i < 16 * 16; i++) {
+        buf[n++] = 64; buf[n++] = 96; buf[n++] = 160; buf[n++] = 255;
+    }
+    for (int i = 0; i < 16 * 4; i++) buf[n++] = 0;
+    HANDLE f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    DWORD wrote = 0;
+    BOOL ok = WriteFile(f, buf, (DWORD)n, &wrote, NULL);
+    CloseHandle(f);
+    return ok && wrote == (DWORD)n;
+}
+
+typedef struct {
+    HICON hIcon;
+    int iIcon;
+    DWORD dwAttributes;
+    WCHAR szDisplayName[MAX_PATH];
+    WCHAR szTypeName[80];
+} SHELL_FILEINFO;
+
+static void shortcut_icons(int native) {
+    static const WCHAR ico[] = L"C:\\tmp\\shell32-icon-test.ico";
+    static const WCHAR missing_lnk[] = L"C:\\tmp\\shell32-icon-test.lnk";
+    CreateDirectoryW(L"C:\\tmp", NULL);
+    check("write an .ico icon fixture", write_ico_fixture(ico));
+    HMODULE shell = LoadLibraryA("shell32.dll");
+    HMODULE user = LoadLibraryA("user32.dll");
+    DWORD (WINAPI *get_info)(const WCHAR *, DWORD, SHELL_FILEINFO *, UINT, UINT) =
+        (DWORD (WINAPI *)(const WCHAR *, DWORD, SHELL_FILEINFO *, UINT, UINT))GetProcAddress(shell, "SHGetFileInfoW");
+    HICON (WINAPI *extract)(HINSTANCE, LPCWSTR, UINT) =
+        (HICON (WINAPI *)(HINSTANCE, LPCWSTR, UINT))GetProcAddress(shell, "ExtractIconW");
+    BOOL (WINAPI *destroy_icon)(HICON) = (BOOL (WINAPI *)(HICON))GetProcAddress(user, "DestroyIcon");
+    HANDLE (WINAPI *load_image)(HINSTANCE, LPCWSTR, UINT, int, int, UINT) =
+        (HANDLE (WINAPI *)(HINSTANCE, LPCWSTR, UINT, int, int, UINT))GetProcAddress(user, "LoadImageW");
+    check("shell32/user32 export the icon functions", get_info && extract && destroy_icon && load_image);
+    if (!get_info || !extract || !destroy_icon || !load_image) {
+        DeleteFileW(ico);
+        return;
+    }
+    SHELL_FILEINFO info;
+    memset(&info, 0, sizeof info);
+    DWORD r = get_info(ico, 0, &info, sizeof info, 0x100); /* SHGFI_ICON */
+    check("SHGetFileInfoW returns a large icon for a .ico file", r != 0 && info.hIcon != NULL);
+    if (info.hIcon) destroy_icon(info.hIcon);
+    memset(&info, 0, sizeof info);
+    r = get_info(ico, 0, &info, sizeof info, 0x100 | 0x1); /* SHGFI_ICON | SHGFI_SMALLICON */
+    check("SHGetFileInfoW returns a small icon for a .ico file", r != 0 && info.hIcon != NULL);
+    if (info.hIcon) destroy_icon(info.hIcon);
+    memset(&info, 0, sizeof info);
+    r = get_info(ico, 0, &info, sizeof info, 0x1000); /* SHGFI_ICONLOCATION */
+    check("SHGetFileInfoW reports a .ico icon location", r != 0 && info.iIcon == 0 && wide_eq(info.szDisplayName, ico));
+    memset(&info, 0, sizeof info);
+    r = get_info(missing_lnk, FILE_ATTRIBUTE_NORMAL, &info, sizeof info, 0x100 | 0x10 | 0x400);
+    check("SHGetFileInfoW gives a .lnk a shortcut icon", r != 0 && info.hIcon != NULL && wide_eq(info.szTypeName, L"Shortcut"));
+    if (info.hIcon) destroy_icon(info.hIcon);
+    HICON h = extract(NULL, ico, 0);
+    check("ExtractIconW extracts a .ico icon", h != NULL && h != (HICON)1);
+    if (h && h != (HICON)1) destroy_icon(h);
+    HANDLE loaded = load_image(NULL, ico, 1, 32, 32, 0x10); /* IMAGE_ICON, LR_LOADFROMFILE */
+    check("LoadImageW loads a .ico file", loaded != NULL);
+    if (loaded) destroy_icon((HICON)loaded);
+    if (native) {
+        check("ExtractIconW(-1) counts one .ico icon", extract(NULL, ico, (UINT)-1) == (HICON)1);
+        check("ExtractIconW returns 0 for a missing file", extract(NULL, L"C:\\tmp\\shell32-no-such.ico", 0) == NULL);
+        WCHAR folder[MAX_PATH], link[MAX_PATH];
+        if (SHGetFolderPathW(NULL, CSIDL_RECENT | CSIDL_FLAG_CREATE, NULL, SHGFP_TYPE_CURRENT, folder) == S_OK) {
+            int len = 0;
+            while (folder[len]) { link[len] = folder[len]; len++; }
+            static const WCHAR tail[] = L"\\shell32-icon-test.ico.lnk";
+            for (DWORD i = 0; i <= wide_len(tail); i++) link[len + (int)i] = tail[i];
+            DeleteFileW(link);
+            SHAddToRecentDocs(SHARD_PATHW, ico);
+            memset(&info, 0, sizeof info);
+            r = get_info(link, 0, &info, sizeof info, 0x1000 | 0x100);
+            check("SHGetFileInfoW follows a .lnk icon location and extracts its icon",
+                  r != 0 && info.hIcon != NULL && wide_eq(info.szDisplayName, ico));
+            if (info.hIcon) destroy_icon(info.hIcon);
+            DeleteFileW(link);
+            SHAddToRecentDocs(SHARD_PATHW, NULL);
+        }
+    }
+    DeleteFileW(ico);
+}
+
 void __stdcall start(void) {
     HMODULE sh=LoadLibraryA("shell32.dll");
     get_app_id=(GetAppID)GetProcAddress(sh,"GetCurrentProcessExplicitAppUserModelID");
@@ -182,5 +299,6 @@ void __stdcall start(void) {
     ei.lpFile = L"C:\\fernt-no-such-program.exe";
     BOOL launched = ShellExecuteExW(&ei);
     check("ShellExecuteExW reports a missing file", !launched && (INT_PTR)ei.hInstApp == SE_ERR_FNF);
+    shortcut_icons(native);
     finish("shell");
 }

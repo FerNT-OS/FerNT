@@ -31,6 +31,7 @@ fn status(e: u32) -> NtStatus {
         ERROR_KEY_DELETED => STATUS_KEY_DELETED,
         ERROR_CHILD_MUST_BE_VOLATILE => STATUS_CHILD_MUST_BE_VOLATILE,
         ERROR_MORE_DATA => STATUS_BUFFER_OVERFLOW,
+        259 => 0x8000_001A, // STATUS_NO_MORE_ENTRIES
         ERROR_NOT_ENOUGH_MEMORY => STATUS_NO_MEMORY,
         ERROR_DISK_FULL => STATUS_DISK_FULL,
         ERROR_INVALID_PARAMETER => STATUS_INVALID_PARAMETER,
@@ -283,14 +284,181 @@ extern "win64" fn RtlFormatCurrentUserKeyPath(out: u64) -> NtStatus {
     STATUS_SUCCESS
 }
 
+fn copy_info(data: &[u8], fixed: usize, buf: *mut u8, len: u32, ret: *mut u32) -> NtStatus {
+    if ret.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    // SAFETY: ret is the caller's out pointer.
+    unsafe { *ret = data.len() as u32 };
+    if (len as usize) < fixed {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    if buf.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let n = data.len().min(len as usize);
+    // SAFETY: buf holds len bytes.
+    unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), buf, n) };
+    if n < data.len() {
+        STATUS_BUFFER_OVERFLOW
+    } else {
+        STATUS_SUCCESS
+    }
+}
+
+extern "win64" fn NtDeleteValueKey(h: u64, name: u64) -> NtStatus {
+    // SAFETY: NULL or the caller's UNICODE_STRING.
+    let Some(name) = (unsafe { unicode(name) }) else { return STATUS_INVALID_PARAMETER };
+    status(registry::RegDeleteValueW(h, nul_terminated(name).as_ptr()))
+}
+
+extern "win64" fn NtFlushKey(h: u64) -> NtStatus {
+    status(registry::flush_key(h))
+}
+
+const KEY_BASIC_INFORMATION: u32 = 0;
+const KEY_NODE_INFORMATION: u32 = 1;
+const KEY_FULL_INFORMATION: u32 = 2;
+const KEY_NAME_INFORMATION: u32 = 3;
+
+fn key_info(h: u64, class: u32) -> Result<(Vec<u8>, usize), NtStatus> {
+    match class {
+        KEY_BASIC_INFORMATION | KEY_NODE_INFORMATION | KEY_FULL_INFORMATION | KEY_NAME_INFORMATION => {}
+        _ => return Err(STATUS_INVALID_INFO_CLASS),
+    }
+    let (machine, path) = registry::native_key_path(h).map_err(status)?;
+    let root =
+        if machine { String::from("\\REGISTRY\\MACHINE") } else { alloc::format!("\\REGISTRY\\USER\\{}", user_sid()) };
+    let full = if path.is_empty() { root } else { alloc::format!("{root}\\{path}") };
+    let units: Vec<u16> = full.encode_utf16().collect();
+    let name_bytes: Vec<u8> = units.iter().flat_map(|u| u.to_le_bytes()).collect();
+    let mut out: Vec<u8> = Vec::new();
+    let fixed = match class {
+        KEY_BASIC_INFORMATION => {
+            out.extend_from_slice(&0u64.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&(name_bytes.len() as u32).to_le_bytes());
+            out.extend_from_slice(&name_bytes);
+            16
+        }
+        KEY_NAME_INFORMATION => {
+            out.extend_from_slice(&(name_bytes.len() as u32).to_le_bytes());
+            out.extend_from_slice(&name_bytes);
+            4
+        }
+        KEY_NODE_INFORMATION => {
+            out.extend_from_slice(&0u64.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&(name_bytes.len() as u32).to_le_bytes());
+            out.extend_from_slice(&name_bytes);
+            24
+        }
+        _ => {
+            let (subkeys, values) = registry::native_key_counts(h).map_err(status)?;
+            out.extend_from_slice(&0u64.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&44u32.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&subkeys.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&values.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            44
+        }
+    };
+    Ok((out, fixed))
+}
+
+extern "win64" fn NtQueryKey(h: u64, class: u32, buf: *mut u8, len: u32, ret: *mut u32) -> NtStatus {
+    match key_info(h, class) {
+        Ok((data, fixed)) => copy_info(&data, fixed, buf, len, ret),
+        Err(s) => s,
+    }
+}
+
+extern "win64" fn NtEnumerateKey(h: u64, index: u32, class: u32, buf: *mut u8, len: u32, ret: *mut u32) -> NtStatus {
+    if !matches!(class, KEY_BASIC_INFORMATION | KEY_NODE_INFORMATION) {
+        return STATUS_INVALID_INFO_CLASS;
+    }
+    let name = match registry::native_enum_key(h, index) {
+        Ok(n) => n,
+        Err(e) => return status(e),
+    };
+    let units: Vec<u16> = name.encode_utf16().collect();
+    let name_bytes: Vec<u8> = units.iter().flat_map(|u| u.to_le_bytes()).collect();
+    let mut out: Vec<u8> = Vec::new();
+    let fixed = if class == KEY_BASIC_INFORMATION {
+        out.extend_from_slice(&0u64.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&name_bytes);
+        16
+    } else {
+        out.extend_from_slice(&0u64.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&name_bytes);
+        24
+    };
+    copy_info(&out, fixed, buf, len, ret)
+}
+
+extern "win64" fn NtEnumerateValueKey(
+    h: u64,
+    index: u32,
+    class: u32,
+    buf: *mut u8,
+    len: u32,
+    ret: *mut u32,
+) -> NtStatus {
+    if !matches!(class, KEY_VALUE_BASIC | KEY_VALUE_FULL) {
+        return STATUS_INVALID_INFO_CLASS;
+    }
+    let (name, kind, data) = match registry::native_enum_value(h, index) {
+        Ok(v) => v,
+        Err(e) => return status(e),
+    };
+    let name_bytes: Vec<u8> = name.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
+    let mut out: Vec<u8> = Vec::new();
+    let fixed = if class == KEY_VALUE_BASIC {
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&name_bytes);
+        12
+    } else {
+        let offset: u32 = 20 + name_bytes.len() as u32;
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&offset.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&name_bytes);
+        out.extend_from_slice(&data);
+        20
+    };
+    copy_info(&out, fixed, buf, len, ret)
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     let mut e = export_table![
         NtCreateKey,
         NtOpenKeyEx,
         NtOpenKey,
         NtDeleteKey,
+        NtDeleteValueKey,
+        NtFlushKey,
         NtSetValueKey,
         NtQueryValueKey,
+        NtQueryKey,
+        NtEnumerateKey,
+        NtEnumerateValueKey,
         RtlFormatCurrentUserKeyPath
     ];
     e.extend([
@@ -298,8 +466,13 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         ("ZwOpenKeyEx", NtOpenKeyEx as *const () as u64),
         ("ZwOpenKey", NtOpenKey as *const () as u64),
         ("ZwDeleteKey", NtDeleteKey as *const () as u64),
+        ("ZwDeleteValueKey", NtDeleteValueKey as *const () as u64),
+        ("ZwFlushKey", NtFlushKey as *const () as u64),
         ("ZwSetValueKey", NtSetValueKey as *const () as u64),
         ("ZwQueryValueKey", NtQueryValueKey as *const () as u64),
+        ("ZwQueryKey", NtQueryKey as *const () as u64),
+        ("ZwEnumerateKey", NtEnumerateKey as *const () as u64),
+        ("ZwEnumerateValueKey", NtEnumerateValueKey as *const () as u64),
     ]);
     e
 }

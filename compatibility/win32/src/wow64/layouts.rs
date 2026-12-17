@@ -7,7 +7,7 @@
 //! RtlUnwind for 32-bit code walk the frame-based handler chain at
 //! `fs:[0]` and call each handler as 32-bit code, as Windows does on x86.
 #![allow(non_snake_case)]
-use super::{call32, current_teb32};
+use super::{call32, current_teb32, invoke_host};
 use crate::error::*;
 use crate::kernel32::fail;
 use crate::teb;
@@ -29,6 +29,22 @@ fn cookie32() -> u32 {
         Ok(_) => fresh,
         Err(other) => other,
     }
+}
+
+/// DestroyPrivateObjectSecurity for a 32-bit caller: the pointer variable
+/// is 4 bytes, so the host's 64-bit read/write would miss it.
+pub(super) extern "win64" fn DestroyPrivateObjectSecurity32(sd: *mut u32) -> i32 {
+    if sd.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: the caller's pointer variable.
+    let p = unsafe { core::ptr::read_unaligned(sd) } as u64;
+    if p != 0 {
+        let _ = crate::kernel32::heap_free(p);
+        // SAFETY: as above.
+        unsafe { core::ptr::write_unaligned(sd, 0) };
+    }
+    1
 }
 
 pub(super) extern "win64" fn EncodePointer32(p: u64) -> u64 {
@@ -672,4 +688,594 @@ pub(super) extern "win64" fn RtlUnwind32(target: u64, _ip: u64, record: u64, _va
     if let Some(p) = own {
         crate::kernel32::heap_free(p);
     }
+}
+
+// ---- host layout adapters for API-specific 32-bit structures ------------------------
+
+/// RtlFirstEntrySList: x86 SLIST_HEADER holds the first entry in its low word.
+pub(super) extern "win64" fn FirstEntrySList32(h: u64) -> u64 {
+    slist(h).map_or(0, |a| (a.load(Ordering::Acquire) as u32) as u64)
+}
+
+/// Reads a NULL-terminated x86 array of 4-byte pointers as an x64 pointer array.
+fn widen_ptr_array(ptr: u64) -> Vec<u64> {
+    let mut out = Vec::new();
+    if ptr == 0 {
+        return out;
+    }
+    for i in 0..4096u64 {
+        // SAFETY: the guest supplied a NUL-terminated pointer array.
+        let p = unsafe { core::ptr::read_unaligned((ptr + 4 * i) as *const u32) } as u64;
+        if p == 0 {
+            break;
+        }
+        out.push(p);
+    }
+    out.push(0);
+    out
+}
+
+/// ReportEventA: the strings argument is an array of 4-byte ANSI pointers.
+#[allow(non_snake_case, clippy::too_many_arguments)]
+pub(super) extern "win64" fn ReportEventA32(
+    h: u64,
+    kind: u16,
+    category: u16,
+    id: u32,
+    user: u64,
+    count: u16,
+    size: u32,
+    strings: u64,
+    data: u64,
+    orig: u64,
+) -> i32 {
+    let widened: Vec<u64> = if strings == 0 {
+        Vec::new()
+    } else {
+        (0..count as usize)
+            .map(|i| {
+                // SAFETY: the caller's array of count 4-byte string pointers.
+                (unsafe { core::ptr::read_unaligned((strings + 4 * i as u64) as *const u32) }) as u64
+            })
+            .collect()
+    };
+    let p = if strings == 0 { 0 } else { widened.as_ptr() as u64 };
+    super::invoke_host(orig, &[h, kind as u64, category as u64, id as u64, user, count as u64, size as u64, p, data])
+        as i32
+}
+
+/// wvsprintfW/A: format directly from the x86 variadic argument pointer.
+pub(super) extern "win64" fn WvsprintfW32(out: u64, fmt: u64, args: u64) -> i32 {
+    crate::user32::wsprintf32(true, out as u32, fmt as u32, args as u32 as *const u32)
+}
+
+pub(super) extern "win64" fn WvsprintfA32(out: u64, fmt: u64, args: u64) -> i32 {
+    crate::user32::wsprintf32(false, out as u32, fmt as u32, args as u32 as *const u32)
+}
+
+/// PathFindOnPathW/A: dirs is an x86 NULL-terminated array of 4-byte string pointers.
+pub(super) extern "win64" fn PathFindOnPathW32(file: u64, dirs: u64, orig: u64) -> i32 {
+    let widened = widen_ptr_array(dirs);
+    let p = if dirs == 0 { 0 } else { widened.as_ptr() as u64 };
+    super::invoke_host(orig, &[file, p]) as i32
+}
+
+pub(super) extern "win64" fn PathFindOnPathA32(file: u64, dirs: u64, orig: u64) -> i32 {
+    let widened = widen_ptr_array(dirs);
+    let p = if dirs == 0 { 0 } else { widened.as_ptr() as u64 };
+    super::invoke_host(orig, &[file, p]) as i32
+}
+
+/// HttpOpenRequestW/A: the accept argument is an x86 array of 4-byte string pointers.
+#[allow(non_snake_case, clippy::too_many_arguments)]
+pub(super) extern "win64" fn HttpOpenRequestW32(
+    connect: u64,
+    verb: u64,
+    object: u64,
+    version: u64,
+    referrer: u64,
+    accept: u64,
+    flags: u32,
+    context: u64,
+    orig: u64,
+) -> u64 {
+    let widened = widen_ptr_array(accept);
+    let p = if accept == 0 { 0 } else { widened.as_ptr() as u64 };
+    super::invoke_host(orig, &[connect, verb, object, version, referrer, p, flags as u64, context])
+}
+
+#[allow(non_snake_case, clippy::too_many_arguments)]
+pub(super) extern "win64" fn HttpOpenRequestA32(
+    connect: u64,
+    verb: u64,
+    object: u64,
+    version: u64,
+    referrer: u64,
+    accept: u64,
+    flags: u32,
+    context: u64,
+    orig: u64,
+) -> u64 {
+    let widened = widen_ptr_array(accept);
+    let p = if accept == 0 { 0 } else { widened.as_ptr() as u64 };
+    super::invoke_host(orig, &[connect, verb, object, version, referrer, p, flags as u64, context])
+}
+
+fn widen_handle_list(count: u32, handles: u64) -> (Vec<u64>, u64) {
+    if count == 0 || handles == 0 {
+        return (Vec::new(), handles);
+    }
+    let mut out = Vec::with_capacity(count as usize);
+    for i in 0..count as usize {
+        // SAFETY: the caller's array of count 4-byte handles.
+        let h = unsafe { core::ptr::read_unaligned((handles + 4 * i as u64) as *const u32) };
+        out.push((h as i32) as i64 as u64);
+    }
+    let p = out.as_ptr() as u64;
+    (out, p)
+}
+
+/// CoWaitForMultipleHandles/Objects: the handles array is an x86 handle array.
+#[allow(non_snake_case)]
+pub(super) extern "win64" fn CoWaitForMultipleHandles32(
+    flags: u32,
+    timeout: u32,
+    count: u32,
+    handles: u64,
+    index_out: u64,
+    orig: u64,
+) -> u32 {
+    let (wide, p) = widen_handle_list(count, handles);
+    let _ = &wide;
+    super::invoke_host(orig, &[flags as u64, timeout as u64, count as u64, p, index_out]) as u32
+}
+
+#[allow(non_snake_case)]
+pub(super) extern "win64" fn CoWaitForMultipleObjects32(
+    flags: u32,
+    timeout: u32,
+    count: u32,
+    handles: u64,
+    index_out: u64,
+    orig: u64,
+) -> u32 {
+    let (wide, p) = widen_handle_list(count, handles);
+    let _ = &wide;
+    super::invoke_host(orig, &[flags as u64, timeout as u64, count as u64, p, index_out]) as u32
+}
+
+/// GetWriteWatch: addresses is an x86 array of 4-byte page addresses.
+#[allow(non_snake_case)]
+pub(super) extern "win64" fn GetWriteWatch32(
+    flags: u32,
+    base: u64,
+    size: usize,
+    addresses: u64,
+    count: u64,
+    granularity: u64,
+    orig: u64,
+) -> u32 {
+    if count == 0 {
+        return super::invoke_host(orig, &[flags as u64, base, size as u64, addresses, count, granularity]) as u32;
+    }
+    // SAFETY: count points at the OutWide temporary initialized from the guest.
+    let cap = unsafe { core::ptr::read_unaligned(count as *const u64) } as usize;
+    let mut wide = if addresses != 0 { alloc::vec![0u64; cap] } else { Vec::new() };
+    let a_ptr = if addresses != 0 { wide.as_mut_ptr() as u64 } else { 0 };
+    let r = super::invoke_host(orig, &[flags as u64, base, size as u64, a_ptr, count, granularity]) as u32;
+    if r == 0 && addresses != 0 {
+        // SAFETY: count points at the OutWide temporary; the host wrote up to cap entries.
+        let n = (unsafe { core::ptr::read_unaligned(count as *const u64) } as usize).min(cap);
+        for i in 0..n {
+            // SAFETY: the caller's array of cap 4-byte addresses.
+            unsafe { core::ptr::write_unaligned((addresses + 4 * i as u64) as *mut u32, wide[i] as u32) };
+        }
+    }
+    r
+}
+
+/// NtWaitForMultipleObjects/ZwWaitForMultipleObjects: x86 handle array.
+pub(super) extern "win64" fn NtWaitForMultipleObjects32(
+    count: u32,
+    handles: u64,
+    wait_type: u32,
+    alertable: u8,
+    timeout: u64,
+    orig: u64,
+) -> u32 {
+    let (wide, p) = widen_handle_list(count, handles);
+    let _ = &wide;
+    super::invoke_host(orig, &[count as u64, p, wait_type as u64, alertable as u64, timeout]) as u32
+}
+
+/// WSAWaitForMultipleEvents: the events array is an x86 handle array.
+pub(super) extern "win64" fn WSAWaitForMultipleEvents32(
+    n: u32,
+    events: u64,
+    all: i32,
+    ms: u32,
+    alertable: i32,
+    orig: u64,
+) -> u32 {
+    let (wide, p) = widen_handle_list(n, events);
+    let _ = &wide;
+    super::invoke_host(orig, &[n as u64, p, all as i64 as u64, ms as u64, alertable as i64 as u64]) as u32
+}
+
+/// SHGetStockIconInfo: SHSTOCKICONINFO is 544 bytes on x64 (hIcon at 8,
+/// indices at 16/20, path at 24) and 536 bytes on x86 (hIcon at 4,
+/// indices at 8/12, path at 16).
+pub(super) extern "win64" fn SHGetStockIconInfo32(id: i32, flags: u32, info: u64, orig: u64) -> u32 {
+    const E_INVALIDARG: u32 = 0x8007_0057;
+    const X86_SIZE: u32 = 536;
+    const X64_SIZE: u32 = 544;
+    if info == 0 {
+        return E_INVALIDARG;
+    }
+    // SAFETY: the caller's SHSTOCKICONINFO starts with cbSize.
+    if unsafe { core::ptr::read_unaligned(info as *const u32) } != X86_SIZE {
+        return E_INVALIDARG;
+    }
+    let mut wide = [0u8; X64_SIZE as usize];
+    wide[..4].copy_from_slice(&X64_SIZE.to_le_bytes());
+    let r = super::invoke_host(orig, &[id as i64 as u64, flags as u64, wide.as_mut_ptr() as u64]) as u32;
+    if r == 0 {
+        // SAFETY: the caller's 536-byte SHSTOCKICONINFO.
+        unsafe {
+            core::ptr::write_unaligned(info as *mut u32, X86_SIZE);
+            let hicon = u32::from_le_bytes(wide[8..12].try_into().unwrap());
+            core::ptr::write_unaligned((info + 4) as *mut u32, hicon);
+            let sys = i32::from_le_bytes(wide[16..20].try_into().unwrap());
+            core::ptr::write_unaligned((info + 8) as *mut i32, sys);
+            let icon = i32::from_le_bytes(wide[20..24].try_into().unwrap());
+            core::ptr::write_unaligned((info + 12) as *mut i32, icon);
+            core::ptr::copy_nonoverlapping(wide[24..].as_ptr(), (info + 16) as *mut u8, 520);
+        }
+    }
+    r
+}
+
+/// GetMenuBarInfo: guest MENUBARINFO is 36 bytes (hMenu at 20, hwndMenu
+/// at 24, flags at 28/32); host uses 48 bytes (hMenu at 24, hwndMenu at
+/// 32, flags at 40/44).
+#[allow(non_snake_case)]
+pub(super) extern "win64" fn GetMenuBarInfo32(hwnd: u64, id_object: i32, id_item: i32, mbi: u64, orig: u64) -> i32 {
+    if mbi == 0 {
+        return super::invoke_host(orig, &[hwnd, id_object as i64 as u64, id_item as i64 as u64, 0]) as i32;
+    }
+    // SAFETY: the caller's MENUBARINFO starts with cbSize.
+    let cb = unsafe { core::ptr::read_unaligned(mbi as *const u32) };
+    if cb < 36 {
+        return super::invoke_host(orig, &[hwnd, id_object as i64 as u64, id_item as i64 as u64, mbi]) as i32;
+    }
+    let mut wide = [0u8; 48];
+    wide[0..4].copy_from_slice(&48u32.to_le_bytes());
+    let r = super::invoke_host(orig, &[hwnd, id_object as i64 as u64, id_item as i64 as u64, wide.as_mut_ptr() as u64])
+        as i32;
+    if r != 0 {
+        let rd32 = |off: usize| u32::from_le_bytes(wide[off..off + 4].try_into().unwrap());
+        // SAFETY: the caller's MENUBARINFO has at least 36 bytes (cbSize).
+        unsafe {
+            core::ptr::copy_nonoverlapping(wide.as_ptr().add(4), (mbi + 4) as *mut u8, 16);
+            core::ptr::write_unaligned((mbi + 20) as *mut u32, rd32(24));
+            core::ptr::write_unaligned((mbi + 24) as *mut u32, rd32(32));
+            core::ptr::write_unaligned((mbi + 28) as *mut u32, rd32(40));
+            core::ptr::write_unaligned((mbi + 32) as *mut u32, rd32(44));
+        }
+    }
+    r
+}
+
+// ---- URL_COMPONENTS / INTERNET_BUFFERS (WinINet) ------------------------------------
+
+/// x86 URL_COMPONENTS(W/A) is 60 bytes with 4-byte pointers; the host's
+/// x64 layout is 104 bytes with 8-byte pointers.
+fn url_components32_to64(src: u64) -> [u8; 104] {
+    let mut b = [0u8; 104];
+    b[0..4].copy_from_slice(&104u32.to_le_bytes());
+    let rd32 = |o: u64| unsafe { teb::get::<u32>(src, o as usize) };
+    let mut put32 = |dst: usize, v: u32| b[dst..dst + 4].copy_from_slice(&v.to_le_bytes());
+    put32(16, rd32(8)); // dwSchemeLength
+    put32(20, rd32(12)); // nScheme
+    put32(32, rd32(20)); // dwHostNameLength
+    put32(36, rd32(24)); // nPort
+    put32(48, rd32(32)); // dwUserNameLength
+    put32(64, rd32(40)); // dwPasswordLength
+    put32(80, rd32(48)); // dwUrlPathLength
+    put32(96, rd32(56)); // dwExtraInfoLength
+    for (dst, src_off) in [(8usize, 4u64), (24, 16), (40, 28), (56, 36), (72, 44), (88, 52)] {
+        let p = rd32(src_off) as u64;
+        b[dst..dst + 8].copy_from_slice(&p.to_le_bytes());
+    }
+    b
+}
+
+fn url_components64_to32(dst: u64, src: &[u8]) {
+    let rd32 = |o: usize| u32::from_le_bytes(src[o..o + 4].try_into().unwrap());
+    let rd64 = |o: usize| u64::from_le_bytes(src[o..o + 8].try_into().unwrap()) as u32;
+    // SAFETY: caller's 60-byte URL_COMPONENTS.
+    unsafe {
+        for (s, d) in [(8usize, 4usize), (24, 16), (40, 28), (56, 36), (72, 44), (88, 52)] {
+            teb::put(dst, d, rd64(s));
+        }
+        for (s, d) in [(16usize, 8usize), (20, 12), (32, 20), (36, 24), (48, 32), (64, 40), (80, 48), (96, 56)] {
+            teb::put(dst, d, rd32(s));
+        }
+    }
+}
+
+pub(super) extern "win64" fn InternetCrackUrlW32(url: u64, len: u32, flags: u32, out: u64, orig: u64) -> i32 {
+    if out == 0 {
+        return invoke_host(orig, &[url, len as u64, flags as u64, 0]) as i32;
+    }
+    let mut wide = url_components32_to64(out);
+    let r = invoke_host(orig, &[url, len as u64, flags as u64, wide.as_mut_ptr() as u64]) as i32;
+    if r != 0 {
+        url_components64_to32(out, &wide);
+    }
+    r
+}
+
+pub(super) extern "win64" fn InternetCrackUrlA32(url: u64, len: u32, flags: u32, out: u64, orig: u64) -> i32 {
+    if out == 0 {
+        return invoke_host(orig, &[url, len as u64, flags as u64, 0]) as i32;
+    }
+    let mut wide = url_components32_to64(out);
+    let r = invoke_host(orig, &[url, len as u64, flags as u64, wide.as_mut_ptr() as u64]) as i32;
+    if r != 0 {
+        url_components64_to32(out, &wide);
+    }
+    r
+}
+
+/// x86 INTERNET_BUFFERS is 40 bytes with 4-byte pointers; x64 is 56.
+fn internet_buffers32_to64(src: u64) -> [u8; 56] {
+    let mut b = [0u8; 56];
+    b[0..4].copy_from_slice(&56u32.to_le_bytes());
+    let rd32 = |o: u64| unsafe { teb::get::<u32>(src, o as usize) };
+    for (src_off, dst) in [(12u64, 24usize), (16, 28), (24, 40), (28, 44), (32, 48), (36, 52)] {
+        b[dst..dst + 4].copy_from_slice(&rd32(src_off).to_le_bytes());
+    }
+    for (src_off, dst) in [(4u64, 8usize), (8, 16), (20, 32)] {
+        let p = rd32(src_off) as u64;
+        b[dst..dst + 8].copy_from_slice(&p.to_le_bytes());
+    }
+    b
+}
+
+fn internet_buffers64_to32(dst: u64, src: &[u8]) {
+    let rd32 = |o: usize| u32::from_le_bytes(src[o..o + 4].try_into().unwrap());
+    let rd64 = |o: usize| u64::from_le_bytes(src[o..o + 8].try_into().unwrap()) as u32;
+    // SAFETY: caller's 40-byte INTERNET_BUFFERS.
+    unsafe {
+        for (s, d) in [(8usize, 4usize), (16, 8), (32, 20)] {
+            teb::put(dst, d, rd64(s));
+        }
+        for (s, d) in [(24usize, 12usize), (28, 16), (40, 24), (44, 28), (48, 32), (52, 36)] {
+            teb::put(dst, d, rd32(s));
+        }
+    }
+}
+
+pub(super) extern "win64" fn HttpSendRequestExW32(
+    h: u64,
+    buffers: u64,
+    out: u64,
+    flags: u32,
+    context: u64,
+    orig: u64,
+) -> i32 {
+    if buffers == 0 {
+        return invoke_host(orig, &[h, 0, out, flags as u64, context]) as i32;
+    }
+    let mut wide = internet_buffers32_to64(buffers);
+    invoke_host(orig, &[h, wide.as_mut_ptr() as u64, out, flags as u64, context]) as i32
+}
+
+pub(super) extern "win64" fn HttpSendRequestExA32(
+    h: u64,
+    buffers: u64,
+    out: u64,
+    flags: u32,
+    context: u64,
+    orig: u64,
+) -> i32 {
+    if buffers == 0 {
+        return invoke_host(orig, &[h, 0, out, flags as u64, context]) as i32;
+    }
+    let mut wide = internet_buffers32_to64(buffers);
+    invoke_host(orig, &[h, wide.as_mut_ptr() as u64, out, flags as u64, context]) as i32
+}
+
+pub(super) extern "win64" fn InternetReadFileExW32(h: u64, buffers: u64, flags: u32, context: u64, orig: u64) -> i32 {
+    if buffers == 0 {
+        return invoke_host(orig, &[h, 0, flags as u64, context]) as i32;
+    }
+    let mut wide = internet_buffers32_to64(buffers);
+    let r = invoke_host(orig, &[h, wide.as_mut_ptr() as u64, flags as u64, context]) as i32;
+    if r != 0 {
+        internet_buffers64_to32(buffers, &wide);
+    }
+    r
+}
+
+pub(super) extern "win64" fn InternetReadFileExA32(h: u64, buffers: u64, flags: u32, context: u64, orig: u64) -> i32 {
+    InternetReadFileExW32(h, buffers, flags, context, orig)
+}
+
+// ---- DATA_BLOB (DPAPI) ---------------------------------------------------------------
+
+fn data_blob32_to64(src: u64) -> [u8; 16] {
+    let mut b = [0u8; 16];
+    // SAFETY: caller's x86 DATA_BLOB (8 bytes).
+    let (len, data) = unsafe { (teb::get::<u32>(src, 0), teb::get::<u32>(src, 4) as u64) };
+    b[0..4].copy_from_slice(&len.to_le_bytes());
+    b[8..16].copy_from_slice(&data.to_le_bytes());
+    b
+}
+
+fn data_blob64_to32(dst: u64, src: &[u8]) {
+    let len = u32::from_le_bytes(src[0..4].try_into().unwrap());
+    let data = u64::from_le_bytes(src[8..16].try_into().unwrap()) as u32;
+    // SAFETY: caller's x86 DATA_BLOB.
+    unsafe {
+        teb::put(dst, 0, len);
+        teb::put(dst, 4, data);
+    }
+}
+
+pub(super) extern "win64" fn CryptProtectData32(
+    input: u64,
+    desc: u64,
+    entropy: u64,
+    reserved: u64,
+    prompt: u64,
+    flags: u32,
+    out: u64,
+    orig: u64,
+) -> i32 {
+    if input == 0 || out == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let mut inb = data_blob32_to64(input);
+    let mut entb = if entropy != 0 { Some(data_blob32_to64(entropy)) } else { None };
+    let entp = entb.as_mut().map_or(0, |b| b.as_mut_ptr() as u64);
+    let mut outb = [0u8; 16];
+    let r = invoke_host(
+        orig,
+        &[inb.as_mut_ptr() as u64, desc, entp, reserved, prompt, flags as u64, outb.as_mut_ptr() as u64],
+    ) as i32;
+    if r != 0 {
+        data_blob64_to32(out, &outb);
+    }
+    r
+}
+
+pub(super) extern "win64" fn CryptUnprotectData32(
+    input: u64,
+    desc: u64,
+    entropy: u64,
+    reserved: u64,
+    prompt: u64,
+    flags: u32,
+    out: u64,
+    orig: u64,
+) -> i32 {
+    if input == 0 || out == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let mut inb = data_blob32_to64(input);
+    let mut entb = if entropy != 0 { Some(data_blob32_to64(entropy)) } else { None };
+    let entp = entb.as_mut().map_or(0, |b| b.as_mut_ptr() as u64);
+    let mut outb = [0u8; 16];
+    let mut wide_desc = 0u64;
+    let desc_arg = if desc != 0 { &mut wide_desc as *mut u64 as u64 } else { 0 };
+    let r = invoke_host(
+        orig,
+        &[inb.as_mut_ptr() as u64, desc_arg, entp, reserved, prompt, flags as u64, outb.as_mut_ptr() as u64],
+    ) as i32;
+    if r != 0 {
+        data_blob64_to32(out, &outb);
+        if desc != 0 {
+            // SAFETY: caller's x86 LPWSTR out slot.
+            unsafe { teb::put(desc, 0, wide_desc as u32) };
+        }
+    }
+    r
+}
+
+// ---- ADDRINFOW (x86 32-byte nodes) ---------------------------------------------------
+
+fn wide_z_len(p: u64) -> usize {
+    if p == 0 {
+        return 0;
+    }
+    let mut n = 0usize;
+    // SAFETY: caller's NUL-terminated UTF-16 string.
+    while unsafe { teb::get::<u16>(p, 2 * n) } != 0 {
+        n += 1;
+        if n >= 4096 {
+            break;
+        }
+    }
+    n + 1
+}
+
+fn free_wide_list(mut p: u64) {
+    while p != 0 {
+        // SAFETY: node made by GetAddrInfoW32 (ai_next at 28).
+        let next = unsafe { teb::get::<u32>(p, 28) } as u64;
+        crate::kernel32::heap_free(p);
+        p = next;
+    }
+}
+
+pub(super) extern "win64" fn GetAddrInfoW32(node: u64, service: u64, hints: u64, res: u64, orig: u64) -> i32 {
+    if res == 0 {
+        return 10014; // WSAEFAULT
+    }
+    let mut list = 0u64;
+    let r = invoke_host(orig, &[node, service, hints, &mut list as *mut u64 as u64]) as i32;
+    if r != 0 {
+        return r;
+    }
+    let (mut head, mut tail) = (0u32, 0u64);
+    let mut p = list;
+    while p != 0 {
+        // SAFETY: an x64 ADDRINFOW node (flags..next at 0..40).
+        let (flags, family, socktype, proto, addrlen, canon, addr, next) = unsafe {
+            (
+                teb::get::<i32>(p, 0),
+                teb::get::<i32>(p, 4),
+                teb::get::<i32>(p, 8),
+                teb::get::<i32>(p, 12),
+                teb::get::<u64>(p, 16) as usize,
+                teb::get::<u64>(p, 24),
+                teb::get::<u64>(p, 32),
+                teb::get::<u64>(p, 40),
+            )
+        };
+        let canon_units = wide_z_len(canon);
+        let total = 32 + addrlen + canon_units * 2;
+        let Some(block) = crate::kernel32::heap_alloc(total, true) else {
+            free_wide_list(head as u64);
+            crate::ws2_32::freeaddrinfo(list);
+            return 10055; // WSAENOBUFS
+        };
+        // SAFETY: fresh 32 + addrlen + canon bytes; source fields are valid.
+        unsafe {
+            teb::put(block, 0, flags);
+            teb::put(block, 4, family);
+            teb::put(block, 8, socktype);
+            teb::put(block, 12, proto);
+            teb::put(block, 16, addrlen as u32);
+            if addrlen > 0 && addr != 0 {
+                core::ptr::copy_nonoverlapping(addr as *const u8, (block + 32) as *mut u8, addrlen);
+                teb::put(block, 24, (block + 32) as u32);
+            }
+            if canon_units > 1 {
+                let at = (block + 32 + addrlen as u64) as *mut u16;
+                core::ptr::copy_nonoverlapping(canon as *const u16, at, canon_units);
+                teb::put(block, 20, at as u32);
+            }
+            if tail != 0 {
+                teb::put(tail, 28, block as u32);
+            } else {
+                head = block as u32;
+            }
+        }
+        tail = block;
+        p = next;
+    }
+    crate::ws2_32::freeaddrinfo(list);
+    if head == 0 {
+        return 11001; // WSAHOST_NOT_FOUND
+    }
+    // SAFETY: caller's ADDRINFOW** out slot.
+    unsafe { teb::put(res, 0, head) };
+    0
+}
+
+pub(super) extern "win64" fn FreeAddrInfoW32(p: u64) {
+    free_wide_list(p as u32 as u64);
 }

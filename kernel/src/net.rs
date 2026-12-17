@@ -38,7 +38,7 @@ trait NetDevice: Send + Sync {
     fn link_up(&self) -> bool;
     fn has_interrupts(&self) -> bool;
     fn counters(&self) -> virtio_net::Counters;
-    fn receive(&self, frames: &mut Vec<Vec<u8>>);
+    fn receive(&self, frames: &mut Vec<Vec<u8>>, pool: &mut Vec<Vec<u8>>);
     fn transmit(&self, frames: &[Vec<u8>]) -> usize;
     fn recover(&self) -> bool;
     fn description(&self) -> String;
@@ -67,8 +67,8 @@ macro_rules! impl_net_device {
             fn counters(&self) -> virtio_net::Counters {
                 self.counters()
             }
-            fn receive(&self, frames: &mut Vec<Vec<u8>>) {
-                self.receive(frames)
+            fn receive(&self, frames: &mut Vec<Vec<u8>>, pool: &mut Vec<Vec<u8>>) {
+                self.receive(frames, pool)
             }
             fn transmit(&self, frames: &[Vec<u8>]) -> usize {
                 self.transmit(frames)
@@ -92,8 +92,8 @@ impl NetDevice for VirtioNet {
     fn counters(&self) -> virtio_net::Counters {
         self.counters()
     }
-    fn receive(&self, frames: &mut Vec<Vec<u8>>) {
-        self.receive(frames)
+    fn receive(&self, frames: &mut Vec<Vec<u8>>, pool: &mut Vec<Vec<u8>>) {
+        self.receive(frames, pool)
     }
     fn transmit(&self, frames: &[Vec<u8>]) -> usize {
         self.transmit(frames)
@@ -126,8 +126,8 @@ impl NetDevice for crate::bsd::BsdNic {
     fn counters(&self) -> virtio_net::Counters {
         self.counters()
     }
-    fn receive(&self, frames: &mut Vec<Vec<u8>>) {
-        self.receive(frames)
+    fn receive(&self, frames: &mut Vec<Vec<u8>>, pool: &mut Vec<Vec<u8>>) {
+        self.receive(frames, pool)
     }
     fn transmit(&self, frames: &[Vec<u8>]) -> usize {
         self.transmit(frames)
@@ -150,6 +150,8 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 static SOCKETS: IrqSpinLock<Vec<Weak<SocketObj>>> = IrqSpinLock::new(Vec::new());
 /// Stack sockets whose handles were closed: (id, reset).
 static CLOSING: IrqSpinLock<Vec<(u32, bool)>> = IrqSpinLock::new(Vec::new());
+/// Frame buffers returned by the transmitter, reused by the next output.
+static TX_POOL: IrqSpinLock<Vec<Vec<u8>>> = IrqSpinLock::new(Vec::new());
 static ENABLED: AtomicBool = AtomicBool::new(false);
 /// A reconnect asked for the devices to be reset (`sys_config`).
 static RESET_DEVICES: AtomicBool = AtomicBool::new(false);
@@ -176,6 +178,8 @@ fn with_stack<R>(f: impl FnOnce(&mut Stack) -> R) -> Option<R> {
     let (r, tx, log, changed) = {
         let mut g = STACK.lock();
         let s = g.as_mut()?;
+        let recycled = core::mem::take(&mut *TX_POOL.lock());
+        s.recycle_tx(recycled);
         s.set_now(now_ms());
         let r = f(s);
         // Readiness may change without the stack flagging it (a socket's
@@ -209,6 +213,13 @@ fn transmit(mut frames: Vec<(usize, Vec<u8>)>) {
         if !mine.is_empty() {
             let mine: Vec<Vec<u8>> = mine.into_iter().map(|(_, f)| f).collect();
             dev.transmit(&mine);
+            let mut pool = TX_POOL.lock();
+            for f in mine {
+                if pool.len() >= 1024 {
+                    break;
+                }
+                pool.push(f);
+            }
         }
     }
 }
@@ -351,6 +362,7 @@ fn net_thread(_: u64, _: u64) {
     // mean the device stopped sending; it is reset.
     let mut tx_seen: Vec<(u64, u64)> = Vec::new();
     let mut bursts: u32 = 0;
+    let mut rx_pool: Vec<Vec<u8>> = Vec::new();
     loop {
         let (deadline_ms, polled) = {
             let g = STACK.lock();
@@ -405,7 +417,7 @@ fn net_thread(_: u64, _: u64) {
                 tx_seen[n] = (c.tx_frames, c.tx_full);
             }
             let mut frames = Vec::new();
-            dev.receive(&mut frames);
+            dev.receive(&mut frames, &mut rx_pool);
             rx.push((*iface, frames));
         }
         if check_health {
@@ -426,6 +438,14 @@ fn net_thread(_: u64, _: u64) {
             }
             s.poll();
         });
+        for (_, frames) in rx {
+            for f in frames {
+                if rx_pool.len() >= 1024 {
+                    break;
+                }
+                rx_pool.push(f);
+            }
+        }
     }
 }
 
@@ -695,10 +715,15 @@ pub fn sys_accept(h: u64, peer: u64, flags: u64) -> Result<u64, Errno> {
     SOCKETS.lock().push(Arc::downgrade(&obj));
     // Readiness of the new socket.
     with_stack(|_| ());
-    let handle = process::add_object(Object::Socket(obj))?;
     if peer != 0 {
-        put_user(peer, &to_sa(remote))?;
+        if let Err(e) = put_user(peer, &to_sa(remote)) {
+            // Nobody can hold the connection: close it instead of leaking it.
+            CLOSING.lock().push((conn, false));
+            wake();
+            return Err(e);
+        }
     }
+    let handle = process::add_object(Object::Socket(obj))?;
     Ok(handle)
 }
 
@@ -731,13 +756,22 @@ pub fn sys_connect(h: u64, addr: u64) -> Result<u64, Errno> {
                     let local = s.state.lock().bound;
                     let id = stack_call(|st| st.tcp_connect(local, remote))?;
                     let mut g = s.state.lock();
-                    g.id = Some(id);
-                    // The stack socket now owns the local port; stop
-                    // reporting the bind reservation and never reuse it.
-                    g.bound = None;
-                    drop(g);
-                    with_stack(|_| ());
-                    (id, true)
+                    if let Some(existing) = g.id {
+                        // A concurrent connect won this socket: drop the
+                        // duplicate and follow the winner instead.
+                        drop(g);
+                        CLOSING.lock().push((id, true));
+                        wake();
+                        (existing, false)
+                    } else {
+                        g.id = Some(id);
+                        // The stack socket now owns the local port; stop
+                        // reporting the bind reservation and never reuse it.
+                        g.bound = None;
+                        drop(g);
+                        with_stack(|_| ());
+                        (id, true)
+                    }
                 }
             };
             if !started {

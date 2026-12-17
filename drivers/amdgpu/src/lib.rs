@@ -17,6 +17,7 @@
 // Register constants kept their upstream names when ported from TrustOS.
 #![allow(non_upper_case_globals)]
 
+pub mod dcn;
 pub mod regs;
 pub mod sdma;
 
@@ -311,6 +312,12 @@ const POLARIS11_FIRMWARE: &[FirmwareSpec] = &[
     FirmwareSpec { path: "amdgpu/polaris11_mec.bin", kind: FirmwareKind::Gfx },
     FirmwareSpec { path: "amdgpu/polaris11_mec2.bin", kind: FirmwareKind::Gfx },
 ];
+
+/// All supported firmware manifests, sharing the probe's authoritative slices.
+/// Installers can enumerate every family without manufacturing PCI device IDs.
+pub fn firmware_catalog() -> &'static [&'static [FirmwareSpec]] {
+    &[NAVI10_FIRMWARE, NAVI14_FIRMWARE, POLARIS10_FIRMWARE, POLARIS11_FIRMWARE]
+}
 
 /// Firmware manifest for a recognized AMD GPU, or an empty slice for an
 /// unknown device ID.

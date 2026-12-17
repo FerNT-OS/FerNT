@@ -10,7 +10,9 @@
 mod common;
 
 use common::{run_app, App, Ctx};
+use core::sync::atomic::{AtomicU64, Ordering};
 use fernt_gfx::Rect;
+use fernt_gpu_firmware::install as firmware;
 use fernt_ui::widget::{Button, ButtonStyle};
 use fernt_ui::{Event as Ui, FontKind, Painter, Response};
 use os_std::io::{Read, Seek, SeekFrom, Write};
@@ -40,6 +42,35 @@ const PWSH_DIR: &str = "/Program Files/PowerShell/7";
 const VCREDIST_URL: &str = "https://aka.ms/vs/17/release/vc_redist.x64.exe";
 const VCREDIST_CACHE: &str = "/ProgramData/FerNT/Cache/vc_redist.x64.exe";
 
+const DESKTOP_DIR: &str = "/Users/user/Desktop";
+const START_MENU_DIR: &str = "/ProgramData/Microsoft/Windows/Start Menu/Programs";
+
+/// The app's generated icon, or the generic program icon when absent.
+fn app_icon(preferred: &'static str) -> &'static str {
+    if fs::metadata(preferred).is_ok_and(|m| m.is_file()) {
+        preferred
+    } else if fs::metadata("/FerNT/Share/Icons/program.ico").is_ok_and(|m| m.is_file()) {
+        "/FerNT/Share/Icons/program.ico"
+    } else {
+        preferred
+    }
+}
+
+/// Writes the application's Windows .lnk shortcuts to the desktop and the
+/// Start Menu, replacing any legacy .app desktop entry.
+fn write_app_shortcuts(stem: &str, name: &str, target: &str, args: &[String], workdir: &str, icon: &str) {
+    let _ = fs::create_dir_all(DESKTOP_DIR);
+    let _ = fs::create_dir_all(START_MENU_DIR);
+    let desktop = format!("{DESKTOP_DIR}/{stem}.lnk");
+    let menu = format!("{START_MENU_DIR}/{stem}.lnk");
+    let _ = fs::remove_file(format!("{DESKTOP_DIR}/{stem}.app"));
+    let _ = fs::remove_file(format!("{START_MENU_DIR}/{stem}.app"));
+    let _ = fs::remove_file(&desktop);
+    let _ = fs::remove_file(&menu);
+    let _ = common::write_link_file(&desktop, name, target, args, workdir, Some(icon));
+    let _ = common::write_link_file(&menu, name, target, args, workdir, Some(icon));
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AppId {
     Zen,
@@ -55,6 +86,7 @@ enum Stage {
     Downloading(AppId),
     Installing(AppId),
     Done(AppId),
+    FirmwarePartial,
     Failed(String),
 }
 
@@ -63,11 +95,24 @@ struct Shared {
     done_bytes: u64,
     total_bytes: u64,
     files_unpacked: usize,
+    firmware_complete: bool,
+    firmware_path: String,
+    firmware_errors: Vec<(&'static str, String)>,
+    firmware_report: Option<firmware::Report>,
 }
 
 impl Shared {
-    fn new() -> Self {
-        Self { stage: Stage::Idle, done_bytes: 0, total_bytes: 0, files_unpacked: 0 }
+    fn new(firmware_report: firmware::Report) -> Self {
+        Self {
+            stage: Stage::Idle,
+            done_bytes: 0,
+            total_bytes: 0,
+            files_unpacked: firmware_report.installed + firmware_report.reused,
+            firmware_complete: firmware_report.complete(),
+            firmware_path: String::new(),
+            firmware_errors: Vec::new(),
+            firmware_report: Some(firmware_report),
+        }
     }
 }
 
@@ -230,7 +275,160 @@ fn zen_registry() -> String {
     out
 }
 
+const FIRMWARE_ROOT: &str = "/FerNT/Firmware";
+static FIRMWARE_STAGING_ID: AtomicU64 = AtomicU64::new(0);
+
+struct FirmwareStore;
+
+impl firmware::Store for FirmwareStore {
+    fn read(&mut self, path: &str, max_bytes: usize) -> Result<Option<Vec<u8>>, String> {
+        let destination = format!("{FIRMWARE_ROOT}/{path}");
+        let mut file = match fs::File::open(&destination) {
+            Ok(file) => file,
+            Err(e) if e.kind() == os_std::error::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("{destination}: {e}")),
+        };
+        let metadata = file.metadata().map_err(|e| format!("{destination}: {e}"))?;
+        if !metadata.is_file() || metadata.len() > max_bytes as u64 {
+            return Err(format!("{destination}: not a bounded firmware file"));
+        }
+        let mut bytes = Vec::new();
+        bytes.try_reserve(metadata.len() as usize).map_err(|_| String::from("firmware allocation failed"))?;
+        let mut chunk = vec![0; 64 * 1024];
+        loop {
+            let n = file.read(&mut chunk).map_err(|e| format!("{destination}: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            if bytes.len().checked_add(n).is_none_or(|len| len > max_bytes) {
+                return Err(format!("{destination}: firmware exceeds size limit"));
+            }
+            bytes.try_reserve(n).map_err(|_| String::from("firmware allocation failed"))?;
+            bytes.extend_from_slice(&chunk[..n]);
+        }
+        Ok(Some(bytes))
+    }
+
+    fn publish(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        let destination = format!("{FIRMWARE_ROOT}/{path}");
+        let (parent, name) = destination.rsplit_once('/').ok_or_else(|| String::from("invalid firmware path"))?;
+        fs::create_dir_all(parent).map_err(|e| format!("{parent}: {e}"))?;
+        let pid = os_std::process::id().map_err(|e| format!("firmware staging pid: {e}"))?;
+        let mut staging_file = None;
+        for _ in 0..16 {
+            let sequence = FIRMWARE_STAGING_ID.fetch_add(1, Ordering::Relaxed);
+            let staging = format!("{parent}/.{name}.appstore-{pid}-{sequence}.part");
+            match fs::File::create_new(&staging) {
+                Ok(file) => {
+                    staging_file = Some((staging, file));
+                    break;
+                }
+                Err(e) if e.kind() == os_std::error::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("{staging}: {e}")),
+            }
+        }
+        let (staging, mut file) = staging_file.ok_or_else(|| String::from("firmware staging names exhausted"))?;
+        let result = (|| {
+            file.write_all(bytes).map_err(|e| format!("{staging}: write: {e}"))?;
+            file.sync_all().map_err(|e| format!("{staging}: sync: {e}"))?;
+            drop(file);
+            // Same-directory rename publishes only the already validated and synced blob.
+            // Never unlink or truncate the destination, including on failed replacements.
+            fs::rename(&staging, &destination).map_err(|e| format!("{destination}: rename: {e}"))
+        })();
+        if let Err(error) = result {
+            return match fs::remove_file(&staging) {
+                Ok(()) => Err(error),
+                Err(cleanup) => Err(format!("{error}; staging cleanup: {cleanup}")),
+            };
+        }
+        Ok(())
+    }
+}
+
+struct FirmwareTransport;
+
+impl firmware::Transport for FirmwareTransport {
+    fn fetch(&mut self, url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+        struct Body {
+            bytes: Vec<u8>,
+            max_bytes: usize,
+            expected: Option<u64>,
+        }
+        impl fernt_web::Sink for Body {
+            fn start(&mut self, _url: &str, length: Option<u64>) -> Result<(), String> {
+                if length.is_some_and(|len| len > self.max_bytes as u64) {
+                    return Err(String::from("firmware Content-Length exceeds size limit"));
+                }
+                self.expected = length;
+                Ok(())
+            }
+            fn data(&mut self, bytes: &[u8]) -> Result<(), String> {
+                if self.bytes.len().checked_add(bytes.len()).is_none_or(|len| len > self.max_bytes) {
+                    return Err(String::from("firmware body exceeds size limit"));
+                }
+                self.bytes.try_reserve(bytes.len()).map_err(|_| String::from("firmware allocation failed"))?;
+                self.bytes.extend_from_slice(bytes);
+                Ok(())
+            }
+        }
+        let mut body = Body { bytes: Vec::new(), max_bytes, expected: None };
+        let received = fernt_web::get(url, &mut body)?;
+        if received != body.bytes.len() as u64 || body.expected.is_some_and(|len| len != received) {
+            return Err(String::from("firmware response length mismatch"));
+        }
+        Ok(body.bytes)
+    }
+}
+
+fn run_firmware_install(shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter) {
+    if let Ok(mut g) = shared.lock() {
+        g.stage = Stage::Installing(AppId::GpuFirmware);
+        g.done_bytes = 0;
+        g.total_bytes = 0;
+        g.firmware_path.clear();
+        g.firmware_errors.clear();
+        g.firmware_report = None;
+    }
+    let report = firmware::install(&mut FirmwareStore, &mut FirmwareTransport, &mut |progress| {
+        if let Some(firmware::Outcome::Failed(errors)) = progress.outcome {
+            for error in errors {
+                println!("appstore: firmware {}: {error}", progress.path);
+            }
+        }
+        if let Ok(mut g) = shared.lock() {
+            g.done_bytes = (progress.installed + progress.reused + progress.failed) as u64;
+            g.total_bytes = progress.total as u64;
+            g.files_unpacked = progress.installed + progress.reused;
+            g.firmware_path = String::from(progress.path);
+            if let Some(firmware::Outcome::Failed(errors)) = progress.outcome {
+                // Keep every per-path failure visible; full mirror diagnostics remain in the report/log.
+                let error = errors.last().map(|e| e.rsplit_once(": ").map_or(e.as_str(), |(_, reason)| reason));
+                g.firmware_errors.push((progress.path, String::from(error.unwrap_or("firmware failed"))));
+            }
+        }
+        let _ = notify_tx.write(&[1]);
+    });
+    let complete = report.complete();
+    println!(
+        "appstore: firmware: {} installed, {} reused, {} failed; complete={complete}; reboot required; GPU acceleration unavailable",
+        report.installed, report.reused, report.failed
+    );
+    if let Ok(mut g) = shared.lock() {
+        // Cache the worker's verified result. Rendering must never re-read the catalog.
+        g.firmware_complete = complete;
+        g.stage = if complete { Stage::Done(AppId::GpuFirmware) } else { Stage::FirmwarePartial };
+        g.firmware_report = Some(report);
+    }
+    let _ = notify_tx.write(&[1]);
+}
+
 fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter) {
+    // Firmware must not depend on an AMD download, application cache or archive setup.
+    if id == AppId::GpuFirmware {
+        run_firmware_install(shared, notify_tx);
+        return;
+    }
     let set_err = |msg: String, tx: &mut PipeWriter| {
         if let Ok(mut g) = shared.lock() {
             g.stage = Stage::Failed(msg);
@@ -242,12 +440,7 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter)
         AppId::VsCode => (VSCODE_URL, VSCODE_CACHE, None, 130_000_000u64),
         AppId::Pwsh => (PWSH_URL, PWSH_CACHE, None, 108_000_000u64),
         AppId::VcRedist => (VCREDIST_URL, VCREDIST_CACHE, None, 25_000_000u64),
-        AppId::GpuFirmware => (
-            "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/amdgpu/navi10_sdma.bin",
-            "/FerNT/Firmware/amdgpu/navi10_sdma.bin",
-            None,
-            64_000u64,
-        ),
+        AppId::GpuFirmware => return,
     };
     if let Ok(mut g) = shared.lock() {
         g.stage = Stage::Downloading(id);
@@ -259,14 +452,6 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter)
     if let Err(e) = fs::create_dir_all("/ProgramData/FerNT/Cache") {
         set_err(format!("Cache dir: {e}"), &mut notify_tx);
         return;
-    }
-    if id == AppId::GpuFirmware {
-        if let Err(e) = fs::create_dir_all("/FerNT/Firmware/amdgpu")
-            .and_then(|_| fs::create_dir_all("/FerNT/Firmware/nvidia/tu102/gr"))
-        {
-            set_err(format!("Firmware dir: {e}"), &mut notify_tx);
-            return;
-        }
     }
     let mut last_ping = 0u64;
     let res = fernt_web::download(url, cache, sha, &mut |done, total| {
@@ -309,6 +494,8 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter)
             };
             let mut sink = Unpack { root: partial.clone(), file: None, files: 0, bytes: 0 };
             if let Err(e) = fernt_7z::extract(src, base, &mut sink) {
+                let _ = fs::remove_dir_all(&partial);
+                let _ = fs::remove_file(ZEN_CACHE);
                 set_err(format!("Unpack failed: {e}"), &mut notify_tx);
                 return;
             }
@@ -326,11 +513,13 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter)
             }
             let _ = fs::set_permissions(ZEN_DIR, fs::Permissions::from_mode(0o755));
             let _ = fs::remove_file(ZEN_CACHE);
-            let entry =
-                "Name=Zen Browser\nExec=/FerNT/System32/zen\nIcon=zen\nComment=Browse the web with Zen (default browser)\n";
+            let icon = app_icon("/FerNT/Share/Icons/zen.ico");
+            let entry = format!(
+                "Name=Zen Browser\nExec=/FerNT/System32/zen\nIcon={icon}\nComment=Browse the web with Zen (default browser)\n"
+            );
             let _ = fs::write("/FerNT/Share/Applications/95-zen.app", entry.as_bytes());
             let _ = fs::write("/ProgramData/FerNT/default-browser", b"/FerNT/System32/zen\n");
-            let _ = fs::write("/Users/user/Desktop/95-zen.app", entry.as_bytes());
+            write_app_shortcuts("95-zen", "Zen Browser", "/FerNT/System32/zen", &[], "", icon);
             let _ = fs::create_dir_all("/ProgramData/FerNT/Registry");
             if let Ok(mut f) =
                 fs::OpenOptions::new().append(true).create(true).open("/ProgramData/FerNT/Registry/machine.reg")
@@ -350,9 +539,19 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter)
         }) {
             Ok(n) => {
                 let _ = fs::remove_file(VSCODE_CACHE);
-                let entry = "Name=Visual Studio Code\nExec=/Program Files/VSCode/Code.exe\nIcon=text\nComment=Code editing. Redefined.\n";
+                let icon = app_icon("/FerNT/Share/Icons/vscode.ico");
+                let entry = format!(
+                    "Name=Visual Studio Code\nExec=/Program Files/VSCode/Code.exe\nIcon={icon}\nComment=Code editing. Redefined.\n"
+                );
                 let _ = fs::write("/FerNT/Share/Applications/96-vscode.app", entry.as_bytes());
-                let _ = fs::write("/Users/user/Desktop/96-vscode.app", entry.as_bytes());
+                write_app_shortcuts(
+                    "96-vscode",
+                    "Visual Studio Code",
+                    "/Program Files/VSCode/Code.exe",
+                    &[],
+                    "/Program Files/VSCode",
+                    icon,
+                );
                 if let Ok(mut g) = shared.lock() {
                     g.files_unpacked = n;
                 }
@@ -372,10 +571,20 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter)
         }) {
             Ok(n) => {
                 let _ = fs::remove_file(PWSH_CACHE);
-                let entry =
-                    "Name=PowerShell 7 (LTS)\nExec=/Program Files/PowerShell/7/pwsh.exe\nIcon=terminal\nComment=PowerShell 7.6.11 LTS\n";
+                let icon = app_icon("/FerNT/Share/Icons/powershell.ico");
+                let entry = format!(
+                    "Name=PowerShell 7 (LTS)\nExec=/Program Files/PowerShell/7/pwsh.exe\nIcon={icon}\nComment=PowerShell 7.6.11 LTS\n"
+                );
                 let _ = fs::write("/FerNT/Share/Applications/97-pwsh.app", entry.as_bytes());
-                let _ = fs::write("/Users/user/Desktop/97-pwsh.app", entry.as_bytes());
+                let args = vec![String::from("-NoLogo")];
+                write_app_shortcuts(
+                    "97-pwsh",
+                    "PowerShell 7 (LTS)",
+                    "/Program Files/PowerShell/7/pwsh.exe",
+                    &args,
+                    "/Program Files/PowerShell/7",
+                    icon,
+                );
                 if let Ok(mut g) = shared.lock() {
                     g.files_unpacked = n;
                 }
@@ -391,38 +600,14 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter)
                 .args([VCREDIST_CACHE, "/install", "/quiet", "/norestart"])
                 .status()
                 .is_ok_and(|s| s.success());
-            let _ = fs::write(
-                "/ProgramData/FerNT/vcredist.installed",
-                if ok { b"1\n".as_slice() } else { b"cached\n".as_slice() },
-            );
-            println!("appstore: VC++ Redistributable x64 setup finished (ok={ok})");
-        }
-        AppId::GpuFirmware => {
-            let base = "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain";
-            let blobs = [
-                "amdgpu/navi10_sos.bin",
-                "amdgpu/navi10_asd.bin",
-                "amdgpu/navi10_pfp.bin",
-                "amdgpu/navi10_me.bin",
-                "amdgpu/navi10_ce.bin",
-                "amdgpu/navi10_rlc.bin",
-                "amdgpu/navi10_mec.bin",
-                "amdgpu/navi10_smc.bin",
-                "nvidia/tu102/gr/fecs_bl.bin",
-                "nvidia/tu102/gr/gpccs_bl.bin",
-            ];
-            let mut count = 1usize;
-            for rel in blobs {
-                let dst = format!("/FerNT/Firmware/{rel}");
-                if fernt_web::download(&format!("{base}/{rel}"), &dst, None, &mut |_, _| {}).is_ok() {
-                    count += 1;
-                }
+            if !ok {
+                set_err(String::from("VC++ Redistributable install failed"), &mut notify_tx);
+                return;
             }
-            if let Ok(mut g) = shared.lock() {
-                g.files_unpacked = count;
-            }
-            println!("appstore: downloaded {count} GPU firmware blobs into /FerNT/Firmware");
+            let _ = fs::write("/ProgramData/FerNT/vcredist.installed", b"1\n".as_slice());
+            println!("appstore: VC++ Redistributable x64 setup finished");
         }
+        AppId::GpuFirmware => return,
     }
     if let Ok(mut g) = shared.lock() {
         g.stage = Stage::Done(id);
@@ -458,16 +643,15 @@ impl AppStore {
     fn is_vcredist_installed() -> bool {
         fs::metadata("/ProgramData/FerNT/vcredist.installed").is_ok()
     }
-    fn is_gpu_fw_installed() -> bool {
-        fs::metadata("/FerNT/Firmware/amdgpu/navi10_sdma.bin").is_ok()
-    }
-
     fn start_install(&mut self, id: AppId) {
-        let busy = self.shared.lock().is_ok_and(|g| matches!(g.stage, Stage::Downloading(_) | Stage::Installing(_)));
-        if busy {
+        let Ok(mut g) = self.shared.lock() else { return };
+        if matches!(g.stage, Stage::Downloading(_) | Stage::Installing(_)) {
             return;
         }
         let Ok((rx, tx)) = ipc::pipe() else { return };
+        // Mark busy before spawning: repeated clicks cannot start concurrent publishers.
+        g.stage = if id == AppId::GpuFirmware { Stage::Installing(id) } else { Stage::Downloading(id) };
+        drop(g);
         self.notify_rx = rx;
         let shared = self.shared.clone();
         let _ = thread::spawn(move || run_install(id, shared, tx));
@@ -525,34 +709,72 @@ impl App for AppStore {
             let _ = fs::remove_dir_all(ZEN_DIR);
             let _ = fs::remove_file("/FerNT/Share/Applications/95-zen.app");
             let _ = fs::remove_file("/Users/user/Desktop/95-zen.app");
+            let _ = fs::remove_file("/Users/user/Desktop/95-zen.lnk");
+            let _ = fs::remove_file("/ProgramData/Microsoft/Windows/Start Menu/Programs/95-zen.lnk");
+            let _ = fs::remove_file("/ProgramData/Microsoft/Windows/Start Menu/Programs/95-zen.app");
             return true;
         }
         if Self::is_vscode_installed() && matches!(self.uninstall_vscode.event(&ev, false), Response::Activated(_)) {
             let _ = fs::remove_dir_all(VSCODE_DIR);
             let _ = fs::remove_file("/FerNT/Share/Applications/96-vscode.app");
             let _ = fs::remove_file("/Users/user/Desktop/96-vscode.app");
+            let _ = fs::remove_file("/Users/user/Desktop/96-vscode.lnk");
+            let _ = fs::remove_file("/ProgramData/Microsoft/Windows/Start Menu/Programs/96-vscode.lnk");
+            let _ = fs::remove_file("/ProgramData/Microsoft/Windows/Start Menu/Programs/96-vscode.app");
             return true;
         }
         if Self::is_pwsh_installed() && matches!(self.uninstall_pwsh.event(&ev, false), Response::Activated(_)) {
             let _ = fs::remove_dir_all(PWSH_DIR);
+            let _ = fs::remove_file("/FerNT/Share/Applications/97-pwsh.app");
+            let _ = fs::remove_file("/Users/user/Desktop/97-pwsh.app");
+            let _ = fs::remove_file("/Users/user/Desktop/97-pwsh.lnk");
+            let _ = fs::remove_file("/ProgramData/Microsoft/Windows/Start Menu/Programs/97-pwsh.lnk");
+            let _ = fs::remove_file("/ProgramData/Microsoft/Windows/Start Menu/Programs/97-pwsh.app");
             return true;
         }
         if let Ui::Wheel { dy, .. } = ev {
-            self.scroll = (self.scroll - dy * 24).clamp(0, 120);
+            let errors = self.shared.lock().map(|g| g.firmware_errors.len()).unwrap_or(0);
+            let next = (self.scroll - dy * 24).clamp(0, 160 + errors as i32 * 44);
+            if next != self.scroll {
+                // Move the buttons with the scroll until the next layout, so a
+                // click right after the wheel still hits them.
+                let d = self.scroll - next;
+                for b in [
+                    &mut self.zen_btn,
+                    &mut self.uninstall_zen,
+                    &mut self.vscode_btn,
+                    &mut self.uninstall_vscode,
+                    &mut self.pwsh_btn,
+                    &mut self.uninstall_pwsh,
+                    &mut self.vcredist_btn,
+                    &mut self.gpu_btn,
+                ] {
+                    b.rect.y += d;
+                }
+                self.scroll = next;
+            }
             return true;
         }
         false
     }
 
-    fn draw(&mut self, p: &mut Painter, w: u32, _h: u32, cx: &Ctx) {
+    fn draw(&mut self, p: &mut Painter, w: u32, h: u32, cx: &Ctx) {
         let t = &cx.theme;
         let pad = 28i32;
         p.text(FontKind::Bold, pad, 20, "FerNT App Installer", t.text);
         p.text(FontKind::Ui, pad, 46, "Download and install applications directly inside FerNT.", t.text_dim);
 
-        let (stage, done, total) = match self.shared.lock() {
-            Ok(g) => (g.stage.clone(), g.done_bytes, g.total_bytes),
-            Err(_) => (Stage::Idle, 0, 1),
+        let (stage, done, total, fw_complete, fw_path, fw_errors, fw_counts) = match self.shared.lock() {
+            Ok(g) => (
+                g.stage.clone(),
+                g.done_bytes,
+                g.total_bytes,
+                g.firmware_complete,
+                g.firmware_path.clone(),
+                g.firmware_errors.clone(),
+                g.firmware_report.as_ref().map(|r| (r.installed, r.reused, r.failed)),
+            ),
+            Err(_) => (Stage::Idle, 0, 1, false, String::new(), Vec::new(), None),
         };
 
         let items = [
@@ -591,8 +813,8 @@ impl App for AppStore {
             (
                 AppId::GpuFirmware,
                 "AMD & NVIDIA GPU Firmware (linux-firmware)",
-                r"Official amdgpu & nvidia blobs -> C:FerNTFirmware",
-                Self::is_gpu_fw_installed(),
+                "Validated driver catalogs -> /FerNT/Firmware",
+                fw_complete,
                 488i32,
                 &self.gpu_btn,
             ),
@@ -603,10 +825,29 @@ impl App for AppStore {
             if y < 68 {
                 continue;
             }
-            let card = Rect::new(pad, y, w.saturating_sub(pad as u32 * 2), 88);
+            let card =
+                Rect::new(pad, y, w.saturating_sub(pad as u32 * 2), if id == AppId::GpuFirmware { 128 } else { 88 });
             p.card(card, 10, t.raised, t.border);
             p.text(FontKind::Bold, card.x + 16, card.y + 12, title, t.text);
             let sub = match &stage {
+                Stage::Installing(AppId::GpuFirmware) if id == AppId::GpuFirmware => {
+                    format!("Firmware: {done} / {total} files checked, {} failed", fw_errors.len())
+                }
+                Stage::FirmwarePartial if id == AppId::GpuFirmware => {
+                    let (installed, reused, failed) = fw_counts.unwrap_or((0, 0, 0));
+                    format!("Partial: {installed} installed, {reused} reused, {failed} failed. Retry repair.")
+                }
+                Stage::Done(AppId::GpuFirmware) if id == AppId::GpuFirmware => {
+                    let (installed, reused, _) = fw_counts.unwrap_or((0, 0, 0));
+                    format!("Complete: {installed} installed, {reused} reused. Reboot required.")
+                }
+                _ if id == AppId::GpuFirmware && installed => {
+                    String::from("Status: Firmware verified; reboot required")
+                }
+                _ if id == AppId::GpuFirmware && fw_counts.is_some() => {
+                    let (installed, reused, failed) = fw_counts.unwrap_or((0, 0, 0));
+                    format!("Status: {} verified, {failed} missing/invalid. Install or repair.", installed + reused)
+                }
                 Stage::Downloading(cur) if *cur == id => {
                     let pct = if total > 0 { (done * 100 / total).min(100) } else { 0 };
                     format!("Downloading: {} / {} MiB ({pct}%)", done >> 20, total >> 20)
@@ -627,6 +868,15 @@ impl App for AppStore {
             let bar = Rect::new(card.x + 16, card.y + 62, card.w.saturating_sub(200), 12);
             p.card(bar, 6, t.field, t.border);
             let fill_w = match &stage {
+                Stage::FirmwarePartial if id == AppId::GpuFirmware => {
+                    let (installed, reused, failed) = fw_counts.unwrap_or((0, 0, 0));
+                    let count = installed + reused + failed;
+                    if count > 0 {
+                        (bar.w as u64 * (installed + reused) as u64 / count as u64) as u32
+                    } else {
+                        0
+                    }
+                }
                 Stage::Downloading(cur) if *cur == id && total > 0 => {
                     ((bar.w as u64 * done) / total).min(bar.w as u64) as u32
                 }
@@ -644,6 +894,14 @@ impl App for AppStore {
             if fill_w > 0 {
                 p.card(Rect::new(bar.x, bar.y, fill_w.max(10), bar.h), 6, t.accent, t.accent);
             }
+            if id == AppId::GpuFirmware {
+                let text = if matches!(stage, Stage::Installing(AppId::GpuFirmware)) {
+                    fw_path.as_str()
+                } else {
+                    "Reboot loads firmware. GPU acceleration is not implemented."
+                };
+                p.text(FontKind::Ui, card.x + 16, card.y + 84, text, t.text_dim);
+            }
             btn.draw(p, false);
             match id {
                 AppId::Zen if installed => self.uninstall_zen.draw(p, false),
@@ -653,8 +911,20 @@ impl App for AppStore {
             }
         }
 
+        for (index, (path, reason)) in fw_errors.iter().enumerate() {
+            let y = 628 + index as i32 * 44 - self.scroll;
+            if y < 68 || y >= h as i32 {
+                continue;
+            }
+            let limit = w.saturating_sub(88) as usize / 8;
+            let reason: String = reason.chars().take(limit).collect();
+            p.text(FontKind::Ui, pad + 16, y, path, fernt_gfx::rgb(240, 120, 120));
+            p.text(FontKind::Ui, pad + 16, y + 20, &reason, t.text_dim);
+        }
         if let Stage::Failed(e) = &stage {
-            p.text(FontKind::Ui, pad, 492, &format!("Error: {e}"), fernt_gfx::rgb(240, 120, 120));
+            let fy = h as i32 - 36;
+            p.card(Rect::new(0, fy, w, 36), 0, t.raised, t.border);
+            p.text(FontKind::Ui, pad, fy + 10, &format!("Error: {e}"), fernt_gfx::rgb(240, 120, 120));
         }
     }
 }
@@ -662,8 +932,10 @@ impl App for AppStore {
 fn main() -> i32 {
     let _ = fs::write("/ProgramData/FerNT/appstore.seen", b"1\n");
     let Ok((notify_rx, notify_tx)) = ipc::pipe() else { return 1 };
+    // Verify the full catalog once at startup, never once per frame.
+    let firmware_report = firmware::inspect(&mut FirmwareStore);
     let mut app = AppStore {
-        shared: Arc::new(Mutex::new(Shared::new())),
+        shared: Arc::new(Mutex::new(Shared::new(firmware_report))),
         notify_rx,
         notify_tx: Some(notify_tx),
         zen_btn: Button::new(
@@ -686,11 +958,7 @@ fn main() -> i32 {
             if AppStore::is_vcredist_installed() { "Reinstall" } else { "Install" },
             ButtonStyle::Primary,
         ),
-        gpu_btn: Button::new(
-            5,
-            if AppStore::is_gpu_fw_installed() { "Reinstall" } else { "Install" },
-            ButtonStyle::Primary,
-        ),
+        gpu_btn: Button::new(5, "Install / Repair", ButtonStyle::Primary),
         uninstall_zen: Button::new(6, "Uninstall", ButtonStyle::Secondary),
         uninstall_vscode: Button::new(7, "Uninstall", ButtonStyle::Secondary),
         uninstall_pwsh: Button::new(8, "Uninstall", ButtonStyle::Secondary),

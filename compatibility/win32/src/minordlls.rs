@@ -89,15 +89,13 @@ extern "win64" fn UuidToStringW(u: *const u8, out: *mut u64) -> u32 {
     RPC_S_OK
 }
 
-/// NULL gives the nil UUID, as on Windows.
-extern "win64" fn UuidFromStringW(s: *const u16, out: *mut u8) -> u32 {
+fn parse_uuid(t: Option<&str>, out: *mut u8) -> u32 {
     if out.is_null() {
         return ERROR_INVALID_PARAMETER;
     }
-    // SAFETY: NULL or a NUL-terminated string.
-    let text = unsafe { path::wide_to_string(s) };
     let mut bytes = [0u8; 16];
-    if let Some(t) = text {
+    if let Some(t) = t {
+        let t = t.strip_prefix('{').and_then(|s| s.strip_suffix('}')).unwrap_or(t);
         let parts: Vec<&str> = t.split('-').collect();
         let lens = [8, 4, 4, 4, 12];
         if parts.len() != 5
@@ -114,6 +112,331 @@ extern "win64" fn UuidFromStringW(s: *const u16, out: *mut u8) -> u32 {
     }
     // SAFETY: the caller's 16-byte UUID.
     unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), out, 16) };
+    RPC_S_OK
+}
+
+/// NULL gives the nil UUID, as on Windows.
+extern "win64" fn UuidFromStringW(s: *const u16, out: *mut u8) -> u32 {
+    // SAFETY: NULL or a NUL-terminated string.
+    let text = unsafe { path::wide_to_string(s) };
+    parse_uuid(text.as_deref(), out)
+}
+
+extern "win64" fn UuidFromStringA(s: *const u8, out: *mut u8) -> u32 {
+    if out.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    // SAFETY: NULL or a NUL-terminated ANSI string.
+    let text = unsafe { path::ansi_to_string(s) };
+    parse_uuid(text.as_deref(), out)
+}
+
+extern "win64" fn UuidCreateNil(out: *mut u8) -> u32 {
+    if out.is_null() {
+        return 87;
+    }
+    // SAFETY: the caller's 16-byte UUID.
+    unsafe { core::ptr::write_bytes(out, 0, 16) };
+    RPC_S_OK
+}
+
+extern "win64" fn UuidCreateSequential(out: *mut u8) -> u32 {
+    let r = UuidCreate(out);
+    if r == RPC_S_OK {
+        // Mark it as a version 1 UUID; uniqueness still comes from the RNG.
+        // SAFETY: the caller's 16-byte UUID.
+        unsafe {
+            *out.add(7) = (*out.add(7) & 0x0f) | 0x10;
+        }
+    }
+    r
+}
+
+extern "win64" fn UuidCompare(a: *const u8, b: *const u8, status: *mut i32) -> i32 {
+    if !status.is_null() {
+        // SAFETY: optional caller status.
+        unsafe { *status = RPC_S_OK as i32 };
+    }
+    if a.is_null() || b.is_null() {
+        return 0;
+    }
+    // SAFETY: two 16-byte UUIDs.
+    let (x, y) = unsafe { (core::slice::from_raw_parts(a, 16), core::slice::from_raw_parts(b, 16)) };
+    let ord = x.cmp(y);
+    match ord {
+        core::cmp::Ordering::Less => -1,
+        core::cmp::Ordering::Equal => 0,
+        core::cmp::Ordering::Greater => 1,
+    }
+}
+
+extern "win64" fn UuidEqual(a: *const u8, b: *const u8, status: *mut i32) -> i32 {
+    (UuidCompare(a, b, status) == 0) as i32
+}
+
+extern "win64" fn UuidIsNil(a: *const u8, status: *mut i32) -> i32 {
+    if !status.is_null() {
+        // SAFETY: optional caller status.
+        unsafe { *status = RPC_S_OK as i32 };
+    }
+    if a.is_null() {
+        return 1;
+    }
+    // SAFETY: a 16-byte UUID.
+    unsafe { core::slice::from_raw_parts(a, 16).iter().all(|&b| b == 0) as i32 }
+}
+
+extern "win64" fn UuidHash(a: *const u8, status: *mut i32) -> u16 {
+    if !status.is_null() {
+        // SAFETY: optional caller status.
+        unsafe { *status = RPC_S_OK as i32 };
+    }
+    if a.is_null() {
+        return 0;
+    }
+    // SAFETY: a 16-byte UUID.
+    let bytes = unsafe { core::slice::from_raw_parts(a, 16) };
+    let mut h: u32 = 0x811c_9dc5;
+    for &b in bytes {
+        h ^= b as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    (h ^ (h >> 16)) as u16
+}
+
+fn rpc_alloc_string_w(s: &str) -> Option<u64> {
+    let w: Vec<u16> = s.encode_utf16().chain(core::iter::once(0)).collect();
+    let p = crate::kernel32::heap_alloc(w.len() * 2, true)?;
+    // SAFETY: fresh block of w.len() units.
+    unsafe { core::ptr::copy_nonoverlapping(w.as_ptr(), p as *mut u16, w.len()) };
+    Some(p)
+}
+
+fn rpc_alloc_string_a(s: &str) -> Option<u64> {
+    let b = s.as_bytes();
+    let p = crate::kernel32::heap_alloc(b.len() + 1, true)?;
+    // SAFETY: fresh block of b.len() + 1 bytes.
+    unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), p as *mut u8, b.len()) };
+    Some(p)
+}
+
+fn compose_binding(
+    obj: Option<&str>,
+    prot: Option<&str>,
+    net: Option<&str>,
+    ep: Option<&str>,
+    opt: Option<&str>,
+) -> String {
+    let mut s = String::new();
+    if let Some(o) = obj.filter(|o| !o.is_empty()) {
+        s.push_str(o);
+        s.push('@');
+    }
+    if let Some(p) = prot {
+        s.push_str(p);
+    }
+    s.push(':');
+    if let Some(n) = net {
+        s.push_str(n);
+    }
+    if let Some(e) = ep.filter(|e| !e.is_empty()) {
+        s.push('[');
+        s.push_str(e);
+        if let Some(o) = opt.filter(|o| !o.is_empty()) {
+            s.push(',');
+            s.push_str(o);
+        }
+        s.push(']');
+    } else if let Some(o) = opt.filter(|o| !o.is_empty()) {
+        s.push_str("[,");
+        s.push_str(o);
+        s.push(']');
+    }
+    s
+}
+
+fn binding_w(arg: *const u16) -> Option<String> {
+    // SAFETY: NULL or NUL-terminated string.
+    unsafe { path::wide_to_string(arg) }
+}
+
+extern "win64" fn RpcStringBindingComposeW(
+    obj: *const u16,
+    prot: *const u16,
+    net: *const u16,
+    ep: *const u16,
+    opt: *const u16,
+    out: *mut u64,
+) -> u32 {
+    if out.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let s = compose_binding(
+        binding_w(obj).as_deref(),
+        binding_w(prot).as_deref(),
+        binding_w(net).as_deref(),
+        binding_w(ep).as_deref(),
+        binding_w(opt).as_deref(),
+    );
+    match rpc_alloc_string_w(&s) {
+        Some(p) => {
+            // SAFETY: caller's out pointer.
+            unsafe { *out = p };
+            RPC_S_OK
+        }
+        None => RPC_S_OUT_OF_MEMORY,
+    }
+}
+
+extern "win64" fn RpcStringBindingComposeA(
+    obj: *const u8,
+    prot: *const u8,
+    net: *const u8,
+    ep: *const u8,
+    opt: *const u8,
+    out: *mut u64,
+) -> u32 {
+    if out.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    // SAFETY: NULL or NUL-terminated strings.
+    let s = compose_binding(
+        unsafe { path::ansi_to_string(obj) }.as_deref(),
+        unsafe { path::ansi_to_string(prot) }.as_deref(),
+        unsafe { path::ansi_to_string(net) }.as_deref(),
+        unsafe { path::ansi_to_string(ep) }.as_deref(),
+        unsafe { path::ansi_to_string(opt) }.as_deref(),
+    );
+    match rpc_alloc_string_a(&s) {
+        Some(p) => {
+            // SAFETY: caller's out pointer.
+            unsafe { *out = p };
+            RPC_S_OK
+        }
+        None => RPC_S_OUT_OF_MEMORY,
+    }
+}
+
+fn store_part_w(p: *mut u64, s: &str) -> bool {
+    if p.is_null() {
+        return true;
+    }
+    match rpc_alloc_string_w(s) {
+        Some(v) => {
+            // SAFETY: caller's out pointer.
+            unsafe { *p = v };
+            true
+        }
+        None => false,
+    }
+}
+
+fn store_part_a(p: *mut u64, s: &str) -> bool {
+    if p.is_null() {
+        return true;
+    }
+    match rpc_alloc_string_a(s) {
+        Some(v) => {
+            // SAFETY: caller's out pointer.
+            unsafe { *p = v };
+            true
+        }
+        None => false,
+    }
+}
+
+fn split_binding(s: &str) -> (String, String, String, String, String) {
+    let (obj, rest) = match s.find('@') {
+        Some(i) => (String::from(&s[..i]), &s[i + 1..]),
+        None => (String::new(), s),
+    };
+    let (prot, rest) = match rest.find(':') {
+        Some(i) => (String::from(&rest[..i]), &rest[i + 1..]),
+        None => (String::from(rest), ""),
+    };
+    let (net, bracket) = match rest.find('[') {
+        Some(i) => (String::from(&rest[..i]), &rest[i + 1..]),
+        None => (String::from(rest), ""),
+    };
+    let (ep, opt) = if bracket.is_empty() {
+        (String::new(), String::new())
+    } else {
+        let inner = bracket.strip_suffix(']').unwrap_or(bracket);
+        match inner.find(',') {
+            Some(i) => (String::from(&inner[..i]), String::from(&inner[i + 1..])),
+            None => (String::from(inner), String::new()),
+        }
+    };
+    (obj, prot, net, ep, opt)
+}
+
+extern "win64" fn RpcStringBindingParseW(
+    binding: *const u16,
+    obj: *mut u64,
+    prot: *mut u64,
+    net: *mut u64,
+    ep: *mut u64,
+    opt: *mut u64,
+) -> u32 {
+    let Some(b) = binding_w(binding) else { return RPC_S_INVALID_STRING_BINDING };
+    let (o, p, n, e, x) = split_binding(&b);
+    if !(store_part_w(obj, &o)
+        && store_part_w(prot, &p)
+        && store_part_w(net, &n)
+        && store_part_w(ep, &e)
+        && store_part_w(opt, &x))
+    {
+        return RPC_S_OUT_OF_MEMORY;
+    }
+    RPC_S_OK
+}
+
+extern "win64" fn RpcStringBindingParseA(
+    binding: *const u8,
+    obj: *mut u64,
+    prot: *mut u64,
+    net: *mut u64,
+    ep: *mut u64,
+    opt: *mut u64,
+) -> u32 {
+    // SAFETY: NULL or NUL-terminated string.
+    let Some(b) = (unsafe { path::ansi_to_string(binding) }) else { return RPC_S_INVALID_STRING_BINDING };
+    let (o, p, n, e, x) = split_binding(&b);
+    if !(store_part_a(obj, &o)
+        && store_part_a(prot, &p)
+        && store_part_a(net, &n)
+        && store_part_a(ep, &e)
+        && store_part_a(opt, &x))
+    {
+        return RPC_S_OUT_OF_MEMORY;
+    }
+    RPC_S_OK
+}
+
+const RPC_S_INVALID_STRING_BINDING: u32 = 1700;
+
+extern "win64" fn DceErrorInqTextW(code: u32, out: *mut u16) -> u32 {
+    if out.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let text = alloc::format!("RPC error {code}");
+    let w: Vec<u16> = text.encode_utf16().chain(core::iter::once(0)).collect();
+    // SAFETY: caller's buffer of at least text length + 1.
+    unsafe { core::ptr::copy_nonoverlapping(w.as_ptr(), out, w.len()) };
+    RPC_S_OK
+}
+
+extern "win64" fn DceErrorInqTextA(code: u32, out: *mut u8) -> u32 {
+    if out.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let text = alloc::format!("RPC error {code}");
+    let b = text.as_bytes();
+    // SAFETY: caller's buffer.
+    unsafe {
+        core::ptr::copy_nonoverlapping(b.as_ptr(), out, b.len());
+        *out.add(b.len()) = 0;
+    }
     RPC_S_OK
 }
 
@@ -140,7 +463,29 @@ extern "win64" fn RpcStringFreeW(p: *mut u64) -> u32 {
 }
 
 pub fn rpcrt4_exports() -> Vec<(&'static str, u64)> {
-    export_table![UuidCreate, UuidToStringA, UuidToStringW, UuidFromStringW, RpcStringFreeA, RpcStringFreeW]
+    let mut e = export_table![
+        UuidCreate,
+        UuidCreateSequential,
+        UuidCreateNil,
+        UuidToStringA,
+        UuidToStringW,
+        UuidFromStringA,
+        UuidFromStringW,
+        UuidCompare,
+        UuidEqual,
+        UuidIsNil,
+        UuidHash,
+        RpcStringFreeA,
+        RpcStringFreeW,
+        RpcStringBindingComposeA,
+        RpcStringBindingComposeW,
+        RpcStringBindingParseA,
+        RpcStringBindingParseW,
+        DceErrorInqTextA,
+        DceErrorInqTextW
+    ];
+    e.extend(crate::ndr::exports());
+    e
 }
 
 // ---- cfgmgr32 --------------------------------------------------------------------------
@@ -210,10 +555,345 @@ extern "win64" fn CM_Unregister_Notification(h: u64) -> u32 {
     }
 }
 
+// Additional cfgmgr32 entry points: no device nodes or interfaces exist,
+// so enumeration lists are empty and every DEVINST is invalid.
+const CR_NO_SUCH_DEVNODE: u32 = 0x0d;
+const CR_BUFFER_SMALL: u32 = 0x1a;
+
+extern "win64" fn CM_Get_Device_IDA(_devinst: u32, buf: *mut u8, _len: u32, flags: u32) -> u32 {
+    if buf.is_null() {
+        return CR_INVALID_POINTER;
+    }
+    if flags != 0 {
+        return CR_INVALID_FLAG;
+    }
+    CR_INVALID_DEVNODE
+}
+
+extern "win64" fn CM_Get_Device_ID_Size(len: *mut u32, _devinst: u32, flags: u32) -> u32 {
+    if len.is_null() {
+        return CR_INVALID_POINTER;
+    }
+    if flags != 0 {
+        return CR_INVALID_FLAG;
+    }
+    // SAFETY: caller's out length.
+    unsafe { *len = 0 };
+    CR_NO_SUCH_DEVNODE
+}
+
+extern "win64" fn CM_Get_Device_ID_List_SizeW(len: *mut u32, _filter: *const u16, flags: u32) -> u32 {
+    if len.is_null() {
+        return CR_INVALID_POINTER;
+    }
+    if flags & !0x7 != 0 {
+        return CR_INVALID_FLAG;
+    }
+    // SAFETY: caller's out length.
+    unsafe { *len = 1 };
+    CR_SUCCESS
+}
+
+extern "win64" fn CM_Get_Device_ID_List_SizeA(len: *mut u32, _filter: *const u8, flags: u32) -> u32 {
+    CM_Get_Device_ID_List_SizeW(len, core::ptr::null(), flags)
+}
+
+extern "win64" fn CM_Get_Device_ID_ListW(_filter: *const u16, buf: *mut u16, len: u32, flags: u32) -> u32 {
+    if buf.is_null() {
+        return CR_INVALID_POINTER;
+    }
+    if flags & !0x7 != 0 {
+        return CR_INVALID_FLAG;
+    }
+    if len < 1 {
+        return CR_BUFFER_SMALL;
+    }
+    // SAFETY: buffer has at least one unit.
+    unsafe { *buf = 0 };
+    CR_SUCCESS
+}
+
+extern "win64" fn CM_Get_Device_ID_ListA(_filter: *const u8, buf: *mut u8, len: u32, flags: u32) -> u32 {
+    if buf.is_null() {
+        return CR_INVALID_POINTER;
+    }
+    if flags & !0x7 != 0 {
+        return CR_INVALID_FLAG;
+    }
+    if len < 1 {
+        return CR_BUFFER_SMALL;
+    }
+    // SAFETY: buffer has at least one byte.
+    unsafe { *buf = 0 };
+    CR_SUCCESS
+}
+
+extern "win64" fn CM_Get_Device_Interface_List_SizeA(
+    len: *mut u32,
+    class: *const u8,
+    _device: *const u8,
+    flags: u32,
+) -> u32 {
+    if len.is_null() || class.is_null() {
+        return CR_INVALID_POINTER;
+    }
+    if flags & !1 != 0 {
+        return CR_INVALID_FLAG;
+    }
+    // SAFETY: caller's out length.
+    unsafe { *len = 1 };
+    CR_SUCCESS
+}
+
+extern "win64" fn CM_Get_Device_Interface_ListW(
+    class: *const u8,
+    _device: *const u16,
+    buf: *mut u16,
+    len: u32,
+    flags: u32,
+) -> u32 {
+    if class.is_null() || buf.is_null() {
+        return CR_INVALID_POINTER;
+    }
+    if flags & !1 != 0 {
+        return CR_INVALID_FLAG;
+    }
+    if len < 1 {
+        return CR_BUFFER_SMALL;
+    }
+    // SAFETY: buffer has at least one unit.
+    unsafe { *buf = 0 };
+    CR_SUCCESS
+}
+
+extern "win64" fn CM_Get_Device_Interface_ListA(
+    class: *const u8,
+    _device: *const u8,
+    buf: *mut u8,
+    len: u32,
+    flags: u32,
+) -> u32 {
+    if class.is_null() || buf.is_null() {
+        return CR_INVALID_POINTER;
+    }
+    if flags & !1 != 0 {
+        return CR_INVALID_FLAG;
+    }
+    if len < 1 {
+        return CR_BUFFER_SMALL;
+    }
+    // SAFETY: buffer has at least one byte.
+    unsafe { *buf = 0 };
+    CR_SUCCESS
+}
+
+extern "win64" fn CM_Locate_DevNodeW(out: *mut u32, _id: *const u16, flags: u32) -> u32 {
+    if out.is_null() {
+        return CR_INVALID_POINTER;
+    }
+    if flags > 3 {
+        return CR_INVALID_FLAG;
+    }
+    CR_NO_SUCH_DEVNODE
+}
+
+extern "win64" fn CM_Locate_DevNodeA(out: *mut u32, _id: *const u8, flags: u32) -> u32 {
+    if out.is_null() {
+        return CR_INVALID_POINTER;
+    }
+    if flags > 3 {
+        return CR_INVALID_FLAG;
+    }
+    CR_NO_SUCH_DEVNODE
+}
+
+extern "win64" fn CM_Get_Parent(out: *mut u32, _devinst: u32, flags: u32) -> u32 {
+    if out.is_null() {
+        return CR_INVALID_POINTER;
+    }
+    if flags != 0 {
+        return CR_INVALID_FLAG;
+    }
+    CR_NO_SUCH_DEVNODE
+}
+
+extern "win64" fn CM_Get_Child(out: *mut u32, _devinst: u32, flags: u32) -> u32 {
+    CM_Get_Parent(out, 0, flags)
+}
+
+extern "win64" fn CM_Get_Sibling(out: *mut u32, _devinst: u32, flags: u32) -> u32 {
+    CM_Get_Parent(out, 0, flags)
+}
+
+extern "win64" fn CM_Get_Depth(out: *mut u32, _devinst: u32, flags: u32) -> u32 {
+    CM_Get_Parent(out, 0, flags)
+}
+
+extern "win64" fn CM_Get_DevNode_Status(status: *mut u32, problem: *mut u32, _devinst: u32, flags: u32) -> u32 {
+    if status.is_null() || problem.is_null() {
+        return CR_INVALID_POINTER;
+    }
+    if flags != 0 {
+        return CR_INVALID_FLAG;
+    }
+    CR_NO_SUCH_DEVNODE
+}
+
+extern "win64" fn CM_Get_Version() -> u16 {
+    0x0a00
+}
+
+extern "win64" fn CM_Get_Version_Ex(_machine: u64) -> u16 {
+    0x0a00
+}
+
+extern "win64" fn CM_Get_Device_Interface_AliasW(
+    _class: *const u8,
+    _device: *const u16,
+    buf: *mut u16,
+    _len: u32,
+    _flags: u32,
+) -> u32 {
+    if buf.is_null() {
+        return CR_INVALID_POINTER;
+    }
+    0x37 // CR_NO_SUCH_DEVICE_INTERFACE
+}
+
+extern "win64" fn CM_Get_Device_Interface_AliasA(
+    _class: *const u8,
+    _device: *const u8,
+    buf: *mut u8,
+    _len: u32,
+    _flags: u32,
+) -> u32 {
+    if buf.is_null() {
+        return CR_INVALID_POINTER;
+    }
+    0x37
+}
+
+extern "win64" fn CM_MapCrToWin32Err(cr: u32, default_err: u32) -> u32 {
+    match cr {
+        0 => 0,
+        2 => 8,                              // ERROR_NOT_ENOUGH_MEMORY
+        3 => 1784,                           // ERROR_INVALID_USER_BUFFER
+        4 => 1004,                           // ERROR_INVALID_FLAGS
+        5 | 0x1e | 0x2f | 0x35 | 0x38 => 13, // ERROR_INVALID_DATA
+        13 | 0x25 | 0x37 => 1168,            // ERROR_NOT_FOUND
+        0x10 => 183,                         // ERROR_ALREADY_EXISTS
+        0x1a => 122,                         // ERROR_INSUFFICIENT_BUFFER
+        0x1c => 6,                           // ERROR_INVALID_HANDLE
+        0x1d => 1015,                        // ERROR_REGISTRY_CORRUPT
+        0x2e => 2,                           // ERROR_FILE_NOT_FOUND
+        0x30 | 0x31 | 0x32 => 1062,          // ERROR_SERVICE_NOT_ACTIVE
+        0x33 => 5,                           // ERROR_ACCESS_DENIED
+        0x34 => 120,                         // ERROR_CALL_NOT_IMPLEMENTED
+        _ => default_err,
+    }
+}
+
+// _Ex variants with a machine handle use the local machine.
+extern "win64" fn CM_Get_Device_ID_ExW(devinst: u32, buf: *mut u16, len: u32, flags: u32, _m: u64) -> u32 {
+    CM_Get_Device_IDW(devinst, buf, len, flags)
+}
+extern "win64" fn CM_Get_Device_ID_ExA(devinst: u32, buf: *mut u8, len: u32, flags: u32, _m: u64) -> u32 {
+    CM_Get_Device_IDA(devinst, buf, len, flags)
+}
+extern "win64" fn CM_Get_Device_ID_List_Size_ExW(len: *mut u32, filter: *const u16, flags: u32, _m: u64) -> u32 {
+    CM_Get_Device_ID_List_SizeW(len, filter, flags)
+}
+extern "win64" fn CM_Get_Device_ID_List_Size_ExA(len: *mut u32, filter: *const u8, flags: u32, _m: u64) -> u32 {
+    CM_Get_Device_ID_List_SizeA(len, filter, flags)
+}
+extern "win64" fn CM_Get_Device_ID_List_ExW(filter: *const u16, buf: *mut u16, len: u32, flags: u32, _m: u64) -> u32 {
+    CM_Get_Device_ID_ListW(filter, buf, len, flags)
+}
+extern "win64" fn CM_Get_Device_ID_List_ExA(filter: *const u8, buf: *mut u8, len: u32, flags: u32, _m: u64) -> u32 {
+    CM_Get_Device_ID_ListA(filter, buf, len, flags)
+}
+extern "win64" fn CM_Get_Device_Interface_List_Size_ExW(
+    len: *mut u32,
+    class: *const u8,
+    device: *const u16,
+    flags: u32,
+    _m: u64,
+) -> u32 {
+    CM_Get_Device_Interface_List_SizeW(len, class, device, flags)
+}
+extern "win64" fn CM_Get_Device_Interface_List_Size_ExA(
+    len: *mut u32,
+    class: *const u8,
+    device: *const u8,
+    flags: u32,
+    _m: u64,
+) -> u32 {
+    CM_Get_Device_Interface_List_SizeA(len, class, device, flags)
+}
+extern "win64" fn CM_Get_Device_Interface_List_ExW(
+    class: *const u8,
+    device: *const u16,
+    buf: *mut u16,
+    len: u32,
+    flags: u32,
+    _m: u64,
+) -> u32 {
+    CM_Get_Device_Interface_ListW(class, device, buf, len, flags)
+}
+extern "win64" fn CM_Get_Device_Interface_List_ExA(
+    class: *const u8,
+    device: *const u8,
+    buf: *mut u8,
+    len: u32,
+    flags: u32,
+    _m: u64,
+) -> u32 {
+    CM_Get_Device_Interface_ListA(class, device, buf, len, flags)
+}
+extern "win64" fn CM_Locate_DevNode_ExW(out: *mut u32, id: *const u16, flags: u32, _m: u64) -> u32 {
+    CM_Locate_DevNodeW(out, id, flags)
+}
+extern "win64" fn CM_Locate_DevNode_ExA(out: *mut u32, id: *const u8, flags: u32, _m: u64) -> u32 {
+    CM_Locate_DevNodeA(out, id, flags)
+}
+
 pub fn cfgmgr32_exports() -> Vec<(&'static str, u64)> {
     export_table![
         CM_Get_Device_IDW,
+        CM_Get_Device_IDA,
+        CM_Get_Device_ID_Size,
+        CM_Get_Device_ID_List_SizeW,
+        CM_Get_Device_ID_List_SizeA,
+        CM_Get_Device_ID_ListW,
+        CM_Get_Device_ID_ListA,
+        CM_Get_Device_ID_List_Size_ExW,
+        CM_Get_Device_ID_List_Size_ExA,
+        CM_Get_Device_ID_List_ExW,
+        CM_Get_Device_ID_List_ExA,
         CM_Get_Device_Interface_List_SizeW,
+        CM_Get_Device_Interface_List_SizeA,
+        CM_Get_Device_Interface_List_Size_ExW,
+        CM_Get_Device_Interface_List_Size_ExA,
+        CM_Get_Device_Interface_ListW,
+        CM_Get_Device_Interface_ListA,
+        CM_Get_Device_Interface_List_ExW,
+        CM_Get_Device_Interface_List_ExA,
+        CM_Locate_DevNodeW,
+        CM_Locate_DevNodeA,
+        CM_Locate_DevNode_ExW,
+        CM_Locate_DevNode_ExA,
+        CM_Get_Parent,
+        CM_Get_Child,
+        CM_Get_Sibling,
+        CM_Get_Depth,
+        CM_Get_DevNode_Status,
+        CM_Get_Version,
+        CM_Get_Version_Ex,
+        CM_Get_Device_Interface_AliasW,
+        CM_Get_Device_Interface_AliasA,
+        CM_MapCrToWin32Err,
+        CM_Get_Device_ID_ExW,
+        CM_Get_Device_ID_ExA,
         CM_Register_Notification,
         CM_Unregister_Notification
     ]
@@ -237,8 +917,31 @@ extern "win64" fn WICConvertBitmapSource(_format: *const u8, source: u64, out: *
     0x8898_2F50 // WINCODEC_ERR_COMPONENTNOTFOUND
 }
 
+extern "win64" fn WICCreateImagingFactory_Proxy(_sdk: u32, out: *mut u64) -> u32 {
+    if !out.is_null() {
+        // SAFETY: caller's out pointer.
+        unsafe { *out = 0 };
+    }
+    0x8000_4005 // E_FAIL: no WIC codecs are installed
+}
+
+extern "win64" fn DllCanUnloadNow_com() -> u32 {
+    1 // S_FALSE
+}
+
+extern "win64" fn DllGetClassObject_com(_clsid: *const u8, _iid: *const u8, out: *mut u64) -> u32 {
+    if !out.is_null() {
+        // SAFETY: caller's out pointer.
+        unsafe { *out = 0 };
+    }
+    0x8004_0111 // CLASS_E_CLASSNOTAVAILABLE
+}
+
 pub fn windowscodecs_exports() -> Vec<(&'static str, u64)> {
-    export_table![WICConvertBitmapSource]
+    let mut e = export_table![WICConvertBitmapSource, WICCreateImagingFactory_Proxy];
+    e.push(("DllCanUnloadNow", DllCanUnloadNow_com as *const () as u64));
+    e.push(("DllGetClassObject", DllGetClassObject_com as *const () as u64));
+    e
 }
 
 // ---- uxtheme ---------------------------------------------------------------------------------
@@ -289,6 +992,466 @@ extern "win64" fn EndPanningFeedback(_wnd: u64, _animate: i32) -> i32 {
     crate::kernel32::fail(crate::error::ERROR_NOT_SUPPORTED, 0)
 }
 
+const E_PROP_ID_UNSUPPORTED: u32 = 0x8007_0490;
+
+extern "win64" fn SetWindowTheme(_wnd: u64, _app: *const u16, _cls: *const u16) -> u32 {
+    0
+}
+
+extern "win64" fn OpenThemeDataEx(_wnd: u64, _classes: *const u16, _flags: u32) -> u64 {
+    0
+}
+
+extern "win64" fn OpenThemeDataForDpi(_wnd: u64, _classes: *const u16, _dpi: u32) -> u64 {
+    0
+}
+
+extern "win64" fn DrawThemeBackground(theme: u64, _hdc: u64, _part: i32, _state: i32, _rect: u64, _clip: u64) -> u32 {
+    if theme == 0 {
+        E_INVALIDARG
+    } else {
+        0
+    }
+}
+
+extern "win64" fn DrawThemeBackgroundEx(theme: u64, _hdc: u64, _part: i32, _state: i32, _rect: u64, _opts: u64) -> u32 {
+    if theme == 0 {
+        E_INVALIDARG
+    } else {
+        0
+    }
+}
+
+extern "win64" fn DrawThemeText(
+    theme: u64,
+    _hdc: u64,
+    _part: i32,
+    _state: i32,
+    _text: *const u16,
+    _len: i32,
+    _flags: u32,
+    _flags2: u32,
+    _rect: u64,
+) -> u32 {
+    if theme == 0 {
+        E_INVALIDARG
+    } else {
+        0
+    }
+}
+
+extern "win64" fn DrawThemeTextEx(
+    theme: u64,
+    _hdc: u64,
+    _part: i32,
+    _state: i32,
+    _text: *const u16,
+    _len: i32,
+    _flags: u32,
+    _rect: u64,
+    _opts: u64,
+) -> u32 {
+    if theme == 0 {
+        E_INVALIDARG
+    } else {
+        0
+    }
+}
+
+extern "win64" fn DrawThemeEdge(
+    theme: u64,
+    _hdc: u64,
+    _part: i32,
+    _state: i32,
+    _rect: u64,
+    _edge: u32,
+    _flags: u32,
+    _out: u64,
+) -> u32 {
+    if theme == 0 {
+        E_INVALIDARG
+    } else {
+        0
+    }
+}
+
+extern "win64" fn DrawThemeIcon(
+    theme: u64,
+    _hdc: u64,
+    _part: i32,
+    _state: i32,
+    _rect: u64,
+    _image: u64,
+    _image_state: i32,
+) -> u32 {
+    if theme == 0 {
+        E_INVALIDARG
+    } else {
+        0
+    }
+}
+
+extern "win64" fn DrawThemeParentBackground(_wnd: u64, _hdc: u64, _rect: u64) -> u32 {
+    0
+}
+
+extern "win64" fn DrawThemeParentBackgroundEx(_wnd: u64, _hdc: u64, _flags: u32, _rect: u64) -> u32 {
+    0
+}
+
+fn theme_get(theme: u64, out: u64) -> u32 {
+    if theme == 0 || out == 0 {
+        E_INVALIDARG
+    } else {
+        E_PROP_ID_UNSUPPORTED
+    }
+}
+
+extern "win64" fn GetThemeInt(theme: u64, _part: i32, _state: i32, _prop: i32, out: *mut i32) -> u32 {
+    theme_get(theme, out as u64)
+}
+extern "win64" fn GetThemeBool(theme: u64, _part: i32, _state: i32, _prop: i32, out: *mut i32) -> u32 {
+    theme_get(theme, out as u64)
+}
+extern "win64" fn GetThemeEnumValue(theme: u64, _part: i32, _state: i32, _prop: i32, out: *mut i32) -> u32 {
+    theme_get(theme, out as u64)
+}
+extern "win64" fn GetThemePosition(theme: u64, _part: i32, _state: i32, _prop: i32, out: *mut u8) -> u32 {
+    theme_get(theme, out as u64)
+}
+extern "win64" fn GetThemeMargins(
+    theme: u64,
+    _hdc: u64,
+    _part: i32,
+    _state: i32,
+    _prop: i32,
+    _rect: u64,
+    out: *mut u8,
+) -> u32 {
+    theme_get(theme, out as u64)
+}
+extern "win64" fn GetThemeRect(theme: u64, _part: i32, _state: i32, _prop: i32, out: *mut u8) -> u32 {
+    theme_get(theme, out as u64)
+}
+extern "win64" fn GetThemeFont(theme: u64, _hdc: u64, _part: i32, _state: i32, _prop: i32, out: *mut u8) -> u32 {
+    theme_get(theme, out as u64)
+}
+extern "win64" fn GetThemeIntList(theme: u64, _part: i32, _state: i32, _prop: i32, out: *mut u8) -> u32 {
+    theme_get(theme, out as u64)
+}
+extern "win64" fn GetThemeString(theme: u64, _part: i32, _state: i32, _prop: i32, out: *mut u16, len: u32) -> u32 {
+    theme_get(theme, out as u64).min(if len == 0 { E_INVALIDARG } else { E_PROP_ID_UNSUPPORTED })
+}
+extern "win64" fn GetThemeFilename(theme: u64, _part: i32, _state: i32, _prop: i32, out: *mut u16, len: u32) -> u32 {
+    GetThemeString(theme, 0, 0, 0, out, len)
+}
+extern "win64" fn GetThemeMetric(theme: u64, _hdc: u64, _part: i32, _state: i32, _prop: i32, out: *mut i32) -> u32 {
+    theme_get(theme, out as u64)
+}
+extern "win64" fn GetThemeBitmap(theme: u64, _part: i32, _state: i32, _prop: i32, _flags: u32, out: *mut u64) -> u32 {
+    theme_get(theme, out as u64)
+}
+extern "win64" fn GetThemeStream(
+    theme: u64,
+    _part: i32,
+    _state: i32,
+    _prop: i32,
+    out: *mut u64,
+    len: *mut u32,
+    _hinst: u64,
+) -> u32 {
+    let _ = len;
+    theme_get(theme, out as u64)
+}
+extern "win64" fn GetThemePartSize(
+    theme: u64,
+    _hdc: u64,
+    _part: i32,
+    _state: i32,
+    _rect: u64,
+    _kind: u32,
+    out: *mut u8,
+) -> u32 {
+    theme_get(theme, out as u64)
+}
+extern "win64" fn GetThemeTextExtent(
+    theme: u64,
+    _hdc: u64,
+    _part: i32,
+    _state: i32,
+    _text: *const u16,
+    _len: i32,
+    _flags: u32,
+    _rect: u64,
+    out: *mut u8,
+) -> u32 {
+    theme_get(theme, out as u64)
+}
+extern "win64" fn GetThemeTextMetrics(theme: u64, _hdc: u64, _part: i32, _state: i32, out: *mut u8) -> u32 {
+    theme_get(theme, out as u64)
+}
+extern "win64" fn GetThemeBackgroundContentRect(
+    theme: u64,
+    _hdc: u64,
+    _part: i32,
+    _state: i32,
+    rect: *const u8,
+    out: *mut u8,
+) -> u32 {
+    if theme == 0 || rect.is_null() || out.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: two RECTs from the caller.
+    unsafe { core::ptr::copy_nonoverlapping(rect, out, 16) };
+    0
+}
+extern "win64" fn GetThemeBackgroundExtent(
+    theme: u64,
+    _hdc: u64,
+    _part: i32,
+    _state: i32,
+    rect: *const u8,
+    out: *mut u8,
+) -> u32 {
+    GetThemeBackgroundContentRect(theme, 0, 0, 0, rect, out)
+}
+extern "win64" fn GetThemeBackgroundRegion(
+    theme: u64,
+    _hdc: u64,
+    _part: i32,
+    _state: i32,
+    _rect: u64,
+    out: *mut u64,
+) -> u32 {
+    theme_get(theme, out as u64)
+}
+extern "win64" fn GetThemePropertyOrigin(theme: u64, _part: i32, _state: i32, _prop: i32, out: *mut u32) -> u32 {
+    theme_get(theme, out as u64)
+}
+extern "win64" fn IsThemePartDefined(_theme: u64, _part: i32, _state: i32) -> i32 {
+    0
+}
+extern "win64" fn IsThemeBackgroundPartiallyTransparent(_theme: u64, _part: i32, _state: i32) -> i32 {
+    0
+}
+extern "win64" fn GetThemeSysColor(_theme: u64, _color: i32) -> u32 {
+    0
+}
+extern "win64" fn GetThemeSysColorBrush(_theme: u64, _color: i32) -> u64 {
+    0
+}
+extern "win64" fn GetThemeSysBool(_theme: u64, _id: i32) -> i32 {
+    0
+}
+extern "win64" fn GetThemeSysInt(_theme: u64, _id: i32, out: *mut i32) -> u32 {
+    theme_get(1, out as u64)
+}
+extern "win64" fn GetThemeSysFont(_theme: u64, _id: i32, out: *mut u8) -> u32 {
+    theme_get(1, out as u64)
+}
+extern "win64" fn GetThemeSysSize(_theme: u64, _id: i32) -> i32 {
+    0
+}
+extern "win64" fn GetThemeSysString(_theme: u64, _id: i32, out: *mut u16, len: u32) -> u32 {
+    if out.is_null() || len == 0 {
+        E_INVALIDARG
+    } else {
+        E_PROP_ID_UNSUPPORTED
+    }
+}
+extern "win64" fn EnableThemeDialogTexture(_wnd: u64, _flags: u32) -> u32 {
+    0
+}
+extern "win64" fn IsThemeDialogTextureEnabled(_wnd: u64) -> i32 {
+    0
+}
+extern "win64" fn IsCompositionActive() -> i32 {
+    0
+}
+extern "win64" fn GetThemeAppProperties() -> u32 {
+    0
+}
+extern "win64" fn SetThemeAppProperties(_flags: u32) {}
+extern "win64" fn EnableTheming(_enable: i32) -> u32 {
+    0
+}
+extern "win64" fn GetCurrentThemeName(
+    theme: *mut u16,
+    theme_len: i32,
+    color: *mut u16,
+    color_len: i32,
+    size: *mut u16,
+    size_len: i32,
+) -> u32 {
+    for (p, l) in [(theme, theme_len), (color, color_len), (size, size_len)] {
+        if !p.is_null() && l > 0 {
+            // SAFETY: caller's string buffer.
+            unsafe { *p = 0 };
+        }
+    }
+    0
+}
+extern "win64" fn BufferedPaintInit() -> u32 {
+    0
+}
+extern "win64" fn BufferedPaintUnInit() -> u32 {
+    0
+}
+extern "win64" fn BeginBufferedPaint(hdc: u64, _rect: u64, _format: u32, _params: u64, out: *mut u64) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: caller's out pointer.
+    unsafe { *out = hdc };
+    0
+}
+extern "win64" fn EndBufferedPaint(paint: u64, _update: i32) -> u32 {
+    if paint == 0 {
+        E_INVALIDARG
+    } else {
+        0
+    }
+}
+extern "win64" fn GetBufferedPaintDC(paint: u64) -> u64 {
+    paint
+}
+extern "win64" fn GetBufferedPaintTargetDC(paint: u64) -> u64 {
+    paint
+}
+extern "win64" fn BufferedPaintClear(paint: u64, _rect: u64) -> u32 {
+    if paint == 0 {
+        E_INVALIDARG
+    } else {
+        0
+    }
+}
+extern "win64" fn BufferedPaintSetAlpha(paint: u64, _rect: u64, _alpha: u8) -> u32 {
+    if paint == 0 {
+        E_INVALIDARG
+    } else {
+        0
+    }
+}
+extern "win64" fn BufferedPaintStopAllAnimations(_wnd: u64) -> u32 {
+    0
+}
+extern "win64" fn SetWindowThemeAttribute(_wnd: u64, _attr: u32, _data: u64, _size: u32) -> u32 {
+    0
+}
+extern "win64" fn GetThemeAnimationProperty(_theme: u64, _part: i32, _state: i32, _prop: i32, out: *mut u8) -> u32 {
+    theme_get(_theme, out as u64)
+}
+extern "win64" fn GetThemeTransitionDuration(
+    _theme: u64,
+    _part: i32,
+    _state1: i32,
+    _state2: i32,
+    _prop: i32,
+    out: *mut u32,
+) -> u32 {
+    theme_get(_theme, out as u64)
+}
+
+extern "win64" fn GetWindowTheme(_wnd: u64) -> u64 {
+    0
+}
+extern "win64" fn GetColorFromPreference(_pref: u32, _index: u32) -> u32 {
+    0
+}
+extern "win64" fn GetImmersiveColorFromColorSetEx(_set: u32, _color: u32, _flags: u32, _reserved: u32) -> u32 {
+    0
+}
+extern "win64" fn GetImmersiveUserColorSetPreference(_force: u32, _reserved: u32) -> u32 {
+    0
+}
+extern "win64" fn GetUserColorPreference(_pref: *mut u8, _force: i32) -> u32 {
+    0
+}
+extern "win64" fn GetThemeDocumentationProperty(_theme: u64, prop: *const u16, out: *mut u16, len: u32) -> u32 {
+    if prop.is_null() || out.is_null() || len == 0 {
+        return E_INVALIDARG;
+    }
+    // SAFETY: caller's buffer of len units.
+    unsafe { *out = 0 };
+    E_PROP_ID_UNSUPPORTED
+}
+extern "win64" fn GetThemeTimingFunction(
+    _theme: u64,
+    _hdc: u64,
+    _part: i32,
+    _state: i32,
+    _prop: i32,
+    out: *mut u8,
+) -> u32 {
+    theme_get(1, out as u64)
+}
+extern "win64" fn GetThemeAnimationTransform(_theme: u64, _part: i32, _state: i32, _index: u32, out: *mut u8) -> u32 {
+    theme_get(1, out as u64)
+}
+extern "win64" fn GetBufferedPaintBits(paint: u64, bits: *mut u64, stride: *mut u32, height: *mut u32) -> u32 {
+    if paint == 0 || bits.is_null() || stride.is_null() || height.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: caller's out pointers.
+    unsafe {
+        *bits = 0;
+        *stride = 0;
+        *height = 0;
+    }
+    E_PROP_ID_UNSUPPORTED
+}
+extern "win64" fn GetBufferedPaintTargetRect(paint: u64, rect: *mut u8) -> u32 {
+    if paint == 0 || rect.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: caller's RECT.
+    unsafe { core::ptr::write_bytes(rect, 0, 16) };
+    0
+}
+extern "win64" fn BeginBufferedAnimation(
+    _hwnd: u64,
+    _hdc: u64,
+    _rect: u64,
+    _fmt: u32,
+    _params: u64,
+    _from: u64,
+    _to: u64,
+    out: *mut u64,
+) -> u32 {
+    if !out.is_null() {
+        // SAFETY: caller's out pointer.
+        unsafe { *out = 0 };
+    }
+    0x8000_4001 // E_NOTIMPL
+}
+extern "win64" fn BufferedPaintRenderAnimation(_hwnd: u64, _hdc: u64) -> i32 {
+    0
+}
+extern "win64" fn EndBufferedAnimation(_paint: u64, _update: i32) -> u32 {
+    0
+}
+extern "win64" fn HitTestThemeBackground(
+    _theme: u64,
+    _hdc: u64,
+    _part: i32,
+    _state: i32,
+    _dpi: u32,
+    _rect: u64,
+    _region: u64,
+    _pt: u64,
+    out: *mut u32,
+) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: caller's out pointer.
+    unsafe { *out = 0 };
+    0
+}
+extern "win64" fn ThemeInitApiHook() -> u32 {
+    0
+}
+
 pub fn uxtheme_exports() -> Vec<(&'static str, u64)> {
     export_table![
         IsThemeActive,
@@ -298,7 +1461,81 @@ pub fn uxtheme_exports() -> Vec<(&'static str, u64)> {
         GetThemeColor,
         BeginPanningFeedback,
         UpdatePanningFeedback,
-        EndPanningFeedback
+        EndPanningFeedback,
+        SetWindowTheme,
+        OpenThemeDataEx,
+        OpenThemeDataForDpi,
+        DrawThemeBackground,
+        DrawThemeBackgroundEx,
+        DrawThemeText,
+        DrawThemeTextEx,
+        DrawThemeEdge,
+        DrawThemeIcon,
+        DrawThemeParentBackground,
+        DrawThemeParentBackgroundEx,
+        GetThemeInt,
+        GetThemeBool,
+        GetThemeEnumValue,
+        GetThemePosition,
+        GetThemeMargins,
+        GetThemeRect,
+        GetThemeFont,
+        GetThemeIntList,
+        GetThemeString,
+        GetThemeFilename,
+        GetThemeMetric,
+        GetThemeBitmap,
+        GetThemeStream,
+        GetThemePartSize,
+        GetThemeTextExtent,
+        GetThemeTextMetrics,
+        GetThemeBackgroundContentRect,
+        GetThemeBackgroundExtent,
+        GetThemeBackgroundRegion,
+        GetThemePropertyOrigin,
+        IsThemePartDefined,
+        IsThemeBackgroundPartiallyTransparent,
+        GetThemeSysColor,
+        GetThemeSysColorBrush,
+        GetThemeSysBool,
+        GetThemeSysInt,
+        GetThemeSysFont,
+        GetThemeSysSize,
+        GetThemeSysString,
+        EnableThemeDialogTexture,
+        IsThemeDialogTextureEnabled,
+        IsCompositionActive,
+        GetThemeAppProperties,
+        SetThemeAppProperties,
+        EnableTheming,
+        GetCurrentThemeName,
+        BufferedPaintInit,
+        BufferedPaintUnInit,
+        BeginBufferedPaint,
+        EndBufferedPaint,
+        GetBufferedPaintDC,
+        GetBufferedPaintTargetDC,
+        BufferedPaintClear,
+        BufferedPaintSetAlpha,
+        BufferedPaintStopAllAnimations,
+        SetWindowThemeAttribute,
+        GetThemeAnimationProperty,
+        GetThemeTransitionDuration,
+        GetWindowTheme,
+        GetColorFromPreference,
+        GetImmersiveColorFromColorSetEx,
+        GetImmersiveUserColorSetPreference,
+        GetUserColorPreference,
+        GetThemeDocumentationProperty,
+        GetThemeTimingFunction,
+        GetThemeAnimationTransform,
+        GetBufferedPaintBits,
+        GetBufferedPaintTargetRect,
+        BeginBufferedAnimation,
+        BufferedPaintRenderAnimation,
+        EndBufferedAnimation,
+        HitTestThemeBackground,
+        ThemeInitApiHook
     ]
 }
 
@@ -319,8 +1556,12 @@ extern "win64" fn ProcessPrng(buf: *mut u8, len: usize) -> i32 {
     1
 }
 
+extern "win64" fn ProcessPrngGuid(buf: *mut u8, len: usize) -> i32 {
+    ProcessPrng(buf, len)
+}
+
 pub fn bcryptprimitives_exports() -> Vec<(&'static str, u64)> {
-    export_table![ProcessPrng]
+    export_table![ProcessPrng, ProcessPrngGuid]
 }
 
 // ---- shcore ------------------------------------------------------------------------------------
@@ -382,8 +1623,140 @@ extern "win64" fn GetProcessDpiAwareness(_process: u64, out: *mut u32) -> u32 {
     0
 }
 
+extern "win64" fn GetScaleFactorForDevice(_device: u32) -> u32 {
+    100
+}
+
+extern "win64" fn RegisterScaleChangeEvent(_event: u64, cookie: *mut u64) -> u32 {
+    if cookie.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: caller's cookie.
+    unsafe { *cookie = 1 };
+    0
+}
+
+extern "win64" fn UnregisterScaleChangeEvent(_cookie: u64) -> u32 {
+    0
+}
+
+extern "win64" fn RegisterScaleChangeNotifications(_display: u32, _hwnd: u64, _msg: u32, cookie: *mut u32) -> u32 {
+    if cookie.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: caller's cookie.
+    unsafe { *cookie = 1 };
+    0
+}
+
+extern "win64" fn RevokeScaleChangeNotifications(_display: u32, _cookie: u32) -> u32 {
+    0
+}
+
+extern "win64" fn GetFeatureEnabledState(_feature: u32, _change: u32) -> u32 {
+    0 // FeatureStateDisabled
+}
+
+extern "win64" fn GetFeatureVariant(_feature: u32, _change: u32, variant: *mut u32, has: *mut i32) -> u32 {
+    if !variant.is_null() {
+        // SAFETY: caller's out pointer.
+        unsafe { *variant = 0 };
+    }
+    if !has.is_null() {
+        // SAFETY: caller's out pointer.
+        unsafe { *has = 0 };
+    }
+    0
+}
+
+extern "win64" fn RecordFeatureUsage(_feature: u32, _change: u32, _kind: u32, _count: u32) -> u32 {
+    0
+}
+
+extern "win64" fn RecordFeatureError(_feature: u32, _error: u32) -> u32 {
+    0
+}
+
+extern "win64" fn SubscribeFeatureStateChangeNotification(_callback: u64, _context: u64, _out: *mut u64) -> u32 {
+    0
+}
+
+extern "win64" fn UnsubscribeFeatureStateChangeNotification(_callback: u64, _context: u64) -> u32 {
+    0
+}
+
+extern "win64" fn GetProcessReference(out: *mut u64) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: caller's out pointer.
+    unsafe { *out = 0 };
+    0
+}
+
+extern "win64" fn SetProcessReference(_punk: u64) {}
+
+extern "win64" fn IsProcessInIsolatedContainer(out: *mut i32) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: caller's out pointer.
+    unsafe { *out = 0 };
+    0
+}
+
+extern "win64" fn IsProcessInWDAGContainer(out: *mut i32) -> u32 {
+    IsProcessInIsolatedContainer(out)
+}
+
+extern "win64" fn DllCanUnloadNow() -> u32 {
+    1 // S_FALSE
+}
+
+extern "win64" fn DllGetClassObject(_clsid: *const u8, _iid: *const u8, out: *mut u64) -> u32 {
+    if !out.is_null() {
+        // SAFETY: caller's out pointer.
+        unsafe { *out = 0 };
+    }
+    0x8004_0111 // CLASS_E_CLASSNOTAVAILABLE
+}
+
+extern "win64" fn DllGetActivationFactory(_class: u64, out: *mut u64) -> u32 {
+    if !out.is_null() {
+        // SAFETY: caller's out pointer.
+        unsafe { *out = 0 };
+    }
+    0x8004_0111
+}
+
 pub fn shcore_exports() -> Vec<(&'static str, u64)> {
-    export_table![GetDpiForMonitor, GetScaleFactorForMonitor, SetProcessDpiAwareness, GetProcessDpiAwareness]
+    let mut e = export_table![
+        GetDpiForMonitor,
+        GetScaleFactorForMonitor,
+        GetScaleFactorForDevice,
+        SetProcessDpiAwareness,
+        GetProcessDpiAwareness,
+        RegisterScaleChangeEvent,
+        UnregisterScaleChangeEvent,
+        RegisterScaleChangeNotifications,
+        RevokeScaleChangeNotifications,
+        GetFeatureEnabledState,
+        GetFeatureVariant,
+        RecordFeatureUsage,
+        RecordFeatureError,
+        SubscribeFeatureStateChangeNotification,
+        UnsubscribeFeatureStateChangeNotification,
+        GetProcessReference,
+        SetProcessReference,
+        IsProcessInIsolatedContainer,
+        IsProcessInWDAGContainer,
+        DllCanUnloadNow,
+        DllGetClassObject,
+        DllGetActivationFactory
+    ];
+    e.extend(crate::shlwapi::iunknown_exports());
+    e.push(("CommandLineToArgvW", crate::shell32::CommandLineToArgvW as *const () as u64));
+    e
 }
 
 // ---- powrprof ----------------------------------------------------------------------------------

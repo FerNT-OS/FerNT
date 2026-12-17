@@ -554,6 +554,36 @@ mod tests {
     }
 
     #[test]
+    fn memmove_small_sizes_both_ways() {
+        let buf: Vec<u8> = (0..400).map(|i| (i * 31 + 7) as u8).collect();
+        for len in [0usize, 1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 160] {
+            for off in 0..20usize {
+                for delta in [1usize, 2, 3, 15, 16, 17, 31, 32, 33, 64] {
+                    if off + delta + len > buf.len() {
+                        continue;
+                    }
+                    let mut a = buf.clone();
+                    let mut b = buf.clone();
+                    unsafe {
+                        let dst = a.as_mut_ptr().add(off + delta);
+                        assert_eq!(fernt_fast_memmove(dst, a.as_ptr().add(off), len), dst);
+                    }
+                    b.copy_within(off..off + len, off + delta);
+                    assert_eq!(a, b, "forward len {len} off {off} delta {delta}");
+                    let mut a = buf.clone();
+                    let mut b = buf.clone();
+                    unsafe {
+                        let dst = a.as_mut_ptr().add(off);
+                        assert_eq!(fernt_fast_memmove(dst, a.as_ptr().add(off + delta), len), dst);
+                    }
+                    b.copy_within(off + delta..off + delta + len, off);
+                    assert_eq!(a, b, "backward len {len} off {off} delta {delta}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn memmove_handles_overlap_both_ways() {
         let buf: Vec<u8> = (0..600).map(|i| (i * 73) as u8).collect();
         for off in 1..80usize {

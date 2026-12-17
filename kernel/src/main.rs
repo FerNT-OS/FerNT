@@ -30,6 +30,7 @@ mod display;
 mod drivers;
 mod earlycon;
 mod exec;
+mod fastmem;
 mod filecache;
 mod filemap;
 mod firmware;
@@ -67,6 +68,7 @@ mod time;
 mod user_fault;
 mod vfs;
 mod waitq;
+mod win;
 mod wireless;
 
 use alloc::vec::Vec;

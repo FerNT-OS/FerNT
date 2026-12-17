@@ -6,7 +6,7 @@
 |---|---|---|
 | Installation engine | `userspace/install` (`fernt-install`, `no_std`, host tested) | Plans the layout, writes a GPT with a FAT32 ESP and an NTFS root (Microsoft basic data partition), formats and populates NTFS, copies the running system, creates the compatibility layout (`/FerNT`, `/Program Files`, `/ProgramData`, `/Users` and junctions), writes `/etc/hostname`, `/etc/passwd`, `/etc/group`, `/etc/shadow` (salted iterated SHA-256), `/etc/fernt/firstboot.conf` and `/etc/fernt/installed`, installs the boot files last and verifies the result with the native NTFS checker. |
 | NTFS mkfs | `storage/ntfs/src/lib.rs`, `storage/ntfs/examples/mkntfs.rs` | New volumes: 4 KiB clusters, `$MFT`/`$MFTMirr`, `$Bitmap`, `$UpCase`, `$AttrDef`, `$LogFile` placeholder, `$Volume` dirty bit, resident/non-resident/sparse files, `$INDEX_ROOT`/`$INDEX_ALLOCATION` directories, reparse-point symlinks and `fernt.meta` metadata streams. |
-| Graphical installer | `userspace/desktop/src/bin/setup.rs` (`/system/bin/setup`) | PRISM window with the steps Welcome, Disk, Account, Options, Summary, Install, Finish. Writes nothing until a separate dialog confirms that the named disk will be erased. |
+| Graphical installer | `userspace/desktop/src/bin/setup.rs` (`/system/bin/setup`) | PRISM window with the steps Welcome, Disclaimer, Disk, Account, Summary, Install, Finish. The user must accept the disclaimer (installation at their own risk) before continuing. Writes nothing until a separate dialog confirms that the named disk will be erased. |
 | Live system | `scripts/build.ps1 -Live` | `build/fernt-<channel>--live.iso` and `build/fernt-<channel>--live-usb.img` (release: `build/fernt--live.*`) (GPT + FAT32 ESP; the whole system is the compressed `rootfs.z` module and runs from RAM). Live roots contain the installer payload in `/system/share/fernt-setup/esp` and an "Install FerNT" entry. |
 | First start | `userspace/web/src/bin/firstboot.rs` (`/bin/firstboot`) | Run by init beside the session while `/etc/fernt/firstboot.conf` exists; state in `/etc/fernt/firstboot.state`, log in `/var/log/fernt-firstboot.log`; failed tasks are retried on the next start. |
 | 7z reader | `storage/sevenz` (`fernt-7z`) | LZMA, BCJ2, BCJ, Copy; LZMA-encoded headers; CRC32 per file. Host test: the official Zen installer unpacks byte-identical to libarchive (66 files, 450 144 499 bytes). |
@@ -19,8 +19,10 @@
   internal disk's ESP; other volumes go to `/mnt/<device>`, and a disk
   whose volumes are only mounted there can be chosen: Setup unmounts them
   before writing. Disks under 770 MiB are not offered.
-- Unattended mode (`setup --auto --disk X --confirm-erase X`) refuses to
-  run unless both names match; the QEMU test uses it on an image file.
+- The disclaimer must be accepted in the GUI; unattended mode
+  (`setup --auto --disk X --confirm-erase X --accept-risk`) refuses to run
+  unless both names match and `--accept-risk` is given; the QEMU test uses
+  it on an image file.
 - The boot loader is copied last: an interrupted installation is not
   bootable, and a new attempt starts over on the same disk.
 - Kernel command line options are separated by spaces, so `init.args`

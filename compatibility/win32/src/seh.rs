@@ -14,7 +14,7 @@
 #![allow(non_snake_case)]
 use crate::exceptions::{apply_all, Context, Record};
 use crate::{loader, teb, unwind};
-use alloc::{boxed::Box, collections::BTreeMap};
+use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use core::arch::global_asm;
 use fernt_abi::fault::Context as NativeContext;
 use os_std::sync::Mutex;
@@ -57,17 +57,26 @@ struct Outstanding {
     original: Box<Context>,
 }
 
-static OUTSTANDING: Mutex<BTreeMap<u64, Outstanding>> = Mutex::new(BTreeMap::new());
+static OUTSTANDING: Mutex<BTreeMap<u64, Vec<Outstanding>>> = Mutex::new(BTreeMap::new());
 
 pub fn begin(native: *mut NativeContext, context: &Context) {
     OUTSTANDING
         .lock()
         .unwrap()
-        .insert(os_sys::gettid(), Outstanding { native: native as usize, original: Box::new(*context) });
+        .entry(os_sys::gettid())
+        .or_default()
+        .push(Outstanding { native: native as usize, original: Box::new(*context) });
 }
 
 pub fn end() {
-    OUTSTANDING.lock().unwrap().remove(&os_sys::gettid());
+    let tid = os_sys::gettid();
+    let mut map = OUTSTANDING.lock().unwrap();
+    if let Some(stack) = map.get_mut(&tid) {
+        stack.pop();
+        if stack.is_empty() {
+            map.remove(&tid);
+        }
+    }
 }
 
 fn die(why: &str, status: u32) -> ! {
@@ -221,7 +230,15 @@ fn unwind_to(target_frame: u64, target_ip: u64, record: *mut Record, retval: u64
 /// Continues at `ctx`: through the kernel when this thread's exception
 /// delivery is still outstanding, otherwise directly.
 fn restore_raw(ctx: Context) -> ! {
-    let pending = OUTSTANDING.lock().unwrap().remove(&os_sys::gettid());
+    let tid = os_sys::gettid();
+    let pending = {
+        let mut map = OUTSTANDING.lock().unwrap();
+        let popped = map.get_mut(&tid).and_then(|stack| stack.pop());
+        if popped.is_some() && map.get(&tid).is_some_and(|stack| stack.is_empty()) {
+            map.remove(&tid);
+        }
+        popped
+    };
     if let Some(o) = pending {
         // SAFETY: the kernel's saved frame of this thread's delivery.
         let n = unsafe { &mut *(o.native as *mut NativeContext) };
@@ -394,6 +411,48 @@ fernt_RtlUnwindEx:
     mov [rsp+32], rax
     call fernt_unwind_ex
     ud2
+
+.global fernt_RtlUnwind
+fernt_RtlUnwind:
+    sub rsp, 1288
+    mov [rsp+48+0x90], rbx
+    mov [rsp+48+0xa0], rbp
+    mov [rsp+48+0xa8], rsi
+    mov [rsp+48+0xb0], rdi
+    mov [rsp+48+0xd8], r12
+    mov [rsp+48+0xe0], r13
+    mov [rsp+48+0xe8], r14
+    mov [rsp+48+0xf0], r15
+    fxsave64 [rsp+48+0x100]
+    stmxcsr [rsp+48+0x34]
+    pushfq
+    pop rax
+    mov [rsp+48+0x44], eax
+    mov dword ptr [rsp+48+0x30], 0x10000b
+    lea rax, [rsp+1296]
+    mov [rsp+48+0x98], rax
+    mov rax, [rsp+1288]
+    mov [rsp+48+0xf8], rax
+    lea rax, [rsp+48]
+    mov [rsp+32], rax
+    call fernt_unwind_ex
+    ud2
+
+.global fernt_RtlRaiseException
+fernt_RtlRaiseException:
+    mov r10, rcx
+    mov ecx, [r10]
+    mov edx, [r10+4]
+    mov r8d, [r10+24]
+    lea r9, [r10+32]
+    jmp fernt_windows_raise_entry
+
+.global fernt_RtlRaiseStatus
+fernt_RtlRaiseStatus:
+    xor edx, edx
+    xor r8d, r8d
+    xor r9d, r9d
+    jmp fernt_windows_raise_entry
 "#
 );
 
@@ -407,6 +466,12 @@ extern "win64" {
     fn fernt_restore_context(ctx: *const Context) -> !;
     #[link_name = "fernt_RtlUnwindEx"]
     fn RtlUnwindEx(frame: u64, ip: u64, record: *mut Record, retval: u64, original: u64, history: u64);
+    #[link_name = "fernt_RtlUnwind"]
+    fn RtlUnwind(frame: u64, ip: u64, record: *mut Record, retval: u64);
+    #[link_name = "fernt_RtlRaiseException"]
+    fn RtlRaiseException(record: *mut Record) -> !;
+    #[link_name = "fernt_RtlRaiseStatus"]
+    fn RtlRaiseStatus(status: u32) -> !;
 }
 
 static REGISTERED: Mutex<bool> = Mutex::new(false);
@@ -475,10 +540,20 @@ extern "win64" fn fernt_unwind_ex(
     retval: u64,
     caller: *const Context,
 ) -> ! {
-    let pending = OUTSTANDING.lock().unwrap().get(&os_sys::gettid()).map(|o| *o.original);
+    let pending =
+        OUTSTANDING.lock().unwrap().get(&os_sys::gettid()).and_then(|stack| stack.last()).map(|o| *o.original);
     // SAFETY: the context captured by the entry thunk.
     let start = pending.unwrap_or_else(|| unsafe { *caller });
     unwind_to(target_frame, target_ip, record, retval, start)
+}
+
+pub(crate) extern "win64" fn NtContinue(ctx: *const Context, _alert: u8) -> u32 {
+    if ctx.is_null() {
+        return 0xC000_000D; // STATUS_INVALID_PARAMETER
+    }
+    // SAFETY: the caller's CONTEXT.
+    let c = unsafe { *ctx };
+    restore_raw(c)
 }
 
 pub(crate) extern "win64" fn RtlRestoreContext(ctx: *const Context, record: *const Record) -> ! {
@@ -493,7 +568,12 @@ pub(crate) extern "win64" fn RtlRestoreContext(ctx: *const Context, record: *con
 /// The language handler of C `__try` blocks. HandlerData is a SCOPE_TABLE:
 /// a count, then (begin, end, filter or handler, target) RVAs per scope;
 /// target 0 marks a `__finally` block.
-extern "win64" fn __C_specific_handler(rec: *mut Record, frame: u64, ctx: *mut Context, d: *mut Dispatcher) -> u32 {
+pub(crate) extern "win64" fn __C_specific_handler(
+    rec: *mut Record,
+    frame: u64,
+    ctx: *mut Context,
+    d: *mut Dispatcher,
+) -> u32 {
     type Filter = extern "win64" fn(*mut [u64; 2], u64) -> i32;
     type Termination = extern "win64" fn(u8, u64);
     // SAFETY: the dispatcher's structures and the image's scope table.
@@ -540,16 +620,26 @@ extern "win64" fn __C_specific_handler(rec: *mut Record, frame: u64, ctx: *mut C
     1
 }
 
+pub(crate) fn specific_handler_address() -> u64 {
+    __C_specific_handler as *const () as u64
+}
+
 pub fn ntdll_exports() -> alloc::vec::Vec<(&'static str, u64)> {
     let mut e = exports();
     e.push(("__C_specific_handler", __C_specific_handler as *const () as u64));
+    e.push(("NtContinue", NtContinue as *const () as u64));
+    e.push(("ZwContinue", NtContinue as *const () as u64));
+    e.push(("NtRaiseException", RtlRaiseException as *const () as u64));
+    e.push(("ZwRaiseException", RtlRaiseException as *const () as u64));
     e
 }
 
 pub fn exports() -> alloc::vec::Vec<(&'static str, u64)> {
     alloc::vec![
         ("RtlUnwindEx", RtlUnwindEx as *const () as u64),
-        ("RtlUnwind", RtlUnwindEx as *const () as u64),
+        ("RtlUnwind", RtlUnwind as *const () as u64),
+        ("RtlRaiseException", RtlRaiseException as *const () as u64),
+        ("RtlRaiseStatus", RtlRaiseStatus as *const () as u64),
         ("RtlRestoreContext", RtlRestoreContext as *const () as u64),
     ]
 }

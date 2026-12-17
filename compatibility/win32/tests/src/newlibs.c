@@ -96,8 +96,10 @@ static void hashes(void) {
     check("an unknown algorithm is STATUS_NOT_FOUND", BCryptOpenAlgorithmProvider(&x, L"NOSUCH", NULL, 0) == STATUS_NOT_FOUND_);
     check("an unknown flag is STATUS_INVALID_PARAMETER", BCryptOpenAlgorithmProvider(&x, L"SHA256", NULL, 0x80) == STATUS_INVALID_PARAMETER_);
     check("an unknown implementation is STATUS_NOT_FOUND", BCryptOpenAlgorithmProvider(&x, L"SHA256", L"Nope", 0) == STATUS_NOT_FOUND_);
-    check("AES is refused as STATUS_NOT_SUPPORTED (FerNT has no ciphers; Windows would open it)", BCryptOpenAlgorithmProvider(&x, L"AES", NULL, 0) == STATUS_NOT_SUPPORTED_);
-    check("SHA512 is refused as STATUS_NOT_SUPPORTED (not implemented)", BCryptOpenAlgorithmProvider(&x, L"SHA512", NULL, 0) == STATUS_NOT_SUPPORTED_);
+    check("AES provider opens", BCryptOpenAlgorithmProvider(&x, L"AES", NULL, 0) == 0);
+    if (x) { BCryptCloseAlgorithmProvider(x, 0); x = NULL; }
+    check("SHA512 provider opens", BCryptOpenAlgorithmProvider(&x, L"SHA512", NULL, 0) == 0);
+    if (x) { BCryptCloseAlgorithmProvider(x, 0); x = NULL; }
 
     /* Reusable hashes start over after FinishHash. */
     BCryptOpenAlgorithmProvider(&a, L"SHA256", NULL, BCRYPT_HASH_REUSABLE_FLAG);

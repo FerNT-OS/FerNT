@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#07111f">
+  <meta name="description" content="Browser content sandbox: implementation notes — FerNT documentation">
+  <title>Browser content sandbox: implementation notes · FerNT documentation</title>
+  <link rel="icon" type="image/png" href="../../assets/mark.png">
+  <script>
+    (() => {
+      const choice = localStorage.getItem('fernt.theme') || 'system';
+      document.documentElement.dataset.theme = choice === 'dark' || (choice === 'system' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+      document.documentElement.dataset.bsTheme = document.documentElement.dataset.theme;
+      const storedLang = localStorage.getItem('fernt.lang');
+      const lang = storedLang || ((navigator.language || '').toLowerCase().startsWith('pl') ? 'pl' : 'en');
+      document.documentElement.lang = lang;
+    })();
+  </script>
+  <link rel="stylesheet" href="../../style.css?v=fernt-7">
+  <script src="../../script.js?v=fernt-7" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="a11y.skip">Skip to content</a>
+<header class="topbar-wrap">
+    <div class="topbar">
+      <a class="topbar-brand" href="../../index.html" aria-label="FerNT home">
+        <img src="../../assets/mark.png" alt="" width="26" height="26">
+        <span>FerNT</span>
+      </a>
+      <button class="nav-toggle" id="nav-toggle" type="button" aria-controls="site-nav" aria-expanded="false" data-i18n="nav.menu">Menu</button>
+      <nav id="site-nav" class="site-nav" aria-label="Main navigation" data-i18n-aria="a11y.nav">
+        <div class="nav-primary">
+          <a href="../../index.html#about" data-i18n="nav.system">System</a>
+          <a href="../../index.html#winparity" data-i18n="nav.parity">Win Parity</a>
+          <a href="../../index.html#showcase" data-i18n="nav.showcase">Showcase</a>
+          <a href="../../index.html#download" data-i18n="nav.download">Download</a>
+          <a href="../../index.html#get-started" data-i18n="nav.start">Get started</a>
+        </div>
+        <div class="nav-secondary">
+          <a href="../../docs/roadmap.html" data-i18n="nav.roadmap">Roadmap</a>
+          <a href="../index.html" aria-current="page" data-i18n="nav.docs">Docs</a>
+        </div>
+      </nav>
+      <div class="topbar-controls">
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.theme">Theme</span>
+          <select id="theme-choice" aria-label="Theme">
+            <option value="system" data-i18n="theme.system">System</option>
+            <option value="light" data-i18n="theme.light">Light</option>
+            <option value="dark" data-i18n="theme.dark">Dark</option>
+          </select>
+        </label>
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.language">Language</span>
+          <select id="language-choice" aria-label="Language">
+            <option value="en" lang="en">EN</option>
+            <option value="pl" lang="pl">PL</option>
+          </select>
+        </label>
+      </div>
+      <a class="btn topbar-cta" href="https://github.com/sponsors/v3nn7" data-i18n="nav.support">Support</a>
+    </div>
+  </header>
+  <main id="main">
+<div class="site-width docs-layout">
+      <aside class="docs-sidebar" aria-label="Documentation">
+        <p class="docs-crumb"><a href="../../index.html">FerNT</a> · <a href="../index.html" data-i18n="nav.docs">Docs</a></p>
+        <h2 class="docs-side-title" data-i18n="docs.contents">Documentation</h2><ul class="docs-side-list"><li><a href="../overview.html">FerNT: detailed overview</a></li><li><a href="../architecture.html">Architecture</a></li><li><a href="../kernel.html">Kernel</a></li><li><a href="../boot-protocol.html">Boot protocol (BootInfo v3)</a></li><li><a href="../storage.html">Storage and file systems</a></li><li><a href="../memory.html">Memory management</a></li><li><a href="../process-memory-locks.html">Per-process mapping locks</a></li><li><a href="../syscall-abi.html">System call ABI (version 14)</a></li><li><a href="../user-exceptions.html">Resumable user exceptions</a></li><li><a href="../graphics.html">Graphics, input and the desktop</a></li><li><a href="../installer.html">FerNT Setup (installer)</a></li><li><a href="../packages.html">Packages</a></li><li><a href="../windows-compatibility.html">Windows compatibility</a></li><li><a href="../win-parity.html">Win Parity Check</a></li><li><a href="../pe-loader.html">PE32+ parser and loader</a></li><li><a href="../wow64.html">32-bit (PE32) Windows programs: plan and status</a></li><li><a href="../interrupts.html">Wired interrupts through the I/O APIC</a></li><li><a href="../i2c-hid.html">HID over I2C</a></li><li><a href="../lan-sharing.html">Local names and file sharing</a></li><li><a href="../rust-std.html">FerNT Std and Rust std</a></li><li><a href="../cpp-interop.html">C++23 interoperability</a></li><li><a href="../testing.html">Testing</a></li><li><a href="../roadmap.html">Roadmap</a></li></ul><h2 class="docs-side-title" data-i18n="docs.research">Research notes</h2><ul class="docs-side-list"><li><a href="amd-display.html">Native AMD DCN modesetting</a></li><li><a href="browser-sandbox-design.html" aria-current="page">Browser content sandbox: implementation notes</a></li><li><a href="gpu-drivers.html">AMD and NVIDIA GPU drivers (firmware and bring-up status)</a></li><li><a href="performance-profile.html">Zen performance profile (2026-10-30)</a></li><li><a href="windows11-apiset-and-forwarding.html">Windows 11: API set schema and export forwarding (loader inputs)</a></li><li><a href="zen-bringup.html">Zen Browser Windows x64 bring-up</a></li><li><a href="zen-ucrt-completion.html">Zen: extended UCRT imports</a></li></ul>
+      </aside>
+      <article class="doc-prose">
+        <p class="stack-step">Research</p>
+        <h1>Browser content sandbox: implementation notes</h1>
+        <p class="doc-meta"><span data-i18n="docs.updated">Updated</span> 2026-12-16 · <a href="https://github.com/FerNT-OS/FerNT/blob/main/docs/research/browser-sandbox-design.md"><span data-i18n="docs.source">Source on GitHub</span></a></p>
+        <nav class="doc-toc" aria-label="On this page" data-i18n-aria="docs.onThisPage"><h2 data-i18n="docs.onThisPage">On this page</h2><ul><li><a href="#policy-and-launcher-integration">Policy and launcher integration</a></li><li><a href="#boundary">Boundary</a></li><li><a href="#validation-before-enabling-broadly">Validation before enabling broadly</a></li></ul></nav>
+        <p>Status: FerNT enforces a kernel-level sandbox for Zen content processes. The installed <code>/system/bin/zen</code> launcher enables remote content processes, and winrun starts every <code>/opt/zen/zen.exe -contentproc</code> child with FerNT's deny-by-default filesystem and syscall policy before the child executes. Gecko's own Windows sandbox broker remains disabled (restricted tokens, job objects and suspended-process patching are unsupported).</p><p><strong>Validation gap:</strong> the kernel policy and host-side pieces are tested, but a real Zen content process has not been run under this policy on a Windows host with QEMU yet. Policy coverage is provisional until a real Gecko content process renders a page, exchanges IPC and uses the network under it. This is an FerNT-native sandbox, not a claim that Gecko's Windows sandbox is emulated or that every browser process type is sandboxed.</p><h2 id="policy-and-launcher-integration">Policy and launcher integration</h2><p>The static Zen content policy lives in <code>shared/abi/src/sandbox.rs</code>; host tests check that it is read-only and deny-by-default, and <code>storage/vfs</code> tests check the actual <code>PathPolicy</code> resolution against it.</p><ul><li>Read-only filesystem allowlist: <code>/bin/winrun</code> (read + execute, for the kernel loader), <code>/opt/zen</code>, <code>/FerNT</code>, <code>/etc/TZ</code>, <code>/etc/hostname</code>, <code>/etc/fernt/registry/machine.reg</code> and <code>/dev/random</code>. No rule grants write access. <code>/etc</code> is not a broad rule: user credentials, the Wi-Fi config, DPAPI keys and the Zen profile are outside the policy.</li><li><code>ZEN_CONTENT_SYSCALLS</code> allows process-local memory and thread operations, file reads, shared memory, local pipes, the brokered channel and waits. Process creation/exec, sockets and DNS, display access, global IPC listeners/connectors, mounts, <code>KILL</code>, user/clock changes, file mutation, <code>LINK</code>, <code>IMAGE_PUBLISH</code>, process/device listings and firmware access are omitted, so the dispatcher returns <code>PermissionDenied</code> for them before any fast path. <code>PROC_INFO</code> is allowed only for the caller's own process; every other process record is denied.</li><li>Winrun treats <code>/opt/zen/zen.exe</code> with <code>-contentproc</code> as restricted without an opt-in environment variable. The unrestricted browser parent requests <code>spawn_restricted</code>; a restricted child trying to start another restricted child is refused by the kernel with <code>PermissionDenied</code>. The kernel installs the policy before loading <code>/bin/winrun</code> and before the first instruction.</li><li>The launcher keeps Gecko's own broker disabled with <code>MOZ_DISABLE_*_SANDBOX</code> so Gecko starts normal remote content children without trying unsupported token/job patching; those children are then sandboxed by FerNT.</li></ul><p>Implemented and exercised by <code>scripts/sandbox-test.ps1</code> (also with <code>-Winrun</code>): policy installation at child creation, inheritance through <code>exec</code>, VFS path checks during resolution including hard-link and timestamp operations, handle restrictions, IPC isolation, deny-by-default syscall filtering, broker channel grants and held-start children.</p><p>The VFS checks resolved paths whenever an explicit lookup policy is supplied. An unrestricted parent can request both policies for a child before loading its image; descendants inherit them. Restricted children cannot inherit file stdio handles, receive kernel file or file-backed-section handles over IPC channels, publish shared images, connect to or register global IPC services, or kill processes other than themselves or their direct children. Emergency broker file grants are read-only regular files only: the parent sends the path and the child reopens it under its own path policy, so a path outside the allowlist still fails. A parent may grant one broker channel as child handle 3, plus up to 32 channels in consecutive handles from 4. The kernel validates every granted handle before starting the child. An unrestricted parent may also grant a channel to its live, restricted direct child after startup. Anonymous channel pairs avoid exposing a service name.</p><p>The retained broker channel can grant events, anonymous sections, connected pipes and read-only regular files after startup. It refuses writable files, file-backed sections and unsupported object types. A restricted child cannot open the named handle service, so child-to-parent <code>DuplicateHandle</code> transfers are not available; Gecko requests that need that direction fail closed and must be connected through the browser IPC channel or an explicit grant.</p><p>A deny-by-default syscall allowlist is checked before the dispatcher's fast paths and inherited by children. The installed launcher sets <code>browser.tabs.remote.autostart</code> and <code>browser.tabs.remote.autostart.2</code> to true with Fission off and one content process per category to keep the software rendering configuration small.</p><p>For diagnostic <code>sandbox</code> and <code>sandboxfat</code> probes only, init creates a fresh registry hive that disables Mozilla's separate Windows launcher. That skips its mitigations and is not a production workaround. It lets the probe reach the browser while cross-process launcher setup remains unsupported. Mozilla's <a href="https://github.com/mozilla-firefox/firefox/blob/main/toolkit/xre/LauncherRegistryInfo.cpp">launcher registry implementation</a> describes the force-disabled state. The installed launcher uses the normal Windows launcher path.</p><p>An experimental FAT-backed QEMU probe of the official Zen 1.23.4b package initially failed because the launcher requested <code>CREATE_SUSPENDED</code>. FerNT now starts a held initial thread and supports resuming it from the parent. A subsequent probe reached a denied cross-process memory operation and then raised <code>0xc000001d</code> without the required CPU features. With SSE4.2 and the diagnostic launcher bypass, Zen reaches content-process creation. It passes an invalid standard input handle and a connected pipe. Winrun preserves invalid and null standard handles, uses <code>/dev/random</code> for its CSPRNG, and can relay connected pipes. A subsequent probe started Gecko children and loaded <code>xul.dll</code>, but an unsupported post-start <code>DuplicateHandle</code> caused the content IPC channel to close. A later probe reached a request to duplicate an audio pipe; this is now supported experimentally. Other redirected standard handles remain unsupported, and none of these probes establishes that a sandboxed content process renders a page.</p><p>The initial thread is held before it can run, including for restricted children. Only its direct parent can resume it. A held child whose parent exits is terminated and reaped. Winrun currently represents the primary-thread handle using the process object; full Windows thread-handle semantics and remote-process memory operations remain unimplemented.</p><p>FerNT enforces the boundary in the kernel, independently of the Win32 compatibility process. A command-line flag or environment variable alone is not an authority to enter or leave the sandbox.</p><h2 id="boundary">Boundary</h2><ul><li>A trusted browser parent requests a content-process policy at creation. The kernel installs it before the child can execute userspace code.</li><li>Restrictions survive <code>exec</code> and propagate to every descendant. A child cannot relax them or create an unrestricted descendant.</li><li>Deny access by default. Explicitly allow only the files, IPC endpoints, inherited objects and system calls needed by content processes. The exact policy must come from observing and testing a real Gecko content process.</li><li>Check filesystem access during kernel path resolution, including symlink expansion, case-insensitive lookups, mount crossings, creation, rename and hard links. Checking a caller-supplied string alone is insufficient.</li><li>Account for already-open and IPC-transferred handles. A path restriction must not be bypassed by receiving a file object or using an inherited one. Define and enforce which objects a trusted broker may grant to a child.</li><li>Apply syscall restrictions before all dispatcher fast paths. Cover process control, privileged devices, networking, IPC, memory and handle operations; a filtered call must fail closed rather than silently succeed.</li></ul><h2 id="validation-before-enabling-broadly">Validation before enabling broadly</h2><p>Run <code>scripts/sandbox-test.ps1</code> to boot the sandbox-specific kernel tests with an existing <code>build/esp</code> loader and a temporary FAT directory. Add <code>-Winrun</code> to build a small PE fixture and verify that a restricted Windows child cannot read a file that its parent can read, and can use an inherited Windows event and connected pipe, and that the parent can grant an event after startup without granting a file. This needs the MSVC Rust target.</p><p>Host checks:</p><pre><code class="language-sh">cargo test --locked -p fernt-abi -p fernt-vfs</code></pre><p>Run <code>scripts/zen-test.ps1 -Installed</code> (or the diagnostic <code>sandbox</code> probe) on a Windows host to test the real Zen content process under the actual policy. Before treating the sandbox as validated, verify page rendering, IPC and network access, then try direct and indirect file access, symlink/rename/hard link escapes, <code>exec</code> and child inheritance, pre-opened and transferred objects, access to other processes and logs for <code>DuplicateHandle</code> failures that are refused by the broker. A partial filter or a boot without a real sandboxed Gecko content process must not be described as a complete browser sandbox.</p>
+      </article>
+    </div>
+  </main>
+<footer class="site-footer">
+    <div class="site-width footer-grid">
+      <div class="footer-about">
+        <a class="footer-brand" href="../../index.html"><img src="../../assets/mark.png" alt="" width="22" height="22"><span>FerNT</span></a>
+        <p data-i18n="footer.tagline">An independent operating system.<br>Made for the curious.</p>
+      </div>
+      <div>
+        <h2 data-i18n="footer.explore">Explore</h2>
+        <a href="../../index.html">FerNT</a>
+        <a href="../../index.html#download" data-i18n="footer.releases">Downloads</a>
+        <a href="../../docs/roadmap.html" data-i18n="footer.roadmap">Roadmap</a>
+        <a href="../index.html" data-i18n="footer.docs">Documentation</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.project">Project</h2>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/CONTRIBUTING.md" data-i18n="footer.contribute">Contribute</a>
+        <a href="https://github.com/FerNT-OS/FerNT/issues" data-i18n="footer.issues">Issues</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE" data-i18n="footer.license">MPL-2.0 license</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/TRADEMARK.md" data-i18n="footer.trademark">Trademark &amp; assets</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.support">Support</h2>
+        <a href="https://github.com/sponsors/v3nn7">GitHub Sponsors</a>
+        <a href="https://ko-fi.com/v3nn7">Ko-fi</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/STATUS.md" data-i18n="footer.status">Project status</a>
+      </div>
+    </div>
+    <div class="site-width footer-bottom">
+      <span data-i18n="footer.copyright">© FerNT contributors · Assets All Rights Reserved</span>
+      <nav class="footer-legal" aria-label="Legal">
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE">MPL-2.0</a>
+        <a href="../../index.html" data-i18n="footer.top">Back to top</a>
+      </nav>
+    </div>
+    <div class="site-width footer-note">
+      <p data-i18n="footer.microsoft">Windows is a trademark of the Microsoft group of companies. FerNT is independent and is not affiliated with or endorsed by Microsoft.</p>
+    </div>
+  </footer>
+</body>
+</html>

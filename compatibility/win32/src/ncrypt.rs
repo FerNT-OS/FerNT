@@ -23,12 +23,19 @@ type SecStatus = u32;
 const NTE_BAD_DATA: SecStatus = 0x8009_0005;
 const NTE_BAD_KEY_STATE: SecStatus = 0x8009_000B;
 const NTE_EXISTS: SecStatus = 0x8009_000F;
+const NTE_BAD_SIGNATURE: SecStatus = 0x8009_0006;
 const NTE_BAD_KEYSET: SecStatus = 0x8009_0016;
 pub(crate) const NTE_INVALID_HANDLE: SecStatus = 0x8009_0026;
 const NTE_INVALID_PARAMETER: SecStatus = 0x8009_0027;
 const NTE_BUFFER_TOO_SMALL: SecStatus = 0x8009_0028;
 const NTE_NOT_SUPPORTED: SecStatus = 0x8009_0029;
 const NTE_FAIL: SecStatus = 0x8009_0020;
+const NTE_BAD_FLAGS: SecStatus = 0x8009_0009;
+const NTE_NO_MEMORY: SecStatus = 0x8009_000e;
+const NTE_NO_MORE_ITEMS: SecStatus = 0x8009_002a;
+const NCRYPT_SILENT_FLAG: u32 = 0x40;
+const NCRYPT_PAD_PKCS1_FLAG: u32 = 0x2;
+const NCRYPT_PAD_OAEP_FLAG: u32 = 0x4;
 /// An unknown provider name: Windows answers with this NTSTATUS.
 const STATUS_NOT_FOUND: SecStatus = 0xC000_0225;
 
@@ -144,6 +151,7 @@ impl Key {
 enum Object {
     Provider,
     Key(Box<Key>),
+    Secret(Vec<u8>),
 }
 
 static OBJECTS: Mutex<BTreeMap<u64, Object>> = Mutex::new(BTreeMap::new());
@@ -290,20 +298,38 @@ fn save(k: &Key) -> Result<(), SecStatus> {
     for v in [k.export_policy, k.key_usage, k.length] {
         data.extend_from_slice(&v.to_le_bytes());
     }
-    data.extend_from_slice(&pkcs8(m)?);
+    let mut secret = pkcs8(m)?;
+    data.extend_from_slice(&secret);
+    crate::bcrypt::zeroize(&mut secret);
     let _ = os_std::fs::create_dir_all(key_dir(k.machine));
-    os_std::fs::write(key_file(name, k.machine), data).map_err(|_| NTE_FAIL)
+    let r = os_std::fs::write(key_file(name, k.machine), &data).map_err(|_| NTE_FAIL);
+    crate::bcrypt::zeroize(&mut data);
+    r
 }
 
 fn load(name: &str, machine: bool) -> Result<Key, SecStatus> {
-    let data = os_std::fs::read(key_file(name, machine)).map_err(|_| NTE_BAD_KEYSET)?;
+    let mut data = os_std::fs::read(key_file(name, machine)).map_err(|_| NTE_BAD_KEYSET)?;
     if data.len() < 21 || &data[..8] != FILE_MAGIC {
+        crate::bcrypt::zeroize(&mut data);
         return Err(NTE_BAD_KEYSET);
     }
-    let algo = *Algo::ALL.get(data[8] as usize).ok_or(NTE_BAD_KEYSET)?;
+    let algo = match Algo::ALL.get(data[8] as usize) {
+        Some(a) => *a,
+        None => {
+            crate::bcrypt::zeroize(&mut data);
+            return Err(NTE_BAD_KEYSET);
+        }
+    };
     let word = |i: usize| u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]);
-    let (_, m) = from_pkcs8(&data[21..])?;
-    Ok(Key {
+    let parsed = from_pkcs8(&data[21..]);
+    let (_, m) = match parsed {
+        Ok(v) => v,
+        Err(e) => {
+            crate::bcrypt::zeroize(&mut data);
+            return Err(e);
+        }
+    };
+    let key = Ok(Key {
         algo,
         name: Some(String::from(name)),
         machine,
@@ -313,7 +339,9 @@ fn load(name: &str, machine: bool) -> Result<Key, SecStatus> {
         material: Some(m),
         finalized: true,
         props: BTreeMap::new(),
-    })
+    });
+    crate::bcrypt::zeroize(&mut data);
+    key
 }
 
 // ---- key material -------------------------------------------------------------------------------
@@ -568,6 +596,70 @@ fn sign(m: &Material, pad: Padding<'_>, hash: &[u8]) -> Result<Vec<u8>, SecStatu
     }
 }
 
+fn verify(m: &Material, pad: Padding<'_>, hash: &[u8], sig: &[u8]) -> Result<(), SecStatus> {
+    use p256::ecdsa::signature::hazmat::PrehashVerifier;
+    let rsa_key = match m {
+        Material::Rsa(k) => Some(k.to_public_key()),
+        Material::RsaPublic(k) => Some((**k).clone()),
+        _ => None,
+    };
+    if let Some(public) = rsa_key {
+        return match pad {
+            Padding::Pkcs1(alg) => {
+                let scheme = match alg {
+                    None => rsa::Pkcs1v15Sign::new_unprefixed(),
+                    Some(a) => {
+                        let prefix = digest_info(a).ok_or(NTE_NOT_SUPPORTED)?;
+                        rsa::Pkcs1v15Sign {
+                            hash_len: Some(prefix[prefix.len() - 1] as usize),
+                            prefix: Box::from(prefix),
+                        }
+                    }
+                };
+                public.verify(scheme, hash, sig).map_err(|_| NTE_BAD_SIGNATURE)
+            }
+            Padding::Pss(alg, salt) => {
+                let r = match alg.to_ascii_uppercase().as_str() {
+                    "SHA1" => public.verify(rsa::Pss::new_with_salt::<sha1::Sha1>(salt), hash, sig),
+                    "SHA256" => public.verify(rsa::Pss::new_with_salt::<sha2::Sha256>(salt), hash, sig),
+                    "SHA384" => public.verify(rsa::Pss::new_with_salt::<sha2::Sha384>(salt), hash, sig),
+                    "SHA512" => public.verify(rsa::Pss::new_with_salt::<sha2::Sha512>(salt), hash, sig),
+                    _ => return Err(NTE_NOT_SUPPORTED),
+                };
+                r.map_err(|_| NTE_BAD_SIGNATURE)
+            }
+            Padding::None => Err(NTE_INVALID_PARAMETER),
+        };
+    }
+    match (m, pad) {
+        (Material::P256(k), Padding::None) => {
+            let vk = p256::ecdsa::VerifyingKey::from_sec1_bytes(k.public_key().to_encoded_point(false).as_bytes())
+                .map_err(|_| NTE_BAD_KEY_STATE)?;
+            let signature = p256::ecdsa::Signature::from_slice(sig).map_err(|_| NTE_BAD_SIGNATURE)?;
+            vk.verify_prehash(hash, &signature).map_err(|_| NTE_BAD_SIGNATURE)
+        }
+        (Material::P256Public(k), Padding::None) => {
+            let vk = p256::ecdsa::VerifyingKey::from_sec1_bytes(k.to_encoded_point(false).as_bytes())
+                .map_err(|_| NTE_BAD_KEY_STATE)?;
+            let signature = p256::ecdsa::Signature::from_slice(sig).map_err(|_| NTE_BAD_SIGNATURE)?;
+            vk.verify_prehash(hash, &signature).map_err(|_| NTE_BAD_SIGNATURE)
+        }
+        (Material::P384(k), Padding::None) => {
+            let vk = p384::ecdsa::VerifyingKey::from_sec1_bytes(k.public_key().to_encoded_point(false).as_bytes())
+                .map_err(|_| NTE_BAD_KEY_STATE)?;
+            let signature = p384::ecdsa::Signature::from_slice(sig).map_err(|_| NTE_BAD_SIGNATURE)?;
+            vk.verify_prehash(hash, &signature).map_err(|_| NTE_BAD_SIGNATURE)
+        }
+        (Material::P384Public(k), Padding::None) => {
+            let vk = p384::ecdsa::VerifyingKey::from_sec1_bytes(k.to_encoded_point(false).as_bytes())
+                .map_err(|_| NTE_BAD_KEY_STATE)?;
+            let signature = p384::ecdsa::Signature::from_slice(sig).map_err(|_| NTE_BAD_SIGNATURE)?;
+            vk.verify_prehash(hash, &signature).map_err(|_| NTE_BAD_SIGNATURE)
+        }
+        _ => Err(NTE_NOT_SUPPORTED),
+    }
+}
+
 fn signature_len(m: &Material) -> usize {
     match m {
         Material::Rsa(k) => k.size(),
@@ -575,6 +667,154 @@ fn signature_len(m: &Material) -> usize {
         Material::P256(_) | Material::P256Public(_) => 64,
         Material::P384(_) | Material::P384Public(_) => 96,
     }
+}
+
+/// Padding shared by the bcrypt key-pair API (bcrypt.rs).
+pub(crate) enum BcryptPadding {
+    Pkcs1(Option<String>),
+    Pss(String, usize),
+    None,
+}
+
+/// The RSA/ECC key into the ncrypt helpers below.
+pub(crate) fn bcrypt_key_is_rsa(h: u64) -> bool {
+    match OBJECTS.lock().unwrap().get(&h) {
+        Some(Object::Key(k)) => k.algo == Algo::Rsa,
+        _ => false,
+    }
+}
+
+pub(crate) fn bcrypt_generate_pair(alg: &str, bits: u32) -> Result<u64, SecStatus> {
+    let algo = Algo::from_name(alg).ok_or(NTE_NOT_SUPPORTED)?;
+    let length = if algo == Algo::Rsa {
+        if !(512..=16384).contains(&bits) || bits % 64 != 0 {
+            return Err(NTE_NOT_SUPPORTED);
+        }
+        bits
+    } else {
+        if bits != 0 && bits != algo.curve_bits() {
+            return Err(NTE_NOT_SUPPORTED);
+        }
+        algo.curve_bits()
+    };
+    let key = Key {
+        algo,
+        name: None,
+        machine: false,
+        length,
+        export_policy: NCRYPT_ALLOW_PLAINTEXT_EXPORT_FLAG,
+        key_usage: 0,
+        material: None,
+        finalized: false,
+        props: BTreeMap::new(),
+    };
+    Ok(insert(Object::Key(Box::new(key))))
+}
+
+pub(crate) fn bcrypt_finalize_pair(h: u64) -> SecStatus {
+    status(with_key(h, |k| {
+        if k.finalized {
+            return Err(NTE_BAD_KEY_STATE);
+        }
+        if k.material.is_none() {
+            k.material = Some(generate(k.algo, k.length)?);
+        }
+        k.finalized = true;
+        Ok(())
+    }))
+}
+
+pub(crate) fn bcrypt_import_pair(kind: &str, data: &[u8]) -> Result<u64, SecStatus> {
+    let (algo, m) = import(kind, data)?;
+    let length = match rsa_public(&m) {
+        Some(p) => p.n().bits() as u32,
+        None => algo.curve_bits(),
+    };
+    let key = Key {
+        algo,
+        name: None,
+        machine: false,
+        length,
+        export_policy: NCRYPT_ALLOW_PLAINTEXT_EXPORT_FLAG,
+        key_usage: 0,
+        material: Some(m),
+        finalized: true,
+        props: BTreeMap::new(),
+    };
+    Ok(insert(Object::Key(Box::new(key))))
+}
+
+pub(crate) fn bcrypt_export(h: u64, kind: &str) -> Result<Vec<u8>, SecStatus> {
+    with_key(h, |k| export(k, kind))
+}
+
+pub(crate) fn bcrypt_sign(h: u64, pad: BcryptPadding, hash: &[u8]) -> Result<Vec<u8>, SecStatus> {
+    with_key(h, |k| {
+        let m = k.ready()?;
+        let p = match &pad {
+            BcryptPadding::None => Padding::None,
+            BcryptPadding::Pkcs1(a) => Padding::Pkcs1(a.as_deref()),
+            BcryptPadding::Pss(a, salt) => Padding::Pss(a.as_str(), *salt),
+        };
+        sign(m, p, hash)
+    })
+}
+
+pub(crate) fn bcrypt_verify(h: u64, pad: BcryptPadding, hash: &[u8], sig: &[u8]) -> Result<(), SecStatus> {
+    with_key(h, |k| {
+        let m = k.ready()?;
+        let p = match &pad {
+            BcryptPadding::None => Padding::None,
+            BcryptPadding::Pkcs1(a) => Padding::Pkcs1(a.as_deref()),
+            BcryptPadding::Pss(a, salt) => Padding::Pss(a.as_str(), *salt),
+        };
+        verify(m, p, hash, sig)
+    })
+}
+
+fn with_padding<T>(
+    k: &Key,
+    padding: *const u8,
+    flags: u32,
+    f: impl FnOnce(Padding<'_>) -> Result<T, SecStatus>,
+) -> Result<T, SecStatus> {
+    let alg = (!padding.is_null()).then(|| wide(unsafe { *(padding as *const *const u16) })).flatten();
+    if k.algo != Algo::Rsa {
+        if flags != 0 {
+            return Err(NTE_INVALID_PARAMETER);
+        }
+        return f(Padding::None);
+    }
+    if flags & BCRYPT_PAD_PSS != 0 {
+        // SAFETY: BCRYPT_PSS_PADDING_INFO {pszAlgId, cbSalt}.
+        let salt = if padding.is_null() { 0 } else { (unsafe { *(padding.add(8) as *const u32) }) as usize };
+        let a = alg.as_deref().ok_or(NTE_INVALID_PARAMETER)?;
+        f(Padding::Pss(a, salt))
+    } else if flags & BCRYPT_PAD_PKCS1 != 0 {
+        f(Padding::Pkcs1(alg.as_deref()))
+    } else {
+        Err(NTE_INVALID_PARAMETER)
+    }
+}
+
+fn oaep_scheme(alg: Option<&str>, label: &[u8]) -> Result<rsa::Oaep, SecStatus> {
+    let label = String::from_utf8_lossy(label).into_owned();
+    macro_rules! scheme {
+        ($d:ty) => {
+            if label.is_empty() {
+                rsa::Oaep::new::<$d>()
+            } else {
+                rsa::Oaep::new_with_label::<$d, _>(label)
+            }
+        };
+    }
+    Ok(match alg.unwrap_or("SHA1").to_ascii_uppercase().as_str() {
+        "SHA1" => scheme!(sha1::Sha1),
+        "SHA256" => scheme!(sha2::Sha256),
+        "SHA384" => scheme!(sha2::Sha384),
+        "SHA512" => scheme!(sha2::Sha512),
+        _ => return Err(NTE_NOT_SUPPORTED),
+    })
 }
 
 // ---- what crypt32 uses ---------------------------------------------------------------------
@@ -619,6 +859,108 @@ pub(crate) fn sign_hash(h: u64, hash_alg: &str, hash: &[u8]) -> Result<Vec<u8>, 
         let m = k.ready()?;
         sign(m, if k.algo == Algo::Rsa { Padding::Pkcs1(Some(hash_alg)) } else { Padding::None }, hash)
     })
+}
+
+/// ECDH shared secret x coordinate for a private and a public key.
+fn ecdh_shared(priv_m: &Material, pub_m: &Material) -> Result<Vec<u8>, SecStatus> {
+    match (priv_m, pub_m) {
+        (Material::P256(sk), Material::P256(pk)) => shared_p256(sk, &pk.public_key()),
+        (Material::P256(sk), Material::P256Public(pk)) => shared_p256(sk, pk),
+        (Material::P384(sk), Material::P384(pk)) => shared_p384(sk, &pk.public_key()),
+        (Material::P384(sk), Material::P384Public(pk)) => shared_p384(sk, pk),
+        _ => Err(NTE_NOT_SUPPORTED),
+    }
+}
+
+fn shared_p256(sk: &p256::SecretKey, pk: &p256::PublicKey) -> Result<Vec<u8>, SecStatus> {
+    let scalar: p256::Scalar = *sk.to_nonzero_scalar();
+    let point = p256::ProjectivePoint::from(*pk.as_affine()) * scalar;
+    let affine: p256::AffinePoint = point.into();
+    let encoded = affine.to_encoded_point(false);
+    Ok(encoded.x().ok_or(NTE_FAIL)?.to_vec())
+}
+
+fn shared_p384(sk: &p384::SecretKey, pk: &p384::PublicKey) -> Result<Vec<u8>, SecStatus> {
+    let scalar: p384::Scalar = *sk.to_nonzero_scalar();
+    let point = p384::ProjectivePoint::from(*pk.as_affine()) * scalar;
+    let affine: p384::AffinePoint = point.into();
+    let encoded = affine.to_encoded_point(false);
+    Ok(encoded.x().ok_or(NTE_FAIL)?.to_vec())
+}
+
+fn material_of(h: u64) -> Result<Material, SecStatus> {
+    match OBJECTS.lock().unwrap().get(&h) {
+        Some(Object::Key(k)) => k.ready().cloned(),
+        _ => Err(NTE_INVALID_HANDLE),
+    }
+}
+
+pub(crate) fn secret_agreement(priv_h: u64, pub_h: u64, out: *mut u64, flags: u32) -> SecStatus {
+    if out.is_null() || flags != 0 {
+        return NTE_INVALID_PARAMETER;
+    }
+    let a = match material_of(priv_h) {
+        Ok(m) => m,
+        Err(e) => return e,
+    };
+    let b = match material_of(pub_h) {
+        Ok(m) => m,
+        Err(e) => return e,
+    };
+    match ecdh_shared(&a, &b) {
+        Ok(secret) => {
+            // SAFETY: the caller's out pointer.
+            unsafe { *out = insert(Object::Secret(secret)) };
+            0
+        }
+        Err(e) => e,
+    }
+}
+
+fn secret_bytes(h: u64) -> Result<Vec<u8>, SecStatus> {
+    match OBJECTS.lock().unwrap().get(&h) {
+        Some(Object::Secret(s)) => Ok(s.clone()),
+        Some(_) => Err(NTE_INVALID_HANDLE),
+        None => Err(NTE_INVALID_HANDLE),
+    }
+}
+
+fn derive_hash(secret: &[u8], out_len: usize) -> Vec<u8> {
+    let mut result = Vec::with_capacity(out_len);
+    let mut counter = 0u32;
+    while result.len() < out_len {
+        let mut input = Vec::with_capacity(secret.len() + 4);
+        input.extend_from_slice(secret);
+        input.extend_from_slice(&counter.to_le_bytes());
+        let block = crate::bcrypt::hash_named("SHA256", &input).unwrap_or_default();
+        result.extend_from_slice(&block);
+        counter += 1;
+    }
+    result.truncate(out_len);
+    result
+}
+
+pub(crate) fn derive_key(secret_h: u64, kdf: &str, out: *mut u8, cap: u32, result: *mut u32, flags: u32) -> SecStatus {
+    if flags != 0 {
+        return NTE_INVALID_PARAMETER;
+    }
+    let secret = match secret_bytes(secret_h) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    let kdf = kdf.to_ascii_uppercase();
+    if kdf != "HASH" {
+        return NTE_NOT_SUPPORTED;
+    }
+    if out.is_null() {
+        let v = [0u8; 32];
+        return output(&v, out, cap, result);
+    }
+    if result.is_null() {
+        return NTE_INVALID_PARAMETER;
+    }
+    let derived = derive_hash(&secret, cap as usize);
+    output(&derived, out, cap, result)
 }
 
 pub(crate) fn open_named(name: &str, machine: bool) -> Result<u64, SecStatus> {
@@ -970,6 +1312,342 @@ extern "win64" fn NCryptSignHash(
     }
 }
 
+/// The BCRYPT_OAEP_PADDING_INFO of an OAEP call: hash name and label.
+struct OaepInfo {
+    alg: Option<String>,
+    label: Vec<u8>,
+}
+
+unsafe fn oaep_info(padding: *const u8) -> OaepInfo {
+    if padding.is_null() {
+        return OaepInfo { alg: None, label: Vec::new() };
+    }
+    // SAFETY: the caller's BCRYPT_OAEP_PADDING_INFO {pszAlgId, pbLabel, cbLabel}.
+    unsafe {
+        let alg = wide(core::ptr::read_unaligned(padding as *const *const u16));
+        let label_ptr = core::ptr::read_unaligned(padding.add(8) as *const *const u8);
+        let label_len = core::ptr::read_unaligned(padding.add(16) as *const u32) as usize;
+        let label = if label_ptr.is_null() || label_len == 0 {
+            Vec::new()
+        } else {
+            core::slice::from_raw_parts(label_ptr, label_len).to_vec()
+        };
+        OaepInfo { alg, label }
+    }
+}
+
+extern "win64" fn NCryptVerifySignature(
+    key: u64,
+    padding: *const u8,
+    hash: *const u8,
+    hash_len: u32,
+    signature: *const u8,
+    signature_len: u32,
+    flags: u32,
+) -> SecStatus {
+    if (hash.is_null() && hash_len != 0) || (signature.is_null() && signature_len != 0) {
+        return NTE_INVALID_PARAMETER;
+    }
+    status(with_key(key, |k| {
+        let m = k.ready()?;
+        with_padding(k, padding, flags, |p| verify(m, p, input(hash, hash_len), input(signature, signature_len)))
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn NCryptEncrypt(
+    key: u64,
+    input_data: *const u8,
+    input_len: u32,
+    padding: *const u8,
+    out: *mut u8,
+    cap: u32,
+    result: *mut u32,
+    flags: u32,
+) -> SecStatus {
+    if input_data.is_null() && input_len != 0 {
+        return NTE_INVALID_PARAMETER;
+    }
+    let data = input(input_data, input_len);
+    let r = with_key(key, |k| {
+        let m = k.ready()?;
+        let public = rsa_public(m).ok_or(NTE_NOT_SUPPORTED)?;
+        if flags & NCRYPT_PAD_OAEP_FLAG != 0 {
+            // SAFETY: the caller's BCRYPT_OAEP_PADDING_INFO.
+            let info = unsafe { oaep_info(padding) };
+            let scheme = oaep_scheme(info.alg.as_deref(), &info.label)?;
+            public.encrypt(&mut Rng, scheme, data).map_err(|_| NTE_INVALID_PARAMETER)
+        } else if flags & NCRYPT_PAD_PKCS1_FLAG != 0 {
+            public.encrypt(&mut Rng, rsa::Pkcs1v15Encrypt, data).map_err(|_| NTE_INVALID_PARAMETER)
+        } else {
+            Err(NTE_NOT_SUPPORTED)
+        }
+    });
+    match r {
+        Ok(v) => output(&v, out, cap, result),
+        Err(e) => e,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn NCryptDecrypt(
+    key: u64,
+    input_data: *const u8,
+    input_len: u32,
+    padding: *const u8,
+    out: *mut u8,
+    cap: u32,
+    result: *mut u32,
+    flags: u32,
+) -> SecStatus {
+    if input_data.is_null() && input_len != 0 {
+        return NTE_INVALID_PARAMETER;
+    }
+    let data = input(input_data, input_len);
+    let r = with_key(key, |k| {
+        let m = k.ready()?;
+        let Material::Rsa(private) = m else { return Err(NTE_NOT_SUPPORTED) };
+        if flags & NCRYPT_PAD_OAEP_FLAG != 0 {
+            // SAFETY: the caller's BCRYPT_OAEP_PADDING_INFO.
+            let info = unsafe { oaep_info(padding) };
+            let scheme = oaep_scheme(info.alg.as_deref(), &info.label)?;
+            private.decrypt_blinded(&mut Rng, scheme, data).map_err(|_| NTE_BAD_DATA)
+        } else if flags & NCRYPT_PAD_PKCS1_FLAG != 0 {
+            private.decrypt_blinded(&mut Rng, rsa::Pkcs1v15Encrypt, data).map_err(|_| NTE_BAD_DATA)
+        } else {
+            Err(NTE_NOT_SUPPORTED)
+        }
+    });
+    match r {
+        Ok(v) => output(&v, out, cap, result),
+        Err(e) => e,
+    }
+}
+
+extern "win64" fn NCryptSecretAgreement(private_key: u64, public_key: u64, out: *mut u64, flags: u32) -> SecStatus {
+    secret_agreement(private_key, public_key, out, flags)
+}
+
+extern "win64" fn NCryptDeriveKey(
+    secret: u64,
+    kdf: *const u16,
+    _params: *const u8,
+    out: *mut u8,
+    cap: u32,
+    result: *mut u32,
+    flags: u32,
+) -> SecStatus {
+    let Some(kdf) = wide(kdf) else { return NTE_INVALID_PARAMETER };
+    derive_key(secret, &kdf, out, cap, result, flags)
+}
+
+// ---- enumeration and handle queries -------------------------------------------------------------
+
+const NCRYPT_ASYMMETRIC_ENCRYPTION_INTERFACE: u32 = 3;
+const NCRYPT_SECRET_AGREEMENT_INTERFACE: u32 = 4;
+const NCRYPT_SIGNATURE_INTERFACE: u32 = 5;
+const NCRYPT_ASYMMETRIC_ENCRYPTION_OPERATION: u32 = 0x4;
+const NCRYPT_SECRET_AGREEMENT_OPERATION: u32 = 0x8;
+const NCRYPT_SIGNATURE_OPERATION: u32 = 0x10;
+
+/// NCryptIsKeyHandle: whether `h` is a key handle (provider and secret
+/// handles answer FALSE).
+extern "win64" fn NCryptIsKeyHandle(h: u64) -> i32 {
+    matches!(OBJECTS.lock().unwrap().get(&h), Some(Object::Key(_))) as i32
+}
+
+/// NCryptFreeBuffer: frees enumeration buffers and provider/key names.
+extern "win64" fn NCryptFreeBuffer(buffer: *mut u8) -> SecStatus {
+    if !buffer.is_null() {
+        crate::kernel32::heap_free(buffer as u64);
+    }
+    0
+}
+
+/// The KSP's algorithms: (name, interface class, operation mask).
+fn alg_classes(a: Algo) -> (u32, u32) {
+    match a {
+        Algo::Rsa => (
+            NCRYPT_ASYMMETRIC_ENCRYPTION_INTERFACE,
+            NCRYPT_ASYMMETRIC_ENCRYPTION_OPERATION | NCRYPT_SIGNATURE_OPERATION,
+        ),
+        Algo::EcdsaP256 | Algo::EcdsaP384 => (NCRYPT_SIGNATURE_INTERFACE, NCRYPT_SIGNATURE_OPERATION),
+        Algo::EcdhP256 | Algo::EcdhP384 => (NCRYPT_SECRET_AGREEMENT_INTERFACE, NCRYPT_SECRET_AGREEMENT_OPERATION),
+    }
+}
+
+/// NCryptEnumStorageProviders: FerNT has the software key storage
+/// provider.
+extern "win64" fn NCryptEnumStorageProviders(count: *mut u32, list: *mut *mut u8, flags: u32) -> SecStatus {
+    if count.is_null() || list.is_null() {
+        return NTE_INVALID_PARAMETER;
+    }
+    if flags & !NCRYPT_SILENT_FLAG != 0 {
+        return NTE_BAD_FLAGS;
+    }
+    const COMMENT: &str = "Microsoft Software Key Storage Provider";
+    let name: Vec<u16> = KSP_NAME.encode_utf16().chain(core::iter::once(0)).collect();
+    let comment: Vec<u16> = COMMENT.encode_utf16().chain(core::iter::once(0)).collect();
+    let total = 16 + name.len() * 2 + comment.len() * 2;
+    let Some(base) = crate::kernel32::heap_alloc(total, true) else { return NTE_NO_MEMORY };
+    let mut at = base + 16;
+    // SAFETY: fresh block; write NCryptProviderName { pszName, pszComment }
+    // and the two strings after it.
+    unsafe {
+        core::ptr::write_unaligned(base as *mut u64, at);
+        core::ptr::copy_nonoverlapping(name.as_ptr() as *const u8, at as *mut u8, name.len() * 2);
+        at += (name.len() * 2) as u64;
+        core::ptr::write_unaligned((base + 8) as *mut u64, at);
+        core::ptr::copy_nonoverlapping(comment.as_ptr() as *const u8, at as *mut u8, comment.len() * 2);
+        *count = 1;
+        *list = base as *mut u8;
+    }
+    0
+}
+
+/// NCryptEnumAlgorithms: algorithms of the software KSP matching the
+/// requested operation mask.
+extern "win64" fn NCryptEnumAlgorithms(
+    provider: u64,
+    alg_operations: u32,
+    count: *mut u32,
+    list: *mut *mut u8,
+    flags: u32,
+) -> SecStatus {
+    if !is_provider(provider) {
+        return NTE_INVALID_HANDLE;
+    }
+    if count.is_null() || list.is_null() {
+        return NTE_INVALID_PARAMETER;
+    }
+    if flags & !NCRYPT_SILENT_FLAG != 0 {
+        return NTE_BAD_FLAGS;
+    }
+    let chosen: Vec<Algo> =
+        Algo::ALL.into_iter().filter(|&a| alg_operations == 0 || alg_classes(a).1 & alg_operations != 0).collect();
+    let entry_size = 24usize;
+    let strings: usize = chosen.iter().map(|a| (a.name().len() + 1) * 2).sum();
+    let Some(base) = crate::kernel32::heap_alloc(entry_size * chosen.len() + strings, true) else {
+        return NTE_NO_MEMORY;
+    };
+    let mut at = entry_size * chosen.len();
+    for (i, algo) in chosen.iter().enumerate() {
+        let e = base + (i * entry_size) as u64;
+        let (class, ops) = alg_classes(*algo);
+        let units: Vec<u16> = algo.name().encode_utf16().chain(core::iter::once(0)).collect();
+        // SAFETY: fresh block; entry and name offsets are in bounds.
+        unsafe {
+            core::ptr::write_unaligned(e as *mut u64, base + at as u64);
+            core::ptr::write_unaligned((e + 8) as *mut u32, class);
+            core::ptr::write_unaligned((e + 12) as *mut u32, ops);
+            core::ptr::write_unaligned((e + 16) as *mut u32, 0);
+            core::ptr::copy_nonoverlapping(units.as_ptr() as *const u8, (base + at as u64) as *mut u8, units.len() * 2);
+        }
+        at += units.len() * 2;
+    }
+    // SAFETY: caller's out pointers.
+    unsafe {
+        *count = chosen.len() as u32;
+        *list = base as *mut u8;
+    }
+    0
+}
+
+const ENUM_MAGIC: u64 = 0x4e43_4b45_4e55_4d31;
+
+/// The persisted keys in one scope: (name, algorithm), sorted by name.
+fn persisted_keys(machine: bool) -> Vec<(String, Algo)> {
+    let mut keys = Vec::new();
+    let Ok(entries) = os_std::fs::read_dir(key_dir(machine)) else { return keys };
+    for entry in entries {
+        let file = entry.file_name();
+        let Some(hex) = file.strip_suffix(".key") else { continue };
+        if hex.len() < 2 || hex.len() % 2 != 0 {
+            continue;
+        }
+        let bytes: Option<Vec<u8>> =
+            (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok()).collect();
+        let Some(name) = bytes.and_then(|b| String::from_utf8(b).ok()) else { continue };
+        let Ok(data) = os_std::fs::read(entry.path()) else { continue };
+        if data.len() < 9 || &data[..8] != FILE_MAGIC {
+            continue;
+        }
+        let Some(algo) = Algo::ALL.get(data[8] as usize).copied() else { continue };
+        keys.push((name, algo));
+    }
+    keys.sort_by(|a, b| a.0.cmp(&b.0));
+    keys
+}
+
+/// NCryptEnumKeys: one persisted key per call, with an opaque heap state
+/// freed by NCryptFreeBuffer.
+extern "win64" fn NCryptEnumKeys(
+    provider: u64,
+    scope: *const u16,
+    out_name: *mut *mut u8,
+    enum_state: *mut *mut u8,
+    flags: u32,
+) -> SecStatus {
+    if !is_provider(provider) {
+        return NTE_INVALID_HANDLE;
+    }
+    if !scope.is_null() || out_name.is_null() || enum_state.is_null() {
+        return NTE_INVALID_PARAMETER;
+    }
+    if flags & !(NCRYPT_MACHINE_KEY_FLAG | NCRYPT_SILENT_FLAG) != 0 {
+        return NTE_BAD_FLAGS;
+    }
+    let machine = flags & NCRYPT_MACHINE_KEY_FLAG != 0;
+    // SAFETY: caller's out pointer.
+    unsafe { *out_name = core::ptr::null_mut() };
+    // SAFETY: caller's in/out state pointer.
+    let state = unsafe { *enum_state };
+    let state = if state.is_null() {
+        let Some(p) = crate::kernel32::heap_alloc(16, true) else { return NTE_NO_MEMORY };
+        // SAFETY: fresh 16-byte block.
+        unsafe {
+            core::ptr::write_unaligned(p as *mut u64, ENUM_MAGIC);
+            core::ptr::write_unaligned((p + 8) as *mut u64, 0);
+            *enum_state = p as *mut u8;
+        }
+        p
+    } else {
+        // SAFETY: state is the block this function allocated.
+        unsafe {
+            if core::ptr::read_unaligned(state as *const u64) != ENUM_MAGIC {
+                return NTE_INVALID_PARAMETER;
+            }
+        }
+        state as u64
+    };
+    // SAFETY: valid state block.
+    let index = unsafe { core::ptr::read_unaligned((state + 8) as *const u64) } as usize;
+    let keys = persisted_keys(machine);
+    if index >= keys.len() {
+        return NTE_NO_MORE_ITEMS;
+    }
+    let (name, algo) = &keys[index];
+    let name_units: Vec<u16> = name.encode_utf16().chain(core::iter::once(0)).collect();
+    let alg_units: Vec<u16> = algo.name().encode_utf16().chain(core::iter::once(0)).collect();
+    let total = 24 + name_units.len() * 2 + alg_units.len() * 2;
+    let Some(base) = crate::kernel32::heap_alloc(total, true) else { return NTE_NO_MEMORY };
+    let mut at = base + 24;
+    // SAFETY: fresh block; write NCryptKeyName { pszName, pszAlgid,
+    // dwLegacyKeySpec, dwFlags } and the strings after it.
+    unsafe {
+        core::ptr::write_unaligned(base as *mut u64, at);
+        core::ptr::copy_nonoverlapping(name_units.as_ptr() as *const u8, at as *mut u8, name_units.len() * 2);
+        at += (name_units.len() * 2) as u64;
+        core::ptr::write_unaligned((base + 8) as *mut u64, at);
+        core::ptr::copy_nonoverlapping(alg_units.as_ptr() as *const u8, at as *mut u8, alg_units.len() * 2);
+        core::ptr::write_unaligned((base + 16) as *mut u32, 0);
+        core::ptr::write_unaligned((base + 20) as *mut u32, if machine { NCRYPT_MACHINE_KEY_FLAG } else { 0 });
+        core::ptr::write_unaligned((state + 8) as *mut u64, index as u64 + 1);
+        *out_name = base as *mut u8;
+    }
+    0
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         NCryptIsAlgSupported,
@@ -984,5 +1662,171 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         NCryptExportKey,
         NCryptImportKey,
         NCryptSignHash,
+        NCryptVerifySignature,
+        NCryptEncrypt,
+        NCryptDecrypt,
+        NCryptSecretAgreement,
+        NCryptDeriveKey,
+        NCryptIsKeyHandle,
+        NCryptFreeBuffer,
+        NCryptEnumStorageProviders,
+        NCryptEnumAlgorithms,
+        NCryptEnumKeys,
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(core::iter::once(0)).collect()
+    }
+
+    #[test]
+    fn rsa_sign_verify_encrypt_decrypt() {
+        let h = bcrypt_generate_pair("RSA", 1024).unwrap();
+        assert_eq!(bcrypt_finalize_pair(h), 0);
+        use sha2::Digest;
+        let hash = sha2::Sha256::digest(b"message");
+        let sig = bcrypt_sign(h, BcryptPadding::Pkcs1(Some(String::from("SHA256"))), &hash).unwrap();
+        assert_eq!(sig.len(), 128);
+        assert!(bcrypt_verify(h, BcryptPadding::Pkcs1(Some(String::from("SHA256"))), &hash, &sig).is_ok());
+        let bad_hash = sha2::Sha256::digest(b"other");
+        assert!(bcrypt_verify(h, BcryptPadding::Pkcs1(Some(String::from("SHA256"))), &bad_hash, &sig).is_err());
+        // PSS roundtrip.
+        let pss_sig = bcrypt_sign(h, BcryptPadding::Pss(String::from("SHA256"), 32), &hash).unwrap();
+        assert!(bcrypt_verify(h, BcryptPadding::Pss(String::from("SHA256"), 32), &hash, &pss_sig).is_ok());
+        // Export/import public and private blobs.
+        let pub_blob = bcrypt_export(h, "RSAPUBLICBLOB").unwrap();
+        let pub_h = bcrypt_import_pair("RSAPUBLICBLOB", &pub_blob).unwrap();
+        assert!(bcrypt_verify(pub_h, BcryptPadding::Pkcs1(Some(String::from("SHA256"))), &hash, &sig).is_ok());
+        assert!(bcrypt_sign(pub_h, BcryptPadding::Pkcs1(Some(String::from("SHA256"))), &hash).is_err());
+        let full_blob = bcrypt_export(h, "RSAFULLPRIVATEBLOB").unwrap();
+        let imported = bcrypt_import_pair("RSAFULLPRIVATEBLOB", &full_blob).unwrap();
+        assert!(bcrypt_verify(imported, BcryptPadding::Pkcs1(Some(String::from("SHA256"))), &hash, &sig).is_ok());
+        // PKCS#1 v1.5 encryption through NCrypt.
+        let msg = b"secret payload";
+        let mut ct = [0u8; 128];
+        let mut n = 0u32;
+        assert_eq!(
+            NCryptEncrypt(
+                h,
+                msg.as_ptr(),
+                msg.len() as u32,
+                core::ptr::null(),
+                ct.as_mut_ptr(),
+                128,
+                &mut n,
+                NCRYPT_PAD_PKCS1_FLAG
+            ),
+            0
+        );
+        assert_eq!(n as usize, 128);
+        let mut pt = [0u8; 128];
+        let mut pn = 0u32;
+        assert_eq!(
+            NCryptDecrypt(h, ct.as_ptr(), n, core::ptr::null(), pt.as_mut_ptr(), 128, &mut pn, NCRYPT_PAD_PKCS1_FLAG),
+            0
+        );
+        assert_eq!(&pt[..pn as usize], msg);
+        // OAEP with SHA-256.
+        let alg = wide("SHA256");
+        let mut oaep = [0u8; 24];
+        oaep[0..8].copy_from_slice(&(alg.as_ptr() as u64).to_le_bytes());
+        let mut n = 0u32;
+        assert_eq!(
+            NCryptEncrypt(
+                h,
+                msg.as_ptr(),
+                msg.len() as u32,
+                oaep.as_ptr(),
+                ct.as_mut_ptr(),
+                128,
+                &mut n,
+                NCRYPT_PAD_OAEP_FLAG
+            ),
+            0
+        );
+        let mut pn = 0u32;
+        assert_eq!(
+            NCryptDecrypt(h, ct.as_ptr(), n, oaep.as_ptr(), pt.as_mut_ptr(), 128, &mut pn, NCRYPT_PAD_OAEP_FLAG),
+            0
+        );
+        assert_eq!(&pt[..pn as usize], msg);
+        free(pub_h);
+        free(imported);
+        free(h);
+    }
+
+    #[test]
+    fn ecdh_shared_secret_matches() {
+        let a = bcrypt_generate_pair("ECDH_P256", 256).unwrap();
+        let b = bcrypt_generate_pair("ECDH_P256", 256).unwrap();
+        assert_eq!(bcrypt_finalize_pair(a), 0);
+        assert_eq!(bcrypt_finalize_pair(b), 0);
+        let a_pub = bcrypt_import_pair("ECCPUBLICBLOB", &bcrypt_export(a, "ECCPUBLICBLOB").unwrap()).unwrap();
+        let b_pub = bcrypt_import_pair("ECCPUBLICBLOB", &bcrypt_export(b, "ECCPUBLICBLOB").unwrap()).unwrap();
+        let mut s1 = 0u64;
+        let mut s2 = 0u64;
+        assert_eq!(secret_agreement(a, b_pub, &mut s1, 0), 0);
+        assert_eq!(secret_agreement(b, a_pub, &mut s2, 0), 0);
+        let mut out1 = [0u8; 32];
+        let mut out2 = [0u8; 32];
+        let mut n1 = 0u32;
+        let mut n2 = 0u32;
+        let kdf: Vec<u16> = "HASH".encode_utf16().chain(core::iter::once(0)).collect();
+        assert_eq!(derive_key(s1, "HASH", out1.as_mut_ptr(), 32, &mut n1, 0), 0);
+        assert_eq!(derive_key(s2, "HASH", out2.as_mut_ptr(), 32, &mut n2, 0), 0);
+        assert_eq!(n1, 32);
+        assert_eq!(out1, out2);
+        let _ = kdf;
+        free(s1);
+        free(s2);
+        free(a_pub);
+        free(b_pub);
+        free(a);
+        free(b);
+    }
+
+    #[test]
+    fn ec_sign_verify_and_blob_roundtrip() {
+        use sha2::Digest;
+        let h = bcrypt_generate_pair("ECDSA_P256", 256).unwrap();
+        assert_eq!(bcrypt_finalize_pair(h), 0);
+        let hash = sha2::Sha256::digest(b"ecdsa data");
+        let sig = bcrypt_sign(h, BcryptPadding::None, &hash).unwrap();
+        assert_eq!(sig.len(), 64);
+        assert!(bcrypt_verify(h, BcryptPadding::None, &hash, &sig).is_ok());
+        let bad = sha2::Sha256::digest(b"other");
+        assert!(bcrypt_verify(h, BcryptPadding::None, &bad, &sig).is_err());
+        let blob = bcrypt_export(h, "ECCPUBLICBLOB").unwrap();
+        let pub_h = bcrypt_import_pair("ECCPUBLICBLOB", &blob).unwrap();
+        assert!(bcrypt_verify(pub_h, BcryptPadding::None, &hash, &sig).is_ok());
+        let priv_blob = bcrypt_export(h, "ECCPRIVATEBLOB").unwrap();
+        let imp = bcrypt_import_pair("ECCPRIVATEBLOB", &priv_blob).unwrap();
+        assert!(bcrypt_verify(imp, BcryptPadding::None, &hash, &sig).is_ok());
+        free(pub_h);
+        free(imp);
+        free(h);
+        // Public key verification through NCryptVerifySignature.
+        let h = bcrypt_generate_pair("ECDSA_P384", 384).unwrap();
+        assert_eq!(bcrypt_finalize_pair(h), 0);
+        let hash = sha2::Sha384::digest(b"ecdsa p384");
+        let sig = bcrypt_sign(h, BcryptPadding::None, &hash).unwrap();
+        assert_eq!(sig.len(), 96);
+        assert_eq!(
+            NCryptVerifySignature(
+                h,
+                core::ptr::null(),
+                hash.as_ptr(),
+                hash.len() as u32,
+                sig.as_ptr(),
+                sig.len() as u32,
+                0
+            ),
+            0
+        );
+        free(h);
+    }
 }

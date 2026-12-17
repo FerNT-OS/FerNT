@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#07111f">
+  <meta name="description" content="FerNT Setup (installer) — FerNT documentation">
+  <title>FerNT Setup (installer) · FerNT documentation</title>
+  <link rel="icon" type="image/png" href="../assets/mark.png">
+  <script>
+    (() => {
+      const choice = localStorage.getItem('fernt.theme') || 'system';
+      document.documentElement.dataset.theme = choice === 'dark' || (choice === 'system' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+      document.documentElement.dataset.bsTheme = document.documentElement.dataset.theme;
+      const storedLang = localStorage.getItem('fernt.lang');
+      const lang = storedLang || ((navigator.language || '').toLowerCase().startsWith('pl') ? 'pl' : 'en');
+      document.documentElement.lang = lang;
+    })();
+  </script>
+  <link rel="stylesheet" href="../style.css?v=fernt-7">
+  <script src="../script.js?v=fernt-7" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="a11y.skip">Skip to content</a>
+<header class="topbar-wrap">
+    <div class="topbar">
+      <a class="topbar-brand" href="../index.html" aria-label="FerNT home">
+        <img src="../assets/mark.png" alt="" width="26" height="26">
+        <span>FerNT</span>
+      </a>
+      <button class="nav-toggle" id="nav-toggle" type="button" aria-controls="site-nav" aria-expanded="false" data-i18n="nav.menu">Menu</button>
+      <nav id="site-nav" class="site-nav" aria-label="Main navigation" data-i18n-aria="a11y.nav">
+        <div class="nav-primary">
+          <a href="../index.html#about" data-i18n="nav.system">System</a>
+          <a href="../index.html#winparity" data-i18n="nav.parity">Win Parity</a>
+          <a href="../index.html#showcase" data-i18n="nav.showcase">Showcase</a>
+          <a href="../index.html#download" data-i18n="nav.download">Download</a>
+          <a href="../index.html#get-started" data-i18n="nav.start">Get started</a>
+        </div>
+        <div class="nav-secondary">
+          <a href="../docs/roadmap.html" data-i18n="nav.roadmap">Roadmap</a>
+          <a href="index.html" aria-current="page" data-i18n="nav.docs">Docs</a>
+        </div>
+      </nav>
+      <div class="topbar-controls">
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.theme">Theme</span>
+          <select id="theme-choice" aria-label="Theme">
+            <option value="system" data-i18n="theme.system">System</option>
+            <option value="light" data-i18n="theme.light">Light</option>
+            <option value="dark" data-i18n="theme.dark">Dark</option>
+          </select>
+        </label>
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.language">Language</span>
+          <select id="language-choice" aria-label="Language">
+            <option value="en" lang="en">EN</option>
+            <option value="pl" lang="pl">PL</option>
+          </select>
+        </label>
+      </div>
+      <a class="btn topbar-cta" href="https://github.com/sponsors/v3nn7" data-i18n="nav.support">Support</a>
+    </div>
+  </header>
+  <main id="main">
+<div class="site-width docs-layout">
+      <aside class="docs-sidebar" aria-label="Documentation">
+        <p class="docs-crumb"><a href="../index.html">FerNT</a> · <a href="index.html" data-i18n="nav.docs">Docs</a></p>
+        <h2 class="docs-side-title" data-i18n="docs.contents">Documentation</h2><ul class="docs-side-list"><li><a href="overview.html">FerNT: detailed overview</a></li><li><a href="architecture.html">Architecture</a></li><li><a href="kernel.html">Kernel</a></li><li><a href="boot-protocol.html">Boot protocol (BootInfo v3)</a></li><li><a href="storage.html">Storage and file systems</a></li><li><a href="memory.html">Memory management</a></li><li><a href="process-memory-locks.html">Per-process mapping locks</a></li><li><a href="syscall-abi.html">System call ABI (version 14)</a></li><li><a href="user-exceptions.html">Resumable user exceptions</a></li><li><a href="graphics.html">Graphics, input and the desktop</a></li><li><a href="installer.html" aria-current="page">FerNT Setup (installer)</a></li><li><a href="packages.html">Packages</a></li><li><a href="windows-compatibility.html">Windows compatibility</a></li><li><a href="win-parity.html">Win Parity Check</a></li><li><a href="pe-loader.html">PE32+ parser and loader</a></li><li><a href="wow64.html">32-bit (PE32) Windows programs: plan and status</a></li><li><a href="interrupts.html">Wired interrupts through the I/O APIC</a></li><li><a href="i2c-hid.html">HID over I2C</a></li><li><a href="lan-sharing.html">Local names and file sharing</a></li><li><a href="rust-std.html">FerNT Std and Rust std</a></li><li><a href="cpp-interop.html">C++23 interoperability</a></li><li><a href="testing.html">Testing</a></li><li><a href="roadmap.html">Roadmap</a></li></ul><h2 class="docs-side-title" data-i18n="docs.research">Research notes</h2><ul class="docs-side-list"><li><a href="research/amd-display.html">Native AMD DCN modesetting</a></li><li><a href="research/browser-sandbox-design.html">Browser content sandbox: implementation notes</a></li><li><a href="research/gpu-drivers.html">AMD and NVIDIA GPU drivers (firmware and bring-up status)</a></li><li><a href="research/performance-profile.html">Zen performance profile (2026-10-30)</a></li><li><a href="research/windows11-apiset-and-forwarding.html">Windows 11: API set schema and export forwarding (loader inputs)</a></li><li><a href="research/zen-bringup.html">Zen Browser Windows x64 bring-up</a></li><li><a href="research/zen-ucrt-completion.html">Zen: extended UCRT imports</a></li></ul>
+      </aside>
+      <article class="doc-prose">
+        <p class="stack-step">Documentation</p>
+        <h1>FerNT Setup (installer)</h1>
+        <p class="doc-meta"><span data-i18n="docs.updated">Updated</span> 2026-12-17 · <a href="https://github.com/FerNT-OS/FerNT/blob/main/docs/installer.md"><span data-i18n="docs.source">Source on GitHub</span></a></p>
+        <nav class="doc-toc" aria-label="On this page" data-i18n-aria="docs.onThisPage"><h2 data-i18n="docs.onThisPage">On this page</h2><ul><li><a href="#pieces">Pieces</a></li><li><a href="#safety">Safety</a></li><li><a href="#test">Test</a></li><li><a href="#known-limits">Known limits</a></li></ul></nav>
+        <h2 id="pieces">Pieces</h2><div class="table-wrap"><table><thead><tr><th style="text-align:left">Part</th><th style="text-align:left">Where</th><th style="text-align:left">What it does</th></tr></thead><tbody><tr><td style="text-align:left">Installation engine</td><td style="text-align:left"><code>userspace/install</code> (<code>fernt-install</code>, <code>no_std</code>, host tested)</td><td style="text-align:left">Plans the layout, writes a GPT with a FAT32 ESP and an NTFS root (Microsoft basic data partition), formats and populates NTFS, copies the running system, creates the compatibility layout (<code>/FerNT</code>, <code>/Program Files</code>, <code>/ProgramData</code>, <code>/Users</code> and junctions), writes <code>/etc/hostname</code>, <code>/etc/passwd</code>, <code>/etc/group</code>, <code>/etc/shadow</code> (salted iterated SHA-256), <code>/etc/fernt/firstboot.conf</code> and <code>/etc/fernt/installed</code>, installs the boot files last and verifies the result with the native NTFS checker.</td></tr><tr><td style="text-align:left">NTFS mkfs</td><td style="text-align:left"><code>storage/ntfs/src/lib.rs</code>, <code>storage/ntfs/examples/mkntfs.rs</code></td><td style="text-align:left">New volumes: 4 KiB clusters, <code>$MFT</code>/<code>$MFTMirr</code>, <code>$Bitmap</code>, <code>$UpCase</code>, <code>$AttrDef</code>, <code>$LogFile</code> placeholder, <code>$Volume</code> dirty bit, resident/non-resident/sparse files, <code>$INDEX_ROOT</code>/<code>$INDEX_ALLOCATION</code> directories, reparse-point symlinks and <code>fernt.meta</code> metadata streams.</td></tr><tr><td style="text-align:left">Graphical installer</td><td style="text-align:left"><code>userspace/desktop/src/bin/setup.rs</code> (<code>/system/bin/setup</code>)</td><td style="text-align:left">PRISM window with the steps Welcome, Disclaimer, Disk, Account, Summary, Install, Finish. The user must accept the disclaimer (installation at their own risk) before continuing. Writes nothing until a separate dialog confirms that the named disk will be erased.</td></tr><tr><td style="text-align:left">Live system</td><td style="text-align:left"><code>scripts/build.ps1 -Live</code></td><td style="text-align:left"><code>build/fernt-&lt;channel&gt;--live.iso</code> and <code>build/fernt-&lt;channel&gt;--live-usb.img</code> (release: <code>build/fernt--live.*</code>) (GPT + FAT32 ESP; the whole system is the compressed <code>rootfs.z</code> module and runs from RAM). Live roots contain the installer payload in <code>/system/share/fernt-setup/esp</code> and an "Install FerNT" entry.</td></tr><tr><td style="text-align:left">First start</td><td style="text-align:left"><code>userspace/web/src/bin/firstboot.rs</code> (<code>/bin/firstboot</code>)</td><td style="text-align:left">Run by init beside the session while <code>/etc/fernt/firstboot.conf</code> exists; state in <code>/etc/fernt/firstboot.state</code>, log in <code>/var/log/fernt-firstboot.log</code>; failed tasks are retried on the next start.</td></tr><tr><td style="text-align:left">7z reader</td><td style="text-align:left"><code>storage/sevenz</code> (<code>fernt-7z</code>)</td><td style="text-align:left">LZMA, BCJ2, BCJ, Copy; LZMA-encoded headers; CRC32 per file. Host test: the official Zen installer unpacks byte-identical to libarchive (66 files, 450 144 499 bytes).</td></tr><tr><td style="text-align:left">HTTPS</td><td style="text-align:left"><code>userspace/web</code> (<code>fernt-web</code>, <code>/bin/fetch</code>)</td><td style="text-align:left">HTTP/1.1 GET with redirects, chunked and sized bodies, over rustls (TLS 1.2/1.3, RustCrypto provider, Mozilla roots from <code>webpki-roots</code>, RTC clock, <code>/dev/random</code>).</td></tr></tbody></table></div><h2 id="safety">Safety</h2><ul><li>The disk FerNT runs from (<code>/</code> or <code>/boot</code>) cannot be chosen. A live boot mounts at <code>/boot</code> only the ESP holding <code>\EFI\FERNT\BIN\rootfs.z</code>, not the internal disk's ESP; other volumes go to <code>/mnt/&lt;device&gt;</code>, and a disk whose volumes are only mounted there can be chosen: Setup unmounts them before writing. Disks under 770 MiB are not offered.</li><li>The disclaimer must be accepted in the GUI; unattended mode (<code>setup --auto --disk X --confirm-erase X --accept-risk</code>) refuses to run unless both names match and <code>--accept-risk</code> is given; the QEMU test uses it on an image file.</li><li>The boot loader is copied last: an interrupted installation is not bootable, and a new attempt starts over on the same disk.</li><li>Kernel command line options are separated by spaces, so <code>init.args</code> values must not contain spaces.</li></ul><h2 id="test">Test</h2><p><code>scripts/install-test.ps1 [-Zen]</code> (QEMU, image files only):</p><ol><li>boots the channel live USB image (<code>build/fernt-&lt;channel&gt;--live-usb.img</code>) as a USB stick with a blank 4 GiB virtio disk; Setup installs unattended and restarts;</li><li>checks the disk on the host: <code>sgdisk -v</code>, native <code>ntfscheck</code> (filesystem consistency, dirty bit, label, host name, account, desktop entries), <code>fatcheck</code>;</li><li>boots the installed disk alone: NTFS root on <code>vda2</code>, the desktop session, the first-boot service; with <code>-Zen</code> the download and install.</li></ol><p>Last run (2026-10-28): 20 of 20 checks pass. In the installed system the official Zen 1.23.4b installer (118 361 088 bytes) is downloaded over verified HTTPS in about 11 s, matches GitHub's SHA-256 digest, its archive is unpacked into <code>/opt/zen</code> (65 files, 428 MiB, CRC32 checked), Zen is registered (launcher entry, desktop shortcut, default browser, registry associations) and started from the AXIS launcher; its window appears.</p><h2 id="known-limits">Known limits</h2><ul><li><strong>The Zen installer's own code does not run.</strong> <code>zen.installer.exe</code> is a 32-bit (PE32) UPX-packed 7-Zip self-extractor with a 32-bit NSIS <code>setup.exe</code>; <code>winrun</code> runs only x64 programs. FerNT unpacks the verified archive natively instead, so the installer's registry entries, uninstaller and maintenance service are not created (FerNT writes the browser associations itself). Running 32-bit Windows programs (WoW64) is not implemented.</li><li>There is no login screen; the password is stored in <code>/etc/shadow</code> but nothing asks for it. The desktop user's home stays <code>/home/user</code>.</li><li>Real hardware: the installer works on whatever <code>/dev/disks</code> shows; NVMe, AHCI and USB storage drivers are recent and only tested in QEMU.</li><li><code>rustls-rustcrypto</code> is an alpha, unaudited provider.</li></ul>
+      </article>
+    </div>
+  </main>
+<footer class="site-footer">
+    <div class="site-width footer-grid">
+      <div class="footer-about">
+        <a class="footer-brand" href="../index.html"><img src="../assets/mark.png" alt="" width="22" height="22"><span>FerNT</span></a>
+        <p data-i18n="footer.tagline">An independent operating system.<br>Made for the curious.</p>
+      </div>
+      <div>
+        <h2 data-i18n="footer.explore">Explore</h2>
+        <a href="../index.html">FerNT</a>
+        <a href="../index.html#download" data-i18n="footer.releases">Downloads</a>
+        <a href="../docs/roadmap.html" data-i18n="footer.roadmap">Roadmap</a>
+        <a href="index.html" data-i18n="footer.docs">Documentation</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.project">Project</h2>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/CONTRIBUTING.md" data-i18n="footer.contribute">Contribute</a>
+        <a href="https://github.com/FerNT-OS/FerNT/issues" data-i18n="footer.issues">Issues</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE" data-i18n="footer.license">MPL-2.0 license</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/TRADEMARK.md" data-i18n="footer.trademark">Trademark &amp; assets</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.support">Support</h2>
+        <a href="https://github.com/sponsors/v3nn7">GitHub Sponsors</a>
+        <a href="https://ko-fi.com/v3nn7">Ko-fi</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/STATUS.md" data-i18n="footer.status">Project status</a>
+      </div>
+    </div>
+    <div class="site-width footer-bottom">
+      <span data-i18n="footer.copyright">© FerNT contributors · Assets All Rights Reserved</span>
+      <nav class="footer-legal" aria-label="Legal">
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE">MPL-2.0</a>
+        <a href="../index.html" data-i18n="footer.top">Back to top</a>
+      </nav>
+    </div>
+    <div class="site-width footer-note">
+      <p data-i18n="footer.microsoft">Windows is a trademark of the Microsoft group of companies. FerNT is independent and is not affiliated with or endorsed by Microsoft.</p>
+    </div>
+  </footer>
+</body>
+</html>

@@ -5,7 +5,7 @@ use crate::arch::{apic, cpu, gdt, idt, timer};
 use crate::sync::IrqSpinLock;
 use crate::{kprintln, mem, sched, syscall, BootData};
 use alloc::boxed::Box;
-use alloc::vec::Vec;
+use alloc::collections::VecDeque;
 use core::arch::{asm, global_asm};
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -73,7 +73,10 @@ pub fn set_tickless(on: bool) {
 /// interrupt: a handler may switch to a thread, which must be preemptible.
 pub fn leave_tickless() -> bool {
     let cpu = index();
-    if cpu != 0 && TICKLESS[cpu].swap(false, Ordering::SeqCst) {
+    // Most interrupts arrive while this CPU is not tickless. Check with a
+    // plain load first: a SeqCst swap on every timer and device interrupt
+    // would dirty the cache line for no reason.
+    if cpu != 0 && TICKLESS[cpu].load(Ordering::SeqCst) && TICKLESS[cpu].swap(false, Ordering::SeqCst) {
         crate::arch::timer::start_secondary();
         true
     } else {
@@ -585,7 +588,7 @@ pub fn enter_kernel_yielding() -> bool {
 const SPIN_BEFORE_BLOCK: u64 = 2000;
 
 /// Syscall-context threads parked on the entry lock (FIFO).
-static BKL_WAITERS: IrqSpinLock<Vec<sched::Tid>> = IrqSpinLock::new(Vec::new());
+static BKL_WAITERS: IrqSpinLock<VecDeque<sched::Tid>> = IrqSpinLock::new(VecDeque::new());
 static BKL_WAITING: AtomicBool = AtomicBool::new(false);
 
 fn acquire(yielding: bool) -> bool {
@@ -638,7 +641,7 @@ fn wait_for_bkl() {
         if KERNEL_OWNER.load(Ordering::Acquire) == 0 {
             return;
         }
-        w.push(tid);
+        w.push_back(tid);
         BKL_WAITING.store(true, Ordering::Relaxed);
     }
     sched::mark_current_blocked();
@@ -652,7 +655,7 @@ pub fn wake_bkl_waiters() {
         return;
     }
     let mut w = BKL_WAITERS.lock();
-    let next = if w.is_empty() { None } else { Some(w.remove(0)) };
+    let next = w.pop_front();
     if w.is_empty() {
         BKL_WAITING.store(false, Ordering::Relaxed);
     }
@@ -691,8 +694,8 @@ pub fn bkl_is_free() -> bool {
 
 fn release_lock() -> bool {
     cpu::disable_interrupts();
-    let me = index() as u32 + 1;
     let cpu = index();
+    let me = cpu as u32 + 1;
     let released = KERNEL_OWNER.compare_exchange(me, 0, Ordering::Release, Ordering::Relaxed).is_ok();
     if released {
         if !diagnostics_enabled() {

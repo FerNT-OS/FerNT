@@ -273,6 +273,131 @@ extern "win64" fn WakeByAddressAll(address: u64) {
         os_sys::futex_wake(word(address & !3).as_ptr(), u32::MAX);
     }
 }
+// ---- synchronization barriers ------------------------------------------------------
+// SYNCHRONIZATION_BARRIER is opaque to callers. Its meaningful state is
+// kept in the first words of the caller's structure (32 bytes on x64, 24
+// on a 32-bit caller): a spin lock, the participant count, the remaining
+// count, the release generation waiters sleep on, and the spin count.
+
+const BARRIER_LOCK: u64 = 0;
+const BARRIER_TOTAL: u64 = 4;
+const BARRIER_REMAIN: u64 = 8;
+const BARRIER_PHASE: u64 = 12;
+const BARRIER_SPIN: u64 = 16;
+const BARRIER_FLAGS_SPIN_ONLY: u32 = 0x1;
+const BARRIER_FLAGS_BLOCK_ONLY: u32 = 0x2;
+const BARRIER_FLAGS_NO_DELETE: u32 = 0x4;
+
+fn barrier_ok(barrier: u64) -> bool {
+    barrier != 0 && barrier % 4 == 0
+}
+
+fn barrier_lock(barrier: u64) {
+    let lock = word(barrier + BARRIER_LOCK);
+    let mut spins = 0u32;
+    while lock.compare_exchange_weak(0, 1, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        spins = spins.wrapping_add(1);
+        if spins & 0x3f == 0 {
+            os_std::thread::yield_now();
+        } else {
+            core::hint::spin_loop();
+        }
+    }
+}
+
+fn barrier_unlock(barrier: u64) {
+    word(barrier + BARRIER_LOCK).store(0, Ordering::Release);
+}
+
+extern "win64" fn InitializeSynchronizationBarrier(barrier: u64, threads_total: i32, spin_count: i32) -> i32 {
+    if !barrier_ok(barrier) || threads_total <= 0 || spin_count < -1 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let size = if crate::wow64::is_active() { 24 } else { 32 };
+    // SAFETY: the caller's SYNCHRONIZATION_BARRIER is at least this large.
+    unsafe { core::ptr::write_bytes(barrier as *mut u8, 0, size) };
+    let spins = if spin_count < 0 { 2000 } else { spin_count as u32 };
+    word(barrier + BARRIER_TOTAL).store(threads_total as u32, Ordering::Relaxed);
+    word(barrier + BARRIER_REMAIN).store(threads_total as u32, Ordering::Relaxed);
+    word(barrier + BARRIER_SPIN).store(spins, Ordering::Relaxed);
+    1
+}
+
+extern "win64" fn EnterSynchronizationBarrier(barrier: u64, flags: u32) -> i32 {
+    if !barrier_ok(barrier)
+        || flags & !(BARRIER_FLAGS_SPIN_ONLY | BARRIER_FLAGS_BLOCK_ONLY | BARRIER_FLAGS_NO_DELETE) != 0
+        || (flags & BARRIER_FLAGS_SPIN_ONLY != 0 && flags & BARRIER_FLAGS_BLOCK_ONLY != 0)
+    {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let total = word(barrier + BARRIER_TOTAL).load(Ordering::Relaxed);
+    if total == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    barrier_lock(barrier);
+    let remain = word(barrier + BARRIER_REMAIN).load(Ordering::Relaxed);
+    if remain == 0 || remain > total {
+        barrier_unlock(barrier);
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let phase = word(barrier + BARRIER_PHASE).load(Ordering::Relaxed);
+    if remain == 1 {
+        word(barrier + BARRIER_REMAIN).store(total, Ordering::Relaxed);
+        word(barrier + BARRIER_PHASE).store(phase.wrapping_add(1), Ordering::Release);
+        barrier_unlock(barrier);
+        os_sys::futex_wake(word(barrier + BARRIER_PHASE).as_ptr(), u32::MAX);
+        return 1;
+    }
+    word(barrier + BARRIER_REMAIN).store(remain - 1, Ordering::Relaxed);
+    barrier_unlock(barrier);
+    let phase_word = word(barrier + BARRIER_PHASE);
+    let phase_ptr = phase_word.as_ptr();
+    if flags & BARRIER_FLAGS_BLOCK_ONLY == 0 {
+        let spin = word(barrier + BARRIER_SPIN).load(Ordering::Relaxed);
+        let count = if flags & BARRIER_FLAGS_SPIN_ONLY != 0 { u32::MAX } else { spin };
+        let mut i = 0u32;
+        while i < count {
+            if phase_word.load(Ordering::Acquire) != phase {
+                return 0;
+            }
+            i = i.wrapping_add(1);
+            if i & 0x3f == 0 {
+                os_std::thread::yield_now();
+            } else {
+                core::hint::spin_loop();
+            }
+        }
+    }
+    loop {
+        if phase_word.load(Ordering::Acquire) != phase {
+            return 0;
+        }
+        if flags & BARRIER_FLAGS_SPIN_ONLY != 0 {
+            os_std::thread::yield_now();
+            continue;
+        }
+        match crate::objects::futex_sleep(phase_ptr, phase, 0) {
+            Ok(()) | Err(Errno::WouldBlock) => {}
+            Err(e) => return fail(errno_to_win32(e), 0),
+        }
+    }
+}
+
+extern "win64" fn DeleteSynchronizationBarrier(barrier: u64) -> i32 {
+    if !barrier_ok(barrier) {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let total = word(barrier + BARRIER_TOTAL).load(Ordering::Acquire);
+    if total != 0 {
+        let phase_word = word(barrier + BARRIER_PHASE);
+        phase_word.store(phase_word.load(Ordering::Acquire).wrapping_add(1), Ordering::Release);
+        os_sys::futex_wake(phase_word.as_ptr(), u32::MAX);
+        word(barrier + BARRIER_TOTAL).store(0, Ordering::Release);
+        word(barrier + BARRIER_REMAIN).store(0, Ordering::Release);
+    }
+    1
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         InitOnceInitialize,
@@ -286,6 +411,9 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         SleepConditionVariableCS,
         WaitOnAddress,
         WakeByAddressSingle,
-        WakeByAddressAll
+        WakeByAddressAll,
+        InitializeSynchronizationBarrier,
+        EnterSynchronizationBarrier,
+        DeleteSynchronizationBarrier
     ]
 }

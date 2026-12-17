@@ -9,12 +9,20 @@ use alloc::{collections::BTreeMap, vec::Vec};
 use os_std::sync::Mutex;
 
 mod mixer;
+mod play;
 
 const TIMERR_NOERROR: u32 = 0;
 const TIMERR_NOCANDO: u32 = 97;
+const TIMERR_STRUCT: u32 = 130;
 /// The kernel tick, in milliseconds.
 const PERIOD_MIN: u32 = 1;
 const PERIOD_MAX: u32 = 1_000_000;
+
+const TIME_MS: u32 = 1;
+const TIME_PERIODIC: u32 = 0x0001;
+const TIME_CALLBACK_EVENT_SET: u32 = 0x0010;
+const TIME_CALLBACK_EVENT_PULSE: u32 = 0x0020;
+const TIME_KILL_SYNCHRONOUS: u32 = 0x0100;
 
 /// Outstanding timeBeginPeriod requests by period.
 static PERIODS: Mutex<BTreeMap<u32, u32>> = Mutex::new(BTreeMap::new());
@@ -58,12 +66,109 @@ extern "win64" fn timeGetDevCaps(caps: *mut u32, size: u32) -> u32 {
     TIMERR_NOERROR
 }
 
-const SND_PURGE: u32 = 0x40;
+extern "win64" fn PlaySoundW(sound: *const u16, module: u64, flags: u32) -> i32 {
+    play::play_sound_w(sound, module, flags)
+}
 
-/// FerNT has no sound output: stopping (no sound, or SND_PURGE) succeeds and
-/// every sound fails to play, as when Windows cannot find or open it.
-extern "win64" fn PlaySoundW(sound: *const u16, _module: u64, flags: u32) -> i32 {
-    (sound.is_null() || flags & SND_PURGE != 0) as i32
+extern "win64" fn PlaySoundA(sound: *const u8, module: u64, flags: u32) -> i32 {
+    play::play_sound_a(sound, module, flags)
+}
+
+extern "win64" fn PlaySound(sound: *const u8, module: u64, flags: u32) -> i32 {
+    PlaySoundA(sound, module, flags)
+}
+
+extern "win64" fn sndPlaySoundW(sound: *const u16, flags: u32) -> i32 {
+    play::snd_play_sound_w(sound, flags)
+}
+
+extern "win64" fn sndPlaySoundA(sound: *const u8, flags: u32) -> i32 {
+    play::snd_play_sound_a(sound, flags)
+}
+
+/// timeGetSystemTime returns the monotonic clock in milliseconds.
+extern "win64" fn timeGetSystemTime(mmt: *mut u8, size: u32) -> u32 {
+    if mmt.is_null() || size < 8 {
+        return TIMERR_STRUCT;
+    }
+    // SAFETY: the caller's MMTIME: wType at 0, u.time at 4.
+    unsafe {
+        core::ptr::write_unaligned(mmt as *mut u32, TIME_MS);
+        core::ptr::write_unaligned(mmt.add(4) as *mut u32, timeGetTime());
+    }
+    TIMERR_NOERROR
+}
+
+extern "win64" fn mmsystemGetVersion() -> u32 {
+    0x030A
+}
+
+// ---- multimedia timers ---------------------------------------------------------------------
+
+static TIMERS: Mutex<BTreeMap<u32, Arc<core::sync::atomic::AtomicBool>>> = Mutex::new(BTreeMap::new());
+static NEXT_TIMER: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
+
+/// timeSetEvent: a detached thread fires the callback (or sets/pulses the
+/// event) after the delay, once or periodically.
+extern "win64" fn timeSetEvent(delay: u32, _resolution: u32, callback: u64, user: u64, flags: u32) -> u32 {
+    let periodic = flags & TIME_PERIODIC != 0;
+    let kind = flags & 0x30;
+    if callback == 0 || delay == 0 || !matches!(kind, 0 | TIME_CALLBACK_EVENT_SET | TIME_CALLBACK_EVENT_PULSE) {
+        return 0;
+    }
+    if flags & !(TIME_PERIODIC | 0x30 | TIME_KILL_SYNCHRONOUS) != 0 {
+        return 0;
+    }
+    let id = NEXT_TIMER.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    let cancel = Arc::new(core::sync::atomic::AtomicBool::new(false));
+    TIMERS.lock().unwrap().insert(id, cancel.clone());
+    let spawned = os_std::thread::Builder::new().stack_size(64 << 10).spawn(move || loop {
+        let mut slept = 0u32;
+        while slept < delay {
+            if cancel.load(core::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            let step = (delay - slept).min(5);
+            wait_ms(step as u64);
+            slept += step;
+        }
+        if cancel.load(core::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        if !periodic {
+            TIMERS.lock().unwrap().remove(&id);
+        }
+        match kind {
+            TIME_CALLBACK_EVENT_SET => {
+                crate::kernel32::SetEvent(callback);
+            }
+            TIME_CALLBACK_EVENT_PULSE => {
+                crate::kernel32::SetEvent(callback);
+                crate::kernel32::ResetEvent(callback);
+            }
+            _ => {
+                crate::wow64::callback(callback, &[id as u64, 0, user, 0, 0]);
+            }
+        }
+        if !periodic {
+            return;
+        }
+    });
+    if spawned.is_err() {
+        TIMERS.lock().unwrap().remove(&id);
+        return 0;
+    }
+    id
+}
+
+extern "win64" fn timeKillEvent(id: u32) -> u32 {
+    match TIMERS.lock().unwrap().remove(&id) {
+        Some(cancel) => {
+            cancel.store(true, core::sync::atomic::Ordering::Relaxed);
+            TIMERR_NOERROR
+        }
+        None => MMSYSERR_INVALPARAM,
+    }
 }
 
 // ---- waveform and MIDI devices ------------------------------------------------------------
@@ -400,6 +505,8 @@ struct OutState {
     played: u64,
     /// Set by waveOutReset: the current header ends early.
     abort: bool,
+    /// Set by waveOutBreakLoop: stop after the current loop iteration.
+    break_loop: bool,
     closing: bool,
 }
 
@@ -451,7 +558,10 @@ fn play_header(w: &WaveOut, handle: u64, hdr: u64) {
     let fb = w.format.frame_bytes() as usize;
     let frames_in = len / fb;
     let frames_out = (frames_in as u64 * DEVICE_RATE / w.format.rate) as usize;
-    for _ in 0..loops {
+    for iteration in 0..loops {
+        if iteration > 0 && w.state.lock().unwrap().break_loop {
+            break;
+        }
         let mut done = 0usize;
         while done < frames_out {
             loop {
@@ -504,7 +614,11 @@ extern "win64" fn wave_out_worker(handle: u64) -> u32 {
             continue;
         };
         play_header(&w, handle, hdr);
-        w.state.lock().unwrap().current = 0;
+        {
+            let mut s = w.state.lock().unwrap();
+            s.current = 0;
+            s.break_loop = false;
+        }
         finish_header(&w.cb, handle, WOM_DONE, hdr, None);
     }
     0
@@ -599,6 +713,7 @@ extern "win64" fn waveOutOpen(
             current: 0,
             played: 0,
             abort: false,
+            break_loop: false,
             closing: false,
         }),
     });
@@ -716,7 +831,6 @@ extern "win64" fn waveOutClose(h: u64) -> u32 {
     MMSYSERR_NOERROR
 }
 
-const TIME_MS: u32 = 1;
 const TIME_SAMPLES: u32 = 2;
 const TIME_BYTES: u32 = 4;
 
@@ -787,6 +901,48 @@ extern "win64" fn waveOutSetVolume(h: u64, volume: u32) -> u32 {
             MMSYSERR_NOERROR
         }
         Err(_) => MMSYSERR_NODRIVER,
+    }
+}
+
+extern "win64" fn waveOutBreakLoop(h: u64) -> u32 {
+    let Some(w) = wave_out(h) else { return MMSYSERR_INVALHANDLE };
+    w.state.lock().unwrap().break_loop = true;
+    MMSYSERR_NOERROR
+}
+
+extern "win64" fn waveOutGetPitch(h: u64, pitch: *mut u32) -> u32 {
+    if wave_out(h).is_none() {
+        return MMSYSERR_INVALHANDLE;
+    }
+    if pitch.is_null() {
+        return MMSYSERR_INVALPARAM;
+    }
+    MMSYSERR_NOTSUPPORTED
+}
+
+extern "win64" fn waveOutSetPitch(h: u64, _pitch: u32) -> u32 {
+    if wave_out(h).is_none() {
+        MMSYSERR_INVALHANDLE
+    } else {
+        MMSYSERR_NOTSUPPORTED
+    }
+}
+
+extern "win64" fn waveOutGetPlaybackRate(h: u64, rate: *mut u32) -> u32 {
+    if wave_out(h).is_none() {
+        return MMSYSERR_INVALHANDLE;
+    }
+    if rate.is_null() {
+        return MMSYSERR_INVALPARAM;
+    }
+    MMSYSERR_NOTSUPPORTED
+}
+
+extern "win64" fn waveOutSetPlaybackRate(h: u64, _rate: u32) -> u32 {
+    if wave_out(h).is_none() {
+        MMSYSERR_INVALHANDLE
+    } else {
+        MMSYSERR_NOTSUPPORTED
     }
 }
 
@@ -1121,6 +1277,18 @@ extern "win64" fn waveInMessage(h: u64, _message: u32, _a: u64, _b: u64) -> u32 
     }
 }
 
+extern "win64" fn waveInGetID(h: u64, id: *mut u32) -> u32 {
+    if wave_in(h).is_none() {
+        return MMSYSERR_INVALHANDLE;
+    }
+    if id.is_null() {
+        return MMSYSERR_INVALPARAM;
+    }
+    // SAFETY: the caller's out pointer.
+    unsafe { *id = 0 };
+    MMSYSERR_NOERROR
+}
+
 // ---- MIDI output ---------------------------------------------------------------------------
 
 /// Data bytes that follow a MIDI status byte (None for sysex start, which
@@ -1315,6 +1483,44 @@ extern "win64" fn midiOutMessage(h: u64, _message: u32, _a: u64, _b: u64) -> u32
     } else {
         MMSYSERR_BADDEVICEID
     }
+}
+
+extern "win64" fn midiOutGetID(h: u64, id: *mut u32) -> u32 {
+    if midi_out(h).is_none() {
+        return MMSYSERR_INVALHANDLE;
+    }
+    if id.is_null() {
+        return MMSYSERR_INVALPARAM;
+    }
+    // SAFETY: the caller's out pointer.
+    unsafe { *id = 0 };
+    MMSYSERR_NOERROR
+}
+
+extern "win64" fn midiOutGetVolume(h: u64, volume: *mut u32) -> u32 {
+    if midi_out(h).is_none() {
+        return MMSYSERR_INVALHANDLE;
+    }
+    if volume.is_null() {
+        return MMSYSERR_INVALPARAM;
+    }
+    MMSYSERR_NOTSUPPORTED
+}
+
+extern "win64" fn midiOutSetVolume(h: u64, _volume: u32) -> u32 {
+    if midi_out(h).is_none() {
+        MMSYSERR_INVALHANDLE
+    } else {
+        MMSYSERR_NOTSUPPORTED
+    }
+}
+
+extern "win64" fn midiOutCachePatches(_h: u64, _bank: u32, _patches: *mut u16, _flags: u32) -> u32 {
+    MMSYSERR_NOTSUPPORTED
+}
+
+extern "win64" fn midiOutCacheDrumPatches(_h: u64, _patch: u32, _key: *mut u16, _flags: u32) -> u32 {
+    MMSYSERR_NOTSUPPORTED
 }
 
 // ---- MIDI input ----------------------------------------------------------------------------
@@ -1562,6 +1768,245 @@ extern "win64" fn midiInMessage(h: u64, _message: u32, _a: u64, _b: u64) -> u32 
     }
 }
 
+extern "win64" fn midiInGetID(h: u64, id: *mut u32) -> u32 {
+    if midi_in(h).is_none() {
+        return MMSYSERR_INVALHANDLE;
+    }
+    if id.is_null() {
+        return MMSYSERR_INVALPARAM;
+    }
+    // SAFETY: the caller's out pointer.
+    unsafe { *id = 0 };
+    MMSYSERR_NOERROR
+}
+
+extern "win64" fn midiConnect(_h: u64, _target: u64, _reserved: u64) -> u32 {
+    MMSYSERR_NOTSUPPORTED
+}
+
+extern "win64" fn midiDisconnect(_h: u64, _target: u64, _reserved: u64) -> u32 {
+    MMSYSERR_NOTSUPPORTED
+}
+
+// ---- auxiliary and joystick devices ---------------------------------------------------------
+//
+// There is no auxiliary output device; the legacy joystick API reports two
+// device slots and maps connected XInput gamepad nodes to JOYINFOEX.
+
+const JOYERR_PARMS: u32 = 165;
+const JOYERR_NOCANDO: u32 = 166;
+const JOYERR_UNPLUGGED: u32 = 167;
+const JOY_RETURNALL: u32 = 0xFF;
+const JOY_POVCENTERED: u32 = 0xFFFF;
+
+extern "win64" fn auxGetNumDevs() -> u32 {
+    0
+}
+extern "win64" fn auxGetDevCapsA(_id: u64, _caps: *mut u8, _size: u32) -> u32 {
+    MMSYSERR_BADDEVICEID
+}
+extern "win64" fn auxGetDevCapsW(_id: u64, _caps: *mut u8, _size: u32) -> u32 {
+    MMSYSERR_BADDEVICEID
+}
+extern "win64" fn auxGetVolume(_id: u32, _volume: *mut u32) -> u32 {
+    MMSYSERR_BADDEVICEID
+}
+extern "win64" fn auxSetVolume(_id: u32, _volume: u32) -> u32 {
+    MMSYSERR_BADDEVICEID
+}
+extern "win64" fn auxOutMessage(_id: u32, _msg: u32, _a: u64, _b: u64) -> u32 {
+    MMSYSERR_BADDEVICEID
+}
+
+extern "win64" fn joyGetNumDevs() -> u32 {
+    2
+}
+
+/// JOYINFOEX (52 bytes) from an XInput gamepad: axes 0..65535 around the
+/// centre, triggers in Z, the right stick in R/U and the D-pad in POV.
+fn fill_joyinfoex(out: *mut u8, g: &crate::xinput::XInputGamepad) {
+    let axis = |v: i16| ((v as i32 + 32768).clamp(0, 65535)) as u32;
+    let ly = 65535 - axis(g.sThumbLY);
+    let buttons = ((g.wButtons & 0x1000 != 0) as u32) // A -> 1
+        | (((g.wButtons & 0x2000 != 0) as u32) << 1) // B -> 2
+        | (((g.wButtons & 0x4000 != 0) as u32) << 2) // X -> 3
+        | (((g.wButtons & 0x8000 != 0) as u32) << 3) // Y -> 4
+        | (((g.wButtons & 0x0100 != 0) as u32) << 4) // LB -> 5
+        | (((g.wButtons & 0x0200 != 0) as u32) << 5) // RB -> 6
+        | (((g.wButtons & 0x0020 != 0) as u32) << 6) // Back -> 7
+        | (((g.wButtons & 0x0010 != 0) as u32) << 7) // Start -> 8
+        | (((g.wButtons & 0x0040 != 0) as u32) << 8) // LThumb -> 9
+        | (((g.wButtons & 0x0080 != 0) as u32) << 9); // RThumb -> 10
+    let dpad = g.wButtons & 0x000F;
+    let up = dpad & 1 != 0;
+    let down = dpad & 2 != 0;
+    let left = dpad & 4 != 0;
+    let right = dpad & 8 != 0;
+    let pov = match (up, down, left, right) {
+        (true, false, false, true) => 4500,
+        (true, false, true, false) => 31500,
+        (false, true, false, true) => 13500,
+        (false, true, true, false) => 22500,
+        (true, false, false, false) => 0,
+        (false, true, false, false) => 18000,
+        (false, false, true, false) => 27000,
+        (false, false, false, true) => 9000,
+        _ => JOY_POVCENTERED,
+    };
+    let button_number = if buttons != 0 { (buttons.trailing_zeros() + 1) as u32 } else { 0 };
+    // SAFETY: JOYINFOEX fields are twelve DWORDs after dwSize.
+    unsafe {
+        core::ptr::write_unaligned(out.add(8) as *mut u32, axis(g.sThumbLX));
+        core::ptr::write_unaligned(out.add(12) as *mut u32, ly);
+        core::ptr::write_unaligned(out.add(16) as *mut u32, (g.bRightTrigger as u32) * 257);
+        core::ptr::write_unaligned(out.add(20) as *mut u32, axis(g.sThumbRX));
+        core::ptr::write_unaligned(out.add(24) as *mut u32, 65535 - axis(g.sThumbRY));
+        core::ptr::write_unaligned(out.add(28) as *mut u32, 0);
+        core::ptr::write_unaligned(out.add(32) as *mut u32, buttons);
+        core::ptr::write_unaligned(out.add(36) as *mut u32, button_number);
+        core::ptr::write_unaligned(out.add(40) as *mut u32, pov);
+        core::ptr::write_unaligned(out.add(44) as *mut u32, 0);
+        core::ptr::write_unaligned(out.add(48) as *mut u32, 0);
+    }
+}
+
+extern "win64" fn joyGetPosEx(id: u32, out: *mut u8) -> u32 {
+    if id >= 2 || out.is_null() {
+        return JOYERR_PARMS;
+    }
+    // SAFETY: JOYINFOEX starts with dwSize.
+    let size = unsafe { core::ptr::read_unaligned(out as *const u32) };
+    if size != 52 {
+        return JOYERR_PARMS;
+    }
+    let Some(g) = crate::xinput::connected_buttons(id) else { return JOYERR_UNPLUGGED };
+    fill_joyinfoex(out, &g);
+    let _ = JOY_RETURNALL;
+    MMSYSERR_NOERROR
+}
+
+extern "win64" fn joyGetPos(id: u32, out: *mut u8) -> u32 {
+    if id >= 2 || out.is_null() {
+        return JOYERR_PARMS;
+    }
+    let Some(g) = crate::xinput::connected_buttons(id) else { return JOYERR_UNPLUGGED };
+    let axis = |v: i16| ((v as i32 + 32768).clamp(0, 65535)) as u32;
+    let buttons = ((g.wButtons & 0x1000 != 0) as u32)
+        | (((g.wButtons & 0x2000 != 0) as u32) << 1)
+        | (((g.wButtons & 0x4000 != 0) as u32) << 2)
+        | (((g.wButtons & 0x8000 != 0) as u32) << 3);
+    // SAFETY: JOYINFO (16 bytes).
+    unsafe {
+        core::ptr::write_unaligned(out as *mut u32, axis(g.sThumbLX));
+        core::ptr::write_unaligned(out.add(4) as *mut u32, 65535 - axis(g.sThumbLY));
+        core::ptr::write_unaligned(out.add(8) as *mut u32, (g.bRightTrigger as u32) * 257);
+        core::ptr::write_unaligned(out.add(12) as *mut u32, buttons);
+    }
+    MMSYSERR_NOERROR
+}
+
+/// JOYCAPSA / JOYCAPSW: 19 axes and buttons fields, the name and key names.
+extern "win64" fn joy_get_caps(id: u64, caps: *mut u8, size: u32, wide: bool) -> u32 {
+    if id >= 2 || caps.is_null() {
+        return JOYERR_PARMS;
+    }
+    let total = if wide { 728usize } else { 404usize };
+    if (size as usize) < total {
+        return JOYERR_PARMS;
+    }
+    if crate::xinput::connected_buttons(id as u32).is_none() {
+        return JOYERR_UNPLUGGED;
+    }
+    let mut b = [0u8; 728];
+    // wMid, wPid
+    b[0..2].copy_from_slice(&0x045Eu16.to_le_bytes());
+    b[2..4].copy_from_slice(&0x028Eu16.to_le_bytes());
+    let name = "FerNT Gamepad";
+    let name_at = 4usize;
+    let name_chars = 32usize;
+    if wide {
+        for (i, u) in name.encode_utf16().take(name_chars - 1).enumerate() {
+            b[name_at + i * 2..name_at + i * 2 + 2].copy_from_slice(&u.to_le_bytes());
+        }
+    } else {
+        for (i, c) in name.bytes().take(name_chars - 1).enumerate() {
+            b[name_at + i] = c;
+        }
+    }
+    let fields = name_at + if wide { name_chars * 2 } else { name_chars };
+    let mut put = |index: usize, v: u32| {
+        let at = fields + index * 4;
+        b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    };
+    put(0, 0); // wXmin
+    put(1, 65535); // wXmax
+    put(2, 0);
+    put(3, 65535);
+    put(4, 0); // Z
+    put(5, 65535);
+    put(6, 10); // buttons
+    put(7, 1); // period min
+    put(8, 1000);
+    put(9, 0); // R
+    put(10, 65535);
+    put(11, 0); // U
+    put(12, 65535);
+    put(13, 0); // V
+    put(14, 65535);
+    put(15, 0x7F); // JOYCAPS_HASZ..POV4DIR
+    put(16, 6); // max axes
+    put(17, 5); // axes
+    put(18, 32); // max buttons
+                 // SAFETY: the caller's JOYCAPS of at least total bytes.
+    unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), caps, total) };
+    MMSYSERR_NOERROR
+}
+
+extern "win64" fn joyGetDevCapsA(id: u64, caps: *mut u8, size: u32) -> u32 {
+    joy_get_caps(id, caps, size, false)
+}
+extern "win64" fn joyGetDevCapsW(id: u64, caps: *mut u8, size: u32) -> u32 {
+    joy_get_caps(id, caps, size, true)
+}
+
+static JOY_THRESHOLD: Mutex<[u32; 2]> = Mutex::new([50, 50]);
+
+extern "win64" fn joyGetThreshold(id: u32, out: *mut u32) -> u32 {
+    if id >= 2 || out.is_null() {
+        return JOYERR_PARMS;
+    }
+    // SAFETY: the caller's out pointer.
+    unsafe { *out = JOY_THRESHOLD.lock().unwrap()[id as usize] };
+    MMSYSERR_NOERROR
+}
+
+extern "win64" fn joySetThreshold(id: u32, value: u32) -> u32 {
+    if id >= 2 {
+        return JOYERR_PARMS;
+    }
+    JOY_THRESHOLD.lock().unwrap()[id as usize] = value;
+    MMSYSERR_NOERROR
+}
+
+extern "win64" fn joySetCapture(_hwnd: u64, id: u32, _period: u32, _changed: i32) -> u32 {
+    if id >= 2 {
+        return JOYERR_PARMS;
+    }
+    JOYERR_NOCANDO
+}
+
+extern "win64" fn joyReleaseCapture(id: u32) -> u32 {
+    if id >= 2 {
+        JOYERR_PARMS
+    } else {
+        JOYERR_NOCANDO
+    }
+}
+
+extern "win64" fn joyConfigChanged(_flags: u32) -> u32 {
+    MMSYSERR_NOERROR
+}
+
 // ---- error texts ---------------------------------------------------------------------------
 
 fn mm_error_text(code: u32) -> Option<&'static str> {
@@ -1628,14 +2073,88 @@ extern "win64" fn midiInGetErrorTextW(code: u32, out: *mut u8, chars: u32) -> u3
     error_text(code, out, chars, true)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn midi_status_lengths() {
+        assert_eq!(midi_length(0x90), Some(2)); // note on
+        assert_eq!(midi_length(0xC0), Some(1)); // program change
+        assert_eq!(midi_length(0xF0), None); // sysex start
+        assert_eq!(midi_length(0xF8), Some(0));
+    }
+
+    #[test]
+    fn wav_parser_accepts_pcm_and_extensible() {
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36u32 + 8).to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+        wav.extend_from_slice(&22050u32.to_le_bytes());
+        wav.extend_from_slice(&44100u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&8u32.to_le_bytes());
+        for i in 0..4u16 {
+            wav.extend_from_slice(&(i * 100).to_le_bytes());
+        }
+        let parsed = play::parse_wav(&wav).expect("PCM WAV parses");
+        assert_eq!(parsed.format.rate, 22050);
+        assert_eq!(parsed.format.channels, 1);
+        assert_eq!(parsed.format.bits, 16);
+        assert_eq!(parsed.data.len(), 8);
+        assert!(play::parse_wav(&wav[..20]).is_none());
+        wav[0] = b'X';
+        assert!(play::parse_wav(&wav).is_none());
+    }
+
+    #[test]
+    fn joyinfoex_maps_axes_and_pov() {
+        let g = crate::xinput::XInputGamepad {
+            wButtons: 0x1000 | 0x0008 | 0x8000, // A + D-pad right + Y
+            bLeftTrigger: 0,
+            bRightTrigger: 255,
+            sThumbLX: 0,
+            sThumbLY: 32767,
+            sThumbRX: -32768,
+            sThumbRY: 0,
+        };
+        let mut out = [0u8; 52];
+        fill_joyinfoex(out.as_mut_ptr(), &g);
+        let rd = |off: usize| u32::from_le_bytes(out[off..off + 4].try_into().unwrap());
+        assert_eq!(rd(8), 32768); // centered X
+        assert_eq!(rd(12), 0); // Y top
+        assert_eq!(rd(16), 255 * 257); // Z from right trigger
+        assert_eq!(rd(20), 0); // R minimum
+        assert_eq!(rd(24), 32767); // U center (65535 - 32768)
+        assert_eq!(rd(32), 0b1001);
+        assert_eq!(rd(36), 1); // lowest button number
+        assert_eq!(rd(40), 9000); // POV right
+    }
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     let mut e = mixer::exports();
     e.extend(export_table![
         timeGetTime,
+        timeGetSystemTime,
+        timeGetDevCaps,
         timeBeginPeriod,
         timeEndPeriod,
-        timeGetDevCaps,
+        timeSetEvent,
+        timeKillEvent,
+        mmsystemGetVersion,
+        PlaySound,
+        PlaySoundA,
         PlaySoundW,
+        sndPlaySoundA,
+        sndPlaySoundW,
         waveOutGetNumDevs,
         waveOutGetDevCapsA,
         waveOutGetDevCapsW,
@@ -1651,6 +2170,11 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         waveOutGetID,
         waveOutGetVolume,
         waveOutSetVolume,
+        waveOutBreakLoop,
+        waveOutGetPitch,
+        waveOutSetPitch,
+        waveOutGetPlaybackRate,
+        waveOutSetPlaybackRate,
         waveOutMessage,
         waveOutGetErrorTextA,
         waveOutGetErrorTextW,
@@ -1666,6 +2190,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         waveInStop,
         waveInReset,
         waveInGetPosition,
+        waveInGetID,
         waveInMessage,
         waveInGetErrorTextA,
         waveInGetErrorTextW,
@@ -1680,6 +2205,13 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         midiOutUnprepareHeader,
         midiOutReset,
         midiOutMessage,
+        midiOutGetID,
+        midiOutGetVolume,
+        midiOutSetVolume,
+        midiOutCachePatches,
+        midiOutCacheDrumPatches,
+        midiConnect,
+        midiDisconnect,
         midiOutGetErrorTextA,
         midiOutGetErrorTextW,
         midiInGetNumDevs,
@@ -1694,8 +2226,25 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         midiInStop,
         midiInReset,
         midiInMessage,
+        midiInGetID,
         midiInGetErrorTextA,
         midiInGetErrorTextW,
+        auxGetNumDevs,
+        auxGetDevCapsA,
+        auxGetDevCapsW,
+        auxGetVolume,
+        auxSetVolume,
+        auxOutMessage,
+        joyGetNumDevs,
+        joyGetPos,
+        joyGetPosEx,
+        joyGetDevCapsA,
+        joyGetDevCapsW,
+        joyGetThreshold,
+        joySetThreshold,
+        joySetCapture,
+        joyReleaseCapture,
+        joyConfigChanged,
     ]);
     e
 }

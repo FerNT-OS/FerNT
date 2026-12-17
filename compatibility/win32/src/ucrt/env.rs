@@ -264,6 +264,7 @@ extern "win64" fn getenv_s(need: *mut usize, buf: *mut u8, cap: usize, name: *co
         return 0;
     }
     if text.len() >= cap {
+        set_errno(ERANGE);
         return ERANGE;
     }
     // SAFETY: text.len() + 1 <= cap, with ENV held throughout the copy.
@@ -453,6 +454,92 @@ extern "win64" fn _wgetdcwd(drive: i32, buf: *mut u16, max: i32) -> *mut u16 {
     core::ptr::null_mut()
 }
 
+extern "win64" fn _wgetenv_s(need: *mut usize, buf: *mut u16, cap: usize, name: *const u16) -> i32 {
+    validate!(!need.is_null(), EINVAL, EINVAL);
+    // SAFETY: validated required-length output.
+    unsafe { *need = 0 };
+    validate!(!buf.is_null() || cap == 0, EINVAL, EINVAL);
+    if !buf.is_null() && cap > 0 {
+        // SAFETY: caller's nonempty buffer.
+        unsafe { *buf = 0 };
+    }
+    validate!(!name.is_null(), EINVAL, EINVAL);
+    // SAFETY: NUL-terminated environment name.
+    let name = unsafe { wstr(name) };
+    validate!(name.len() < MAX_ENV, EINVAL, EINVAL);
+    let mut env = ENV.lock().unwrap();
+    ensure(&mut env, true);
+    let value = env.wide.as_ref().and_then(|t| t.iter().find(|e| eq_ci(name_of(&e.text), name)));
+    let Some(value) = value else { return 0 };
+    let text = &value.text[name.len() + 1..];
+    // SAFETY: validated output.
+    unsafe { *need = text.len() + 1 };
+    if buf.is_null() {
+        return 0;
+    }
+    if text.len() >= cap {
+        set_errno(ERANGE);
+        return ERANGE;
+    }
+    // SAFETY: text.len() + 1 <= cap, with ENV locked across the copy.
+    unsafe {
+        core::ptr::copy_nonoverlapping(text.as_ptr(), buf, text.len());
+        *buf.add(text.len()) = 0;
+    }
+    0
+}
+
+extern "win64" fn _getdcwd(drive: i32, buf: *mut u8, max: i32) -> *mut u8 {
+    if !(0..=26).contains(&drive) {
+        ptd().doserrno = 15;
+        set_errno(EACCES);
+        invalid_parameter();
+        return core::ptr::null_mut();
+    }
+    let w = _wgetdcwd(drive, core::ptr::null_mut(), 0);
+    if w.is_null() {
+        return core::ptr::null_mut();
+    }
+    // SAFETY: the allocated NUL-terminated result.
+    let text = narrow(unsafe { wstr(w) });
+    crt_free(w as *mut u8);
+    if buf.is_null() {
+        let size = (text.len() + 1).max(max.max(0) as usize);
+        let p = crt_malloc(size);
+        if p.is_null() {
+            set_errno(ENOMEM);
+            return p;
+        }
+        // SAFETY: fresh block of at least len + 1 bytes.
+        unsafe {
+            core::ptr::copy_nonoverlapping(text.as_ptr(), p, text.len());
+            *p.add(text.len()) = 0;
+        }
+        return p;
+    }
+    validate!(max > 0, EINVAL, core::ptr::null_mut());
+    if text.len() >= max as usize {
+        set_errno(ERANGE);
+        return core::ptr::null_mut();
+    }
+    // SAFETY: caller's buffer of max bytes.
+    unsafe {
+        core::ptr::copy_nonoverlapping(text.as_ptr(), buf, text.len());
+        *buf.add(text.len()) = 0;
+    }
+    buf
+}
+
+extern "win64" fn __dcrt_get_wide_environment_from_os() -> u64 {
+    init(true);
+    environ_ptr(true)
+}
+
+extern "win64" fn __dcrt_initial_narrow_environment() -> u64 {
+    init(false);
+    environ_ptr(false)
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         getenv,
@@ -468,6 +555,10 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         _wgetcwd,
         _getcwd,
         _wgetdcwd,
+        _getdcwd,
         getenv_s,
+        _wgetenv_s,
+        __dcrt_get_wide_environment_from_os,
+        __dcrt_initial_narrow_environment,
     ]
 }

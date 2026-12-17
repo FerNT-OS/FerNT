@@ -102,8 +102,8 @@ pub fn read_name(msg: &[u8], mut off: usize) -> Result<(String, usize), DnsError
             3 => {
                 let lo = *msg.get(off + 1).ok_or(DnsError::Truncated)? as usize;
                 let target = ((len & 0x3F) << 8) | lo;
-                // Pointers must go backwards: no loops, no forward references.
-                if target >= off || jumps >= MAX_POINTERS {
+                // Bound pointer target and hop count so loops terminate cleanly.
+                if target >= msg.len() || target == off || jumps >= MAX_POINTERS {
                     return Err(DnsError::BadPointer);
                 }
                 jumps += 1;
@@ -249,7 +249,7 @@ pub fn chase(qname: &str, answers: &[Record]) -> Result<Option<Answer>, DnsError
             let t = addrs.iter().map(|a| a.1).min().unwrap_or(0).min(ttl);
             return Ok(Some(Answer { canonical: name, addrs: addrs.into_iter().map(|a| a.0).collect(), ttl: t }));
         }
-        let next = answers.iter().find(|r| r.name == name).and_then(|r| match &r.data {
+        let next = answers.iter().filter(|r| r.name == name).find_map(|r| match &r.data {
             Data::Cname(c) => Some((c.clone(), r.ttl)),
             _ => None,
         });

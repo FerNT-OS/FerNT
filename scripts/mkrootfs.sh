@@ -12,9 +12,13 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 STAGE="$(mktemp -d /tmp/fernt-rootfs.XXXXXX)"
 trap 'rm -rf "$STAGE"' EXIT
 R="$STAGE/root"
-mkdir -p "$R/Program Files" "$R"/{Boot,Device,Temp,Volumes,Windows,ProgramData/FerNT/System,ProgramData/FerNT/Logs,ProgramData/FerNT/Run,ProgramData/FerNT/Registry,Users/user,fernt-seed,FerNT/System32,FerNT/Share/Applications,FerNT/Share/Wallpapers}
+mkdir -p "$R/Program Files" "$R"/{Boot,Device,Temp,Volumes,Windows,ProgramData/FerNT/System,ProgramData/FerNT/Logs,ProgramData/FerNT/Run,ProgramData/FerNT/Registry,Users/user,fernt-seed,FerNT/System32,FerNT/Share/Applications,FerNT/Share/Icons,FerNT/Share/Wallpapers}
 chmod 1777 "$R/Temp"
 chmod 0755 "$R"/{Boot,Device,Volumes,Windows,"Program Files",ProgramData,ProgramData/FerNT,ProgramData/FerNT/System,ProgramData/FerNT/Logs,ProgramData/FerNT/Run,ProgramData/FerNT/Registry,Users,fernt-seed,FerNT,FerNT/System32,FerNT/Share,FerNT/Share/Applications,FerNT/Share/Wallpapers}
+# Application icons for .app entries and .lnk shortcuts.
+python3 "$HERE/gen-icons.py" "$R/FerNT/Share/Icons" >/dev/null
+chmod 0755 "$R/FerNT/Share/Icons"
+chmod 0644 "$R/FerNT/Share/Icons/"*.ico
 # The system version (VERSION, raised by scripts/release.ps1) and where
 # installed systems look for updates.
 VERSION="$(tr -d ' \r\n' < "$HERE/../VERSION" 2>/dev/null || true)"
@@ -103,16 +107,16 @@ app() { # file name exec icon comment [handles]
 }
 app 10-terminal "AXIS Terminal" /FerNT/System32/terminal terminal "Run commands in the AXIS shell"
 app 20-files "Files" /FerNT/System32/files files "Browse and manage files on every mounted volume"
-app 25-appstore "App Installer" /FerNT/System32/appstore apps "Download and install applications (Zen Browser)"
-app 30-sysinfo "System Information" /FerNT/System32/sysinfo info "Version, processor, memory, volumes and processes"
-app 40-taskmgr "Task Manager" /FerNT/System32/taskmgr info "Processes, CPU, memory, disk and network performance"
-app 50-settings "Settings" /FerNT/System32/settings info "Configure appearance, keyboard, time and networking"
-app 55-edit "Text Editor" /FerNT/System32/edit text "Edit text, source files and AXIS scripts" "text,source,ax"
-app 60-textedit "Text Editor (Win32)" "/Program Files/Apps/textedit.exe" info "Edit UTF-8 text with the Win32 application"
-app 70-diskutil "Disk Utility" "/Program Files/Apps/diskutil.exe" info "Mounted volumes and directory usage"
-app 80-devmgr "Device Manager" "/Program Files/Apps/devmgr.exe" info "Devices reported by FerNT"
-app 90-netcenter "Network Center" "/Program Files/Apps/netcenter.exe" info "Network adapters, traffic, ping and DNS"
-app 99-filedialogs "File Dialog Tests" "/Program Files/WinTests/filedialogs.exe" info "Interactive WinAPI dialog regression (test images only)"
+app 25-appstore "App Installer" /FerNT/System32/appstore appstore "Download and install applications (Zen Browser)"
+app 30-sysinfo "System Information" /FerNT/System32/sysinfo sysinfo "Version, processor, memory, volumes and processes"
+app 40-taskmgr "Task Manager" /FerNT/System32/taskmgr taskmgr "Processes, CPU, memory, disk and network performance"
+app 50-settings "Settings" /FerNT/System32/settings settings "Configure appearance, keyboard, time and networking"
+app 55-edit "Text Editor" /FerNT/System32/edit textedit "Edit text, source files and AXIS scripts" "text,source,ax"
+app 60-textedit "Text Editor (Win32)" "/Program Files/Apps/textedit.exe" textedit "Edit UTF-8 text with the Win32 application"
+app 70-diskutil "Disk Utility" "/Program Files/Apps/diskutil.exe" diskutil "Mounted volumes and directory usage"
+app 80-devmgr "Device Manager" "/Program Files/Apps/devmgr.exe" devmgr "Devices reported by FerNT"
+app 90-netcenter "Network Center" "/Program Files/Apps/netcenter.exe" netcenter "Network adapters, traffic, ping and DNS"
+app 99-filedialogs "File Dialog Tests" "/Program Files/WinTests/filedialogs.exe" program "Interactive WinAPI dialog regression (test images only)"
 if [ -f "$R/Program Files/Zen/zen.exe" ] && [ -f "$R/FerNT/System32/zen" ]; then
     app 95-zen "Zen Browser" /FerNT/System32/zen zen "Browse the web with Zen (default browser)"
     printf '/FerNT/System32/zen\n' > "$R/ProgramData/FerNT/default-browser"
@@ -123,14 +127,13 @@ find "$R/FerNT/Share/Applications" -type f -exec chmod 0644 {} +
 # The home of the desktop user (uid 1000): a few documents to look at.
 mkdir -p "$R/Users/user/Documents" "$R/Users/user/Scripts" "$R/Users/user/Desktop"
 if [ "$MODE" = live ]; then
-    app 05-setup "Install FerNT" /FerNT/System32/setup apps "Install FerNT on a disk of this computer"
+    app 05-setup "Install FerNT" /FerNT/System32/setup setup "Install FerNT on a disk of this computer"
     printf 'fernt-live\n' > "$R/ProgramData/FerNT/System/hostname"
 fi
-for shortcut in 05-setup 10-terminal 20-files 25-appstore 95-zen; do
-    if [ -f "$R/FerNT/Share/Applications/$shortcut.app" ]; then
-        cp "$R/FerNT/Share/Applications/$shortcut.app" "$R/Users/user/Desktop/"
-    fi
-done
+mkdir -p "$R/ProgramData/Microsoft/Windows/Start Menu/Programs"
+python3 "$HERE/gen-shortcuts.py" --root "$R" --desktop "$R/Users/user/Desktop" --start-menu "$R/ProgramData/Microsoft/Windows/Start Menu/Programs" >/dev/null
+find "$R/Users/user/Desktop" "$R/ProgramData/Microsoft/Windows/Start Menu" -type f -name '*.lnk' -exec chmod 0644 {} +
+chmod 0755 "$R/ProgramData/Microsoft" "$R/ProgramData/Microsoft/Windows" "$R/ProgramData/Microsoft/Windows/Start Menu" "$R/ProgramData/Microsoft/Windows/Start Menu/Programs"
 cat > "$R/Users/user/Documents/Welcome.txt" <<'EOF'
 Welcome to FerNT.
 

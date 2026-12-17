@@ -29,6 +29,18 @@ holds each Windows thread's TEB and is switched by the kernel. FS remains
 available to the FerNT runtime. Supported exceptions may resume through a
 registered vectored handler; unhandled faults terminate the FerNT process.
 
+Native Windows synchronization: events, mutants, semaphores and waitable
+timers are first-class kernel objects (`kernel/src/win.rs`, syscalls
+115-118), not user-space emulation over futexes. Winrun's Win32 handles wrap
+kernel handles; WaitForSingleObject/WaitForMultipleObjects/WaitOnAddress
+style waits on these objects use the kernel wait queues, Windows auto-reset,
+recursion, wait-all and timer-deadline semantics, and an owning thread's
+exit abandons its mutants (`WAIT_ABANDONED`). Kernel objects also travel
+between processes in inherited handles and `DuplicateHandle`, so cross-process
+events and mutants wake waiters directly instead of polling shared memory.
+Waits mixing native objects with process-local objects (threads, processes,
+files) keep a bounded polling fallback for the non-native part.
+
 The built-in Win32 modules are real PE32+ forwarder DLLs in
 `C:\FerNT\System32` (`/FerNT/System32`). Each wrapper exports the module's
 public names and ordinals and forwards them to a hidden width-agnostic
@@ -51,7 +63,7 @@ from the same export scan used by `winparity.py`.
 | iphlpapi | GetAdaptersInfo, GetIfTable, GetNetworkParams and synchronous ICMP echo, backed by FerNT interface counters/configuration, DNS and PingSocket |
 | version | GetFileVersionInfoSizeW/GetFileVersionInfoW read actual PE RT_VERSION data; VerQueryValueW returns checked fixed, string and translation values |
 | kernel32 synchronization | Shared/exclusive SRW locks, serialized InitOnceExecuteOnce with failure retry, condition variables with lock reacquisition, aligned 32-bit WaitOnAddress and wake operations |
-| kernel32 waitable timers | Manual/automatic reset, relative/absolute deadlines, periodic timers, cancellation and object waits, using FerNT clocks/futexes |
+| kernel32 waitable timers | Manual/automatic reset, relative/absolute deadlines, periodic timers, cancellation and object waits, backed by native kernel waitable timer objects |
 | kernel32 / psapi | K32EnumProcessModules/Ex and EnumProcessModules/Ex report actual modules of the current process with byte-capacity checks |
 | advapi32 / security-base | SID construction/copy/equality, common well-known SIDs, bounded ACL/ACE building and validation, absolute security-descriptor setters and absolute/self-relative getters; query-only process identity tokens |
 | kernel32 / ntdll exception callbacks | Vectored hardware exceptions and continue handlers, top-level filter and continuable RaiseException; real Win64 CONTEXT integer/control/x87/SSE state over native CPU fault delivery |
@@ -76,6 +88,63 @@ Impersonation, Windows privileges, token mutation and sandbox enforcement
 are not implemented. Custom security descriptors/inheritable handles in
 Win32 file/directory/thread/event/mutex/semaphore creation fail explicitly;
 default attributes with a null descriptor and no inheritance are accepted.
+
+### Kernel driver services (foundation)
+
+Windows `.sys` kernel drivers are PE32+ x86-64 images with subsystem
+`IMAGE_SUBSYSTEM_NATIVE` (1). FerNT validates those images (machine type,
+subsystem, executable image flag, non-zero entry point in an executable
+section, W^X sections, only DIR64 relocations, import table, no
+delay-imports), maps and relocates them in `winrun` with the Windows x64
+`DRIVER_OBJECT`/`DEVICE_OBJECT`/`IRP` layouts, resolves their imports only
+against an explicit shim table, and calls `DriverEntry(DriverObject,
+RegistryPath)` on a dedicated Windows ABI stack. The shims are the small
+set `DbgPrint`, `DbgPrintEx`, `IoCreateDevice`, `IoDeleteDevice`,
+`IoCallDriver`, `IofCompleteRequest`, `IoCreateSymbolicLink`,
+`IoDeleteSymbolicLink`, `ExAllocatePoolWithTag`, `ExAllocatePool2`,
+`ExFreePool`, `ExFreePoolWithTag`, `RtlZeroMemory`, `RtlCopyMemory`,
+`RtlMoveMemory`, `RtlFillMemory`, `RtlInitUnicodeString`,
+`RtlInitAnsiString` and `KeGetCurrentIrql` from `ntoskrnl.exe`. Device
+objects, extensions, symbolic links, pool memory and synchronous
+`IRP_MJ_DEVICE_CONTROL` dispatch exist only in the `winrun` driver host;
+pool allocations are zeroed page mappings (pool type and tag ignored) and
+asynchronous IRP completion is not supported. They do not create real
+kernel devices, attach hardware or run at ring 0.
+Real `ntoskrnl` exports outside that list fail with an explicit missing
+import, and WDF/KMDF imports report unsupported before any driver code runs.
+The SCM stores `SERVICE_KERNEL_DRIVER` services in
+`HKLM\SYSTEM\CurrentControlSet\Services\<name>` with `ImagePath`,
+`Type`, `Start`, `ErrorControl` and `DisplayName`; starting/stopping one
+requires the administrator token's `SeLoadDriverPrivilege` and calls
+`DriverEntry`/`DriverUnload`. A real driver that needs unsupported kernel
+APIs, hardware, interrupts, DMA, kernel threads or asynchronous I/O is
+rejected or fails honestly; this is a foundation, not full Windows kernel
+driver compatibility.
+
+User-mode access uses the same in-memory namespace. `IoCreateDevice` records
+named devices and `IoCreateSymbolicLink` normalizes `\DosDevices\Name`,
+`\??\Name`, `\\.\Name` and `\Device\Name` forms. `CreateFileW`/`CreateFileA`
+opens a loaded driver's device through `\\.\Link` or
+`\\?\GLOBALROOT\Device\Name` with `OPEN_EXISTING` (other dispositions fail
+with `ERROR_INVALID_PARAMETER`, `DELETE` access with `ERROR_ACCESS_DENIED`).
+A missing device reports `ERROR_FILE_NOT_FOUND`; a loaded but unstarted
+driver reports `ERROR_SERVICE_NOT_ACTIVE`. `DeviceIoControl` sends one
+synchronous `METHOD_BUFFERED` `IRP_MJ_DEVICE_CONTROL` to the driver's first
+device, validates committed caller input/output/returned/overlapped ranges,
+copies input and output bytes, sets `lpBytesReturned`, completes a supplied
+`OVERLAPPED` synchronously and maps driver NTSTATUS failures to Win32 errors.
+`ReadFile`/`WriteFile` on driver handles fail with `ERROR_INVALID_FUNCTION`
+(`ERROR_ACCESS_DENIED` without the matching access), `GetFileType` reports
+`FILE_TYPE_CHAR`, waits treat the handle as ready and `CloseHandle` releases
+it. There is no `IRP_MJ_READ`/`IRP_MJ_WRITE` dispatch, asynchronous completion
+queue, device open/close dispatch, buffered/direct/neither I/O method
+selection or cross-driver dispatch beyond the first device.
+`QueryServiceConfigW` and `QueryServiceConfigA` return the registry-backed
+`QUERY_SERVICE_CONFIG`
+layout (64 bytes fixed on x64, 36 on 32-bit) with
+`ERROR_INSUFFICIENT_BUFFER` and the required size; `QueryServiceConfig2W`/
+`QueryServiceConfig2A` and service descriptions are not implemented.
+`EnumServicesStatusExW`/`EnumServicesStatusExA` enumerate the service list.
 
 ## Software GDI surfaces
 
@@ -257,14 +326,15 @@ Imports outside the implemented surface fail, and arbitrary application
 installers are unsupported. Anonymous memory is demand-zero;
 PAGE_NOACCESS currently has a read-only backing mapping (see `mem.rs`).
 File sharing and named synchronization lookup tables remain local to one
-winrun process. ANSI strings are UTF-8 with Latin-1 fallback, not a full
+winrun process (the underlying event and mutant objects are native kernel
+objects and can be inherited or duplicated between processes). ANSI strings are UTF-8 with Latin-1 fallback, not a full
 Windows code-page implementation.
 
 CreateProcess can inherit explicitly selected events, shared page-file
 sections and connected pipes; DuplicateHandle transfers these objects
-between Windows processes. File, mutex and semaphore inheritance is not
-implemented. Shared events use shared memory and kernel futexes keyed by
-the shared object, so a signal in one process wakes a waiter in another.
+between Windows processes. File and semaphore inheritance is not
+implemented. Events and mutants are native kernel objects, so a signal in
+one process wakes a waiter in another through the kernel wait queue.
 Gecko's Windows sandbox broker remains disabled through Mozilla's environment
 switches (restricted tokens, job objects and suspended-process patching are
 unsupported). The installed Zen launcher now enables remote content processes

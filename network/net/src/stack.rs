@@ -313,6 +313,8 @@ pub struct Stack {
     secret: u64,
     now: u64,
     tx: VecDeque<(usize, Vec<u8>)>,
+    /// Frame buffers handed back by the transmitter, reused by output.
+    tx_pool: Vec<Vec<u8>>,
     /// IP packets to ourselves: (buffer, offset of the packet in it).
     loopback: VecDeque<(Vec<u8>, usize)>,
     /// Inside `receive_burst`: TCP output waits for the end of the burst.
@@ -351,6 +353,7 @@ impl Stack {
             secret: seed.rotate_left(17) ^ 0x9E37_79B9_7F4A_7C15,
             now: 0,
             tx: VecDeque::new(),
+            tx_pool: Vec::new(),
             loopback: VecDeque::new(),
             in_burst: false,
             tcp_hint: None,
@@ -429,6 +432,17 @@ impl Stack {
         self.tx.drain(..).collect()
     }
 
+    /// Returns transmitted frame buffers for reuse by later output: one
+    /// heap allocation per burst instead of one per segment (the kernel
+    /// heap lock runs with interrupts off).
+    pub fn recycle_tx(&mut self, frames: impl IntoIterator<Item = Vec<u8>>) {
+        for f in frames {
+            if self.tx_pool.len() < 1024 && f.capacity() <= 65_536 {
+                self.tx_pool.push(f);
+            }
+        }
+    }
+
     /// Whether any socket or query changed state since the last call
     /// (waiters should re-check).
     pub fn take_changed(&mut self) -> bool {
@@ -489,7 +503,9 @@ impl Stack {
                 i.link_up = up;
                 // Reacquire configuration after a link change: Wi-Fi may have
                 // rejoined a different network while the old lease is valid.
-                restart = up && i.dhcp.is_some();
+                // An interface configured for DHCP restarts even when its
+                // client was dropped, so a lost lease is rediscovered.
+                restart = up && (i.dhcp.is_some() || i.method == ConfigMethod::Dhcp);
                 if up {
                     i.arp.flush();
                 }
@@ -930,7 +946,12 @@ impl Stack {
         let broadcast = h.dst.is_broadcast() || subnet_broadcast;
         let to_us = self.is_local(h.dst) && (iface == 0 || !h.dst.is_loopback());
         // While unconfigured, DHCP replies may be unicast to the offered address.
-        let dhcp_unicast = unconfigured && h.protocol == PROTO_UDP;
+        // Only DHCP ports count here: otherwise any UDP datagram to an address
+        // the interface does not have would be delivered while no lease exists.
+        let dhcp_unicast = unconfigured
+            && h.protocol == PROTO_UDP
+            && payload.len() >= 4
+            && (be16(payload, 2) == dhcp::CLIENT_PORT || be16(payload, 2) == dhcp::SERVER_PORT);
         if !(to_us || broadcast || dhcp_unicast) {
             self.stats.ip_not_for_us += 1;
             return;
@@ -1351,7 +1372,7 @@ impl Stack {
             let mut out: Vec<(Ipv4Addr, Ipv4Addr, Vec<u8>)> = Vec::new();
             for s in self.sockets.values_mut() {
                 if let Socket::Tcp(t) = s {
-                    let changed = Self::collect_output(&mut t.tcb, now, &mut out, &mut self.stats);
+                    let changed = Self::collect_output(&mut t.tcb, now, &mut out, &mut self.stats, &mut self.tx_pool);
                     self.changed |= changed;
                 }
             }
@@ -1374,12 +1395,15 @@ impl Stack {
         now: u64,
         out: &mut Vec<(Ipv4Addr, Ipv4Addr, Vec<u8>)>,
         stats: &mut Stats,
+        pool: &mut Vec<Vec<u8>>,
     ) -> bool {
         let before = tcb.stats.fast_retransmits;
         let (l, r) = (tcb.local, tcb.remote);
         tcb.output_with(now, &mut |seg, a, b| {
             stats.tcp_out += 1;
-            out.push((l.addr, r.addr, seg.encode_parts_with_headroom(l, r, a, b, HEADROOM)));
+            let mut frame = pool.pop().unwrap_or_default();
+            seg.encode_parts_into(&mut frame, l, r, a, b, HEADROOM);
+            out.push((l.addr, r.addr, frame));
         });
         stats.tcp_retransmits += tcb.stats.fast_retransmits - before;
         core::mem::take(&mut tcb.changed)
@@ -1390,7 +1414,7 @@ impl Stack {
         let now = self.now;
         let Some(Socket::Tcp(t)) = self.sockets.get_mut(&id) else { return };
         let mut out = Vec::new();
-        let changed = Self::collect_output(&mut t.tcb, now, &mut out, &mut self.stats);
+        let changed = Self::collect_output(&mut t.tcb, now, &mut out, &mut self.stats, &mut self.tx_pool);
         self.changed |= changed;
         for (src, dst, frame) in out {
             let _ = self.send_ip_in_place(src, dst, PROTO_TCP, frame);
@@ -2446,9 +2470,10 @@ impl Stack {
                         let len = be16(&q.reply, 0) as usize;
                         if q.reply.len() >= 2 + len {
                             let msg = q.reply[2..2 + len].to_vec();
-                            if !self.dns_reply(qid, &msg, true) && self.queries.contains_key(&qid) {
-                                self.finish_query(qid, Err(NetError::DnsFailure));
-                            }
+                            // A message that does not settle the lookup leaves the
+                            // query to the deadline path, which rotates servers;
+                            // aborting it here would kill the retry.
+                            self.dns_reply(qid, &msg, true);
                             continue;
                         }
                     }

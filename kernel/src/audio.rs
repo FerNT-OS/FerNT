@@ -228,8 +228,11 @@ fn write_status() {
 /// next `len` bytes the hardware will play.
 #[no_mangle]
 extern "C" fn fernt_bsd_audio_fill(unit: i32, dst: *mut u8, len: i32) {
+    if dst.is_null() || len <= 0 {
+        return;
+    }
     // SAFETY: C passes `len` writable bytes of the DMA ring.
-    let out = unsafe { core::slice::from_raw_parts_mut(dst, len.max(0) as usize) };
+    let out = unsafe { core::slice::from_raw_parts_mut(dst, len as usize) };
     let Some(u) = usize::try_from(unit).ok().and_then(|i| UNITS.get(i)) else {
         out.fill(0);
         return;
@@ -258,9 +261,12 @@ extern "C" fn fernt_bsd_audio_fill(unit: i32, dst: *mut u8, len: i32) {
 /// `len` bytes the hardware has recorded.
 #[no_mangle]
 extern "C" fn fernt_bsd_audio_take(unit: i32, src: *const u8, len: i32) {
+    if src.is_null() || len <= 0 {
+        return;
+    }
     let Some(u) = usize::try_from(unit).ok().and_then(|i| UNITS.get(i)) else { return };
     // SAFETY: C passes `len` readable bytes of the DMA ring.
-    let block = unsafe { core::slice::from_raw_parts(src, len.max(0) as usize) };
+    let block = unsafe { core::slice::from_raw_parts(src, len as usize) };
     let block = &block[block.len().saturating_sub(REC_MAX)..];
     let mut q = u.rec.lock();
     // Readers that fell behind lose the oldest second, whole frames only.

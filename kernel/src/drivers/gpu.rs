@@ -20,7 +20,8 @@ use crate::sync::KMutex;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use fernt_gpu::{CopyError, EngineSelection, GpuRuntime, UnavailableReason};
+use fernt_gpu::memory::{GpuMemoryKind, GpuMemoryMap, MemoryError, MemoryRegion, GPU_PAGE_SIZE};
+use fernt_gpu::{CopyError, EngineSelection, GpuCopyEngine, GpuRuntime, LinearSurface, UnavailableReason};
 
 /// Upper bound on one firmware image loaded through the VFS.
 pub const FIRMWARE_MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -112,10 +113,22 @@ impl DmaBuffer {
         phys_to_virt(self.phys)
     }
 
+    /// Allocated page-rounded capacity in bytes.
+    pub fn capacity(&self) -> u64 {
+        self.pages * PAGE_SIZE
+    }
+
     pub fn as_slice(&self) -> &[u8] {
         // SAFETY: the HHDM maps the owned contiguous frames and `len` bytes
         // were initialised in `from_bytes`.
         unsafe { core::slice::from_raw_parts(phys_to_virt(self.phys) as *const u8, self.len) }
+    }
+
+    /// Mutable view of the retained bytes (CPU side, through the HHDM).
+    pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        // SAFETY: the HHDM maps the owned contiguous frames and the buffer
+        // is exclusively borrowed for the lifetime of the returned slice.
+        unsafe { core::slice::from_raw_parts_mut(phys_to_virt(self.phys) as *mut u8, self.len) }
     }
 }
 
@@ -138,37 +151,300 @@ pub struct LoadedFirmware {
 
 static LOADED: KMutex<Vec<LoadedFirmware>> = KMutex::new(Vec::new());
 
-static GPU_RUNTIME: KMutex<GpuRuntime> = KMutex::new(GpuRuntime::new());
+/// A retained native vendor engine (the probe keeps it alive for runtime use
+/// instead of dropping it after the self-test).
+pub enum NativeRenderEngine {
+    Amd(crate::drivers::amdgpu::AmdSdmaEngine),
+    Nvidia(crate::drivers::nvidia::NvidiaCopyEngine),
+}
+
+impl GpuCopyEngine for NativeRenderEngine {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Amd(engine) => engine.name(),
+            Self::Nvidia(engine) => engine.name(),
+        }
+    }
+
+    fn is_ready(&self) -> bool {
+        match self {
+            Self::Amd(engine) => engine.is_ready(),
+            Self::Nvidia(engine) => engine.is_ready(),
+        }
+    }
+
+    fn self_test(&mut self) -> Result<(), CopyError> {
+        match self {
+            Self::Amd(engine) => engine.self_test(),
+            Self::Nvidia(engine) => engine.self_test(),
+        }
+    }
+
+    fn copy_buffer_to_fb(&mut self, request: &fernt_gpu::CopyRequest) -> Result<(), CopyError> {
+        match self {
+            Self::Amd(engine) => engine.copy_buffer_to_fb(request),
+            Self::Nvidia(engine) => engine.copy_buffer_to_fb(request),
+        }
+    }
+
+    fn fill_fb(&mut self, request: &fernt_gpu::FillRequest) -> Result<(), CopyError> {
+        match self {
+            Self::Amd(engine) => engine.fill_fb(request),
+            Self::Nvidia(engine) => engine.fill_fb(request),
+        }
+    }
+}
+
+impl NativeRenderEngine {
+    /// Registers the current contiguous staging/GART range with the vendor
+    /// engine so it can bounds-check submissions.
+    pub fn set_gart_region(&mut self, region: MemoryRegion) {
+        if let Self::Amd(engine) = self {
+            engine.set_gart_region(region);
+        }
+    }
+
+    /// Registers the current scanout surface range with the vendor engine.
+    pub fn set_target_region(&mut self, region: MemoryRegion) {
+        if let Self::Amd(engine) = self {
+            engine.set_target_region(region);
+        }
+    }
+}
+
+struct GpuState {
+    runtime: GpuRuntime,
+    engine: Option<NativeRenderEngine>,
+    /// Reusable physically contiguous DMA buffer for scanout's staging
+    /// copies (system-memory GTT backing; replaced only when a larger one is
+    /// needed, and never while a fenced engine command is in flight).
+    staging: Option<DmaBuffer>,
+    /// Registered DMA-accessible windows used to bounds-check GPU requests
+    /// before submission. A request outside every window stays on CPU.
+    memory: GpuMemoryMap,
+    staging_region: Option<MemoryRegion>,
+    fills: u64,
+    blits: u64,
+    memory_rejections: u64,
+}
+
+/// Largest single staging buffer; larger rectangles are split by the caller.
+pub const MAX_STAGING_BYTES: usize = 2 * 1024 * 1024;
+
+static GPU_STATE: KMutex<GpuState> = KMutex::new(GpuState {
+    runtime: GpuRuntime::new(),
+    engine: None,
+    staging: None,
+    memory: GpuMemoryMap::new(),
+    staging_region: None,
+    fills: 0,
+    blits: 0,
+    memory_rejections: 0,
+});
+
+/// Registers a DMA-accessible VRAM or GART window with the shared GPU memory
+/// map. Probes register the BAR0 VRAM aperture; the render path registers its
+/// staging buffer and scanout surface.
+pub fn register_memory_window(region: MemoryRegion, kind: GpuMemoryKind) -> Result<(), MemoryError> {
+    GPU_STATE.lock().memory.insert(region, kind)
+}
+
+fn surface_window(surface: &LinearSurface) -> Result<(MemoryRegion, u64), CopyError> {
+    surface.validate_rect(0, 0, surface.width, surface.height)?;
+    if surface.phys == 0 {
+        return Err(CopyError::InvalidArgument);
+    }
+    let span =
+        u64::from(surface.stride_bytes).checked_mul(u64::from(surface.height)).ok_or(CopyError::InvalidArgument)?;
+    let end = surface.phys.checked_add(span).ok_or(CopyError::InvalidArgument)?;
+    let base = surface.phys & !(GPU_PAGE_SIZE - 1);
+    let total = end.checked_sub(base).ok_or(CopyError::InvalidArgument)?;
+    let size = total.checked_add(GPU_PAGE_SIZE - 1).ok_or(CopyError::InvalidArgument)? & !(GPU_PAGE_SIZE - 1);
+    let region = MemoryRegion::new(base, size).map_err(|_| CopyError::InvalidArgument)?;
+    Ok((region, span))
+}
+
+fn register_surface(
+    memory: &mut GpuMemoryMap,
+    engine: &mut NativeRenderEngine,
+    surface: &LinearSurface,
+) -> Result<(MemoryRegion, u64), CopyError> {
+    let (region, span) = surface_window(surface)?;
+    if memory.contains(surface.phys, span).is_none() {
+        memory.insert(region, GpuMemoryKind::Vram).map_err(|_| CopyError::NotReady)?;
+    }
+    engine.set_target_region(region);
+    Ok((region, span))
+}
 
 /// Applies firmware/bring-up state to the shared GPU runtime and returns the
 /// resulting copy-engine selection. Until hardware bring-up is implemented the
-/// probes pass `Err(CopyError::Unsupported)`, keeping the CPU/GOP fallback.
+/// probes pass 'Err(CopyError::Unsupported)', keeping the CPU/GOP fallback.
 pub fn runtime_select(firmware_loaded: bool, bringup: Result<(), CopyError>) -> EngineSelection {
-    let mut runtime = GPU_RUNTIME.lock();
-    runtime.set_firmware_loaded(firmware_loaded);
-    runtime.activate(bringup);
-    runtime.selection()
+    let mut state = GPU_STATE.lock();
+    state.runtime.set_firmware_loaded(firmware_loaded);
+    state.runtime.activate(bringup);
+    state.runtime.selection()
 }
 
-/// Logs the final GPU runtime state (called from `log_subsystems`).
+/// Retains the self-tested vendor engine in the global GPU manager. Returns
+/// false when another engine is already active or the runtime selected CPU.
+pub fn install_engine(engine: NativeRenderEngine) -> bool {
+    let mut state = GPU_STATE.lock();
+    if state.engine.is_some() || !state.runtime.selection().use_gpu {
+        return false;
+    }
+    state.engine = Some(engine);
+    true
+}
+
+/// Ensures the staging DMA buffer holds at least 'len' bytes.
+fn ensure_staging<'a>(slot: &'a mut Option<DmaBuffer>, len: usize) -> Result<&'a mut DmaBuffer, CopyError> {
+    if len == 0 || len > MAX_STAGING_BYTES {
+        return Err(CopyError::InvalidArgument);
+    }
+    let fits = slot.as_ref().is_some_and(|buffer| buffer.len() >= len);
+    if !fits {
+        *slot = None;
+        let alloc = len.max(64 * 1024).next_multiple_of(PAGE_SIZE as usize);
+        if alloc > MAX_STAGING_BYTES {
+            return Err(CopyError::NoMemory);
+        }
+        *slot = Some(DmaBuffer::zeroed(alloc).map_err(|_| CopyError::NoMemory)?);
+    }
+    Ok(slot.as_mut().expect("staging buffer"))
+}
+
+/// Whether a self-tested native engine is active for render operations.
+pub fn render_active() -> bool {
+    let state = GPU_STATE.lock();
+    state.runtime.selection().use_gpu && state.engine.as_ref().is_some_and(|engine| engine.is_ready())
+}
+
+/// Fills rectangle (x, y, w, h) of a linear scanout surface with one
+/// canonical 0x00RRGGBB colour through the native engine. Returns
+/// [CopyError::NotReady] when no engine is active so the caller uses CPU.
+pub fn fill_rect(
+    surface: &LinearSurface,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    canonical_color: u32,
+) -> Result<(), CopyError> {
+    let request = surface.fill_request(x, y, w, h, canonical_color)?;
+    let dst_span =
+        u64::from(request.dst_stride).checked_mul(u64::from(request.height)).ok_or(CopyError::InvalidArgument)?;
+    let mut guard = GPU_STATE.lock();
+    let GpuState { runtime, engine, memory, fills, memory_rejections, .. } = &mut *guard;
+    let Some(engine) = engine.as_mut() else { return Err(CopyError::NotReady) };
+    register_surface(memory, engine, surface)?;
+    if memory.contains(request.dst_phys, dst_span).is_none() {
+        *memory_rejections = memory_rejections.saturating_add(1);
+        return Err(CopyError::InvalidArgument);
+    }
+    let result = runtime.fill_fb(engine, &request);
+    if result.is_ok() {
+        *fills = fills.saturating_add(1);
+    }
+    result
+}
+
+/// Copies packed canonical 0x00RRGGBB pixels (w x h, rows contiguous) into
+/// rectangle (x, y, w, h) of a linear scanout surface through the retained
+/// native engine. The CPU converts into the reusable contiguous DMA staging
+/// buffer and submits one fenced GPU copy. Returns [CopyError::NotReady]
+/// when the CPU fallback is active.
+pub fn copy_rect(surface: &LinearSurface, x: u32, y: u32, w: u32, h: u32, pixels: &[u32]) -> Result<(), CopyError> {
+    surface.validate_rect(x, y, w, h)?;
+    if surface.bytes_per_pixel != 4 {
+        return Err(CopyError::Unsupported);
+    }
+    let row_bytes = w.checked_mul(4).ok_or(CopyError::InvalidArgument)?;
+    let total = (row_bytes as usize).checked_mul(h as usize).ok_or(CopyError::InvalidArgument)?;
+    let pixel_count = (w as usize).checked_mul(h as usize).ok_or(CopyError::InvalidArgument)?;
+    if total > MAX_STAGING_BYTES {
+        return Err(CopyError::InvalidArgument);
+    }
+    if pixels.len() < pixel_count {
+        return Err(CopyError::InvalidArgument);
+    }
+    let mut guard = GPU_STATE.lock();
+    let GpuState { runtime, engine, staging, memory, staging_region, blits, memory_rejections, .. } = &mut *guard;
+    if !runtime.selection().use_gpu {
+        return Err(CopyError::NotReady);
+    }
+    if engine.as_ref().is_none_or(|engine| !engine.is_ready()) {
+        return Err(CopyError::NotReady);
+    }
+    let region = {
+        let buffer = ensure_staging(staging, total)?;
+        {
+            let dst = buffer.as_mut_slice();
+            for row in 0..h as usize {
+                let src_row = &pixels[row * w as usize..][..w as usize];
+                let out = &mut dst[row * row_bytes as usize..][..row_bytes as usize];
+                for (index, &pixel) in src_row.iter().enumerate() {
+                    let device = fernt_gpu::canonical_to_device(pixel, surface.rgb);
+                    out[index * 4..index * 4 + 4].copy_from_slice(&device.to_le_bytes());
+                }
+            }
+        }
+        MemoryRegion::new(buffer.phys(), buffer.capacity()).map_err(|_| CopyError::InvalidArgument)?
+    };
+    if *staging_region != Some(region) {
+        if let Some(old) = *staging_region {
+            memory.remove(old);
+        }
+        memory.insert(region, GpuMemoryKind::Gart).map_err(|_| CopyError::NotReady)?;
+        *staging_region = Some(region);
+    }
+    let request = surface.copy_request(region.base(), row_bytes, x, y, w, h)?;
+    let Some(engine) = engine.as_mut() else { return Err(CopyError::NotReady) };
+    let (surface_region, _) = register_surface(memory, engine, surface)?;
+    let src_span =
+        u64::from(request.src_stride).checked_mul(u64::from(request.height)).ok_or(CopyError::InvalidArgument)?;
+    let dst_span =
+        u64::from(request.dst_stride).checked_mul(u64::from(request.height)).ok_or(CopyError::InvalidArgument)?;
+    if memory.contains(request.src_phys, src_span).is_none() || memory.contains(request.dst_phys, dst_span).is_none() {
+        *memory_rejections = memory_rejections.saturating_add(1);
+        return Err(CopyError::InvalidArgument);
+    }
+    engine.set_gart_region(region);
+    engine.set_target_region(surface_region);
+    let result = runtime.copy_buffer_to_fb(engine, &request);
+    if result.is_ok() {
+        *blits = blits.saturating_add(1);
+    }
+    result
+}
+
+/// Logs the final GPU runtime state (called from 'log_subsystems').
 pub fn log_runtime() {
-    let runtime = GPU_RUNTIME.lock();
-    let stats = runtime.stats();
+    let state = GPU_STATE.lock();
+    let stats = state.runtime.stats();
     if stats.firmware_loaded || stats.fallback_reason != Some(UnavailableReason::NoSupportedGpu) {
         let reason = stats.fallback_reason.map(|r| r.as_str()).unwrap_or("ready");
+        let engine = state.engine.as_ref().map(|engine| engine.name()).unwrap_or("none");
+        let staging = state.staging.as_ref().map(|buffer| buffer.len()).unwrap_or(0);
         crate::kprintln!(
-            "gpu: runtime firmware_loaded={} copy_engine={} reason={} submitted={} fallbacks={} failures={} self_tests={}",
+            "gpu: runtime firmware_loaded={} copy_engine={} engine={} reason={} submitted={} fallbacks={} failures={} self_tests={} fills={} blits={} staging={} windows={} memory_rejections={}",
             stats.firmware_loaded,
             if stats.engine_ready { "gpu" } else { "cpu/gop-fallback" },
+            engine,
             reason,
             stats.submitted,
             stats.fallbacks,
             stats.failures,
-            stats.self_tests
+            stats.self_tests,
+            state.fills,
+            state.blits,
+            staging,
+            state.memory.len(),
+            state.memory_rejections
         );
     }
 }
-
 /// Number of firmware blobs retained in DMA memory (diagnostics).
 #[allow(dead_code)]
 pub fn loaded_firmware_count() -> usize {

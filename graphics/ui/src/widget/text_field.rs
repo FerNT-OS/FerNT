@@ -25,6 +25,8 @@ pub struct TextField {
     pub max_len: usize,
     /// Shows every character as a bullet (passwords).
     pub masked: bool,
+    /// Horizontal padding inside the field (larger when an icon sits left).
+    pub pad: u32,
 }
 
 const PAD: u32 = 10;
@@ -43,6 +45,7 @@ impl TextField {
             dragging: false,
             max_len: 1024,
             masked: false,
+            pad: PAD,
         }
     }
 
@@ -94,7 +97,7 @@ impl TextField {
     }
 
     fn inner(&self) -> Rect {
-        inset_xy(self.rect, PAD, 0)
+        inset_xy(self.rect, self.pad, 0)
     }
 
     fn prev_boundary(&self, i: usize) -> usize {

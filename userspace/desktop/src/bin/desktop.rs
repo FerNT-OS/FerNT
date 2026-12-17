@@ -43,8 +43,6 @@ os_std::entry!(main);
 const DOCK_H: u32 = 44;
 const DOCK_MARGIN: u32 = 0;
 const DOCK_WINDOW_H: u32 = DOCK_H + DOCK_MARGIN;
-/// How much of the taskbar stays visible at the bottom edge while hidden.
-const DOCK_PEEK: u32 = 4;
 const DOCK_RADIUS: u32 = 0;
 const DOCK_ANIM_MS: u64 = 180;
 const DOCK_FRAME_MS: u64 = 16;
@@ -61,6 +59,11 @@ const NOTE_MS: u64 = 6000;
 const MAX_NOTES: usize = 4;
 const LAUNCHER_W: u32 = 640;
 const LAUNCHER_H: u32 = 600;
+/// The Start menu shows two pinned rows and a Recommended list.
+const PINNED_ROWS: usize = 2;
+const LAUNCHER_FOOTER_H: u32 = 60;
+const RECOMMENDED_Y: i32 = 308;
+const RECOMMENDED_ROWS: usize = 4;
 const TASKVIEW_W: u32 = 760;
 const TASKVIEW_H: u32 = 460;
 const TASKVIEW_COLS: usize = 3;
@@ -540,14 +543,7 @@ struct DockReveal {
 
 impl DockReveal {
     fn shown() -> Self {
-        DockReveal {
-            open: true,
-            progress: 256,
-            hovered: false,
-            hide_at: Some(DOCK_GRACE_MS),
-            anim_start: 0,
-            anim_from: 256,
-        }
+        DockReveal { open: true, progress: 256, hovered: false, hide_at: None, anim_start: 0, anim_from: 256 }
     }
 }
 
@@ -738,6 +734,10 @@ fn main() -> i32 {
     };
     thread::spawn(reaper);
     let fonts = Fonts::load();
+    let migrated = common::migrate_desktop_shortcuts();
+    if migrated > 0 {
+        println!("desktop: migrated {migrated} legacy .app shortcut(s) to .lnk");
+    }
     let mut shell = Shell {
         conn,
         fonts,
@@ -863,15 +863,8 @@ impl Shell {
         timeout
     }
 
-    fn dock_held(&self) -> bool {
-        self.dock_reveal.hovered
-            || self.popup.as_ref().is_some_and(|p| {
-                matches!(
-                    &p.kind,
-                    PopupKind::Launcher { .. }
-                        | PopupKind::Menu { purpose: MenuPurpose::Power | MenuPurpose::Pinned(_), .. }
-                )
-            })
+    fn fullscreen_active(&self) -> bool {
+        self.windows.iter().any(|w| w.flags & state::FULLSCREEN != 0 && w.flags & state::MINIMIZED == 0)
     }
 
     fn dock_settled(&self) -> bool {
@@ -889,52 +882,24 @@ impl Shell {
         }
     }
 
-    fn leave_dock(&mut self, now: u64) {
+    /// The taskbar stays visible; only a fullscreen window hides it.
+    fn leave_dock(&mut self, _now: u64) {
         self.dock_reveal.hovered = false;
-        if self.dock_held() {
-            self.dock_reveal.hide_at = None;
-        } else if !self.dock_reveal.open {
-            self.dock_reveal.hide_at = None;
-        } else if self.dock_reveal.progress < 256 {
-            let d = &mut self.dock_reveal;
-            d.open = false;
-            d.hide_at = None;
-            d.anim_from = d.progress;
-            d.anim_start = now;
-        } else {
-            self.dock_reveal.hide_at = Some(now + DOCK_HIDE_DELAY_MS);
-        }
     }
 
-    fn show_dock_briefly(&mut self, now: u64) {
-        let d = &mut self.dock_reveal;
-        d.hovered = false;
-        d.hide_at = Some(now + DOCK_GRACE_MS);
-        if !d.open {
-            d.open = true;
-            d.anim_from = d.progress;
-            d.anim_start = now;
-        }
+    fn show_dock_briefly(&mut self, _now: u64) {
+        self.dock_reveal.hide_at = None;
     }
 
     fn dock_tick(&mut self) {
         let now = self.now();
-        let held = self.dock_held();
-        if held {
-            self.dock_reveal.hide_at = None;
-        } else if self.dock_reveal.open {
-            if self.dock_reveal.hide_at.is_none() {
-                self.dock_reveal.hide_at = Some(now + DOCK_HIDE_DELAY_MS);
-            }
-            if self.dock_reveal.hide_at.is_some_and(|at| now >= at) {
-                let d = &mut self.dock_reveal;
-                d.open = false;
-                d.hide_at = None;
-                d.anim_from = d.progress;
-                d.anim_start = now;
-            }
-        } else {
-            self.dock_reveal.hide_at = None;
+        let want_open = !self.fullscreen_active();
+        self.dock_reveal.hide_at = None;
+        if self.dock_reveal.open != want_open {
+            let d = &mut self.dock_reveal;
+            d.open = want_open;
+            d.anim_from = d.progress;
+            d.anim_start = now;
         }
         let target = if self.dock_reveal.open { 256 } else { 0 };
         let was_collapsed = self.dock_reveal.progress < 256;
@@ -954,7 +919,7 @@ impl Shell {
 
     fn sync_dock_geometry(&mut self) {
         let expanded = self.h.saturating_sub(DOCK_WINDOW_H) as i32;
-        let hidden = self.h.saturating_sub(DOCK_PEEK) as i32;
+        let hidden = self.h as i32;
         let y = hidden - ((hidden - expanded) as i64 * self.dock_reveal.progress as i64 / 256) as i32;
         let geo = (self.dock_x, y, self.dock_w, DOCK_WINDOW_H);
         if self.dock_sent != Some(geo) {
@@ -1072,6 +1037,7 @@ impl Shell {
                     }
                 }
                 self.layout_panel();
+                self.dock_tick();
                 return;
             }
             Event::Notification { from_pid, title, body } => {
@@ -1520,13 +1486,25 @@ impl Shell {
         let mut start_power: Option<(i32, i32)> = None;
         match &mut p.kind {
             PopupKind::Launcher { search, shown, found, selected, list_focus, top_row } => {
-                let visible = launcher_visible_rows();
+                let searching = launcher_searching(search);
+                let rows = launcher_grid_rows(searching);
+                let visible = rows;
+                let grid_total = if searching { shown.len() } else { shown.len().min(PINNED_ROWS * GRID_COLS) };
                 if let Ui::PointerDown { x, y, button: button::RIGHT, .. } = ui {
-                    // Applications have a menu; found settings and files do not.
-                    app_menu = launcher_tile_at(*top_row, x, y)
-                        .and_then(|row| app_at(shown, row))
-                        .filter(|&i| i < self.apps.len())
-                        .map(|i| (i, p.x + x, p.y + y));
+                    let hit = if searching {
+                        launcher_tile_at(*top_row, x, y, rows)
+                            .and_then(|row| app_at(shown, row))
+                            .filter(|&i| i < self.apps.len())
+                    } else {
+                        launcher_tile_at(0, x, y, PINNED_ROWS)
+                            .and_then(|row| app_at(shown, row))
+                            .filter(|&i| i < self.apps.len())
+                            .or_else(|| {
+                                let rec = recommended_indices(&self.apps, shown);
+                                launcher_recommended_at(false, x, y).and_then(|i| rec.get(i).copied())
+                            })
+                    };
+                    app_menu = hit.map(|i| (i, p.x + x, p.y + y));
                 }
                 if let Ui::Key(k) = ui {
                     if k.down && matches!(k.key, key::ESCAPE) {
@@ -1547,11 +1525,11 @@ impl Shell {
                                 | key::HOME
                                 | key::END
                         )
-                        && !shown.is_empty()
+                        && grid_total > 0
                     {
                         *list_focus = true;
                         let cols = GRID_COLS;
-                        let total = shown.len();
+                        let total = grid_total;
                         let cur = selected.unwrap_or_else(|| first_app_row(shown).unwrap_or(0)).min(total - 1);
                         let next = match k.key {
                             key::LEFT => cur.saturating_sub(1),
@@ -1598,7 +1576,18 @@ impl Shell {
                         p.win.dirty = true;
                     } else if contains(&launcher_power_rect(), x, y) {
                         start_power = Some((p.x + LAUNCHER_W as i32 - 8, p.y + LAUNCHER_H as i32 - 50));
-                    } else if let Some(row) = launcher_tile_at(*top_row, x, y).filter(|&r| r < shown.len()) {
+                    } else if searching {
+                        if let Some(row) = launcher_tile_at(*top_row, x, y, rows).filter(|&r| r < shown.len()) {
+                            if app_at(shown, row).is_some() {
+                                *selected = Some(row);
+                                *list_focus = true;
+                                p.win.dirty = true;
+                                if clicks >= 2 {
+                                    launch = app_at(shown, row);
+                                }
+                            }
+                        }
+                    } else if let Some(row) = launcher_tile_at(0, x, y, PINNED_ROWS).filter(|&r| r < shown.len()) {
                         if app_at(shown, row).is_some() {
                             *selected = Some(row);
                             *list_focus = true;
@@ -1606,6 +1595,10 @@ impl Shell {
                             if clicks >= 2 {
                                 launch = app_at(shown, row);
                             }
+                        }
+                    } else if let Some(i) = launcher_recommended_at(false, x, y) {
+                        if let Some(&app) = recommended_indices(&self.apps, shown).get(i) {
+                            launch = Some(app);
                         }
                     }
                 }
@@ -2007,6 +2000,10 @@ impl Shell {
 
     fn refresh_shortcuts(&mut self) {
         self.shortcut_scan = self.now();
+        let migrated = common::migrate_desktop_shortcuts();
+        if migrated > 0 {
+            println!("desktop: migrated {migrated} legacy .app shortcut(s) to .lnk");
+        }
         let entries = common::load_apps_from(common::DESKTOP_DIR);
         if entries.len() != self.shortcuts.len()
             || entries
@@ -2026,18 +2023,22 @@ impl Shell {
     fn add_shortcut(&mut self, i: usize) {
         let Some(app) = self.apps.get(i) else { return };
         let name = app.name.clone();
-        // An `.app` entry or a Windows shortcut is copied; a Windows program
-        // found in Program Files gets an `.app` entry of its own.
-        let (file, data) = if app.source.ends_with(".app") || app.source.to_ascii_lowercase().ends_with(".lnk") {
-            (String::from(app.source.rsplit('/').next().unwrap_or("application.app")), os_std::fs::read(&app.source))
+        // Always create a Windows .lnk on the desktop; keep the source
+        // entry's numeric prefix for .app launcher entries so the saved
+        // layout stays stable.
+        let source_file = app.source.rsplit('/').next().unwrap_or("");
+        let lower = app.source.to_ascii_lowercase();
+        let stem = if lower.ends_with(".app") || lower.ends_with(".lnk") {
+            source_file.rsplit_once('.').map_or(source_file, |(s, _)| s)
         } else {
-            (format!("{name}.app"), Ok(format!("Name={name}\nExec={}\nIcon=program\n", app.exec).into_bytes()))
+            &name
         };
-        let target = format!("{}/{file}", common::DESKTOP_DIR);
-        let result =
-            os_std::fs::create_dir_all(common::DESKTOP_DIR).and(data).and_then(|data| os_std::fs::write(&target, data));
+        let file = format!("{stem}.lnk");
+        let target = format!("{}/{}", common::DESKTOP_DIR, file);
+        let result = os_std::fs::create_dir_all(common::DESKTOP_DIR).and_then(|_| common::write_shortcut(&target, app));
         match result {
             Ok(()) => {
+                let _ = os_std::fs::remove_file(format!("{}/{stem}.app", common::DESKTOP_DIR));
                 println!("desktop: shortcut added: {name} -> {target}");
                 self.refresh_shortcuts();
                 self.show_note("Desktop shortcut", &format!("{name} added to the desktop."));
@@ -2277,8 +2278,9 @@ impl Shell {
             return;
         }
         let mut search = TextField::new("");
-        search.placeholder = String::from("Search apps, settings and files");
-        search.rect = Rect::new(24, 20, LAUNCHER_W - 48, 36);
+        search.placeholder = String::from("Search apps, files, and settings...");
+        search.pad = 36;
+        search.rect = Rect::new(24, 18, LAUNCHER_W - 48, 40);
         // Programs installed while the session runs appear at once.
         self.apps = load_apps();
         // The files a search can find: listed once, when the launcher opens.
@@ -3132,7 +3134,11 @@ fn draw_watermark(p: &mut Painter) {
 
 /// Rounded app tile position in the launcher grid for a row offset.
 fn launcher_power_rect() -> Rect {
-    Rect::new(LAUNCHER_W as i32 - 24 - 36, LAUNCHER_H as i32 - 46 + 7, 36, 32)
+    Rect::new(LAUNCHER_W as i32 - 24 - 36, LAUNCHER_H as i32 - LAUNCHER_FOOTER_H as i32 + 14, 36, 32)
+}
+
+fn launcher_searching(search: &TextField) -> bool {
+    !search.text().trim().is_empty()
 }
 
 fn launcher_tile_rect(slot: usize, top_row: usize) -> Rect {
@@ -3147,11 +3153,19 @@ fn launcher_tile_rect(slot: usize, top_row: usize) -> Rect {
 }
 
 fn launcher_visible_rows() -> usize {
-    let avail = LAUNCHER_H as i32 - GRID_Y - 48;
+    let avail = LAUNCHER_H as i32 - GRID_Y - LAUNCHER_FOOTER_H as i32 - 12;
     ((avail + TILE_GAP as i32) / (TILE_H as i32 + TILE_GAP as i32)).max(1) as usize
 }
 
-fn launcher_tile_at(top_row: usize, x: i32, y: i32) -> Option<usize> {
+fn launcher_grid_rows(searching: bool) -> usize {
+    if searching {
+        launcher_visible_rows()
+    } else {
+        PINNED_ROWS
+    }
+}
+
+fn launcher_tile_at(top_row: usize, x: i32, y: i32, rows: usize) -> Option<usize> {
     let gx = x - GRID_X;
     let gy = y - GRID_Y;
     if gx < 0 || gy < 0 {
@@ -3161,10 +3175,63 @@ fn launcher_tile_at(top_row: usize, x: i32, y: i32) -> Option<usize> {
     let sh = TILE_H as i32 + TILE_GAP as i32;
     let col = (gx / sw) as usize;
     let row = (gy / sh) as usize;
-    if col >= GRID_COLS || gx % sw >= TILE_W as i32 || gy % sh >= TILE_H as i32 || row >= launcher_visible_rows() {
+    if col >= GRID_COLS || gx % sw >= TILE_W as i32 || gy % sh >= TILE_H as i32 || row >= rows {
         return None;
     }
     Some((top_row + row) * GRID_COLS + col)
+}
+
+fn launcher_recommended_rect(i: usize) -> Rect {
+    Rect::new(24, RECOMMENDED_Y + 28 + i as i32 * 42, LAUNCHER_W - 48, 40)
+}
+
+fn launcher_recommended_at(searching: bool, x: i32, y: i32) -> Option<usize> {
+    if searching {
+        return None;
+    }
+    (0..RECOMMENDED_ROWS).find(|&i| contains(&launcher_recommended_rect(i), x, y))
+}
+
+/// Recent/recommended entries: applications outside the visible pinned grid,
+/// with the first entries repeated if there are fewer than four.
+fn recommended_indices(apps: &[AppEntry], shown: &[usize]) -> Vec<usize> {
+    let mut out = Vec::new();
+    for &i in shown.iter().skip(PINNED_ROWS * GRID_COLS) {
+        if apps.get(i).is_some() && !out.contains(&i) {
+            out.push(i);
+            if out.len() >= RECOMMENDED_ROWS {
+                break;
+            }
+        }
+    }
+    for &i in shown.iter() {
+        if out.len() >= RECOMMENDED_ROWS {
+            break;
+        }
+        if apps.get(i).is_some() && !out.contains(&i) {
+            out.push(i);
+        }
+    }
+    out
+}
+
+fn current_user_name() -> String {
+    if let Ok(text) = os_std::fs::read_to_string("/ProgramData/FerNT/System/passwd") {
+        for line in text.lines() {
+            let f: Vec<&str> = line.split(':').collect();
+            if f.len() >= 5 && f[2] == "1000" {
+                let account = f[0].trim();
+                let gecos = f[4].trim();
+                if !gecos.is_empty() && gecos != account {
+                    return String::from(gecos);
+                }
+                if !account.is_empty() {
+                    return String::from(if account == "user" { "Default User" } else { account });
+                }
+            }
+        }
+    }
+    String::from("Default User")
 }
 
 fn first_app_row(shown: &[usize]) -> Option<usize> {
@@ -3242,16 +3309,7 @@ fn filter_apps(apps: &[AppEntry], q: &str) -> Vec<usize> {
             .filter(|&i| apps[i].name.to_lowercase().contains(&q) || apps[i].comment.to_lowercase().contains(&q))
             .collect();
     }
-    let mut rows = Vec::new();
-    let mut last = "";
-    for (i, app) in apps.iter().enumerate() {
-        if !app.group.is_empty() && app.group != last && apps.iter().filter(|a| a.group == app.group).count() > 1 {
-            rows.push(GROUP_HEADER);
-        }
-        last = &app.group;
-        rows.push(i);
-    }
-    rows
+    (0..apps.len()).collect()
 }
 
 /// Settings and files that match `q`, as entries the launcher can start:
@@ -3267,6 +3325,7 @@ fn find_more(file_index: &[String], q: &str) -> Vec<AppEntry> {
         name,
         exec: String::from(exec),
         icon,
+        icon_file: None,
         comment,
         args,
         workdir: String::new(),
@@ -3661,9 +3720,18 @@ fn draw_popup(p: &mut Painter, kind: &PopupKind, apps: &[AppEntry]) {
     p.rounded(inset(full, 1), POPUP_RADIUS.saturating_sub(1), t.surface, 255);
     match kind {
         PopupKind::Launcher { search, shown, found, selected, list_focus, top_row } => {
+            let searching = launcher_searching(search);
+            let rows = launcher_grid_rows(searching);
             search.draw(p, !*list_focus);
-            p.text_in(FontKind::Bold, Rect::new(24, 68, 200, 24), "Pinned", t.text, Align::Left);
-            let visible = launcher_visible_rows();
+            icon::draw(p, Icon::Search, Rect::new(36, 29, 18, 18), t.text_dim);
+            p.text_in(
+                FontKind::Bold,
+                Rect::new(32, 68, 220, 24),
+                if searching { "Best matches" } else { "Pinned" },
+                t.text,
+                Align::Left,
+            );
+            let grid_limit = if searching { shown.len() } else { shown.len().min(PINNED_ROWS * GRID_COLS) };
             if shown.is_empty() {
                 let r = Rect::new(GRID_X, GRID_Y, LAUNCHER_W - 2 * GRID_X as u32, (TILE_H + TILE_GAP) * 2);
                 p.text_in(
@@ -3674,14 +3742,16 @@ fn draw_popup(p: &mut Painter, kind: &PopupKind, apps: &[AppEntry]) {
                     Align::Center,
                 );
             } else {
-                let old = p.push_clip(Rect::new(0, GRID_Y - 4, LAUNCHER_W, LAUNCHER_H - GRID_Y as u32 - 44));
-                let first = *top_row * GRID_COLS;
-                let count = visible * GRID_COLS;
-                for slot in first..(first + count).min(shown.len()) {
-                    let tile = launcher_tile_rect(slot, *top_row);
+                let clip_bottom =
+                    if searching { LAUNCHER_H as i32 - LAUNCHER_FOOTER_H as i32 } else { RECOMMENDED_Y - 8 };
+                let old = p.push_clip(Rect::new(0, GRID_Y - 4, LAUNCHER_W, (clip_bottom - (GRID_Y - 4)).max(0) as u32));
+                let first = if searching { *top_row * GRID_COLS } else { 0 };
+                let count = rows * GRID_COLS;
+                for slot in first..(first + count).min(grid_limit) {
+                    let tile = launcher_tile_rect(slot, if searching { *top_row } else { 0 });
                     let sel = *selected == Some(slot);
                     if sel {
-                        p.rounded(tile, 4, t.raised, 255);
+                        p.rounded(tile, 6, t.raised, 255);
                     }
                     let (icon, name, dim) = match app_at(shown, slot) {
                         Some(i) if i >= apps.len() => match found.get(i - apps.len()) {
@@ -3689,13 +3759,10 @@ fn draw_popup(p: &mut Painter, kind: &PopupKind, apps: &[AppEntry]) {
                             None => (Icon::Program, "", true),
                         },
                         Some(i) => (apps[i].icon, apps[i].name.as_str(), false),
-                        None => {
-                            let g = shown.get(slot + 1).and_then(|&i| apps.get(i)).map_or("", |a| a.group.as_str());
-                            (Icon::Folder, g, true)
-                        }
+                        None => (Icon::Program, "", true),
                     };
                     let fg = if dim { t.text_faint } else { t.text };
-                    let ir = Rect::new(tile.x + (tile.w as i32 - 32) / 2, tile.y + 12, 32, 32);
+                    let ir = Rect::new(tile.x + (tile.w as i32 - 36) / 2, tile.y + 10, 36, 36);
                     icon::draw(
                         p,
                         icon,
@@ -3710,7 +3777,7 @@ fn draw_popup(p: &mut Painter, kind: &PopupKind, apps: &[AppEntry]) {
                     );
                     p.text_in(
                         if sel { FontKind::Bold } else { FontKind::Ui },
-                        Rect::new(tile.x + 4, tile.y + 52, tile.w - 8, 32),
+                        Rect::new(tile.x + 4, tile.y + 52, tile.w - 8, 34),
                         name,
                         fg,
                         Align::Center,
@@ -3718,19 +3785,47 @@ fn draw_popup(p: &mut Painter, kind: &PopupKind, apps: &[AppEntry]) {
                 }
                 p.restore_clip(old);
             }
-            let footer_y = LAUNCHER_H as i32 - 46;
+            if !searching {
+                p.text_in(FontKind::Bold, Rect::new(32, RECOMMENDED_Y, 220, 22), "Recommended", t.text, Align::Left);
+                let rec = recommended_indices(apps, shown);
+                for (i, &app_idx) in rec.iter().take(RECOMMENDED_ROWS).enumerate() {
+                    let app = &apps[app_idx];
+                    let r = launcher_recommended_rect(i);
+                    icon::draw(p, app.icon, Rect::new(r.x + 8, r.y + 6, 28, 28), t.text);
+                    p.text_in(FontKind::Ui, Rect::new(r.x + 48, r.y + 1, r.w - 60, 20), &app.name, t.text, Align::Left);
+                    let sub = if !app.group.is_empty() {
+                        app.group.as_str()
+                    } else if app.exec.to_ascii_lowercase().ends_with(".exe") {
+                        "Windows application"
+                    } else {
+                        "Application"
+                    };
+                    p.text_in(FontKind::Ui, Rect::new(r.x + 48, r.y + 19, r.w - 60, 18), sub, t.text_dim, Align::Left);
+                }
+            }
+            let footer_y = LAUNCHER_H as i32 - LAUNCHER_FOOTER_H as i32;
             p.hline(24, footer_y, LAUNCHER_W - 48, t.border);
-            let comment = selected
-                .and_then(|i| app_at(shown, i))
-                .and_then(|i| apps.get(i).or_else(|| found.get(i - apps.len())))
-                .map_or("", |a| a.comment.as_str());
-            p.text_in(FontKind::Ui, Rect::new(24, footer_y + 7, 430, 32), comment, t.text_dim, Align::Left);
+            let avatar = Rect::new(24, footer_y + 12, 36, 36);
+            let (ax, ay) = (avatar.x + 18, avatar.y + 18);
+            p.disc(ax, ay, 17, rgb(118, 124, 138), 255);
+            let old = p.push_clip(avatar);
+            p.disc(ax, ay - 5, 5, rgb(245, 246, 250), 255);
+            p.rounded(Rect::new(ax - 10, ay + 4, 20, 16), 9, rgb(245, 246, 250), 255);
+            p.restore_clip(old);
+            let user_name = current_user_name();
+            p.text_in(
+                FontKind::Bold,
+                Rect::new(74, footer_y + 10, LAUNCHER_W - 120, 22),
+                &user_name,
+                t.text,
+                Align::Left,
+            );
             p.text_in(
                 FontKind::Ui,
-                Rect::new(LAUNCHER_W as i32 - 24 - 36 - 112, footer_y + 7, 100, 32),
-                &format!("{} apps", apps.len()),
-                t.text_faint,
-                Align::Right,
+                Rect::new(74, footer_y + 29, LAUNCHER_W - 120, 18),
+                "Local account",
+                t.text_dim,
+                Align::Left,
             );
             let power = launcher_power_rect();
             icon::draw(p, Icon::Power, Rect::new(power.x + 9, power.y + 7, 18, 18), t.text);

@@ -4,12 +4,12 @@
 //! present so that the guest's pointer follows the host's).
 //!
 //! Keyboards are driven in the HID boot protocol (8-byte reports; every
-//! boot-subclass keyboard must support it). Report-protocol-only keyboards
-//! are not supported yet: their report descriptor would have to be parsed
-//! for the key array, which `fernt_usb::hid` is prepared for but this driver
-//! does not do. Mice use their report descriptor when it describes
-//! relative X/Y (this is how wheels and extra buttons are found), and fall
-//! back to the boot protocol (buttons, X, Y) otherwise. A pointer whose
+//! boot-subclass keyboard must support it) when available. A keyboard that
+//! only speaks the report protocol is recognised from its report descriptor
+//! (`fernt_usb::hid::KeyboardLayout`: modifier bits, a key array and/or a key
+//! bitmap). Mice use their report descriptor when it describes relative X/Y
+//! (this is how wheels and extra buttons are found), and fall back to the
+//! boot protocol (buttons, X, Y) otherwise. A pointer whose
 //! report descriptor has absolute X/Y is a tablet: its positions are scaled
 //! to the input core's range and the compositor maps them to the screen.
 //! Reports go to the input core as raw key, button, motion, position and
@@ -21,11 +21,26 @@ use alloc::vec;
 use alloc::vec::Vec;
 use fernt_usb::descriptor::{self, Interface, SetupPacket};
 use fernt_usb::hid::parse_report_descriptor;
-use fernt_usb::hid::{self, BootKeyboard, KeyChange, MouseLayout, ReportError, TabletLayout};
+use fernt_usb::hid::{self, BootKeyboard, KeyChange, KeyboardLayout, MouseLayout, ReportError, TabletLayout};
+
+/// Decodes keys from either HID keyboard protocol.
+pub enum KeyboardState {
+    Boot(BootKeyboard),
+    Report { layout: KeyboardLayout, held: Vec<u8> },
+}
+
+impl KeyboardState {
+    fn update(&mut self, data: &[u8], out: &mut Vec<KeyChange>) -> Result<(), ReportError> {
+        match self {
+            KeyboardState::Boot(kb) => kb.update(data, out),
+            KeyboardState::Report { layout, held } => layout.decode(data, held, out),
+        }
+    }
+}
 
 pub enum HidKind {
     Keyboard {
-        state: BootKeyboard,
+        state: KeyboardState,
         applied_leds: u8,
     },
     /// `layout` `None`: boot protocol reports.
@@ -145,14 +160,15 @@ pub fn setup<P: ControlPipe>(
         return Ok(Some(HidFunction {
             interface: iface.number,
             input_id: id,
-            kind: HidKind::Keyboard { state: BootKeyboard::new(), applied_leds: 0 },
+            kind: HidKind::Keyboard { state: KeyboardState::Boot(BootKeyboard::new()), applied_leds: 0 },
             reports: 0,
             bad_reports: 0,
         }));
     }
-    // A pointer: prefer the report descriptor (wheel, more buttons).
+    // A pointer or report-protocol keyboard: read the report descriptor.
     let mut layout = None;
     let mut tablet = None;
+    let mut keyboard = None;
     // (Gaming mice describe their extra functions at length; both host
     // controller drivers carry 2 KiB in a control transfer.)
     let len = iface.hid.map_or(0, |h| h.report_length).min(2048);
@@ -166,6 +182,9 @@ pub fn setup<P: ControlPipe>(
                     layout = MouseLayout::from_fields(&fields);
                     if layout.is_none() {
                         tablet = TabletLayout::from_fields(&fields);
+                    }
+                    if layout.is_none() && tablet.is_none() {
+                        keyboard = KeyboardLayout::from_fields(&fields);
                     }
                 }
                 Err(e) => kprintln!("usb {}: interface {}: report descriptor rejected: {:?}", devname, iface.number, e),
@@ -194,6 +213,29 @@ pub fn setup<P: ControlPipe>(
             interface: iface.number,
             input_id: id,
             kind: HidKind::Tablet { layout: l, buttons: 0 },
+            reports: 0,
+            bad_reports: 0,
+        }));
+    }
+    // A keyboard that only speaks the report protocol: its key array or
+    // bitmap comes from the report descriptor above.
+    if let Some(k) = keyboard {
+        if boot {
+            pipe.control_out(SetupPacket::hid_set_protocol(iface.number, true), &[])?;
+        }
+        let _ = pipe.control_out(SetupPacket::hid_set_idle(iface.number, 0), &[]);
+        let id = input::register(name, input::class::KEYBOARD);
+        kprintln!(
+            "usb {}: HID keyboard on interface {} (report protocol, {}-byte reports) -> input device {}",
+            devname,
+            iface.number,
+            k.report_len(),
+            id
+        );
+        return Ok(Some(HidFunction {
+            interface: iface.number,
+            input_id: id,
+            kind: HidKind::Keyboard { state: KeyboardState::Report { layout: k, held: Vec::new() }, applied_leds: 0 },
             reports: 0,
             bad_reports: 0,
         }));

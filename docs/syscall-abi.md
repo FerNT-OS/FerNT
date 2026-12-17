@@ -1,9 +1,10 @@
-# System call ABI (version 13)
+# System call ABI (version 14)
 
 Defined in `shared/abi`; kernel side in `kernel/src/syscall.rs`, user side in
-`runtime/os-sys`. Version 13 adds `set_fs32_base` (96); the table below lists
-the calls up to the file system set, newer numbers are documented in
-`fernt_abi::nr`.
+`runtime/os-sys`. Version 14 adds the native Windows synchronization calls
+(115-118, `fernt_abi::win`); version 13 added `set_fs32_base` (96). The table
+below lists the calls up to the file system set, newer numbers are documented
+in `fernt_abi::nr`.
 
 ## Convention
 
@@ -133,7 +134,45 @@ UTF-8). The inventory contains real PCI functions and attached HID inputs.
   flags, NUL-padded type name.
 - Every call that changes a volume is durable when it returns (FAT: written
   through; NTFS sets the volume dirty bit on mount and clears it on unmount; legacy ext4 is read-only).
-### Threads
+#### Native Windows synchronization objects
+
+Calls 115-118 let winrun keep Win32 events, mutants, semaphores and waitable
+timers in the kernel instead of emulating them with futexes and a
+process-wide polling loop. Objects are ordinary FerNT handles (allocated in
+the per-process handle table and transferable in `channel_send` messages) and
+have their own kernel wait queues.
+
+| # | Name | Arguments | Result |
+|---|---|---|---|
+| 115 | `win_object_create` | `kind` (1 event, 2 mutant, 3 semaphore, 4 timer), `flags`, `initial`, `max` | handle |
+| 116 | `win_object_set` | `handle`, `op`, `value`, `extra` | previous state/count or `InvalidArgument` |
+| 117 | `win_object_query` | `handle` | state without consuming it |
+| 118 | `win_wait` | `handles: *const u64`, `count <= 64`, `flags`, `timeout_ns` | index (`0` for wait-all) plus [`win::WAIT_ABANDONED`], or `TimedOut` |
+
+- Event (`kind` 1): `flags` bit 0 selects manual reset; `initial != 0` starts
+  signaled. `win_object_set` ops 1/2 set/reset; setting wakes waiters.
+- Mutant (`kind` 2): `flags` bit 0 makes the calling thread the initial
+  owner. Op 3 releases one recursion level (the calling thread must own it;
+  `PermissionDenied` otherwise). An exiting owning thread abandons its
+  mutants; the next waiter acquires one with `WAIT_ABANDONED` set.
+- Semaphore (`kind` 3): `initial` is the count and `max` the limit (1..i32
+  max). Op 4 releases `value` counts and returns the previous count;
+  exceeding the limit is `InvalidArgument`.
+- Waitable timer (`kind` 4): `flags` bit 0 selects manual reset. Op 5 arms it
+  with `value` a relative due time in nanoseconds from now and `extra` a
+  period in milliseconds (0 = one-shot); op 6 cancels it. Both return the
+  previous signaled state. `win_object_query` returns bit 63 for signaled and
+  the remaining nanoseconds in the lower 63 bits.
+- `win_wait` flags: `WAIT_ALL` (1) waits for every handle, `WAIT_NO_CONSUME`
+  (2) peeks without resetting an auto-reset event, acquiring a mutant or
+  decrementing a semaphore. `timeout_ns` is 0 to poll and `u64::MAX` to wait
+  forever. Auto-reset consumption, recursive mutant acquisition, semaphore
+  decrement and wait-all are atomic under one kernel lock; waiters sleep on
+  the objects' wait queues and timer deadlines are part of the wait, so no
+  user-space polling is needed. The call runs without the kernel entry lock
+  when its handle array is mapped.
+
+## Threads
 
 - `thread_spawn` starts a thread in the calling process (at most 64 per
   process); every other register is zero. Thread ids are global.

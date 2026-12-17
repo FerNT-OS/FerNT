@@ -77,6 +77,130 @@ extern "win64" fn EventWrite(h: u64, desc: *const u8, _count: u32, _data: *const
     known(h)
 }
 
+extern "win64" fn EventWriteEx(
+    h: u64,
+    desc: *const u8,
+    _flags: u32,
+    _activity: *const u8,
+    _related: *const u8,
+    _count: u32,
+    _data: *const u8,
+) -> u32 {
+    if desc.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    known(h)
+}
+
+extern "win64" fn EventWriteString(h: u64, level: u8, keyword: u64, text: *const u16) -> u32 {
+    if text.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let e = known(h);
+    if e != ERROR_SUCCESS {
+        return e;
+    }
+    if crate::VERBOSE.load(core::sync::atomic::Ordering::Relaxed) {
+        let s = unsafe { crate::path::wide_to_string(text) }.unwrap_or_default();
+        os_std::eprintln!("[etw] level={level} keyword={keyword:#x}: {s}");
+    }
+    ERROR_SUCCESS
+}
+
+extern "win64" fn EventEnabled(h: u64, desc: *const u8) -> i32 {
+    if desc.is_null() {
+        return 0;
+    }
+    if known(h) != ERROR_SUCCESS {
+        return 0;
+    }
+    0
+}
+
+extern "win64" fn EventProviderEnabled(h: u64, _level: u8, _keyword: u64) -> i32 {
+    if PROVIDERS.lock().unwrap().contains_key(&h) {
+        0
+    } else {
+        0
+    }
+}
+
+static ACTIVITY_ID: Mutex<[u8; 16]> = Mutex::new([0; 16]);
+
+extern "win64" fn EventActivityIdControl(code: u32, activity: *mut u8) -> u32 {
+    const EVENT_ACTIVITY_CTRL_GET_ID: u32 = 1;
+    const EVENT_ACTIVITY_CTRL_SET_ID: u32 = 2;
+    const EVENT_ACTIVITY_CTRL_CREATE_ID: u32 = 3;
+    const EVENT_ACTIVITY_CTRL_GET_SET_ID: u32 = 4;
+    const EVENT_ACTIVITY_CTRL_CREATE_SET_ID: u32 = 5;
+    if activity.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let mut g = ACTIVITY_ID.lock().unwrap();
+    match code {
+        EVENT_ACTIVITY_CTRL_GET_ID => {
+            // SAFETY: caller's GUID.
+            unsafe { core::ptr::copy_nonoverlapping(g.as_ptr(), activity, 16) };
+            ERROR_SUCCESS
+        }
+        EVENT_ACTIVITY_CTRL_SET_ID => {
+            // SAFETY: caller's GUID.
+            unsafe { core::ptr::copy_nonoverlapping(activity as *const u8, g.as_mut_ptr(), 16) };
+            ERROR_SUCCESS
+        }
+        EVENT_ACTIVITY_CTRL_CREATE_ID | EVENT_ACTIVITY_CTRL_GET_SET_ID | EVENT_ACTIVITY_CTRL_CREATE_SET_ID => {
+            for i in 0..16 {
+                g[i] = g[i].wrapping_add((os_sys::clock(fernt_abi::CLOCK_MONOTONIC).unwrap_or(0) >> (i % 8)) as u8);
+            }
+            // SAFETY: caller's GUID.
+            unsafe { core::ptr::copy_nonoverlapping(g.as_ptr(), activity, 16) };
+            ERROR_SUCCESS
+        }
+        _ => ERROR_INVALID_PARAMETER,
+    }
+}
+
+extern "win64" fn EventWriteStartScenario(
+    h: u64,
+    desc: *const u8,
+    _activity: *const u8,
+    _count: u32,
+    _data: *const u8,
+) -> u32 {
+    if desc.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    known(h)
+}
+
+extern "win64" fn EventWriteEndScenario(
+    h: u64,
+    desc: *const u8,
+    _activity: *const u8,
+    _count: u32,
+    _data: *const u8,
+) -> u32 {
+    if desc.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    known(h)
+}
+
+extern "win64" fn RegisterTraceGuidsA(
+    callback: u64,
+    context: u64,
+    guid: *const u8,
+    count: u32,
+    guids: u64,
+    mof_path: *const u8,
+    mof_resource: *const u8,
+    out: *mut u64,
+) -> u32 {
+    let _ = mof_path;
+    let _ = mof_resource;
+    RegisterTraceGuidsW(callback, context, guid, count, guids, core::ptr::null(), core::ptr::null(), out)
+}
+
 extern "win64" fn EventWriteTransfer(
     h: u64,
     desc: *const u8,
@@ -118,6 +242,26 @@ extern "win64" fn RegisterTraceGuidsW(
 
 extern "win64" fn UnregisterTraceGuids(h: u64) -> u32 {
     EventUnregister(h)
+}
+
+/// TraceMessage is a variadic WPP logging entry point. Only the fixed
+/// header arguments are read here; no session exists to receive the
+/// argument list, so it logs the header under -v and reports invalid handle.
+extern "win64" fn TraceMessage(handle: u64, flags: u32, guid: *const u8, number: u16) -> u32 {
+    if guid.is_null() && flags & 0x6 != 0 {
+        return ERROR_INVALID_PARAMETER;
+    }
+    if crate::VERBOSE.load(core::sync::atomic::Ordering::Relaxed) {
+        if !guid.is_null() && !crate::sysext::is_bad_read(guid as u64, 16) {
+            let mut g = [0u8; 16];
+            // SAFETY: readable 16-byte GUID from the caller.
+            unsafe { core::ptr::copy_nonoverlapping(guid, g.as_mut_ptr(), 16) };
+            os_std::eprintln!("[etw] TraceMessage handle={handle:#x} flags={flags:#x} number={number} guid={g:02x?}");
+        } else {
+            os_std::eprintln!("[etw] TraceMessage handle={handle:#x} flags={flags:#x} number={number}");
+        }
+    }
+    ERROR_INVALID_HANDLE
 }
 
 /// Session handles come from the enable callback, which no session calls.
@@ -181,9 +325,18 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         EventUnregister,
         EventSetInformation,
         EventWrite,
+        EventWriteEx,
+        EventWriteString,
+        EventEnabled,
+        EventProviderEnabled,
+        EventActivityIdControl,
+        EventWriteStartScenario,
+        EventWriteEndScenario,
         EventWriteTransfer,
         RegisterTraceGuidsW,
+        RegisterTraceGuidsA,
         UnregisterTraceGuids,
+        TraceMessage,
         TraceEvent,
         GetTraceLoggerHandle,
         GetTraceEnableFlags,

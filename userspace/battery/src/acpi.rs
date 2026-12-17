@@ -350,9 +350,9 @@ impl Acpi {
         for zone in self.zones.clone() {
             if let Some(v) = self.run(&zone, "_TMP") {
                 if let Some(dk) = integer(&self.ctx, &v) {
-                    let dc = (dk as i64 - 2732) as i32;
-                    if (-500..=1500).contains(&dc) {
-                        max_temp = Some(max_temp.map_or(dc, |m| m.max(dc)));
+                    let dc = dk as i64 - 2732;
+                    if (-500i64..=1500).contains(&dc) {
+                        max_temp = Some(max_temp.map_or(dc as i32, |m| m.max(dc as i32)));
                     }
                 }
             }
@@ -361,9 +361,9 @@ impl Acpi {
                     if self.ctx.namespace.get_by_path(&p).is_ok() {
                         if let Ok(v) = self.ctx.invoke_method(&p, Args::EMPTY) {
                             if let Some(dk) = integer(&self.ctx, &v) {
-                                let dc = (dk as i64 - 2732) as i32;
-                                if (200..=1100).contains(&dc) {
-                                    threshold = threshold.min(dc);
+                                let dc = dk as i64 - 2732;
+                                if (200i64..=1100).contains(&dc) {
+                                    threshold = threshold.min(dc as i32);
                                 }
                             }
                         }

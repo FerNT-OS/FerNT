@@ -99,10 +99,9 @@ fn publish(path: &str, text: &str, last: &mut String, log: bool) {
         println!("batteryd: {path}: {}", text.trim_end().replace('\n', " | "));
     }
     let tmp = format!("{path}.tmp");
-    if fs::write(&tmp, text).is_ok() {
-        let _ = fs::rename(&tmp, path);
+    if fs::write(&tmp, text).is_ok() && fs::rename(&tmp, path).is_ok() {
+        *last = String::from(text);
     }
-    *last = String::from(text);
 }
 
 fn write_status(text: &str, last: &mut String) {
@@ -111,10 +110,9 @@ fn write_status(text: &str, last: &mut String) {
     }
     println!("batteryd: {}", text.trim_end().replace('\n', " | "));
     let tmp = "/ProgramData/FerNT/Run/battery.tmp";
-    if fs::write(tmp, text).is_ok() {
-        let _ = fs::rename(tmp, fernt_abi::BATTERY_STATUS_PATH);
+    if fs::write(tmp, text).is_ok() && fs::rename(tmp, fernt_abi::BATTERY_STATUS_PATH).is_ok() {
+        *last = String::from(text);
     }
-    *last = String::from(text);
 }
 
 /// What the firmware offers besides batteries; published while the daemon

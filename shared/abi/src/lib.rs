@@ -1,4 +1,8 @@
-//! FerNT system call ABI, version 13.
+//! FerNT system call ABI, version 14.
+//!
+//! Version 14 adds the native Windows synchronization objects (WIN_OBJECT_*
+//! and WIN_WAIT): kernel events, mutants, semaphores and waitable timers
+//! with native wait queues, used by winrun instead of user-space emulation.
 //!
 //! Version 13 adds SET_FS32_BASE: the FS base that 32-bit compatibility-mode
 //! code uses (see [`wow64`]). 64-bit code keeps using SET_FS_BASE.
@@ -55,9 +59,10 @@ pub mod ipc;
 pub mod media;
 pub mod net;
 pub mod sandbox;
+pub mod win;
 pub mod wow64;
 
-pub const ABI_VERSION: u32 = 13;
+pub const ABI_VERSION: u32 = 14;
 pub mod fault;
 
 /// Highest user virtual address + 1 (the canonical lower half).
@@ -450,6 +455,38 @@ pub mod nr {
     /// mounts fail with `ReadOnly`, file systems without attributes with
     /// `NotSupported`.
     pub const SET_ATTRIBUTES: u64 = 112;
+    /// display_gpu_fill(x, y, w, h, color) -> 0: the display owner fills a
+    /// rectangle of the linear scanout surface with one canonical 0x00RRGGBB
+    /// color through the native GPU render backend. Returns NotSupported when
+    /// the CPU/GOP fallback is active (or the output is not a linear
+    /// framebuffer); the caller keeps drawing with the CPU path.
+    pub const DISPLAY_GPU_FILL: u64 = 113;
+    /// display_gpu_blit(src, src_stride, x, y, w, h) -> 0: the display owner
+    /// copies rectangle (x, y, w, h) of its canonical 0x00RRGGBB source buffer
+    /// (src_stride pixels per row) to the linear scanout surface through the
+    /// native GPU render backend. Returns NotSupported when the CPU/GOP
+    /// fallback is active; the caller then presents with the CPU path.
+    pub const DISPLAY_GPU_BLIT: u64 = 114;
+    /// `win_object_create(kind, flags, initial, max) -> handle`: creates a
+    /// native Windows synchronization object (event, mutant, semaphore or
+    /// waitable timer; see [`crate::win`]). `initial` is the initial signal
+    /// or semaphore count; `max` the semaphore maximum. Mutants are owned by
+    /// the calling thread initially with [`crate::win::FLAG_OWNED`].
+    pub const WIN_OBJECT_CREATE: u64 = 115;
+    /// `win_object_set(handle, op, value, extra) -> old`: mutates a native
+    /// synchronization object; see [`crate::win::OP_EVENT_SET`] and
+    /// following operations (`TIMER_SET` takes a relative due time in ns).
+    pub const WIN_OBJECT_SET: u64 = 116;
+    /// `win_object_query(handle) -> state`: reads an object's state without
+    /// consuming it; see [`crate::win::QUERY_TIMER_SIGNALED`].
+    pub const WIN_OBJECT_QUERY: u64 = 117;
+    /// `win_wait(handles: *const u64, count, flags, timeout_ns) -> result`:
+    /// waits for one (`WIN_WAIT` flags clear) or all ([`crate::win::WAIT_ALL`])
+    /// of `count` native synchronization handles. `timeout_ns` is 0 for a
+    /// poll, `u64::MAX` for no timeout. Returns the satisfied index (0 for
+    /// wait-all) with [`crate::win::WAIT_ABANDONED`] set if a mutant was
+    /// abandoned, or `TimedOut`. `WAIT_NO_CONSUME` peeks without consuming.
+    pub const WIN_WAIT: u64 = 118;
 }
 
 /// The state entry of `nr::THREAD_STATE`.

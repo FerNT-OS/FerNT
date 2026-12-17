@@ -32,7 +32,9 @@ const VAR_NULL: u32 = 0;
 const VAR_STRING: u32 = 1;
 const VAR_BYTE: u32 = 4;
 const VAR_UINT16: u32 = 6;
+const VAR_UINT32: u32 = 8;
 const VAR_UINT64: u32 = 10;
+const VAR_BOOLEAN: u32 = 13;
 const VAR_FILETIME: u32 = 17;
 const VAR_HEXINT64: u32 = 21;
 
@@ -46,6 +48,8 @@ enum Handle {
     Query { events: Vec<EventView>, next: usize },
     Event { event: EventView, channel: &'static str },
     Context { kind: u32, paths: Vec<String> },
+    ChannelEnum { next: usize },
+    Log { channel: &'static str },
 }
 
 static HANDLES: Mutex<BTreeMap<u64, Handle>> = Mutex::new(BTreeMap::new());
@@ -509,6 +513,143 @@ extern "win64" fn EvtClose(h: u64) -> i32 {
     }
 }
 
+extern "win64" fn EvtOpenChannelEnum(session: u64, flags: u32) -> u64 {
+    if session != 0 || flags != 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    insert(Handle::ChannelEnum { next: 0 })
+}
+
+extern "win64" fn EvtNextChannelPath(enum_h: u64, buf_size: u32, buf: *mut u16, used: *mut u32) -> i32 {
+    if used.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let name = {
+        let mut handles = HANDLES.lock().unwrap();
+        match handles.get_mut(&enum_h) {
+            Some(Handle::ChannelEnum { next }) => {
+                let Some(name) = CHANNELS.get(*next).copied() else { return fail(ERROR_NO_MORE_ITEMS, 0) };
+                *next += 1;
+                name
+            }
+            _ => return fail(ERROR_INVALID_HANDLE, 0),
+        }
+    };
+    let units: Vec<u16> = name.encode_utf16().chain(core::iter::once(0)).collect();
+    // SAFETY: caller's out pointer.
+    unsafe { *used = units.len() as u32 };
+    if buf.is_null() || (buf_size as usize) < units.len() {
+        return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+    }
+    // SAFETY: caller's buffer of buf_size units.
+    unsafe { core::ptr::copy_nonoverlapping(units.as_ptr(), buf, units.len()) };
+    1
+}
+
+extern "win64" fn EvtSeek(result_set: u64, position: i64, bookmark: u64, _timeout: u32, flags: u32) -> i32 {
+    if bookmark != 0 || flags & !1 != 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let mut handles = HANDLES.lock().unwrap();
+    let Some(Handle::Query { events, next }) = handles.get_mut(&result_set) else {
+        return fail(ERROR_INVALID_HANDLE, 0);
+    };
+    if position < 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let pos = position as usize;
+    if pos > events.len() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if flags & 1 != 0 {
+        *next = events.len().saturating_sub(pos);
+    } else {
+        *next = pos;
+    }
+    1
+}
+
+extern "win64" fn EvtCancel(object: u64) -> i32 {
+    if HANDLES.lock().unwrap().contains_key(&object) {
+        1
+    } else {
+        fail(ERROR_INVALID_HANDLE, 0)
+    }
+}
+
+/// EvtOpenLog opens one of the classic channels by channel path. Log files
+/// (EvtOpenFilePath) are not parsed here.
+extern "win64" fn EvtOpenLog(session: u64, path: *const u16, flags: u32) -> u64 {
+    if session != 0 {
+        return fail(ERROR_INVALID_HANDLE, 0);
+    }
+    if flags & !(EVT_QUERY_CHANNEL_PATH | EVT_QUERY_FILE_PATH) != 0
+        || flags & (EVT_QUERY_CHANNEL_PATH | EVT_QUERY_FILE_PATH) == (EVT_QUERY_CHANNEL_PATH | EVT_QUERY_FILE_PATH)
+    {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if flags & EVT_QUERY_FILE_PATH != 0 {
+        return fail(ERROR_NOT_SUPPORTED, 0);
+    }
+    // SAFETY: NULL or a NUL-terminated channel path.
+    let Some(name) = (unsafe { path::wide_to_string(path) }) else {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    };
+    if name.is_empty() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let Some(channel) = CHANNELS.iter().find(|c| c.eq_ignore_ascii_case(&name)).copied() else {
+        return fail(ERROR_EVT_CHANNEL_NOT_FOUND, 0);
+    };
+    insert(Handle::Log { channel })
+}
+
+/// EvtGetLogInfo: EVT_LOG_PROPERTY_ID values of an open channel log as one
+/// EVT_VARIANT (16 bytes on x64).
+extern "win64" fn EvtGetLogInfo(log: u64, prop_id: u32, size: u32, buf: *mut u8, used: *mut u32) -> i32 {
+    if used.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let channel = match HANDLES.lock().unwrap().get(&log) {
+        Some(Handle::Log { channel }) => *channel,
+        _ => return fail(ERROR_INVALID_HANDLE, 0),
+    };
+    let (count, oldest, oldest_time, newest_time, bytes) =
+        if channel == "Application" { crate::eventlog::application_log_summary() } else { (0, 1, None, None, 48) };
+    let value = match prop_id {
+        0 => Value::Num(VAR_FILETIME, oldest_time.map_or(0, filetime)),
+        1 => Value::Num(VAR_FILETIME, newest_time.map_or(0, filetime)),
+        2 => Value::Num(VAR_FILETIME, newest_time.map_or(0, filetime)),
+        3 => Value::Num(VAR_UINT64, bytes),
+        4 => Value::Num(VAR_UINT32, 0),
+        5 => Value::Num(VAR_UINT64, count),
+        6 => Value::Num(VAR_UINT64, oldest),
+        7 => Value::Num(VAR_BOOLEAN, 0),
+        _ => return fail(ERROR_INVALID_PARAMETER, 0),
+    };
+    let data = layout(&[value], buf as u64);
+    // SAFETY: caller's out pointer.
+    unsafe { *used = data.len() as u32 };
+    if buf.is_null() || (size as usize) < data.len() {
+        return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+    }
+    // SAFETY: caller's buffer of at least data.len() bytes.
+    unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), buf, data.len()) };
+    1
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
-    export_table![EvtQuery, EvtNext, EvtCreateRenderContext, EvtRender, EvtClose]
+    export_table![
+        EvtQuery,
+        EvtNext,
+        EvtCreateRenderContext,
+        EvtRender,
+        EvtClose,
+        EvtOpenChannelEnum,
+        EvtNextChannelPath,
+        EvtSeek,
+        EvtCancel,
+        EvtOpenLog,
+        EvtGetLogInfo
+    ]
 }

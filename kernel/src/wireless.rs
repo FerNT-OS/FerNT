@@ -7,7 +7,7 @@ use crate::sync::IrqSpinLock;
 use crate::{kprintln, pci};
 use alloc::string::String;
 use alloc::vec::Vec;
-use fernt_wireless::ids;
+use fernt_wireless::ids::{self, Family};
 
 #[derive(Clone)]
 pub struct Found {
@@ -34,7 +34,14 @@ pub fn pci_name(d: &pci::Device) -> Option<String> {
 pub fn scan_pci(devs: &[pci::Device]) {
     for d in devs {
         let Some(name) = pci_name(d) else { continue };
-        kprintln!("wifi: {} ({:04x}:{:04x}) at {}: no FerNT driver yet", name, d.vendor, d.device, d.addr);
+        // The OpenBSD iwm driver (via the BSD layer) covers the Intel
+        // 8000/9000 generations; the AX generations have no driver yet.
+        let driver = match ids::wifi_chip(d.vendor, d.device).map(|c| c.family) {
+            Some(Family::Iwl8000 | Family::Iwl9000) => "driver: OpenBSD iwm via the BSD layer",
+            Some(_) => "no FerNT driver yet",
+            None => "unknown Wi-Fi chip, no FerNT driver yet",
+        };
+        kprintln!("wifi: {} ({:04x}:{:04x}) at {}: {}", name, d.vendor, d.device, d.addr, driver);
         FOUND.lock().push(Found {
             bluetooth: false,
             name,
@@ -49,7 +56,7 @@ pub fn scan_pci(devs: &[pci::Device]) {
 /// to its interfaces. True if it was one.
 pub fn usb_device(vid: u16, pid: u16, class: (u8, u8, u8), location: &str) -> bool {
     let Some(chip) = ids::bt_chip(vid, pid, class) else { return false };
-    kprintln!("bluetooth: {} ({:04x}:{:04x}) on USB {}: no FerNT driver yet", chip.name, vid, pid, location);
+    kprintln!("bluetooth: {} ({:04x}:{:04x}) on USB {}: HCI controller", chip.name, vid, pid, location);
     let mut f = FOUND.lock();
     f.retain(|x| !(x.bluetooth && x.location == location));
     f.push(Found {

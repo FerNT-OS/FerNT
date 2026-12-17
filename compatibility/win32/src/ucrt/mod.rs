@@ -64,24 +64,29 @@ macro_rules! xmm_abi {
 mod convert;
 mod diagnostics;
 mod env;
+mod extra_fs;
+mod extra_runtime;
+mod extra_string;
 mod fenv;
 mod fs;
 mod heap;
 pub(crate) mod libm;
 mod locale;
 mod lowio;
-mod math;
+pub(crate) mod math;
 mod metadata;
 mod multibyte;
 pub(crate) mod printf;
 mod runtime;
 mod scan;
+mod setjmp_support;
 mod stdio;
 mod string;
 mod time;
 mod utility;
-pub(crate) use runtime::{GetMainArgs32, WGetMainArgs32};
+pub(crate) use runtime::{register_onexit, xcpt_filter, GetMainArgs32, WGetMainArgs32};
 pub(crate) use scan::legacy_swscanf32;
+pub(crate) use stdio::{legacy_file_lock, legacy_file_unlock};
 pub(crate) use utility::entropy;
 
 pub use heap::{crt_free, crt_malloc};
@@ -107,6 +112,7 @@ pub const ERANGE: i32 = 34;
 pub const ENOTEMPTY: i32 = 41;
 pub const EILSEQ: i32 = 42;
 pub const STRUNCATE: i32 = 80;
+pub const EOVERFLOW: i32 = 132;
 
 /// The UCRT's per-thread data.
 pub struct Ptd {
@@ -120,12 +126,19 @@ pub struct Ptd {
     pub strtok: usize,
     pub wcstok: usize,
     pub rand_next: u32,
+    /// Fallback mbstate_t for the multibyte functions when ps is NULL.
+    pub mbstate: u64,
     /// `_set_thread_local_invalid_parameter_handler`.
     pub iph: u64,
     /// These APIs have independent buffers and natural element alignment.
     pub calendar: time::Tm,
     pub error_text: Vec<u8>,
     pub wide_error_text: Vec<u16>,
+    pub temp_text: Vec<u8>,
+    pub wide_temp_text: Vec<u16>,
+    pub convert_text: Vec<u8>,
+    pub ctime_text: Vec<u8>,
+    pub wide_ctime_text: Vec<u16>,
 }
 
 static PTDS: Mutex<BTreeMap<u64, Box<Ptd>>> = Mutex::new(BTreeMap::new());
@@ -144,10 +157,16 @@ pub fn ptd() -> &'static mut Ptd {
                 strtok: 0,
                 wcstok: 0,
                 rand_next: 1,
+                mbstate: 0,
                 iph: 0,
                 calendar: time::Tm::default(),
                 error_text: Vec::new(),
                 wide_error_text: Vec::new(),
+                temp_text: Vec::new(),
+                wide_temp_text: Vec::new(),
+                convert_text: Vec::new(),
+                ctime_text: Vec::new(),
+                wide_ctime_text: Vec::new(),
             })
         })
     };
@@ -415,5 +434,9 @@ pub fn exports() -> Vec<(&'static str, u64)> {
     v.extend(fenv::exports());
     v.extend(metadata::exports());
     v.extend(multibyte::exports());
+    v.extend(extra_string::exports());
+    v.extend(extra_fs::exports());
+    v.extend(setjmp_support::exports());
+    v.extend(extra_runtime::exports());
     v
 }

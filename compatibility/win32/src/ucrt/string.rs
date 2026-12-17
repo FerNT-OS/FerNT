@@ -218,6 +218,11 @@ extern "win64" fn _stricmp(a: *const u8, b: *const u8) -> i32 {
     compare(a, b, usize::MAX, lower)
 }
 
+/// Legacy MSVCRT spelling of _stricmp.
+extern "win64" fn _strcmpi(a: *const u8, b: *const u8) -> i32 {
+    _stricmp(a, b)
+}
+
 extern "win64" fn _strnicmp(a: *const u8, b: *const u8, n: usize) -> i32 {
     validate!(!a.is_null() && !b.is_null(), EINVAL, NLSCMPERROR);
     compare(a, b, n, lower)
@@ -716,13 +721,58 @@ extern "win64" fn strxfrm(d: *mut u8, s: *const u8, n: usize) -> usize {
     len
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_strings_and_bounds() {
+        let mut d = [0u8; 8];
+        assert_eq!(strcpy_s(d.as_mut_ptr(), d.len(), b"abc\0".as_ptr()), 0);
+        assert_eq!(&d[..4], b"abc\0");
+        // Too long: empty destination and ERANGE.
+        assert_eq!(strcpy_s(d.as_mut_ptr(), 2, b"abc\0".as_ptr()), ERANGE);
+        assert_eq!(d[0], 0);
+        assert_eq!(strcat_s(d.as_mut_ptr(), d.len(), b"xyz\0".as_ptr()), 0);
+        assert_eq!(&d[..4], b"xyz\0");
+        assert_eq!(strncat_s(d.as_mut_ptr(), 4, b"abcd\0".as_ptr(), TRUNCATE), STRUNCATE);
+        assert_eq!(&d[..4], b"xyz\0");
+        let mut p = [1u8; 6];
+        strncpy(p.as_mut_ptr(), b"ab\0".as_ptr(), 5);
+        assert_eq!(p, [b'a', b'b', 0, 0, 0, 1]);
+        assert_eq!(strncmp(b"abc\0".as_ptr(), b"abd\0".as_ptr(), 2), 0);
+        let mut out = [0u8; 8];
+        assert_eq!(strxfrm(out.as_mut_ptr(), b"hello\0".as_ptr(), 8), 5);
+        assert_eq!(&out[..6], b"hello\0");
+    }
+
+    #[test]
+    fn tokenizers_and_duplication() {
+        let mut buf = *b"a,b,,c\0";
+        let mut ctx = 0usize;
+        let f = strtok_s(buf.as_mut_ptr(), b",\0".as_ptr(), &mut ctx);
+        assert!(!f.is_null() && unsafe { cstr(f) } == b"a");
+        let f = strtok_s(core::ptr::null_mut(), b",\0".as_ptr(), &mut ctx);
+        assert!(!f.is_null() && unsafe { cstr(f) } == b"b");
+        let f = strtok_s(core::ptr::null_mut(), b",\0".as_ptr(), &mut ctx);
+        assert!(!f.is_null() && unsafe { cstr(f) } == b"c");
+        assert!(strtok_s(core::ptr::null_mut(), b",\0".as_ptr(), &mut ctx).is_null());
+
+        let dup = _strdup(b"dup\0".as_ptr());
+        assert!(!dup.is_null() && unsafe { cstr(dup) } == b"dup");
+        let wsrc = [b'x' as u16, 0];
+        let wdup = _wcsdup(wsrc.as_ptr());
+        assert!(!wdup.is_null() && unsafe { *wdup } == b'x' as u16);
+    }
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         isupper, islower, isdigit, isxdigit, isspace, ispunct, isalpha, isalnum, isprint, isgraph, iscntrl, isblank,
         tolower, toupper, _tolower, _toupper, towlower, towupper, iswspace, iswdigit, iswalpha, iswupper, iswlower,
         iswxdigit, iswalnum, iswpunct, iswcntrl, strlen, wcslen, wcschr, strnlen, wcsnlen, __strncnt, __wcsncnt,
-        strcmp, strncmp, wcscmp, wcsncmp, _stricmp, _strnicmp, _wcsicmp, _wcsnicmp, strcoll, wcscoll, strcpy, wcscpy,
-        strcat, wcscat, strncpy, wcsncpy, strncat, wcsncat, strcpy_s, wcscpy_s, strcat_s, wcscat_s, strncpy_s,
+        strcmp, strncmp, wcscmp, wcsncmp, _stricmp, _strcmpi, _strnicmp, _wcsicmp, _wcsnicmp, strcoll, wcscoll, strcpy,
+        wcscpy, strcat, wcscat, strncpy, wcsncpy, strncat, wcsncat, strcpy_s, wcscpy_s, strcat_s, wcscat_s, strncpy_s,
         wcsncpy_s, strncat_s, wcsncat_s, memcpy_s, memmove_s, _strdup, _wcsdup, _strupr_s, _strlwr_s, _wcsupr_s,
         _wcslwr_s, _strupr, _strlwr, _wcsupr, _wcslwr, strspn, strcspn, wcsspn, wcscspn, strpbrk, wcspbrk, strtok,
         wcstok, strtok_s, wcstok_s, strxfrm,

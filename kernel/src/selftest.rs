@@ -57,6 +57,7 @@ pub fn run(boot: &BootData) -> Summary {
             }
         }),
         ("user copy validation", &user_copy),
+        ("kernel fast memory routines", &fast_memory),
         ("supervisor protection (SMEP, SMAP)", &supervisor_protection),
         ("address space lifecycle", &address_space),
         ("per-process memory locks", &crate::process::memory_lock_selftest),
@@ -65,6 +66,7 @@ pub fn run(boot: &BootData) -> Summary {
         ("FPU/SSE state per thread", &fpu_state),
         ("FS base per thread", &fs_base),
         ("32-bit compatibility segments", &compat_segments),
+        ("native Windows synchronization objects", &|| crate::win::selftest()),
         ("PCI enumeration", &pci_scan),
         ("block device I/O", &block_io),
         ("VFS on tmpfs: files and directories", &crate::selftest_fs::tmpfs_files),
@@ -190,11 +192,11 @@ fn fixups() -> TestResult {
     ensure!(probe_read_u8(0xDEAD_BEEF_0000_0000).is_err(), "non-canonical read (#GP) not caught");
     ensure!(probe_read_u8(0xFFFF_D100_0000_0000).is_err(), "unmapped read (#PF) not caught");
     let ok = probe_read_u8(RODATA_PROBE.as_ptr() as u64);
-    ensure!(ok == Ok(b'O'), "mapped read returned {ok:?}");
+    ensure!(ok == Ok(b'F'), "mapped read returned {ok:?}");
     ensure!(cpu::read_cr0() & (1 << 16) != 0, "CR0.WP is clear");
     // SAFETY: the write targets read-only data and must fault; if it did not,
     // it rewrites the byte with its existing value.
-    let w = unsafe { probe_write_u8(RODATA_PROBE.as_ptr() as u64, b'O') };
+    let w = unsafe { probe_write_u8(RODATA_PROBE.as_ptr() as u64, b'F') };
     ensure!(w.is_err(), "write to read-only kernel data succeeded");
     Ok(())
 }
@@ -320,6 +322,86 @@ fn user_copy() -> TestResult {
     ensure!(copy_from_user(&mut buf, 0x40_0000) == Err(Errno::Fault), "unmapped user page readable");
     ensure!(copy_to_user(0x40_0000, &buf) == Err(Errno::Fault), "unmapped user page writable");
     ensure!(copy_from_user(&mut [], 0) == Ok(()), "empty copy must succeed");
+    Ok(())
+}
+
+/// Exercises the GPR-only compiler-builtin replacements in `fastmem.rs`:
+/// every short size and unaligned offset, both memmove overlap directions and
+/// memcmp ordering/sign. Runs on the kernel's own tables, no user mapping.
+fn fast_memory() -> TestResult {
+    extern "C" {
+        #[link_name = "fernt_kernel_memcpy"]
+        fn kernel_memcpy(dst: *mut u8, src: *const u8, len: usize) -> *mut u8;
+        #[link_name = "fernt_kernel_memmove"]
+        fn kernel_memmove(dst: *mut u8, src: *const u8, len: usize) -> *mut u8;
+        #[link_name = "fernt_kernel_memset"]
+        fn kernel_memset(dst: *mut u8, value: i32, len: usize) -> *mut u8;
+        #[link_name = "fernt_kernel_memcmp"]
+        fn kernel_memcmp(a: *const u8, b: *const u8, len: usize) -> i32;
+    }
+    let mut src_buf = [0u8; 320];
+    for (i, b) in src_buf.iter_mut().enumerate() {
+        *b = (i * 37 + 11) as u8;
+    }
+    let mut dst = [0u8; 336];
+    for len in 0..=300usize {
+        for src_off in 0..3usize {
+            for dst_off in 0..8usize {
+                dst.fill(0xAA);
+                let s = unsafe { src_buf.as_ptr().add(src_off) };
+                let d = unsafe { dst.as_mut_ptr().add(dst_off) };
+                let r = unsafe { kernel_memcpy(d, s, len) };
+                ensure!(r == d, "memcpy return {r:p} != {d:p}");
+                ensure!(dst[..dst_off].iter().all(|&b| b == 0xAA), "memcpy underrun len {len}");
+                ensure!(&dst[dst_off..dst_off + len] == &src_buf[src_off..src_off + len], "memcpy len {len}");
+                ensure!(dst[dst_off + len..].iter().all(|&b| b == 0xAA), "memcpy overrun len {len}");
+
+                dst.fill(0x33);
+                let r = unsafe { kernel_memset(d, 0x5A, len) };
+                ensure!(r == d, "memset return {r:p} != {d:p}");
+                ensure!(dst[..dst_off].iter().all(|&b| b == 0x33), "memset underrun len {len}");
+                ensure!(dst[dst_off..dst_off + len].iter().all(|&b| b == 0x5A), "memset len {len}");
+                ensure!(dst[dst_off + len..].iter().all(|&b| b == 0x33), "memset overrun len {len}");
+
+                let s = unsafe { src_buf.as_ptr().add(src_off) };
+                ensure!(unsafe { kernel_memcmp(s, s, len) } == 0, "memcmp equal len {len}");
+                if len > 0 {
+                    let mut other = [0u8; 300];
+                    other[..len].copy_from_slice(&src_buf[src_off..src_off + len]);
+                    let k = len / 2;
+                    other[k] ^= 1;
+                    let want = src_buf[src_off + k] as i32 - other[k] as i32;
+                    ensure!(unsafe { kernel_memcmp(s, other.as_ptr(), len) } == want, "memcmp diff len {len}");
+                    ensure!(unsafe { kernel_memcmp(other.as_ptr(), s, len) } == -want, "memcmp reverse len {len}");
+                }
+            }
+        }
+    }
+    // Overlap both ways, including distances below 32 bytes where a block
+    // copy must load before it stores.
+    let mut buf = [0u8; 600];
+    for (i, b) in buf.iter_mut().enumerate() {
+        *b = (i * 73 + 5) as u8;
+    }
+    for len in [0usize, 1, 2, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 200] {
+        for off in [0usize, 1, 3, 7, 16, 31] {
+            for delta in [1usize, 2, 3, 7, 15, 16, 17, 31, 32, 33, 64] {
+                if off + delta + len > buf.len() {
+                    continue;
+                }
+                let mut a = buf;
+                let mut b = buf;
+                unsafe { kernel_memmove(a.as_mut_ptr().add(off + delta), a.as_ptr().add(off), len) };
+                b.copy_within(off..off + len, off + delta);
+                ensure!(a == b, "memmove forward off {off} delta {delta} len {len}");
+                let mut a = buf;
+                let mut b = buf;
+                unsafe { kernel_memmove(a.as_mut_ptr().add(off), a.as_ptr().add(off + delta), len) };
+                b.copy_within(off + delta..off + delta + len, off);
+                ensure!(a == b, "memmove backward off {off} delta {delta} len {len}");
+            }
+        }
+    }
     Ok(())
 }
 

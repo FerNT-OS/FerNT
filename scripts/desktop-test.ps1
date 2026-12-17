@@ -174,7 +174,7 @@ try {
     Record 'PRISM in ring 3 from NTFS owns the display' ($prismPid -and $t -match "display: process $prismPid owns the display" -and $t -match 'prism: compositor running') ([regex]::Match($t, 'prism: display \S+').Value)
     Record 'desktop shell is a separate process and PRISM client' ($desktopPid -and $t -match "prism: client 1 connected \(process $desktopPid," -and $t -match 'window 1 "" created \(Desktop' -and $t -match 'window 2 "" created \(Panel') "${sw}x$sh"
     Shot 'start'
-    Record 'desktop loads persistent Terminal and Files shortcuts' ($t -match 'desktop: 2 shortcut\(s\) in /home/user/Desktop') ''
+    Record 'desktop loads persistent Terminal and Files shortcuts' ($t -match 'desktop: 2 shortcut\(s\) in /Users/user/Desktop') ''
     if ($Gpu) {
         $g = [regex]::Match($t, 'display: virtio-gpu at \S+: .*')
         Record 'VirtIO-GPU initialised: scanout, 2D resource, backing, EDID' ($g.Success -and $g.Value -match 'resource \d+' -and $t -notmatch 'virtio-gpu.*failed') $g.Value
@@ -192,7 +192,7 @@ try {
     # "Open Files" is the second menu item (6 px padding, 32 px rows).
     Click 640 (400 + 6 + 32 + 16)
     $files = Window-Rect 'Files'
-    $listed = Wait-Log 'files: listed /home/user \((\d+) entries\)'
+    $listed = Wait-Log 'files: listed /Users/user \((\d+) entries\)'
     Record 'context menu launches Files; it lists the real NTFS home' ($null -ne $files -and $null -ne $listed) $(if ($listed) { $listed.Value } else { '' })
 
     # Files: several files at once. Ctrl+click marks rows, Ctrl+A marks all,
@@ -206,9 +206,9 @@ try {
             Qmp '{"execute":"input-send-event","arguments":{"events":[{"type":"key","data":{"down":false,"key":{"type":"qcode","data":"ctrl"}}}]}}'
             Start-Sleep -Milliseconds 200
         }
-        $rowX = $files.X + 190 + 120; $rowY = $files.Y + 52 + 28 + 15
+        $rowX = $files.X + 190 + 120; $rowY = $files.Y + 88 + 28 + 14
         Click $rowX $rowY
-        CtrlClick $rowX ($rowY + 30)
+        CtrlClick $rowX ($rowY + 28)
         $two = Wait-Log 'files: 2 items selected' 8
         Record 'Files: Ctrl+click marks a second row' ($null -ne $two) ''
         Keys @('ctrl', 'a')
@@ -222,12 +222,12 @@ try {
         1..12 | ForEach-Object { Keys @('backspace') }
         TypeText 'zz-multi'
         Keys @('ret')
-        $made2 = Wait-Log 'files: Created folder /home/user/zz-multi' 8
-        Click ($files.X + 400) ($files.Y + 26)
+        $made2 = Wait-Log 'files: Created folder /Users/user/zz-multi' 8
+        Click ($files.X + 400) ($files.Y + 68)
         # The path field holds the current folder: clear it first.
         1..30 | ForEach-Object { Keys @('backspace') }
-        TypeText "/home/user/zz-multi`n"
-        $in = Wait-Log 'files: listed /home/user/zz-multi \(0 entries\)' 8
+        TypeText "/Users/user/zz-multi`n"
+        $in = Wait-Log 'files: listed /Users/user/zz-multi \(0 entries\)' 8
         Keys @('ctrl', 'v')
         $pasted = Wait-Log 'files: pasted: Pasted (\d+) item\(s\)' 15
         Record 'Files: Ctrl+V pastes the copied items into another folder' ($null -ne $made2 -and $null -ne $in -and $null -ne $pasted) $(if ($pasted) { $pasted.Value } else { '' })
@@ -241,12 +241,12 @@ try {
         Record 'Files: Ctrl+E extracts the archive found in the selection' ($null -ne $unpacked) $(if ($unpacked) { $unpacked.Value } else { '' })
         Shot 'files-multi'
         # Back to the home folder, where the later steps expect Files to be.
-        Click ($files.X + 400) ($files.Y + 26)
+        Click ($files.X + 400) ($files.Y + 68)
         1..40 | ForEach-Object { Keys @('backspace') }
-        $before = ([regex]::Matches((Log-Text), 'files: listed /home/user \(')).Count
-        TypeText "/home/user`n"
+        $before = ([regex]::Matches((Log-Text), 'files: listed /Users/user \(')).Count
+        TypeText "/Users/user`n"
         $deadline = (Get-Date).AddSeconds(8)
-        while ((Get-Date) -lt $deadline -and ([regex]::Matches((Log-Text), 'files: listed /home/user \(')).Count -le $before) { Start-Sleep -Milliseconds 200 }
+        while ((Get-Date) -lt $deadline -and ([regex]::Matches((Log-Text), 'files: listed /Users/user \(')).Count -le $before) { Start-Sleep -Milliseconds 200 }
     }
 
     # Keyboard: Super opens the launcher, typed text filters, Enter starts.
@@ -261,7 +261,7 @@ try {
     Start-Sleep -Seconds 1
 
     # Typed commands reach the focused terminal and really run.
-    TypeText "ls -l /home/user`n"
+    TypeText "ls -l /Users/user`n"
     TypeText "print(`"Hello from AXIS`", 6 * 7)`n"
     TypeText "worker exit 3`n"
     TypeText "touch /tmp/typed-in-axis`n"
@@ -269,7 +269,7 @@ try {
     $ran = Wait-Log '\(worker\): /bin/worker spawned by (\d+), entry \S+, args \["worker", "exit", "3"\]'
     $axisPid = if ($shell) { $shell.Groups[1].Value } else { '?' }
     $t = Log-Text
-    Record 'keyboard input reaches the focused window' ($t -match 'terminal: command "ls -l /home/user"' -and $t -match 'terminal: command "print\(\\"Hello from AXIS\\", 6 \* 7\)"') ''
+    Record 'keyboard input reaches the focused window' ($t -match 'terminal: command "ls -l /Users/user"' -and $t -match 'terminal: command "print\(\\"Hello from AXIS\\", 6 \* 7\)"') ''
     Record 'terminal executes real commands (program spawned by AXIS)' ($null -ne $ran -and $ran.Groups[1].Value -eq $axisPid) $(if ($ran) { "worker spawned by AXIS process $axisPid" } else { '' })
     Shot 'terminal'
 
@@ -297,16 +297,16 @@ try {
         Record 'clicking a window focuses and raises it' ($null -ne $fm) ''
         # Rows: 52 px tool bar, 28 px header, 30 px rows; folders first.
         DoubleClick ($files.X + 300) ($files.Y + 52 + 28 + 30 + 15)
-        $doc = Wait-Log 'files: listed /home/user/Documents \((\d+) entries\)'
+        $doc = Wait-Log 'files: listed /Users/user/Documents \((\d+) entries\)'
         Keys @('ret')
-        $open = Wait-Log 'files: opened /home/user/Documents/Welcome.txt \((\d+) bytes, text view\)'
+        $open = Wait-Log 'files: opened /Users/user/Documents/Welcome.txt \((\d+) bytes, text view\)'
         Shot 'files-preview'
         Keys @('esc')
         Keys @('ctrl', 'n')
         Start-Sleep -Milliseconds 300
         TypeText 'Projekty'
         Keys @('ret')
-        $made = Wait-Log 'files: Created folder /home/user/Documents/Projekty'
+        $made = Wait-Log 'files: Created folder /Users/user/Documents/Projekty'
         Record 'File Manager: navigate, open a file, create a folder on NTFS' ($null -ne $doc -and $null -ne $open -and $null -ne $made) $(if ($open) { $open.Value } else { '' })
         Shot 'files'
     }
@@ -386,7 +386,7 @@ try {
             if ($app.Shot -eq 'textedit') {
                 TypeText 'FerNT editor save regression'
                 Keys @('ctrl', 's'); Start-Sleep -Milliseconds 200
-                TypeText 'C:/home/user/Documents/editor-test.txt'; Keys @('ret')
+                TypeText 'C:/Users/user/Documents/editor-test.txt'; Keys @('ret')
                 Start-Sleep -Milliseconds 500
                 $saved = Wait-Log 'window \d+ title "C:[/\\]+home[/\\]+user[/\\]+Documents[/\\]+editor-test.txt - FerNT Text Editor"' 5
                 Record 'Text Editor saves a file through Win32 on NTFS' ($null -ne $saved) ''
@@ -432,7 +432,7 @@ try {
     $rowY = $launcherY + 108 + 22
     Click 100 $rowY 'right'
     Click 125 ($rowY + 22)
-    $added = Wait-Log 'desktop: shortcut added: Settings -> /home/user/Desktop/50-settings.app'
+    $added = Wait-Log 'desktop: shortcut added: Settings -> /Users/user/Desktop/50-settings.lnk'
     Record 'launcher context menu saves an application shortcut to Desktop' ($null -ne $added) ''
     Shot 'shortcut-added'
     Drag 68 262 184 162
@@ -462,7 +462,7 @@ try {
     if (Test-Path -LiteralPath $restartLog) { Remove-Item -LiteralPath $restartLog }
     $script:qemu = Start-Qemu $restartArgs
     $log = $restartLog
-    $restarted = Wait-Log 'desktop: 3 shortcut\(s\) in /home/user/Desktop' 30
+    $restarted = Wait-Log 'desktop: 3 shortcut\(s\) in /Users/user/Desktop' 30
     Record 'desktop shortcuts survive a clean restart on NTFS' ($null -ne $restarted) ''
     # The shortcut line precedes the mapped windows; only then does the seat
     # accept pointer input.

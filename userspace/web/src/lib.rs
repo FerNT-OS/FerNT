@@ -209,7 +209,14 @@ impl Tls {
                         plain.extend_from_slice(rec.payload);
                     }
                 }
-                ConnectionState::PeerClosed | ConnectionState::Closed => {
+                ConnectionState::PeerClosed => {
+                    if write.is_some() {
+                        return Err(String::from("TLS: peer closed while writing"));
+                    }
+                    *eof = true;
+                    done = true;
+                }
+                ConnectionState::Closed => {
                     *eof = true;
                     done = write.is_none();
                 }
@@ -377,7 +384,8 @@ fn read_body(
         if size == 0 {
             return Ok(total);
         }
-        while data.len() < size + 2 {
+        let need = size.checked_add(2).ok_or_else(|| String::from("HTTP: chunk size out of range"))?;
+        while data.len() < need {
             more(&mut data, s)?;
         }
         sink.data(&data[..size])?;

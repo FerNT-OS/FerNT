@@ -113,6 +113,31 @@ fn disarm(s: u64, bits: i32) {
     }
 }
 
+/// What a writable socket means: a completed connect (possibly failed,
+/// in which case the error goes to iErrorCode[FD_CONNECT_BIT]) or the
+/// edge-triggered FD_WRITE after send would-blocked.
+fn classify_writable(s: u64, fd: u64) {
+    let armed = SELECTIONS.lock().unwrap().get(&s).map_or(0, |sel| sel.armed);
+    if armed & FD_CONNECT != 0 {
+        // Reading SO_ERROR consumes the pending connect error, as Windows
+        // does when it reports FD_CONNECT with an error code.
+        let errno = os_sys::sock_ctl(fd, net::ctl::ERROR, 0).unwrap_or(0);
+        if errno != 0 {
+            let code = Errno::from_raw(errno).map_or(WSAECONNREFUSED, wsa) as i32;
+            record(s, FD_CONNECT, Some((4, code)));
+            disarm(s, FD_CONNECT | FD_WRITE);
+            return;
+        }
+        record(s, FD_CONNECT, None);
+        disarm(s, FD_CONNECT);
+        return;
+    }
+    if armed & FD_WRITE != 0 {
+        record(s, FD_WRITE, None);
+        disarm(s, FD_WRITE);
+    }
+}
+
 /// The watcher: waits on every selected socket for the events still
 /// armed, a short while at a time so new selections join the wait.
 extern "win64" fn watch(_param: u64) -> u32 {
@@ -141,12 +166,12 @@ extern "win64" fn watch(_param: u64) -> u32 {
             continue;
         }
         for ((s, stream, item), r) in items.iter().zip(raw.iter()) {
-            if r.revents & fernt_abi::ipc::WAIT_READABLE != 0 {
+            let hangup = r.revents & fernt_abi::ipc::WAIT_HANGUP != 0;
+            if r.revents & fernt_abi::ipc::WAIT_READABLE != 0 || hangup {
                 classify_readable(*s, item.handle, *stream);
             }
-            if r.revents & fernt_abi::ipc::WAIT_WRITABLE != 0 {
-                record(*s, FD_CONNECT | FD_WRITE, None);
-                disarm(*s, FD_CONNECT | FD_WRITE);
+            if r.revents & fernt_abi::ipc::WAIT_WRITABLE != 0 || hangup {
+                classify_writable(*s, item.handle);
             }
         }
     }
@@ -212,13 +237,15 @@ extern "win64" fn WSAEnumNetworkEvents(s: u64, event: u64, out: *mut i32) -> i32
         if out.is_null() {
             return Err(WSAEFAULT);
         }
-        let taken = SELECTIONS.lock().unwrap().get_mut(&s).map(|sel| {
+        let taken = {
+            let mut sels = SELECTIONS.lock().unwrap();
+            let Some(sel) = sels.get_mut(&s) else { return Err(WSAEINVAL) };
             let t = (sel.pending, sel.errors);
             sel.pending = 0;
             sel.errors = [0; 10];
             t
-        });
-        let (pending, errors) = taken.unwrap_or((0, [0; 10]));
+        };
+        let (pending, errors) = taken;
         if event != 0 {
             crate::kernel32::ResetEvent(event);
         }

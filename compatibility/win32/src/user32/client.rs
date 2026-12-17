@@ -351,6 +351,14 @@ fn devmode_a_to_w(a: *const u8) -> [u8; 220] {
     w
 }
 
+extern "win64" fn ChangeDisplaySettingsA(mode: *const u8, flags: u32) -> i32 {
+    ChangeDisplaySettingsExA(core::ptr::null(), mode, 0, flags, 0)
+}
+
+extern "win64" fn ChangeDisplaySettingsW(mode: *const u8, flags: u32) -> i32 {
+    ChangeDisplaySettingsExW(core::ptr::null(), mode, 0, flags, 0)
+}
+
 extern "win64" fn ChangeDisplaySettingsExA(
     device: *const u8,
     mode: *const u8,
@@ -386,6 +394,22 @@ extern "win64" fn EnumDisplaySettingsA(device: *const u8, mode: u32, out: *mut u
 
 /// EnumDisplayDevicesA: DISPLAY_DEVICEA (424 bytes): the strings of the
 /// Unicode form in ANSI (32, 128, 128 and 128 characters).
+extern "win64" fn EnumDisplaySettingsExA(device: *const u8, mode: u32, out: *mut u8, flags: u32) -> Bool {
+    if out.is_null() {
+        return FALSE;
+    }
+    // SAFETY: NULL or a NUL-terminated name.
+    let d = unsafe { path::ansi_to_wide(device) };
+    let mut w = [0u8; 220];
+    if EnumDisplaySettingsExW(d.as_ref().map_or(core::ptr::null(), |d| d.as_ptr()), mode, w.as_mut_ptr(), flags)
+        == FALSE
+    {
+        return FALSE;
+    }
+    devmode_w_to_a(&w, out);
+    TRUE
+}
+
 extern "win64" fn EnumDisplayDevicesA(device: *const u8, index: u32, out: *mut u8, flags: u32) -> Bool {
     // SAFETY: the caller's DISPLAY_DEVICEA starts with cb.
     if out.is_null() || unsafe { teb::get::<u32>(out as u64, 0) } < 424 {
@@ -956,7 +980,10 @@ pub(super) fn exports() -> Vec<(&'static str, u64)> {
         DestroyCursor,
         ChangeDisplaySettingsExW,
         ChangeDisplaySettingsExA,
+        ChangeDisplaySettingsW,
+        ChangeDisplaySettingsA,
         EnumDisplaySettingsA,
+        EnumDisplaySettingsExA,
         EnumDisplayDevicesA,
         GetWindowInfo,
         IsWindowUnicode,

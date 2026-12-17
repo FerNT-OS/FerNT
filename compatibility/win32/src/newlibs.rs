@@ -52,6 +52,162 @@ extern "win64" fn GetUserNameExW(format: u32, buf: *mut u16, size: *mut u32) -> 
     1
 }
 
+fn write_name_wide(name: &str, buf: *mut u16, size: *mut u32) -> i32 {
+    if size.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let units: Vec<u16> = name.encode_utf16().collect();
+    // SAFETY: caller's in/out size and buffer.
+    unsafe {
+        if buf.is_null() || (*size as usize) < units.len() + 1 {
+            *size = units.len() as u32 + 1;
+            return fail(ERROR_MORE_DATA, 0);
+        }
+        core::ptr::copy_nonoverlapping(units.as_ptr(), buf, units.len());
+        *buf.add(units.len()) = 0;
+        *size = units.len() as u32;
+    }
+    1
+}
+
+fn write_name_ansi(name: &str, buf: *mut u8, size: *mut u32) -> i32 {
+    if size.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let b = name.as_bytes();
+    // SAFETY: caller's in/out size and buffer.
+    unsafe {
+        if buf.is_null() || (*size as usize) < b.len() + 1 {
+            *size = b.len() as u32 + 1;
+            return fail(ERROR_MORE_DATA, 0);
+        }
+        core::ptr::copy_nonoverlapping(b.as_ptr(), buf, b.len());
+        *buf.add(b.len()) = 0;
+        *size = b.len() as u32;
+    }
+    1
+}
+
+extern "win64" fn GetUserNameExA(format: u32, buf: *mut u8, size: *mut u32) -> u32 {
+    if size.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let user = crate::accounts::current_user_name();
+    let name = match format {
+        2 => alloc::format!("{}\\{}", crate::accounts::computer_name(), user),
+        3 => user,
+        1 | 4..=13 => return fail(ERROR_NONE_MAPPED, 0),
+        _ => return fail(ERROR_INVALID_PARAMETER, 0),
+    };
+    write_name_ansi(&name, buf, size) as u32
+}
+
+extern "win64" fn GetComputerObjectNameW(format: u32, buf: *mut u16, size: *mut u32) -> u32 {
+    let computer = crate::accounts::computer_name();
+    let name = match format {
+        2 => alloc::format!("{computer}$"),
+        3 => computer,
+        1 | 4..=13 => return fail(ERROR_NONE_MAPPED, 0),
+        _ => return fail(ERROR_INVALID_PARAMETER, 0),
+    };
+    write_name_wide(&name, buf, size) as u32
+}
+
+extern "win64" fn GetComputerObjectNameA(format: u32, buf: *mut u8, size: *mut u32) -> u32 {
+    let computer = crate::accounts::computer_name();
+    let name = match format {
+        2 => alloc::format!("{computer}$"),
+        3 => computer,
+        1 | 4..=13 => return fail(ERROR_NONE_MAPPED, 0),
+        _ => return fail(ERROR_INVALID_PARAMETER, 0),
+    };
+    write_name_ansi(&name, buf, size) as u32
+}
+
+fn translate_name(input: &str, input_format: u32, output_format: u32) -> Result<String, u32> {
+    if input.is_empty() || !(1..=12).contains(&input_format) || !(1..=12).contains(&output_format) {
+        return Err(ERROR_INVALID_PARAMETER);
+    }
+    let computer = crate::accounts::computer_name();
+    let (domain, user) = match input.split_once('\\') {
+        Some((d, u)) => (Some(d), u),
+        None => (None, input),
+    };
+    if let Some(d) = domain {
+        if !d.eq_ignore_ascii_case(&computer) {
+            return Err(ERROR_NONE_MAPPED);
+        }
+    }
+    match output_format {
+        2 => Ok(alloc::format!("{}\\{}", computer, user)),
+        3 => Ok(String::from(user)),
+        1 | 4..=6 | 7..=12 => Err(ERROR_NONE_MAPPED),
+        _ => Err(ERROR_INVALID_PARAMETER),
+    }
+}
+
+extern "win64" fn TranslateNameW(
+    name: *const u16,
+    input_format: u32,
+    output_format: u32,
+    out: *mut u16,
+    size: *mut u32,
+) -> u32 {
+    if size.is_null() || name.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: NUL-terminated name.
+    let Some(text) = (unsafe { crate::path::wide_to_string(name) }) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    match translate_name(&text, input_format, output_format) {
+        Ok(result) => {
+            let units: Vec<u16> = result.encode_utf16().collect();
+            // SAFETY: caller's in/out size and buffer.
+            unsafe {
+                if out.is_null() || (*size as usize) < units.len() + 1 {
+                    *size = units.len() as u32 + 1;
+                    return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+                }
+                core::ptr::copy_nonoverlapping(units.as_ptr(), out, units.len());
+                *out.add(units.len()) = 0;
+                *size = units.len() as u32;
+            }
+            1
+        }
+        Err(e) => fail(e, 0),
+    }
+}
+
+extern "win64" fn TranslateNameA(
+    name: *const u8,
+    input_format: u32,
+    output_format: u32,
+    out: *mut u8,
+    size: *mut u32,
+) -> u32 {
+    if size.is_null() || name.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: NUL-terminated name.
+    let Some(text) = (unsafe { crate::path::ansi_to_string(name) }) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    match translate_name(&text, input_format, output_format) {
+        Ok(result) => {
+            let b = result.as_bytes();
+            // SAFETY: caller's in/out size and buffer.
+            unsafe {
+                if out.is_null() || (*size as usize) < b.len() + 1 {
+                    *size = b.len() as u32 + 1;
+                    return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+                }
+                core::ptr::copy_nonoverlapping(b.as_ptr(), out, b.len());
+                *out.add(b.len()) = 0;
+                *size = b.len() as u32;
+            }
+            1
+        }
+        Err(e) => fail(e, 0),
+    }
+}
+
 // ---- the local security authority ------------------------------------------------------------
 //
 // LSA handles come from LsaConnectUntrusted (any process) or
@@ -288,6 +444,11 @@ pub fn secur32_exports() -> Vec<(&'static str, u64)> {
     let mut e = crate::sspi::exports();
     e.extend(export_table![
         GetUserNameExW,
+        GetUserNameExA,
+        GetComputerObjectNameW,
+        GetComputerObjectNameA,
+        TranslateNameW,
+        TranslateNameA,
         LsaConnectUntrusted,
         LsaRegisterLogonProcess,
         LsaDeregisterLogonProcess,
@@ -438,16 +599,440 @@ extern "win64" fn GetDefaultPrinterW(_buf: *mut u16, size: *mut u32) -> i32 {
     fail(ERROR_FILE_NOT_FOUND, 0)
 }
 
+extern "win64" fn OpenPrinterA(_name: *const u8, handle: *mut u64, _defaults: u64) -> i32 {
+    if handle.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: caller's out pointer.
+    unsafe { *handle = 0 };
+    fail(ERROR_INVALID_PRINTER_NAME, 0)
+}
+
+extern "win64" fn EnumPrintersA(
+    _flags: u32,
+    _name: *const u8,
+    level: u32,
+    _buf: *mut u8,
+    _size: u32,
+    needed: *mut u32,
+    returned: *mut u32,
+) -> i32 {
+    if needed.is_null() || returned.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if !matches!(level, 1 | 2 | 4 | 5) {
+        return fail(ERROR_INVALID_LEVEL, 0);
+    }
+    // SAFETY: caller's out pointers.
+    unsafe {
+        *needed = 0;
+        *returned = 0;
+    }
+    1
+}
+
+extern "win64" fn DeviceCapabilitiesA(_d: *const u8, _p: *const u8, _c: u16, _out: *mut u8, _mode: u64) -> i32 {
+    fail(ERROR_INVALID_PRINTER_NAME, -1)
+}
+
+extern "win64" fn DocumentPropertiesA(
+    _hwnd: u64,
+    _printer: u64,
+    _device: *const u8,
+    _out: u64,
+    _in: u64,
+    _mode: u32,
+) -> i32 {
+    fail(ERROR_INVALID_PRINTER_NAME, -1)
+}
+
+extern "win64" fn GetDefaultPrinterA(_buf: *mut u8, size: *mut u32) -> i32 {
+    if size.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: caller's in/out length.
+    unsafe { *size = 0 };
+    fail(ERROR_FILE_NOT_FOUND, 0)
+}
+
+extern "win64" fn GetPrinterA(_handle: u64, level: u32, _buf: *mut u8, _size: u32, needed: *mut u32) -> i32 {
+    if level > 9 {
+        return fail(ERROR_INVALID_LEVEL, 0);
+    }
+    if !needed.is_null() {
+        // SAFETY: caller's out pointer.
+        unsafe { *needed = 0 };
+    }
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn GetPrinterDriverA(
+    _handle: u64,
+    _env: *const u8,
+    level: u32,
+    _buf: *mut u8,
+    _size: u32,
+    needed: *mut u32,
+) -> i32 {
+    if level > 9 {
+        return fail(ERROR_INVALID_LEVEL, 0);
+    }
+    if !needed.is_null() {
+        // SAFETY: caller's out pointer.
+        unsafe { *needed = 0 };
+    }
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+/// The spooler cannot hand out a printer handle (FerNT has no printers),
+/// so job and device operations report ERROR_INVALID_HANDLE or
+/// ERROR_INVALID_LEVEL for levels Windows does not define.
+fn check_job_level(level: u32, max: u32) -> bool {
+    level >= 1 && level <= max
+}
+
+extern "win64" fn StartDocPrinterW(handle: u64, level: u32, doc: u64) -> u32 {
+    if !(1..=3).contains(&level) {
+        return fail(ERROR_INVALID_LEVEL, 0);
+    }
+    if doc == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let _ = handle;
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn StartDocPrinterA(handle: u64, level: u32, doc: u64) -> u32 {
+    StartDocPrinterW(handle, level, doc)
+}
+
+extern "win64" fn EndDocPrinter(_handle: u64) -> i32 {
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn StartPagePrinter(_handle: u64) -> i32 {
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn EndPagePrinter(_handle: u64) -> i32 {
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn AbortPrinter(_handle: u64) -> i32 {
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn WritePrinter(_handle: u64, _buf: *const u8, _count: u32, written: *mut u32) -> i32 {
+    if !written.is_null() {
+        // SAFETY: the caller out pointer.
+        unsafe { *written = 0 };
+    }
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+fn get_job(handle: u64, _job: u32, level: u32, _buf: *mut u8, _size: u32, needed: *mut u32) -> i32 {
+    if !check_job_level(level, 4) {
+        return fail(ERROR_INVALID_LEVEL, 0);
+    }
+    if needed.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: caller out pointer.
+    unsafe { *needed = 0 };
+    let _ = handle;
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn GetJobW(h: u64, job: u32, level: u32, buf: *mut u8, size: u32, needed: *mut u32) -> i32 {
+    get_job(h, job, level, buf, size, needed)
+}
+
+extern "win64" fn GetJobA(h: u64, job: u32, level: u32, buf: *mut u8, size: u32, needed: *mut u32) -> i32 {
+    get_job(h, job, level, buf, size, needed)
+}
+
+fn enum_jobs(
+    _handle: u64,
+    _first: u32,
+    _count: u32,
+    level: u32,
+    _buf: *mut u8,
+    _size: u32,
+    needed: *mut u32,
+    returned: *mut u32,
+) -> i32 {
+    if !check_job_level(level, 4) {
+        return fail(ERROR_INVALID_LEVEL, 0);
+    }
+    if needed.is_null() || returned.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: caller out pointers.
+    unsafe {
+        *needed = 0;
+        *returned = 0;
+    }
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn EnumJobsW(
+    h: u64,
+    first: u32,
+    count: u32,
+    level: u32,
+    buf: *mut u8,
+    size: u32,
+    needed: *mut u32,
+    returned: *mut u32,
+) -> i32 {
+    enum_jobs(h, first, count, level, buf, size, needed, returned)
+}
+
+extern "win64" fn EnumJobsA(
+    h: u64,
+    first: u32,
+    count: u32,
+    level: u32,
+    buf: *mut u8,
+    size: u32,
+    needed: *mut u32,
+    returned: *mut u32,
+) -> i32 {
+    enum_jobs(h, first, count, level, buf, size, needed, returned)
+}
+
+fn set_job(_handle: u64, _job: u32, level: u32, job: u64, _command: u32) -> i32 {
+    if level > 4 {
+        return fail(ERROR_INVALID_LEVEL, 0);
+    }
+    if level != 0 && job == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn SetJobW(h: u64, job: u32, level: u32, data: u64, command: u32) -> i32 {
+    set_job(h, job, level, data, command)
+}
+
+extern "win64" fn SetJobA(h: u64, job: u32, level: u32, data: u64, command: u32) -> i32 {
+    set_job(h, job, level, data, command)
+}
+
+fn get_printer_data(_handle: u64, name: *const u16, needed: *mut u32) -> u32 {
+    if name.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if !needed.is_null() {
+        // SAFETY: caller out pointer.
+        unsafe { *needed = 0 };
+    }
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn GetPrinterDataW(
+    h: u64,
+    name: *const u16,
+    _ty: *mut u32,
+    _data: *mut u8,
+    _size: u32,
+    needed: *mut u32,
+) -> u32 {
+    get_printer_data(h, name, needed)
+}
+
+extern "win64" fn GetPrinterDataA(
+    h: u64,
+    name: *const u8,
+    _ty: *mut u32,
+    _data: *mut u8,
+    _size: u32,
+    needed: *mut u32,
+) -> u32 {
+    if name.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let _ = h;
+    if !needed.is_null() {
+        // SAFETY: caller out pointer.
+        unsafe { *needed = 0 };
+    }
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn SetPrinterDataW(_h: u64, _name: *const u16, _ty: u32, _data: *const u8, _size: u32) -> u32 {
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn SetPrinterDataA(_h: u64, _name: *const u8, _ty: u32, _data: *const u8, _size: u32) -> u32 {
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn DeletePrinterDataW(_h: u64, _name: *const u16) -> u32 {
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn DeletePrinterDataA(_h: u64, _name: *const u8) -> u32 {
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+fn enum_forms(_handle: u64, level: u32, _buf: *mut u8, _size: u32, needed: *mut u32, returned: *mut u32) -> i32 {
+    if !(1..=2).contains(&level) {
+        return fail(ERROR_INVALID_LEVEL, 0);
+    }
+    if needed.is_null() || returned.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: caller out pointers.
+    unsafe {
+        *needed = 0;
+        *returned = 0;
+    }
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn EnumFormsW(h: u64, level: u32, buf: *mut u8, size: u32, needed: *mut u32, returned: *mut u32) -> i32 {
+    enum_forms(h, level, buf, size, needed, returned)
+}
+
+extern "win64" fn EnumFormsA(h: u64, level: u32, buf: *mut u8, size: u32, needed: *mut u32, returned: *mut u32) -> i32 {
+    enum_forms(h, level, buf, size, needed, returned)
+}
+
+fn get_form(_handle: u64, name: u64, level: u32, _buf: *mut u8, _size: u32, needed: *mut u32) -> i32 {
+    if !(1..=2).contains(&level) {
+        return fail(ERROR_INVALID_LEVEL, 0);
+    }
+    if name == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if !needed.is_null() {
+        // SAFETY: caller out pointer.
+        unsafe { *needed = 0 };
+    }
+    fail(ERROR_INVALID_HANDLE, 0)
+}
+
+extern "win64" fn GetFormW(h: u64, name: *const u16, level: u32, buf: *mut u8, size: u32, needed: *mut u32) -> i32 {
+    get_form(h, name as u64, level, buf, size, needed)
+}
+
+extern "win64" fn GetFormA(h: u64, name: *const u8, level: u32, buf: *mut u8, size: u32, needed: *mut u32) -> i32 {
+    get_form(h, name as u64, level, buf, size, needed)
+}
+
+/// No printer ports exist: enumeration succeeds with zero entries.
+fn enum_ports(level: u32, needed: *mut u32, returned: *mut u32) -> i32 {
+    if !(1..=2).contains(&level) {
+        return fail(ERROR_INVALID_LEVEL, 0);
+    }
+    if needed.is_null() || returned.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: caller out pointers.
+    unsafe {
+        *needed = 0;
+        *returned = 0;
+    }
+    1
+}
+
+extern "win64" fn EnumPortsW(
+    _name: *const u16,
+    level: u32,
+    _buf: *mut u8,
+    _size: u32,
+    needed: *mut u32,
+    returned: *mut u32,
+) -> i32 {
+    enum_ports(level, needed, returned)
+}
+
+extern "win64" fn EnumPortsA(
+    _name: *const u8,
+    level: u32,
+    _buf: *mut u8,
+    _size: u32,
+    needed: *mut u32,
+    returned: *mut u32,
+) -> i32 {
+    enum_ports(level, needed, returned)
+}
+
+extern "win64" fn AddPrinterConnectionW(name: *const u16) -> i32 {
+    if name.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    fail(ERROR_INVALID_PRINTER_NAME, 0)
+}
+
+extern "win64" fn AddPrinterConnectionA(name: *const u8) -> i32 {
+    if name.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    fail(ERROR_INVALID_PRINTER_NAME, 0)
+}
+
+extern "win64" fn DeletePrinterConnectionW(name: *const u16) -> i32 {
+    if name.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    fail(ERROR_INVALID_PRINTER_NAME, 0)
+}
+
+extern "win64" fn DeletePrinterConnectionA(name: *const u8) -> i32 {
+    if name.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    fail(ERROR_INVALID_PRINTER_NAME, 0)
+}
+
 pub fn winspool_exports() -> Vec<(&'static str, u64)> {
     export_table![
         OpenPrinterW,
+        OpenPrinterA,
         ClosePrinter,
         EnumPrintersW,
+        EnumPrintersA,
         DeviceCapabilitiesW,
+        DeviceCapabilitiesA,
         DocumentPropertiesW,
+        DocumentPropertiesA,
         GetDefaultPrinterW,
+        GetDefaultPrinterA,
         GetPrinterW,
-        GetPrinterDriverW
+        GetPrinterA,
+        GetPrinterDriverW,
+        GetPrinterDriverA,
+        StartDocPrinterW,
+        StartDocPrinterA,
+        EndDocPrinter,
+        StartPagePrinter,
+        EndPagePrinter,
+        AbortPrinter,
+        WritePrinter,
+        GetJobW,
+        GetJobA,
+        EnumJobsW,
+        EnumJobsA,
+        SetJobW,
+        SetJobA,
+        GetPrinterDataW,
+        GetPrinterDataA,
+        SetPrinterDataW,
+        SetPrinterDataA,
+        DeletePrinterDataW,
+        DeletePrinterDataA,
+        EnumFormsW,
+        EnumFormsA,
+        GetFormW,
+        GetFormA,
+        EnumPortsW,
+        EnumPortsA,
+        AddPrinterConnectionW,
+        AddPrinterConnectionA,
+        DeletePrinterConnectionW,
+        DeletePrinterConnectionA
     ]
 }
 
@@ -620,8 +1205,38 @@ pub fn oleacc_exports() -> Vec<(&'static str, u64)> {
 /// C++ allocation operators under their msvcrt names (operator new / delete,
 /// 32-bit and 64-bit decoration). Unlike msvcrt's operator new this one
 /// returns NULL when memory runs out instead of throwing std::bad_alloc.
+/// msvcrt's `_lock(int)` takes a CRT lock-table index, not a `FILE*`:
+/// the old CRT locks global tables such as the locale, stdio and heap
+/// locks by number (for example `_lock(8)` in getfilesiginforedist.dll).
+static MSVCRT_LOCKS: [crate::ucrt::RLock; 64] = [const { crate::ucrt::RLock::new() }; 64];
+
+extern "win64" fn msvcrt_lock(locknum: u64) {
+    if let Some(lock) = MSVCRT_LOCKS.get(locknum as usize) {
+        lock.lock();
+    }
+}
+
+extern "win64" fn msvcrt_unlock(locknum: u64) {
+    if let Some(lock) = MSVCRT_LOCKS.get(locknum as usize) {
+        lock.unlock();
+    }
+}
+
+extern "win64" fn msvcrt_onexit(f: u64) -> u64 {
+    if crate::ucrt::register_onexit(f) == 0 {
+        f
+    } else {
+        0
+    }
+}
+
 pub fn msvcrt_exports() -> Vec<(&'static str, u64)> {
     let mut e = crate::ucrt::exports();
+    e.extend(crate::cxxrt::exports());
+    e.push(("_lock", msvcrt_lock as *const () as u64));
+    e.push(("_unlock", msvcrt_unlock as *const () as u64));
+    e.push(("_onexit", msvcrt_onexit as *const () as u64));
+    e.push(("__C_specific_handler", crate::seh::specific_handler_address()));
     let find = |e: &Vec<(&'static str, u64)>, n: &str| e.iter().find(|(k, _)| *k == n).map(|(_, a)| *a);
     // msvcrt.dll exports the memory functions that the UCRT leaves to
     // vcruntime (NSIS plugins such as StdUtils import memset from msvcrt).

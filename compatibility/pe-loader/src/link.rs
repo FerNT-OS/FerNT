@@ -271,6 +271,18 @@ impl Symbol<'_> {
     }
 }
 
+/// Whether a PE32 image is a pure IL (AnyCPU) managed assembly, which the
+/// 64-bit Windows loader maps alongside 64-bit modules without running its
+/// native entry stub or binding its mscoree import.
+fn clr_il_only(pe: &PeFile<'_>) -> bool {
+    let clr = pe.directory(14);
+    if !clr.is_present() {
+        return false;
+    }
+    let Ok(flags) = pe.read_mapped::<4>(clr.virtual_address.saturating_add(16)) else { return false };
+    u32::from_le_bytes(flags) & 1 != 0
+}
+
 /// Normalises a DLL reference: lower-case, `.dll` appended when the name
 /// has no extension.
 pub fn normalize(name: &str) -> String {
@@ -372,6 +384,10 @@ impl<'s, H: Host> Linker<'s, H> {
                     self.host.release(m.base, size as u64);
                 }
             }
+            // Surviving modules may still point at the drained indices.
+            for m in self.modules.iter_mut() {
+                m.deps.retain(|&d| d < first);
+            }
             self.cycles.truncate(cycles);
         }
         result
@@ -388,12 +404,18 @@ impl<'s, H: Host> Linker<'s, H> {
             return Err(bad(&name, ImageError::Subsystem(pe.optional().subsystem)));
         }
         let pe32 = pe.is_pe32();
+        let il_only = pe32 && clr_il_only(&pe);
         // A process runs code of one width: its first image's. As on
         // Windows, a 64-bit process cannot load a 32-bit DLL (or the
-        // reverse), whether or not the DLL's imports would resolve.
-        if let Some(first) = self.modules.iter().find(|m| m.is_pe32().is_some()) {
-            if first.is_pe32() != Some(pe32) {
-                return Err(LinkError::WidthMismatch { importer: first.name.clone(), module: name });
+        // reverse), whether or not the DLL's imports would resolve. Pure IL
+        // assemblies are architecture-neutral data images, though, and the
+        // 64-bit .NET runtime loads AnyCPU PE32 assemblies through
+        // LoadLibraryEx this way.
+        if !il_only {
+            if let Some(first) = self.modules.iter().find(|m| m.is_pe32().is_some()) {
+                if first.is_pe32() != Some(pe32) {
+                    return Err(LinkError::WidthMismatch { importer: first.name.clone(), module: name });
+                }
             }
         }
         let size = pe.size_of_image();
@@ -440,7 +462,7 @@ impl<'s, H: Host> Linker<'s, H> {
             }
         };
         let m3 = self.host.mark();
-        let entry = pe.entry_point();
+        let entry = if il_only { 0 } else { pe.entry_point() };
         let idx = self.modules.len();
         // The module is registered before its imports are bound so that a
         // cycle back to it finds it (and its exports) instead of loading it twice.
@@ -456,16 +478,18 @@ impl<'s, H: Host> Linker<'s, H> {
         // Collect the imports first (they borrow `file`), then move the
         // file into the module so forwarders into it can be resolved.
         let mut wanted: Vec<(String, Vec<WantedSymbol>)> = Vec::new();
-        for d in pe.imports().map_err(|e| bad(&name, e.into()))? {
-            let d = d.map_err(|e| bad(&name, e.into()))?;
-            let mut entries = Vec::new();
-            for e in d.entries() {
-                match e.map_err(|e| bad(&name, e.into()))? {
-                    ImportEntry::ByName { name: n, iat_rva, .. } => entries.push((Some(n.to_string()), 0, iat_rva)),
-                    ImportEntry::ByOrdinal { ordinal, iat_rva } => entries.push((None, ordinal, iat_rva)),
+        if !il_only {
+            for d in pe.imports().map_err(|e| bad(&name, e.into()))? {
+                let d = d.map_err(|e| bad(&name, e.into()))?;
+                let mut entries = Vec::new();
+                for e in d.entries() {
+                    match e.map_err(|e| bad(&name, e.into()))? {
+                        ImportEntry::ByName { name: n, iat_rva, .. } => entries.push((Some(n.to_string()), 0, iat_rva)),
+                        ImportEntry::ByOrdinal { ordinal, iat_rva } => entries.push((None, ordinal, iat_rva)),
+                    }
                 }
+                wanted.push((d.dll.to_string(), entries));
             }
-            wanted.push((d.dll.to_string(), entries));
         }
         if let Kind::Pe { file: f, .. } = &mut self.modules[idx].kind {
             *f = file;
@@ -616,6 +640,9 @@ impl<'s, H: Host> Linker<'s, H> {
         let target = self.load_dll(&dll, &from)?;
         // A forwarder must not cross widths either.
         self.check_width(idx, target)?;
+        if !self.modules[idx].deps.contains(&target) {
+            self.modules[idx].deps.push(target);
+        }
         let s = match (&name, ordinal) {
             (Some(n), _) => Symbol::Name(n),
             (None, Some(o)) => Symbol::Ordinal(o),
@@ -628,20 +655,30 @@ impl<'s, H: Host> Linker<'s, H> {
     /// (depth-first post-order from `root`; an edge back into a module still
     /// on the path is skipped).
     pub fn init_order(&self, root: usize) -> Vec<usize> {
+        self.init_order_from(core::iter::once(root))
+    }
+
+    pub fn init_order_from(&self, roots: impl IntoIterator<Item = usize>) -> Vec<usize> {
         let mut order = Vec::new();
         let mut mark = alloc::vec![0u8; self.modules.len()]; // 0 new, 1 on path, 2 done
-        let mut stack: Vec<(usize, usize)> = alloc::vec![(root, 0)];
-        mark[root] = 1;
-        while let Some((m, i)) = stack.pop() {
-            if let Some(&d) = self.modules[m].deps.get(i) {
-                stack.push((m, i + 1));
-                if mark[d] == 0 {
-                    mark[d] = 1;
-                    stack.push((d, 0));
+        let mut stack: Vec<(usize, usize)> = Vec::new();
+        for root in roots {
+            if mark[root] != 0 {
+                continue;
+            }
+            mark[root] = 1;
+            stack.push((root, 0));
+            while let Some((m, i)) = stack.pop() {
+                if let Some(&d) = self.modules[m].deps.get(i) {
+                    stack.push((m, i + 1));
+                    if mark[d] == 0 {
+                        mark[d] = 1;
+                        stack.push((d, 0));
+                    }
+                } else {
+                    mark[m] = 2;
+                    order.push(m);
                 }
-            } else {
-                mark[m] = 2;
-                order.push(m);
             }
         }
         order

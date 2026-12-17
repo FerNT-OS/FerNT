@@ -3,7 +3,7 @@
 //! UNWIND_INFO codes and epilogues, context capture and stack back traces.
 //! Built-in DLLs are winrun's own code and have no tables: a walk stops
 //! at the first frame outside a PE image. Frame-based exception dispatch
-//! (`RtlUnwindEx`) is not implemented here yet.
+//! (`RtlUnwindEx`, language handlers) lives in seh.rs.
 #![allow(non_snake_case)]
 use crate::error::*;
 use crate::{kernel32::fail, loader, objects};
@@ -49,6 +49,46 @@ struct Dynamic {
 }
 
 static DYNAMIC: Mutex<Vec<Dynamic>> = Mutex::new(Vec::new());
+
+struct CallbackTable {
+    table: u64,
+    base: u64,
+    end: u64,
+    callback: u64,
+    context: u64,
+}
+
+static CALLBACK_TABLES: Mutex<Vec<CallbackTable>> = Mutex::new(Vec::new());
+
+/// RtlInstallFunctionTableCallback: the callback returns the
+/// RUNTIME_FUNCTION covering the control PC, or null.
+pub fn install_callback(table: u64, base: u64, length: u32, callback: u64, context: u64) -> bool {
+    if table & 3 != 3 || base == 0 || length == 0 || callback == 0 {
+        return false;
+    }
+    let end = match base.checked_add(length as u64) {
+        Some(e) => e,
+        None => return false,
+    };
+    let mut list = CALLBACK_TABLES.lock().unwrap();
+    if let Some(entry) = list.iter_mut().find(|e| e.table == table) {
+        *entry = CallbackTable { table, base, end, callback, context };
+    } else {
+        list.push(CallbackTable { table, base, end, callback, context });
+    }
+    true
+}
+
+pub fn delete_callback(table: u64) -> bool {
+    let mut list = CALLBACK_TABLES.lock().unwrap();
+    match list.iter().position(|e| e.table == table) {
+        Some(i) => {
+            list.remove(i);
+            true
+        }
+        None => false,
+    }
+}
 
 fn rd<T: Copy>(addr: u64) -> T {
     // SAFETY: addresses inside mapped images or the stack being unwound.
@@ -123,10 +163,23 @@ pub fn lookup(pc: u64) -> Option<(u64, u64)> {
         }
         return Some((e, base));
     }
-    let d = DYNAMIC.lock().unwrap();
-    d.iter()
-        .filter(|t| pc >= t.low && pc < t.high)
-        .find_map(|t| search(t.table, t.count, t.base, pc).map(|e| (e, t.base)))
+    {
+        let d = DYNAMIC.lock().unwrap();
+        if let Some(hit) = d
+            .iter()
+            .filter(|t| pc >= t.low && pc < t.high)
+            .find_map(|t| search(t.table, t.count, t.base, pc).map(|e| (e, t.base)))
+        {
+            return Some(hit);
+        }
+    }
+    let cb = {
+        let c = CALLBACK_TABLES.lock().unwrap();
+        c.iter().find(|t| pc >= t.base && pc < t.end).map(|t| (t.base, t.callback, t.context))
+    }?;
+    let f: extern "win64" fn(u64, u64) -> u64 = unsafe { core::mem::transmute(cb.1 as usize) };
+    let entry = f(pc, cb.2);
+    (entry != 0).then_some((entry, cb.0))
 }
 
 extern "win64" fn RtlLookupFunctionEntry(pc: u64, base: *mut u64, _history: u64) -> u64 {
@@ -195,6 +248,9 @@ extern "win64" fn RtlDeleteGrowableFunctionTable(handle: u64) {
 }
 
 extern "win64" fn RtlDeleteFunctionTable(table: u64) -> u8 {
+    if delete_callback(table) {
+        return 1;
+    }
     let mut d = DYNAMIC.lock().unwrap();
     match d.iter().position(|t| t.table == table) {
         Some(i) => {
@@ -508,6 +564,13 @@ fernt_RtlCaptureContext:
     fxsave64 [rcx+0x100]
     stmxcsr [rcx+0x34]
     mov dword ptr [rcx+0x30], 0x10000f
+    xor eax, eax
+    mov [rcx+0x48], rax
+    mov [rcx+0x50], rax
+    mov [rcx+0x58], rax
+    mov [rcx+0x60], rax
+    mov [rcx+0x68], rax
+    mov [rcx+0x70], rax
     mov rax, [rcx+0x78]
     ret
 
@@ -531,6 +594,13 @@ fernt_RtlCaptureStackBackTrace:
     call fernt_backtrace
     add rsp, 1288
     ret
+
+.global fernt_RtlWalkFrameChain
+fernt_RtlWalkFrameChain:
+    mov r8, rcx
+    xor ecx, ecx
+    xor r9d, r9d
+    jmp fernt_RtlCaptureStackBackTrace
 "#
 );
 
@@ -539,12 +609,14 @@ extern "win64" {
     fn RtlCaptureContext(ctx: u64);
     #[link_name = "fernt_RtlCaptureStackBackTrace"]
     fn RtlCaptureStackBackTrace(skip: u32, count: u32, frames: *mut u64, hash: *mut u32) -> u16;
+    #[link_name = "fernt_RtlWalkFrameChain"]
+    fn RtlWalkFrameChain(callers: *mut u64, count: u32, flags: u32) -> u32;
 }
 
 /// Walks the caller's stack (`ctx` holds its nonvolatile registers, RSP
 /// and return address) through PE images.
 #[no_mangle]
-extern "win64" fn fernt_backtrace(skip: u32, count: u32, frames: *mut u64, hash: *mut u32, ctx: u64) -> u16 {
+extern "win64" fn fernt_backtrace(skip: u32, count: u32, frames: *mut u64, hash: *mut u32, ctx: u64) -> u32 {
     let mut n = 0u32;
     let mut index = 0u32;
     let mut sum = 0u32;
@@ -584,12 +656,12 @@ extern "win64" fn fernt_backtrace(skip: u32, count: u32, frames: *mut u64, hash:
         // SAFETY: the caller's out pointer.
         unsafe { *hash = sum };
     }
-    n as u16
+    n
 }
 
 /// Only the calling thread's own context can be read: FerNT cannot stop a
 /// running thread and read its registers.
-extern "win64" fn GetThreadContext(thread: u64, ctx: u64) -> i32 {
+pub(crate) extern "win64" fn GetThreadContext(thread: u64, ctx: u64) -> i32 {
     let own = thread == objects::CURRENT_THREAD
         || matches!(objects::get(thread), Some(objects::Object::Thread(t)) if t.tid.load(core::sync::atomic::Ordering::SeqCst) as u64 == os_sys::gettid());
     if ctx == 0 || !ctx.is_multiple_of(16) {
@@ -611,7 +683,7 @@ extern "win64" fn GetThreadContext(thread: u64, ctx: u64) -> i32 {
 /// are replaced and execution continues at the new Rip. Debug registers need the
 /// kernel, which does not offer them: setting a breakpoint fails with
 /// ERROR_NOT_SUPPORTED, clearing them is what they already are.
-extern "win64" fn SetThreadContext(thread: u64, ctx: u64) -> i32 {
+pub(crate) extern "win64" fn SetThreadContext(thread: u64, ctx: u64) -> i32 {
     let own = thread == objects::CURRENT_THREAD
         || matches!(objects::get(thread), Some(objects::Object::Thread(t)) if t.tid.load(core::sync::atomic::Ordering::SeqCst) as u64 == os_sys::gettid());
     if ctx == 0 {
@@ -672,6 +744,7 @@ pub fn ntdll_exports() -> Vec<(&'static str, u64)> {
         ("RtlPcToFileHeader", RtlPcToFileHeader as *const () as u64),
         ("RtlCaptureContext", RtlCaptureContext as *const () as u64),
         ("RtlCaptureStackBackTrace", RtlCaptureStackBackTrace as *const () as u64),
+        ("RtlWalkFrameChain", RtlWalkFrameChain as *const () as u64),
     ]
 }
 

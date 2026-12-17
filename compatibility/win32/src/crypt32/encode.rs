@@ -761,6 +761,481 @@ fn encode(kind: u64, v: u64) -> Result<Vec<u8>, (u32, u32)> {
     })
 }
 
+// ---- CryptDecodeObjectEx ------------------------------------------------------------------
+
+const CRYPT_DECODE_ALLOC_FLAG: u32 = 0x8000;
+const RSA_CSP_PUBLICKEYBLOB: u64 = 19;
+fn dec_alg(t: Tlv<'_>) -> Result<Alg, u32> {
+    let i = items(expect(t, SEQ)?.body)?;
+    let oid = oid_string(expect(*i.first().ok_or(ASN1)?, OID)?.body);
+    Ok(Alg { oid, params: i.get(1).map(|p| p.raw.to_vec()).unwrap_or_default() })
+}
+
+fn dec_wide(s: &str) -> Vec<u8> {
+    s.encode_utf16().chain(core::iter::once(0)).flat_map(u16::to_le_bytes).collect()
+}
+
+fn dec_bits(data: &[u8]) -> Result<Block, u32> {
+    let (t, _) = tlv(data)?;
+    let t = expect(t, 0x03)?;
+    let unused = t.body.first().copied().unwrap_or(0);
+    let bits = t.body.get(1..).unwrap_or_default();
+    let mut b = Block::new(24);
+    b.put32(0, bits.len() as u32);
+    if !bits.is_empty() {
+        b.point(8, bits);
+    }
+    b.put32(16, unused as u32);
+    Ok(b)
+}
+
+fn dec_name(data: &[u8], unicode: bool) -> Result<Block, u32> {
+    let (outer, _) = tlv(data)?;
+    let rdns = items(expect(outer, SEQ)?.body)?;
+    let mut b = Block::new(16);
+    b.put32(0, rdns.len() as u32);
+    if !rdns.is_empty() {
+        let arr = b.reserve(16 * rdns.len());
+        b.fixups.push((8, arr));
+        for (i, rdn_t) in rdns.iter().enumerate() {
+            let atvs = items(rdn_t.body)?;
+            let rdn = arr + 16 * i;
+            b.put32(rdn, atvs.len() as u32);
+            if atvs.is_empty() {
+                continue;
+            }
+            let attrs = b.reserve(32 * atvs.len());
+            b.fixups.push((rdn + 8, attrs));
+            for (j, atv) in atvs.iter().enumerate() {
+                let f = items(atv.body)?;
+                if f.len() < 2 {
+                    return Err(ASN1);
+                }
+                let oid = oid_string(expect(f[0], OID)?.body);
+                let value = f[1];
+                let kind = match value.tag {
+                    0x12 => RDN_NUMERIC,
+                    0x13 => RDN_PRINTABLE,
+                    0x14 => RDN_T61,
+                    0x16 => RDN_IA5,
+                    0x1c => RDN_UNIVERSAL,
+                    0x1e => RDN_BMP,
+                    0x0c => RDN_UTF8,
+                    _ => 0,
+                };
+                let e = attrs + 32 * j;
+                let mut oidb = oid.into_bytes();
+                oidb.push(0);
+                b.point(e, &oidb);
+                b.put32(e + 8, kind);
+                if unicode {
+                    let text = match value.tag {
+                        0x1e => {
+                            let units: Vec<u16> =
+                                value.body.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
+                            String::from_utf16_lossy(&units)
+                        }
+                        _ => String::from_utf8_lossy(value.body).into_owned(),
+                    };
+                    b.blob(e + 16, &dec_wide(&text));
+                } else {
+                    b.blob(e + 16, value.body);
+                }
+            }
+        }
+    }
+    Ok(b)
+}
+
+fn dec_alt_name(data: &[u8]) -> Result<Block, u32> {
+    let (outer, _) = tlv(data)?;
+    let entries = items(expect(outer, SEQ)?.body)?;
+    let mut b = Block::new(16);
+    b.put32(0, entries.len() as u32);
+    if entries.is_empty() {
+        return Ok(b);
+    }
+    let arr = b.reserve(24 * entries.len());
+    b.fixups.push((8, arr));
+    for (i, e) in entries.iter().enumerate() {
+        let at = arr + 24 * i;
+        let text = || String::from_utf8_lossy(e.body).into_owned();
+        match e.tag {
+            0xa0 => {
+                b.put32(at, 1);
+                let f = items(e.body)?;
+                if f.len() < 2 {
+                    return Err(ASN1);
+                }
+                let oid = oid_string(expect(f[0], OID)?.body);
+                let other = b.reserve(24);
+                b.fixups.push((at + 8, other));
+                let mut oidb = oid.into_bytes();
+                oidb.push(0);
+                b.point(other, &oidb);
+                b.blob(other + 8, f[1].body);
+            }
+            0x81 => {
+                b.put32(at, 2);
+                b.point(at + 8, &dec_wide(&text()));
+            }
+            0x82 => {
+                b.put32(at, 3);
+                b.point(at + 8, &dec_wide(&text()));
+            }
+            0xa4 => {
+                b.put32(at, 5);
+                b.blob(at + 8, e.raw);
+            }
+            0x86 => {
+                b.put32(at, 7);
+                b.point(at + 8, &dec_wide(&text()));
+            }
+            0x87 => {
+                b.put32(at, 8);
+                b.blob(at + 8, e.body);
+            }
+            0x88 => {
+                b.put32(at, 9);
+                let oid = oid_string(e.body);
+                let mut oidb = oid.into_bytes();
+                oidb.push(0);
+                b.point(at + 8, &oidb);
+            }
+            _ => {
+                b.put32(at, 0);
+            }
+        }
+    }
+    Ok(b)
+}
+
+fn int_u32(body: &[u8]) -> u32 {
+    if body.is_empty() {
+        return 0;
+    }
+    let neg = body[0] & 0x80 != 0;
+    let mut v = if neg { u32::MAX } else { 0 };
+    for &b in body.iter().take(4) {
+        v = (v << 8) | b as u32;
+    }
+    if body.len() > 4 {
+        let tail = &body[body.len() - 4..];
+        v = u32::from_be_bytes([tail[0], tail[1], tail[2], tail[3]]);
+    }
+    v
+}
+
+fn dec_der_int_blob(data: &[u8], unsigned: bool) -> Result<Block, u32> {
+    let (t, _) = tlv(data)?;
+    let body = expect(t, INT)?.body;
+    let mut bytes = body.to_vec();
+    if unsigned {
+        while bytes.first() == Some(&0) && bytes.len() > 1 {
+            bytes.remove(0);
+        }
+    }
+    bytes.reverse();
+    let mut b = Block::new(16);
+    b.blob(0, &bytes);
+    Ok(b)
+}
+
+fn decode(kind: u64, data: &[u8]) -> Result<Block, u32> {
+    let (outer, _) = tlv(data)?;
+    Ok(match kind {
+        X509_CERT => {
+            let parts = items(expect(outer, SEQ)?.body)?;
+            if parts.len() < 3 {
+                return Err(ASN1);
+            }
+            let sig = expect(parts[2], 0x03)?;
+            let unused = sig.body.first().copied().unwrap_or(0);
+            let mut bytes = sig.body.get(1..).unwrap_or_default().to_vec();
+            bytes.reverse();
+            let mut b = Block::new(64);
+            b.blob(0, parts[0].raw);
+            let a = dec_alg(parts[1])?;
+            b.alg(16, &a);
+            b.blob(40, &bytes);
+            b.put32(56, unused as u32);
+            b
+        }
+        X509_NAME => dec_name(data, false)?,
+        X509_UNICODE_NAME => dec_name(data, true)?,
+        X509_ALTERNATE_NAME => dec_alt_name(data)?,
+        X509_KEY_USAGE | X509_BITS | X509_BITS_WITHOUT_TRAILING_ZEROES => dec_bits(data)?,
+        X509_BASIC_CONSTRAINTS2 => {
+            let items_ = items(expect(outer, SEQ)?.body)?;
+            let mut b = Block::new(12);
+            for t in items_ {
+                match t.tag {
+                    0x01 => b.put32(0, (t.body.first().copied().unwrap_or(0) != 0) as u32),
+                    INT => {
+                        b.put32(4, 1);
+                        b.put32(8, int_u32(t.body));
+                    }
+                    _ => {}
+                }
+            }
+            b
+        }
+        X509_ENHANCED_KEY_USAGE => {
+            let oids = items(expect(outer, SEQ)?.body)?;
+            let mut b = Block::new(16);
+            b.put32(0, oids.len() as u32);
+            if !oids.is_empty() {
+                let arr = b.reserve(8 * oids.len());
+                b.fixups.push((8, arr));
+                for (i, t) in oids.iter().enumerate() {
+                    let oid = oid_string(expect(*t, OID)?.body);
+                    let mut v = oid.into_bytes();
+                    v.push(0);
+                    b.point(arr + 8 * i, &v);
+                }
+            }
+            b
+        }
+        X509_OCTET_STRING => {
+            let t = expect(outer, 0x04)?;
+            let mut b = Block::new(16);
+            b.blob(0, t.body);
+            b
+        }
+        X509_INTEGER | X509_ENUMERATED => {
+            let mut b = Block::new(4);
+            b.put32(0, int_u32(expect(outer, INT)?.body));
+            b
+        }
+        X509_MULTI_BYTE_INTEGER => dec_der_int_blob(data, false)?,
+        X509_MULTI_BYTE_UINT => dec_der_int_blob(data, true)?,
+        PKCS_UTC_TIME | X509_CHOICE_OF_TIME => {
+            let ft = super::time(outer)?;
+            let mut b = Block::new(8);
+            b.bytes[0..8].copy_from_slice(&ft.to_le_bytes());
+            b
+        }
+        X509_OBJECT_IDENTIFIER => {
+            let oid = oid_string(expect(outer, OID)?.body);
+            let mut b = Block::new(8);
+            let mut v = oid.into_bytes();
+            v.push(0);
+            b.point(0, &v);
+            b
+        }
+        X509_ALGORITHM_IDENTIFIER => {
+            let a = dec_alg(outer)?;
+            let mut b = Block::new(24);
+            b.alg(0, &a);
+            b
+        }
+        X509_PUBLIC_KEY_INFO => {
+            let f = items(expect(outer, SEQ)?.body)?;
+            if f.len() < 2 {
+                return Err(ASN1);
+            }
+            let a = dec_alg(f[0])?;
+            let bits = expect(f[1], 0x03)?;
+            let unused = bits.body.first().copied().unwrap_or(0);
+            let mut b = Block::new(48);
+            b.alg(0, &a);
+            b.blob(24, bits.body.get(1..).unwrap_or_default());
+            b.put32(40, unused as u32);
+            b
+        }
+        X509_EXTENSIONS => {
+            let exts = items(expect(outer, SEQ)?.body)?;
+            let mut b = Block::new(16);
+            b.put32(0, exts.len() as u32);
+            if exts.is_empty() {
+                return Ok(b);
+            }
+            let arr = b.reserve(32 * exts.len());
+            b.fixups.push((8, arr));
+            for (i, e) in exts.iter().enumerate() {
+                let f = items(expect(*e, SEQ)?.body)?;
+                if f.len() < 2 {
+                    return Err(ASN1);
+                }
+                let oid = oid_string(expect(f[0], OID)?.body);
+                let (critical, value) = if f.len() >= 3 {
+                    (f[1].tag == 0x01 && f[1].body.first().copied().unwrap_or(0) != 0, f[2])
+                } else {
+                    (false, f[1])
+                };
+                let value = expect(value, 0x04)?;
+                let at = arr + 32 * i;
+                let mut oidb = oid.into_bytes();
+                oidb.push(0);
+                b.point(at, &oidb);
+                b.put32(at + 8, critical as u32);
+                b.blob(at + 16, value.body);
+            }
+            b
+        }
+        X509_SEQUENCE_OF_ANY => {
+            let any = items(expect(outer, SEQ)?.body)?;
+            let mut b = Block::new(16);
+            b.put32(0, any.len() as u32);
+            if !any.is_empty() {
+                let arr = b.reserve(16 * any.len());
+                b.fixups.push((8, arr));
+                for (i, t) in any.iter().enumerate() {
+                    b.blob(arr + 16 * i, t.raw);
+                }
+            }
+            b
+        }
+        X509_ECC_SIGNATURE => {
+            let f = items(expect(outer, SEQ)?.body)?;
+            if f.len() < 2 {
+                return Err(ASN1);
+            }
+            let mut b = Block::new(32);
+            for (i, t) in f.iter().take(2).enumerate() {
+                let body = expect(*t, INT)?.body;
+                let mut bytes = body.to_vec();
+                bytes.reverse();
+                b.blob(16 * i, &bytes);
+            }
+            b
+        }
+        CNG_RSA_PUBLIC_KEY_BLOB => {
+            let f = items(expect(outer, SEQ)?.body)?;
+            if f.len() < 2 {
+                return Err(ASN1);
+            }
+            let holder = |t: Tlv<'_>| -> Result<Vec<u8>, u32> {
+                let body = expect(t, INT)?.body;
+                let skip = body.iter().take_while(|&&b| b == 0).count();
+                Ok(body[skip..].to_vec())
+            };
+            let modulus = holder(f[0])?;
+            let exponent = holder(f[1])?;
+            let mut b = Block::new(24);
+            b.put32(0, 0x3141_5352);
+            b.put32(4, (modulus.len() * 8) as u32);
+            b.put32(8, exponent.len() as u32);
+            b.put32(12, modulus.len() as u32);
+            b.bytes.extend_from_slice(&exponent);
+            b.bytes.extend_from_slice(&modulus);
+            b
+        }
+        RSA_CSP_PUBLICKEYBLOB => {
+            let f = items(expect(outer, SEQ)?.body)?;
+            if f.len() < 2 {
+                return Err(ASN1);
+            }
+            let get = |t: Tlv<'_>| -> Result<Vec<u8>, u32> {
+                let body = expect(t, INT)?.body;
+                let skip = body.iter().take_while(|&&b| b == 0).count();
+                Ok(body[skip..].to_vec())
+            };
+            let modulus = get(f[0])?;
+            let exponent = get(f[1])?;
+            let mut b = Block::new(20 + modulus.len());
+            b.bytes[0] = 6; // PUBLICKEYBLOB
+            b.bytes[1] = 2;
+            b.put32(4, 0xA400); // CALG_RSA_KEYX
+            b.put32(8, 0x3141_5352); // RSA1
+            b.put32(12, (modulus.len() * 8) as u32);
+            let exp = exponent.iter().take(4).fold(0u32, |a, &x| (a << 8) | x as u32);
+            b.put32(16, exp);
+            let mut rev = modulus;
+            rev.reverse();
+            b.bytes[20..].copy_from_slice(&rev);
+            b
+        }
+        _ => return Err(ERROR_FILE_NOT_FOUND),
+    })
+}
+
+fn put_decoded(b: Block, flags: u32, para: u64, out: *mut u8, size: *mut u32) -> i32 {
+    let need = b.bytes.len() as u32;
+    if flags & CRYPT_DECODE_ALLOC_FLAG != 0 {
+        if out.is_null() || size.is_null() {
+            return fail(ERROR_INVALID_PARAMETER, 0);
+        }
+        let alloc_fn = if para != 0 && rd32(para, 0) >= 24 { rd64(para, 8) } else { 0 };
+        let p = if alloc_fn != 0 {
+            // SAFETY: the caller's PFN_CRYPT_ALLOC.
+            let f: extern "win64" fn(usize) -> u64 = unsafe { core::mem::transmute(alloc_fn) };
+            f(b.bytes.len())
+        } else {
+            kernel32::heap_alloc(b.bytes.len(), false).unwrap_or(0)
+        };
+        if p == 0 {
+            return fail(ERROR_NOT_ENOUGH_MEMORY, 0);
+        }
+        let bytes = b.finish(p);
+        // SAFETY: fresh allocation of bytes.len() bytes.
+        unsafe {
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), p as *mut u8, bytes.len());
+            *(out as *mut u64) = p;
+            *size = need;
+        }
+        return 1;
+    }
+    if size.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: the caller's size pointer and optional buffer.
+    unsafe {
+        if out.is_null() {
+            *size = need;
+            return 1;
+        }
+        if *size < need {
+            *size = need;
+            return fail(ERROR_MORE_DATA, 0);
+        }
+        let bytes = b.finish(out as u64);
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len());
+        *size = need;
+    }
+    1
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn CryptDecodeObjectEx(
+    encoding: u32,
+    kind: *const u8,
+    data: *const u8,
+    len: u32,
+    flags: u32,
+    para: u64,
+    out: *mut u8,
+    size: *mut u32,
+) -> i32 {
+    if data.is_null() || size.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let Some(k) = struct_kind(kind).filter(|_| encoding & X509_ASN_ENCODING != 0) else {
+        // SAFETY: the caller's size pointer.
+        unsafe { *size = 0 };
+        return fail(ERROR_FILE_NOT_FOUND, 0);
+    };
+    // SAFETY: the caller's len bytes.
+    let d = unsafe { core::slice::from_raw_parts(data, len as usize) };
+    let b = match decode(k, d) {
+        Ok(b) => b,
+        Err(e) => return fail(e, 0),
+    };
+    put_decoded(b, flags, para, out, size)
+}
+
+extern "win64" fn CryptDecodeObject(
+    encoding: u32,
+    kind: *const u8,
+    data: *const u8,
+    len: u32,
+    flags: u32,
+    out: *mut u8,
+    size: *mut u32,
+) -> i32 {
+    CryptDecodeObjectEx(encoding, kind, data, len, flags, 0, out, size)
+}
+
 const CRYPT_E_BAD_ENCODE: u32 = 0x8009_3002;
 const CRYPT_ENCODE_ALLOC_FLAG: u32 = 0x8000;
 
@@ -956,6 +1431,15 @@ fn string_to_binary(s: &[u16], raw: &[u8], flags: u32) -> Option<(Vec<u8>, u32, 
     }
 }
 
+/// Decodes an ASCII certificate file for CryptQueryObject: base64 (with
+/// or without a PEM header) when `format` is 2, hex when 3.
+pub(super) fn decode_ascii_encoded(data: &[u8], format: u32) -> Option<Vec<u8>> {
+    let units: Vec<u16> = data.iter().map(|&b| b as u16).collect();
+    let raw = data.to_vec();
+    let flags = if format == 3 { CRYPT_STRING_HEX_ANY } else { CRYPT_STRING_BASE64_ANY };
+    string_to_binary(&units, &raw, flags).map(|(d, _, _)| d)
+}
+
 fn string_to_binary_api(
     s: &[u16],
     raw: &[u8],
@@ -1146,6 +1630,12 @@ enum Prop {
 /// (0, context address) for one in no store.
 static PROPS: Mutex<BTreeMap<(u64, u64), BTreeMap<u32, Prop>>> = Mutex::new(BTreeMap::new());
 
+/// The property IDs explicitly set on a certificate context.
+pub(super) fn prop_ids(ctx: u64) -> Option<Vec<u32>> {
+    let k = prop_key(ctx)?;
+    Some(PROPS.lock().unwrap().get(&k).map(|m| m.keys().copied().collect()).unwrap_or_default())
+}
+
 fn prop_key(ctx: u64) -> Option<(u64, u64)> {
     let h = HANDLES.lock().unwrap();
     let c = h.contexts.get(&ctx)?;
@@ -1169,6 +1659,31 @@ pub(super) fn forget_store(store: u64) {
     let gone: Vec<(u64, u64)> = cached.keys().filter(|k| k.0 == store).copied().collect();
     for k in gone {
         if let Some(h) = cached.remove(&k) {
+            crate::ncrypt::free(h);
+        }
+    }
+}
+
+/// A certificate was removed from a store at `index`: drop its properties
+/// and cached key handle and shift every later certificate down.
+pub(super) fn forget_store_cert(store: u64, index: u64) {
+    {
+        let mut p = PROPS.lock().unwrap();
+        let keys: Vec<(u64, u64)> = p.keys().filter(|k| k.0 == store && k.1 >= index).copied().collect();
+        for k in keys {
+            let Some(v) = p.remove(&k) else { continue };
+            if k.1 > index {
+                p.insert((k.0, k.1 - 1), v);
+            }
+        }
+    }
+    let mut cached = CACHED.lock().unwrap();
+    let keys: Vec<(u64, u64)> = cached.keys().filter(|k| k.0 == store && k.1 >= index).copied().collect();
+    for k in keys {
+        let Some(h) = cached.remove(&k) else { continue };
+        if k.1 > index {
+            cached.insert((k.0, k.1 - 1), h);
+        } else {
             crate::ncrypt::free(h);
         }
     }
@@ -1267,7 +1782,13 @@ extern "win64" fn CertSetCertificateContextProperty(ctx: u64, id: u32, _flags: u
     if context_der(ctx).is_none() {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
+    const CERT_FRIENDLY_NAME_PROP_ID: u32 = 11;
     let value = (data != 0).then(|| match id {
+        CERT_FRIENDLY_NAME_PROP_ID => {
+            // SAFETY: a NUL-terminated Unicode string.
+            let name = unsafe { path::wide_to_string(data as *const u16) }.unwrap_or_default();
+            Prop::Bytes(name.encode_utf16().chain(core::iter::once(0)).flat_map(u16::to_le_bytes).collect())
+        }
         CERT_KEY_PROV_INFO_PROP_ID => Prop::ProvInfo(rd_prov_info(data)),
         CERT_NCRYPT_KEY_HANDLE_PROP_ID
         | CERT_HCRYPTPROV_OR_NCRYPT_KEY_HANDLE_PROP_ID
@@ -1290,7 +1811,7 @@ extern "win64" fn CertSetCertificateContextProperty(ctx: u64, id: u32, _flags: u
 }
 
 /// Hash properties are computed when not set.
-fn computed_prop(der: &[u8], id: u32) -> Option<Vec<u8>> {
+pub(super) fn computed_prop(der: &[u8], id: u32) -> Option<Vec<u8>> {
     match id {
         CERT_SHA1_HASH_PROP_ID => crate::bcrypt::hash_named("SHA1", der),
         CERT_MD5_HASH_PROP_ID => crate::bcrypt::hash_named("MD5", der),
@@ -1534,6 +2055,8 @@ pub(super) fn exports() -> Vec<(&'static str, u64)> {
         CertStrToNameW,
         CryptEncodeObject,
         CryptEncodeObjectEx,
+        CryptDecodeObject,
+        CryptDecodeObjectEx,
         CryptStringToBinaryA,
         CryptStringToBinaryW,
         CryptBinaryToStringA,

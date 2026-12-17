@@ -198,9 +198,20 @@ static int start(int unit, int mode, int *rate)
 		blksz = hw->round_blocksize(a->hdl, blksz);
 	if (hw->set_nblks)
 		nblks = hw->set_nblks(a->hdl, mode, got, blksz, nblks);
+	/* A driver that rounds the block or buffer size to nothing cannot
+	 * hold a single block; refuse it instead of dividing by zero or
+	 * starting an empty ring. */
+	if (blksz <= 0 || nblks <= 0) {
+		e = EINVAL;
+		goto fail;
+	}
 	size_t size = (size_t)blksz * nblks;
 	if (hw->round_buffersize)
 		size = hw->round_buffersize(a->hdl, mode, size);
+	if (size < (size_t)blksz) {
+		e = EINVAL;
+		goto fail;
+	}
 	nblks = size / blksz;
 	r->ring = hw->allocm(a->hdl, mode, (size_t)blksz * nblks, M_DEVBUF, M_WAITOK | M_ZERO);
 	if (r->ring == NULL) {

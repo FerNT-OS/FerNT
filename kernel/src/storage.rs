@@ -252,8 +252,10 @@ pub fn mount_all(boot: &BootData) -> Summary {
         kprintln!("storage: root={name}: no such block device");
     }
     if !have_root {
-        kprintln!("storage: no root file system; using a {} MiB tmpfs as /", FALLBACK_ROOT_LIMIT >> 20);
-        let fs: Arc<dyn Filesystem> = Arc::new(TmpfsVolume::new(FALLBACK_ROOT_LIMIT, 0o755));
+        let (_, total_frames) = crate::mem::frame_stats();
+        let root_limit = ((total_frames * crate::mem::PAGE_SIZE) / 2).clamp(FALLBACK_ROOT_LIMIT, 1024 << 20);
+        kprintln!("storage: no root file system; using a {} MiB tmpfs as /", root_limit >> 20);
+        let fs: Arc<dyn Filesystem> = Arc::new(TmpfsVolume::new(root_limit, 0o755));
         vfs::mount_fs("/", "tmpfs", 0, fs).expect("mounting a fresh tmpfs at / cannot fail");
         if live::present() {
             match live::unpack() {

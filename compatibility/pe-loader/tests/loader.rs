@@ -5,7 +5,7 @@
 use fernt_pe::PeFile;
 use fernt_pe_loader::apiset::{self, ApiSetError, Schema, SchemaBuilder};
 use fernt_pe_loader::image::{self, Protection};
-use fernt_pe_loader::link::{normalize, BuiltinModule, Host, LinkError, Linker, PeMapping, Source, Symbol};
+use fernt_pe_loader::link::{normalize, BuiltinModule, Host, Kind, LinkError, Linker, PeMapping, Source, Symbol};
 use std::collections::BTreeMap;
 
 const HELLO: &[u8] = include_bytes!("../../pe-parser/tests/fixtures/hello.exe");
@@ -300,6 +300,140 @@ fn mapped_files_support_imports_exports_and_forwarders() {
     assert_eq!(l.resolve(dll, Symbol::Name("forwarded_tick"), "t", 0).unwrap(), 0x7000_0040);
 }
 
+/// Rewrites a fixture string without moving the following data or its NUL.
+fn replace_fixture_string(bytes: &mut [u8], from: &[u8], to: &[u8]) {
+    assert!(to.len() <= from.len());
+    let at = bytes.windows(from.len()).position(|w| w == from).unwrap();
+    bytes[at..at + from.len()].fill(0);
+    bytes[at..at + to.len()].copy_from_slice(to);
+}
+
+/// All three imports go through sample.dll's forwarder instead of kernel32.
+fn forwarder_executable() -> Vec<u8> {
+    let mut bytes = HELLO.to_vec();
+    replace_fixture_string(&mut bytes, b"KERNEL32.dll", b"sample.dll");
+    for name in [b"GetStdHandle".as_slice(), b"WriteFile", b"ExitProcess"] {
+        replace_fixture_string(&mut bytes, name, b"tick");
+    }
+    bytes
+}
+
+fn forwarder_dll(target: &str) -> Vec<u8> {
+    let mut bytes = SAMPLE.to_vec();
+    replace_fixture_string(&mut bytes, b"kernel32.GetTickCount", target.as_bytes());
+    // Keep the export name table sorted: "tick" remains its last name.
+    replace_fixture_string(&mut bytes, b"forwarded_tick", b"tick");
+    bytes
+}
+
+#[test]
+fn forwarder_only_target_precedes_importers_in_init_order() {
+    let mut host = MemHost::default();
+    host.files.insert("sample.dll".into(), forwarder_dll("TaRgEt.add_numbers"));
+    host.files.insert("target.dll".into(), SAMPLE.to_vec());
+    let mut l = Linker::new(host, None);
+    let exe = l.load_executable("hello.exe", forwarder_executable()).unwrap();
+    let dll = l.find("sample").unwrap();
+    let target = l.find("target").unwrap();
+    assert_eq!(l.modules[exe].deps, [dll]);
+    assert_eq!(l.modules[dll].imports_bound, 0, "target is only reached through an export forwarder");
+    assert_eq!(l.modules[dll].deps, [target]);
+    assert_eq!(l.init_order(exe), [target, dll, exe]);
+    assert_eq!(l.host.opened, ["sample.dll", "target.dll"]);
+    let address = l.resolve(target, Symbol::Name("add_numbers"), "test", 0).unwrap();
+    for descriptor in PeFile::parse(HELLO).unwrap().imports().unwrap() {
+        for entry in descriptor.unwrap().entries() {
+            assert_eq!(
+                image::read_u64(&l.host.images[&l.modules[exe].base].0, entry.unwrap().iat_rva()),
+                Some(address)
+            );
+        }
+    }
+}
+
+#[test]
+fn forwarder_records_an_already_loaded_target() {
+    let mut host = MemHost::default();
+    host.files.insert("sample.dll".into(), forwarder_dll("TARGET.add_numbers"));
+    host.files.insert("target.dll".into(), SAMPLE.to_vec());
+    let mut l = Linker::new(host, None);
+    let target = l.load_dll("target", "test").unwrap();
+    let exe = l.load_executable("hello.exe", forwarder_executable()).unwrap();
+    let dll = l.find("sample").unwrap();
+    assert_eq!(l.modules[dll].deps, [target]);
+    assert_eq!(l.init_order(exe), [target, dll, exe]);
+    assert_eq!(l.find("TARGET.DLL"), Some(target));
+    assert_eq!(l.host.opened, ["target.dll", "sample.dll"], "the loaded target is not opened again");
+}
+
+#[test]
+fn chained_forwarders_deduplicate_repeated_resolutions() {
+    let mut host = MemHost::default();
+    host.files.insert("sample.dll".into(), forwarder_dll("MiDdLe.tick"));
+    host.files.insert("middle.dll".into(), forwarder_dll("TaRgEt.add_numbers"));
+    host.files.insert("target.dll".into(), SAMPLE.to_vec());
+    let mut l = Linker::new(host, None);
+    let exe = l.load_executable("hello.exe", forwarder_executable()).unwrap();
+    let dll = l.find("sample").unwrap();
+    let middle = l.find("middle").unwrap();
+    let target = l.find("target").unwrap();
+    let address = l.resolve(target, Symbol::Name("add_numbers"), "test", 0).unwrap();
+    let ordinal = l.modules[dll].pe().unwrap().exports().unwrap().unwrap().by_name("tick").unwrap().unwrap().ordinal;
+    for _ in 0..3 {
+        assert_eq!(l.resolve(dll, Symbol::Name("tick"), "test", 0).unwrap(), address);
+        assert_eq!(l.resolve(dll, Symbol::Ordinal(ordinal), "test", 0).unwrap(), address);
+        assert_eq!(l.resolve(middle, Symbol::Name("tick"), "test", 0).unwrap(), address);
+    }
+    assert_eq!(l.modules[dll].deps, [middle]);
+    assert_eq!(l.modules[middle].deps, [target]);
+    assert!(l.modules[target].deps.is_empty());
+    assert_eq!(l.init_order(exe), [target, middle, dll, exe]);
+    assert_eq!(l.host.opened, ["sample.dll", "middle.dll", "target.dll"]);
+}
+
+#[test]
+fn forwarder_dependency_cycles_have_a_finite_init_order() {
+    let mut host = MemHost::default();
+    host.files.insert("sample.dll".into(), forwarder_dll("target.tick"));
+    host.files.insert("target.dll".into(), forwarder_dll("sample.add_numbers"));
+    let mut l = Linker::new(host, None);
+    let exe = l.load_executable("hello.exe", forwarder_executable()).unwrap();
+    let dll = l.find("sample").unwrap();
+    let target = l.find("target").unwrap();
+    let address = l.resolve(dll, Symbol::Name("add_numbers"), "test", 0).unwrap();
+    for _ in 0..3 {
+        assert_eq!(l.resolve(dll, Symbol::Name("tick"), "test", 0).unwrap(), address);
+    }
+    assert_eq!(l.modules[dll].deps, [target]);
+    assert_eq!(l.modules[target].deps, [dll]);
+    assert_eq!(l.init_order(exe), [target, dll, exe]);
+}
+
+#[test]
+fn forwarder_width_mismatch_does_not_record_a_dependency() {
+    let mut host = MemHost::default();
+    host.files.insert("sample.dll".into(), forwarder_dll("target.add_numbers"));
+    host.files.insert("target.dll".into(), SAMPLE.to_vec());
+    let mut l = Linker::new(host, None);
+    let dll = l.load_dll("sample", "test").unwrap();
+    let target = l.load_dll("target", "test").unwrap();
+    // Model an already-loaded module of the other width to isolate check_width
+    // from load_pe's process-wide width check (covered by the PE32 tests).
+    let Kind::Pe { pe32, .. } = &mut l.modules[target].kind else { panic!() };
+    *pe32 = true;
+    assert_eq!(
+        l.resolve(dll, Symbol::Name("tick"), "test", 0).unwrap_err(),
+        LinkError::WidthMismatch { importer: "sample.dll".into(), module: "target.dll".into() }
+    );
+    assert!(l.modules[dll].deps.is_empty());
+    assert_eq!(l.init_order(dll), [dll]);
+    let Kind::Pe { pe32, .. } = &mut l.modules[target].kind else { panic!() };
+    *pe32 = false;
+    assert!(l.resolve(dll, Symbol::Name("tick"), "test", 0).is_ok());
+    assert_eq!(l.modules[dll].deps, [target]);
+    assert_eq!(l.init_order(dll), [target, dll]);
+}
+
 #[test]
 fn forwarder_loops_are_bounded() {
     // Point `forwarded_tick` at itself: "kernel32.GetTickCount" becomes
@@ -313,6 +447,8 @@ fn forwarder_loops_are_bounded() {
     let mut l = Linker::new(host, None);
     let i = l.load_dll("sample.dll", "t").unwrap();
     assert!(matches!(l.resolve(i, Symbol::Name("forwarded_tick"), "t", 0), Err(LinkError::ForwarderTooDeep { .. })));
+    assert_eq!(l.modules[i].deps, [i], "the bounded loop records only one self-edge");
+    assert_eq!(l.init_order(i), [i]);
 }
 
 #[test]
@@ -330,6 +466,75 @@ fn api_set_imports_go_through_the_schema() {
     assert!(l.host.opened.iter().all(|n| !n.starts_with("api-")), "contracts are never opened as files");
     assert_eq!(normalize("KERNEL32"), "kernel32.dll");
     assert_eq!(normalize("foo.drv"), "foo.drv");
+}
+
+fn dependency_graph(deps: &[&[usize]]) -> Linker<'static, MemHost> {
+    let mut linker = Linker::new(MemHost::default(), None);
+    linker.modules = deps
+        .iter()
+        .enumerate()
+        .map(|(index, deps)| fernt_pe_loader::Module {
+            name: format!("module{index}.dll"),
+            base: 0x1000 * (index as u64 + 1),
+            kind: Kind::Builtin(Box::new(kernel32())),
+            deps: deps.to_vec(),
+            state: fernt_pe_loader::link::State::Ready,
+            relocations: 0,
+            imports_bound: 0,
+        })
+        .collect();
+    linker
+}
+
+#[test]
+fn explicit_roots_retain_already_loaded_and_shared_dependencies() {
+    let linker = dependency_graph(&[&[1], &[], &[1], &[]]);
+    let mut refs = [1u32, 1, 1, 0];
+    let retained = |refs: &[u32]| {
+        linker.init_order_from(refs.iter().enumerate().filter_map(|(i, &refs)| (refs != 0).then_some(i)))
+    };
+    assert_eq!(retained(&refs), [1, 0, 2]);
+    refs[1] -= 1;
+    assert_eq!(retained(&refs), [1, 0, 2], "FreeLibrary(B) cannot detach a dependency of A and C");
+    refs[0] -= 1;
+    assert_eq!(retained(&refs), [1, 2], "C still retains the shared dependency");
+    refs[2] -= 1;
+    assert!(retained(&refs).is_empty(), "last importer release makes the dependency collectible");
+}
+
+#[test]
+fn unrooted_cycles_are_collectible_and_rooted_cycles_are_retained_once() {
+    let linker = dependency_graph(&[&[1], &[0, 2], &[], &[3]]);
+    assert_eq!(linker.init_order_from([0, 1, 0]), [2, 1, 0]);
+    assert_eq!(linker.init_order_from([1]), [0, 2, 1]);
+    assert_eq!(linker.init_order_from([3, 3]), [3]);
+    assert!(linker.init_order_from([]).is_empty());
+    let detach: Vec<_> = linker.init_order_from([0]).into_iter().rev().collect();
+    assert_eq!(detach, [0, 1, 2]);
+}
+
+#[test]
+fn pinned_and_pending_roots_retain_transitive_dependencies() {
+    let linker = dependency_graph(&[&[1], &[2], &[], &[2], &[]]);
+    let refs = [u32::MAX, 0, 0, 0, 0];
+    let mut pending = [0, 0, 0, 1, 0];
+    let retained =
+        |pending: &[u32]| linker.init_order_from((0..refs.len()).filter(|&i| refs[i] != 0 || pending[i] != 0));
+    assert_eq!(retained(&pending), [2, 1, 0, 3]);
+    pending[3] = 0;
+    assert_eq!(retained(&pending), [2, 1, 0]);
+    assert_eq!(linker.init_order_from((0..5).rev()), [4, 2, 3, 1, 0]);
+}
+
+#[test]
+fn init_order_from_handles_empty_graph_and_deep_chains_without_recursion() {
+    let empty = dependency_graph(&[]);
+    assert!(empty.init_order_from([]).is_empty());
+    let deps: Vec<Vec<usize>> = (0..4096).map(|i| if i == 4095 { Vec::new() } else { vec![i + 1] }).collect();
+    let slices: Vec<&[usize]> = deps.iter().map(Vec::as_slice).collect();
+    let linker = dependency_graph(&slices);
+    let order = linker.init_order_from([0, 2048, 4095]);
+    assert_eq!(order, (0..4096).rev().collect::<Vec<_>>());
 }
 
 #[test]

@@ -7,10 +7,13 @@
 use crate::error::*;
 use crate::kernel32;
 use crate::objects::{self, Object};
-use crate::{mapping, mem, teb};
+use crate::{loader, mapping, mem, teb};
+use alloc::collections::BTreeMap;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicU32, Ordering};
+use fernt_pe_loader::link::Symbol;
 
 /// UNICODE_STRING at `p` → String.
 ///
@@ -41,9 +44,21 @@ unsafe fn object_name(oa: u64) -> Option<String> {
     if oa == 0 {
         return None;
     }
-    // SAFETY: as above; ObjectName is at offset 16.
-    let n = unsafe { unicode(teb::get(oa, 16))? };
-    Some(n.strip_prefix("\\??\\").map(String::from).unwrap_or(n))
+    // SAFETY: OBJECT_ATTRIBUTES: RootDirectory at 8, ObjectName at 16.
+    let (root, name_ptr) = unsafe { (teb::get::<u64>(oa, 8), teb::get::<u64>(oa, 16)) };
+    let raw = unsafe { unicode(name_ptr)? };
+    let joined = if root != 0 && !raw.starts_with('\\') {
+        match objects::get(root) {
+            Some(Object::Directory(d)) => alloc::format!("{}\\{}", d.path.trim_end_matches('\\'), raw),
+            Some(Object::File(f)) if f.is_dir => {
+                alloc::format!("{}\\{}", crate::path::to_windows(&f.path).trim_end_matches('\\'), raw)
+            }
+            _ => return None,
+        }
+    } else {
+        raw
+    };
+    Some(joined.strip_prefix("\\??\\").map(String::from).unwrap_or(joined))
 }
 
 /// IO_STATUS_BLOCK: Status, Information.
@@ -118,7 +133,13 @@ extern "win64" fn NtCreateFile(
         Ok((h, existed)) => {
             // SAFETY: the caller's out pointer.
             unsafe { *handle = h };
-            iosb(io, STATUS_SUCCESS, if existed { 1 } else { 2 }); // FILE_OPENED / FILE_CREATED
+            let info = match (existed, disposition) {
+                (true, FILE_SUPERSEDE) => 0,                     // FILE_SUPERSEDED
+                (true, FILE_OVERWRITE | FILE_OVERWRITE_IF) => 3, // FILE_OVERWRITTEN
+                (true, _) => 1,                                  // FILE_OPENED
+                (false, _) => 2,                                 // FILE_CREATED
+            };
+            iosb(io, STATUS_SUCCESS, info);
             STATUS_SUCCESS
         }
         Err(e) => {
@@ -163,7 +184,11 @@ extern "win64" fn NtReadFile(
             iosb(io, STATUS_SUCCESS, n as u64);
             STATUS_SUCCESS
         }
-        Err(e) => win32_to_status(e),
+        Err(e) => {
+            let s = win32_to_status(e);
+            iosb(io, s, 0);
+            s
+        }
     }
 }
 
@@ -183,13 +208,28 @@ extern "win64" fn NtWriteFile(
             iosb(io, STATUS_SUCCESS, n as u64);
             STATUS_SUCCESS
         }
-        Err(e) => win32_to_status(e),
+        Err(e) => {
+            let s = win32_to_status(e);
+            iosb(io, s, 0);
+            s
+        }
     }
 }
 
 const FILE_BASIC_INFORMATION: u32 = 4;
 const FILE_STANDARD_INFORMATION: u32 = 5;
+const FILE_INTERNAL_INFORMATION: u32 = 6;
+const FILE_EA_INFORMATION: u32 = 7;
+const FILE_ACCESS_INFORMATION: u32 = 8;
+const FILE_NAME_INFORMATION: u32 = 9;
 const FILE_POSITION_INFORMATION: u32 = 14;
+const FILE_MODE_INFORMATION: u32 = 16;
+const FILE_ALIGNMENT_INFORMATION: u32 = 17;
+const FILE_NETWORK_OPEN_INFORMATION: u32 = 34;
+
+fn file_name_nt(f: &objects::FileObj) -> String {
+    crate::path::nt_path(&crate::path::to_windows(&f.path))
+}
 
 extern "win64" fn NtQueryInformationFile(h: u64, io: u64, out: *mut u8, len: u32, class: u32) -> NtStatus {
     let f = match objects::file(h) {
@@ -225,16 +265,542 @@ extern "win64" fn NtQueryInformationFile(h: u64, io: u64, out: *mut u8, len: u32
                 teb::put(o, 0, pos);
                 iosb(io, STATUS_SUCCESS, 8);
             }
-            FILE_BASIC_INFORMATION | FILE_STANDARD_INFORMATION | FILE_POSITION_INFORMATION => {
-                return STATUS_INFO_LENGTH_MISMATCH
+            FILE_INTERNAL_INFORMATION if len >= 8 => {
+                teb::put(o, 0, s.ino);
+                iosb(io, STATUS_SUCCESS, 8);
             }
+            FILE_EA_INFORMATION if len >= 4 => {
+                teb::put(o, 0, 0u32);
+                iosb(io, STATUS_SUCCESS, 4);
+            }
+            FILE_ACCESS_INFORMATION if len >= 4 => {
+                let mut access = 0u32;
+                if f.access.0 {
+                    access |= 1;
+                }
+                if f.access.1 {
+                    access |= 2;
+                }
+                if f.access.2 {
+                    access |= 0x1_0000;
+                }
+                teb::put(o, 0, access);
+                iosb(io, STATUS_SUCCESS, 4);
+            }
+            FILE_MODE_INFORMATION if len >= 4 => {
+                teb::put(o, 0, 0u32);
+                iosb(io, STATUS_SUCCESS, 4);
+            }
+            FILE_ALIGNMENT_INFORMATION if len >= 4 => {
+                teb::put(o, 0, 0u32);
+                iosb(io, STATUS_SUCCESS, 4);
+            }
+            FILE_NETWORK_OPEN_INFORMATION if len >= 56 => {
+                core::ptr::write_bytes(out, 0, 56);
+                teb::put(o, 0, kernel32::filetime(s.ctime_ns));
+                teb::put(o, 8, kernel32::filetime(s.atime_ns));
+                teb::put(o, 16, kernel32::filetime(s.mtime_ns));
+                teb::put(o, 24, kernel32::filetime(s.ctime_ns));
+                teb::put(o, 32, s.blocks * 512);
+                teb::put(o, 40, s.size);
+                teb::put(o, 48, kernel32::attributes(&s));
+                iosb(io, STATUS_SUCCESS, 56);
+            }
+            FILE_NAME_INFORMATION if len >= 4 => {
+                let units: Vec<u16> = file_name_nt(&f).encode_utf16().collect();
+                let bytes = units.len() * 2;
+                let room = len as usize - 4;
+                let take = room.min(bytes);
+                teb::put(o, 0, bytes as u32);
+                if take >= 2 {
+                    core::ptr::copy_nonoverlapping(units.as_ptr() as *const u8, out.add(4), take & !1);
+                }
+                let s = if take >= bytes { STATUS_SUCCESS } else { STATUS_BUFFER_OVERFLOW };
+                iosb(io, s, (4 + (take & !1)) as u64);
+                if s != STATUS_SUCCESS {
+                    return s;
+                }
+            }
+            FILE_BASIC_INFORMATION
+            | FILE_STANDARD_INFORMATION
+            | FILE_POSITION_INFORMATION
+            | FILE_INTERNAL_INFORMATION
+            | FILE_EA_INFORMATION
+            | FILE_ACCESS_INFORMATION
+            | FILE_MODE_INFORMATION
+            | FILE_ALIGNMENT_INFORMATION
+            | FILE_NETWORK_OPEN_INFORMATION
+            | FILE_NAME_INFORMATION => return STATUS_INFO_LENGTH_MISMATCH,
             _ => return STATUS_INVALID_INFO_CLASS,
         }
     }
     STATUS_SUCCESS
 }
 
+extern "win64" fn NtSetInformationFile(h: u64, io: u64, info: *mut u8, len: u32, class: u32) -> NtStatus {
+    let f = match objects::file(h) {
+        Ok(f) => f,
+        Err(_) => return STATUS_INVALID_HANDLE,
+    };
+    if info.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let p = info as u64;
+    // SAFETY: each branch checks the caller's buffer length.
+    let status = unsafe {
+        match class {
+            FILE_BASIC_INFORMATION if len >= 40 => {
+                let (ct, at, wt) = (teb::get::<u64>(p, 0), teb::get::<u64>(p, 8), teb::get::<u64>(p, 16));
+                let attrs = teb::get::<u32>(p, 32);
+                let changed = at != 0 || wt != 0;
+                let mut mask = 0u64;
+                let to_ns = |ft: u64| ((ft as i64) - 116_444_736_000_000_000).saturating_mul(100);
+                let (mut atime, mut mtime) = (0i64, 0i64);
+                if at != 0 && at != u64::MAX {
+                    mask |= 1;
+                    atime = to_ns(at);
+                }
+                if wt != 0 && wt != u64::MAX {
+                    mask |= 2;
+                    mtime = to_ns(wt);
+                }
+                if changed && mask != 0 {
+                    if let Err(e) = os_sys::futimes(f.fd, mask, atime, mtime) {
+                        return errno_to_status(e);
+                    }
+                }
+                let _ = ct;
+                if attrs != 0 && attrs != u32::MAX {
+                    match os_sys::set_attributes(&f.path, attrs & !0x10) {
+                        Ok(()) => {}
+                        Err(fernt_abi::Errno::NotSupported | fernt_abi::Errno::Unsupported) => {
+                            let ro = attrs & 1 != 0;
+                            let mode = if ro { 0o444 } else { 0o644 };
+                            let _ = os_sys::chmod(&f.path, mode);
+                        }
+                        Err(e) => return errno_to_status(e),
+                    }
+                }
+                STATUS_SUCCESS
+            }
+            FILE_POSITION_INFORMATION if len >= 8 => {
+                let offset = teb::get::<i64>(p, 0);
+                if offset < 0 {
+                    STATUS_INVALID_PARAMETER
+                } else {
+                    match os_sys::seek(f.fd, offset, fernt_abi::SEEK_SET) {
+                        Ok(_) => STATUS_SUCCESS,
+                        Err(e) => errno_to_status(e),
+                    }
+                }
+            }
+            FILE_POSITION_INFORMATION | FILE_BASIC_INFORMATION => STATUS_INFO_LENGTH_MISMATCH,
+            13 if len >= 1 => {
+                // FileDispositionInformation
+                let delete = *info != 0;
+                if delete && f.is_dir {
+                    let path = f.path.clone();
+                    let non_empty = os_std::fs::read_dir(&path).map(|mut it| it.next().is_some()).unwrap_or(false);
+                    if non_empty {
+                        return STATUS_DIRECTORY_NOT_EMPTY;
+                    }
+                }
+                f.delete_on_close.store(delete, Ordering::Relaxed);
+                STATUS_SUCCESS
+            }
+            13 => STATUS_INFO_LENGTH_MISMATCH,
+            FILE_MODE_INFORMATION if len >= 4 => STATUS_SUCCESS,
+            FILE_MODE_INFORMATION => STATUS_INFO_LENGTH_MISMATCH,
+            19 if len >= 8 => STATUS_SUCCESS, // FileAllocationInformation
+            19 => STATUS_INFO_LENGTH_MISMATCH,
+            20 if len >= 8 => {
+                // FileEndOfFileInformation
+                let size = teb::get::<i64>(p, 0).max(0) as u64;
+                if f.is_dir {
+                    STATUS_INVALID_PARAMETER
+                } else {
+                    match os_sys::ftruncate(f.fd, size) {
+                        Ok(()) => STATUS_SUCCESS,
+                        Err(e) => errno_to_status(e),
+                    }
+                }
+            }
+            20 => STATUS_INFO_LENGTH_MISMATCH,
+            _ => return STATUS_INVALID_INFO_CLASS,
+        }
+    };
+    iosb(io, status, 0);
+    status
+}
+
+// ---- file attributes and volume information ----------------------------------
+
+fn object_path(oa: u64) -> Result<String, NtStatus> {
+    // SAFETY: the caller's OBJECT_ATTRIBUTES.
+    let name = unsafe { object_name(oa) }.ok_or(STATUS_INVALID_PARAMETER)?;
+    if name.is_empty() {
+        return Err(STATUS_INVALID_PARAMETER);
+    }
+    Ok(name)
+}
+
+fn stat_object(oa: u64) -> Result<fernt_abi::FileStat, NtStatus> {
+    let name = object_path(oa)?;
+    match kernel32::locate(&name) {
+        Ok((p, true)) => os_sys::stat(&p).map_err(errno_to_status),
+        Ok((_, false)) => Err(STATUS_OBJECT_NAME_NOT_FOUND),
+        Err(e) => Err(win32_to_status(e)),
+    }
+}
+
+extern "win64" fn NtQueryAttributesFile(oa: u64, out: *mut u8) -> NtStatus {
+    if out.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let s = match stat_object(oa) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    let p = out as u64;
+    // SAFETY: the caller's FILE_BASIC_INFORMATION (40 bytes).
+    unsafe {
+        teb::put(p, 0, kernel32::filetime(s.ctime_ns));
+        teb::put(p, 8, kernel32::filetime(s.atime_ns));
+        teb::put(p, 16, kernel32::filetime(s.mtime_ns));
+        teb::put(p, 24, kernel32::filetime(s.ctime_ns));
+        teb::put(p, 32, kernel32::attributes(&s));
+    }
+    STATUS_SUCCESS
+}
+
+extern "win64" fn NtQueryFullAttributesFile(oa: u64, out: *mut u8) -> NtStatus {
+    if out.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let s = match stat_object(oa) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    let p = out as u64;
+    // SAFETY: the caller's FILE_NETWORK_OPEN_INFORMATION (56 bytes).
+    unsafe {
+        core::ptr::write_bytes(out, 0, 56);
+        teb::put(p, 0, kernel32::filetime(s.ctime_ns));
+        teb::put(p, 8, kernel32::filetime(s.atime_ns));
+        teb::put(p, 16, kernel32::filetime(s.mtime_ns));
+        teb::put(p, 24, kernel32::filetime(s.ctime_ns));
+        teb::put(p, 32, s.blocks * 512);
+        teb::put(p, 40, s.size);
+        teb::put(p, 48, kernel32::attributes(&s));
+    }
+    STATUS_SUCCESS
+}
+
+extern "win64" fn NtQueryVolumeInformationFile(h: u64, io: u64, out: *mut u8, len: u32, class: u32) -> NtStatus {
+    if out.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let f = match objects::get(h) {
+        Some(Object::File(f)) => Some(f),
+        Some(Object::Pipe(_)) => None,
+        _ => return STATUS_INVALID_HANDLE,
+    };
+    if f.is_none() && class != 2 {
+        let s = STATUS_INVALID_HANDLE;
+        iosb(io, s, 0);
+        return s;
+    }
+    let p = out as u64;
+    let status = match class {
+        0 => {
+            // FileFsVolumeInformation
+            let label: Vec<u16> = "FerNT".encode_utf16().collect();
+            let need = 18 + label.len() * 2;
+            if (len as usize) < need {
+                let s = STATUS_INFO_LENGTH_MISMATCH;
+                iosb(io, s, 0);
+                return s;
+            }
+            let serial = f.as_ref().map_or(0x1234_5678, |f| f.key.0 as u32) ^ 0x5A5A_0000;
+            // SAFETY: buffer checked above.
+            unsafe {
+                core::ptr::write_bytes(out, 0, need);
+                teb::put(p, 0, 0u64); // VolumeCreationTime
+                teb::put(p, 8, serial);
+                teb::put(p, 12, (label.len() * 2) as u32);
+                *out.add(16) = 0; // SupportsObjects
+                for (i, u) in label.iter().enumerate() {
+                    core::ptr::write_unaligned((out.add(18 + i * 2)) as *mut u16, *u);
+                }
+            }
+            iosb(io, STATUS_SUCCESS, need as u64);
+            STATUS_SUCCESS
+        }
+        1 | 4 => {
+            // FileFsSizeInformation / FileFsFullSizeInformation
+            let need = if class == 1 { 24 } else { 32 };
+            if (len as usize) < need {
+                let s = STATUS_INFO_LENGTH_MISMATCH;
+                iosb(io, s, 0);
+                return s;
+            }
+            let path = f.as_ref().map(|f| f.path.clone()).unwrap_or_else(|| String::from("/"));
+            let (total, free, block) = match os_sys::statfs(&path) {
+                Ok(s) => (s.total_blocks, s.free_blocks, s.block_size.max(1)),
+                Err(_) => (0, 0, 512),
+            };
+            let sectors = (block / 512).max(1);
+            // SAFETY: buffer checked above.
+            unsafe {
+                core::ptr::write_bytes(out, 0, need);
+                teb::put(p, 0, total);
+                teb::put(p, 8, free);
+                if class == 4 {
+                    teb::put(p, 16, free);
+                    teb::put(p, 24, sectors as u32);
+                    teb::put(p, 28, 512u32);
+                } else {
+                    teb::put(p, 16, sectors as u32);
+                    teb::put(p, 20, 512u32);
+                }
+            }
+            iosb(io, STATUS_SUCCESS, need as u64);
+            STATUS_SUCCESS
+        }
+        2 => {
+            // FileFsDeviceInformation
+            if len < 8 {
+                let s = STATUS_INFO_LENGTH_MISMATCH;
+                iosb(io, s, 0);
+                return s;
+            }
+            let (device, chars) = if f.is_some() {
+                (7u32, 0x20u32) // FILE_DEVICE_DISK, FILE_DEVICE_IS_MOUNTED
+            } else {
+                (17u32, 0u32) // FILE_DEVICE_NAMED_PIPE
+            };
+            // SAFETY: 8-byte structure checked above.
+            unsafe {
+                teb::put(p, 0, device);
+                teb::put(p, 4, chars);
+            }
+            iosb(io, STATUS_SUCCESS, 8);
+            STATUS_SUCCESS
+        }
+        3 => {
+            // FileFsAttributeInformation
+            if len < 12 {
+                let s = STATUS_INFO_LENGTH_MISMATCH;
+                iosb(io, s, 0);
+                return s;
+            }
+            let path = f.as_ref().map(|f| f.path.clone()).unwrap_or_else(|| String::from("/"));
+            let name = match os_sys::statfs(&path) {
+                Ok(s) => String::from(fernt_abi::ipc::field_str(&s.fstype)).to_ascii_uppercase(),
+                Err(_) => String::from("NTFS"),
+            };
+            let name = if name.is_empty() { String::from("NTFS") } else { name };
+            let units: Vec<u16> = name.encode_utf16().collect();
+            let need = 12 + units.len() * 2;
+            if (len as usize) < need {
+                let s = STATUS_INFO_LENGTH_MISMATCH;
+                iosb(io, s, 0);
+                return s;
+            }
+            // SAFETY: buffer checked above.
+            unsafe {
+                core::ptr::write_bytes(out, 0, need);
+                teb::put(p, 0, 0x0000_000fu32); // case-sensitive, unicode, persistent ACLs, named streams
+                teb::put(p, 4, 255u32);
+                teb::put(p, 8, (units.len() * 2) as u32);
+                core::ptr::copy_nonoverlapping(units.as_ptr() as *const u8, out.add(12), units.len() * 2);
+            }
+            iosb(io, STATUS_SUCCESS, need as u64);
+            STATUS_SUCCESS
+        }
+        _ => {
+            let s = STATUS_INVALID_INFO_CLASS;
+            iosb(io, s, 0);
+            return s;
+        }
+    };
+    status
+}
+
+fn match_wildcard(pattern: &str, name: &str) -> bool {
+    let p: Vec<char> = pattern.chars().map(|c| c.to_ascii_lowercase()).collect();
+    let n: Vec<char> = name.chars().map(|c| c.to_ascii_lowercase()).collect();
+    let (mut pi, mut ni) = (0usize, 0usize);
+    let (mut star, mut mark) = (None::<usize>, 0usize);
+    while ni < n.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == n[ni]) {
+            pi += 1;
+            ni += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = ni;
+            pi += 1;
+        } else if let Some(sp) = star {
+            pi = sp + 1;
+            mark += 1;
+            ni = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+extern "win64" fn NtQueryDirectoryFile(
+    h: u64,
+    _event: u64,
+    _apc: u64,
+    _ctx: u64,
+    io: u64,
+    out: *mut u8,
+    len: u32,
+    class: u32,
+    single: u8,
+    pattern: u64,
+    restart: u8,
+) -> NtStatus {
+    let f = match objects::file(h) {
+        Ok(f) => f,
+        Err(_) => return STATUS_INVALID_HANDLE,
+    };
+    if !f.is_dir {
+        return STATUS_NOT_A_DIRECTORY;
+    }
+    if out.is_null() && len != 0 {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if !matches!(class, 1 | 2 | 3 | 12) {
+        return STATUS_INVALID_INFO_CLASS;
+    }
+    let pat = if pattern == 0 {
+        String::from("*")
+    } else {
+        // SAFETY: the caller's UNICODE_STRING.
+        unsafe { unicode(pattern) }.unwrap_or_else(|| String::from("*"))
+    };
+    let pat = if pat.is_empty() { String::from("*") } else { pat };
+    let dir = f.path.clone();
+    let mut rows: Vec<(String, fernt_abi::FileStat)> = Vec::new();
+    if !crate::path::is_drive_root(&dir) {
+        let parent = dir.rsplit_once('/').map_or("/", |(p, _)| if p.is_empty() { "/" } else { p });
+        for (name, at) in [(".", dir.as_str()), ("..", parent)] {
+            if match_wildcard(&pat, name) {
+                if let Ok(st) = os_sys::lstat(at) {
+                    rows.push((String::from(name), st));
+                }
+            }
+        }
+    }
+    match os_std::fs::read_dir(&dir) {
+        Ok(rd) => {
+            for entry in rd {
+                let name = entry.file_name();
+                if match_wildcard(&pat, name) {
+                    if let Ok(st) = os_sys::lstat(&alloc::format!("{dir}/{name}")) {
+                        rows.push((String::from(name), st));
+                    }
+                }
+            }
+        }
+        Err(_) => return STATUS_OBJECT_PATH_NOT_FOUND,
+    }
+    let mut cursors = DIRECTORY_CURSORS.lock().unwrap();
+    let cursor = if restart != 0 { 0 } else { *cursors.get(&h).unwrap_or(&0) };
+    if cursor >= rows.len() {
+        cursors.insert(h, rows.len());
+        let s = if cursor == 0 { STATUS_NO_SUCH_FILE } else { STATUS_NO_MORE_FILES };
+        iosb(io, s, 0);
+        return s;
+    }
+    let mut entries: Vec<Vec<u8>> = Vec::new();
+    let mut used = 0usize;
+    let mut idx = cursor;
+    while idx < rows.len() && entries.len() < if single != 0 { 1 } else { usize::MAX } {
+        let (name, st) = &rows[idx];
+        let units: Vec<u16> = name.encode_utf16().collect();
+        let name_bytes = units.len() * 2;
+        let header = match class {
+            1 => 64,
+            2 => 68,
+            3 => 94,
+            _ => 12,
+        };
+        let mut total = (header + name_bytes + 7) & !7;
+        if total == 0 {
+            total = 8;
+        }
+        if entries.is_empty() && total > len as usize {
+            let s = STATUS_INFO_LENGTH_MISMATCH;
+            iosb(io, s, 0);
+            return s;
+        }
+        if used + total > len as usize {
+            break;
+        }
+        let mut e = alloc::vec![0u8; total];
+        let attrs = kernel32::attributes(st);
+        match class {
+            12 => {
+                e[8..12].copy_from_slice(&(name_bytes as u32).to_le_bytes());
+                for (k, u) in units.iter().enumerate() {
+                    e[12 + k * 2..14 + k * 2].copy_from_slice(&u.to_le_bytes());
+                }
+            }
+            _ => {
+                e[4..8].copy_from_slice(&0u32.to_le_bytes()); // FileIndex
+                e[8..16].copy_from_slice(&kernel32::filetime(st.ctime_ns).to_le_bytes());
+                e[16..24].copy_from_slice(&kernel32::filetime(st.atime_ns).to_le_bytes());
+                e[24..32].copy_from_slice(&kernel32::filetime(st.mtime_ns).to_le_bytes());
+                e[32..40].copy_from_slice(&kernel32::filetime(st.ctime_ns).to_le_bytes());
+                e[40..48].copy_from_slice(&st.size.to_le_bytes());
+                e[48..56].copy_from_slice(&(st.blocks * 512).to_le_bytes());
+                e[56..60].copy_from_slice(&attrs.to_le_bytes());
+                e[60..64].copy_from_slice(&(name_bytes as u32).to_le_bytes());
+                if class == 2 || class == 3 {
+                    e[64..68].copy_from_slice(&0u32.to_le_bytes()); // EaSize
+                }
+                if class == 3 {
+                    e[68] = 0; // ShortNameLength
+                }
+                for (k, u) in units.iter().enumerate() {
+                    let off = match class {
+                        1 => 64,
+                        2 => 68,
+                        _ => 94,
+                    } + k * 2;
+                    e[off..off + 2].copy_from_slice(&u.to_le_bytes());
+                }
+            }
+        }
+        if let Some(prev) = entries.last_mut() {
+            let off = prev.len() as u32;
+            prev[0..4].copy_from_slice(&off.to_le_bytes());
+        }
+        used += e.len();
+        entries.push(e);
+        idx += 1;
+    }
+    cursors.insert(h, idx);
+    let mut at = 0usize;
+    for e in &entries {
+        // SAFETY: entries fit in the caller's buffer of len bytes.
+        unsafe { core::ptr::copy_nonoverlapping(e.as_ptr(), out.add(at), e.len()) };
+        at += e.len();
+    }
+    iosb(io, STATUS_SUCCESS, at as u64);
+    STATUS_SUCCESS
+}
+
 extern "win64" fn NtClose(h: u64) -> NtStatus {
+    DIRECTORY_CURSORS.lock().unwrap().remove(&h);
     if objects::close(h) || crate::registry::close_key(h) {
         STATUS_SUCCESS
     } else {
@@ -278,20 +844,56 @@ extern "win64" fn NtQuerySection(h: u64, class: u32, out: *mut u8, len: u32, ret
 extern "win64" fn NtCreateSection(
     out: *mut u64,
     _access: u32,
-    _oa: u64,
+    oa: u64,
     size: *const i64,
     protect: u32,
     attrs: u32,
     file: u64,
 ) -> NtStatus {
+    if out.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
     let size = byte_offset(size).unwrap_or(0);
-    match mapping::create((file != 0).then_some(file), protect | (attrs & !0xFF), size, None) {
+    let name = if oa != 0 {
+        // SAFETY: caller's OBJECT_ATTRIBUTES.
+        unsafe { nt_object_name(oa) }
+    } else {
+        None
+    };
+    match mapping::create((file != 0).then_some(file), protect | (attrs & !0xFF), size, name) {
         Ok((h, _)) => {
             // SAFETY: the caller's out pointer.
             unsafe { *out = h };
             STATUS_SUCCESS
         }
         Err(s) => s,
+    }
+}
+
+extern "win64" fn NtOpenSection(out: *mut u64, _access: u32, oa: u64) -> NtStatus {
+    if out.is_null() || oa == 0 {
+        return STATUS_INVALID_PARAMETER;
+    }
+    // SAFETY: caller's OBJECT_ATTRIBUTES.
+    let Some(name) = (unsafe { nt_object_name(oa) }) else { return STATUS_INVALID_PARAMETER };
+    let existing = match objects::find_named(&name) {
+        Some(Object::Section(s)) => Some(objects::insert(Object::Section(s))),
+        Some(_) => return STATUS_OBJECT_TYPE_MISMATCH,
+        None => crate::namespace::open(&name, crate::namespace::Kind::Section),
+    };
+    match existing {
+        Some(h) => {
+            // SAFETY: the caller's out pointer.
+            unsafe { *out = h };
+            STATUS_SUCCESS
+        }
+        None => {
+            if crate::namespace::taken_by_other_kind(&name, crate::namespace::Kind::Section) {
+                STATUS_OBJECT_TYPE_MISMATCH
+            } else {
+                STATUS_OBJECT_NAME_NOT_FOUND
+            }
+        }
     }
 }
 
@@ -414,22 +1016,58 @@ extern "win64" fn NtQueryVirtualMemory(
     if process != objects::CURRENT_PROCESS {
         return STATUS_NOT_SUPPORTED;
     }
-    if class != 0 {
-        return STATUS_INVALID_INFO_CLASS; // MemoryBasicInformation only
-    }
-    if out.is_null() || len < 48 {
-        return STATUS_INFO_LENGTH_MISMATCH;
-    }
-    match mem::virtual_query(addr) {
-        Some(i) => {
-            kernel32::write_mbi(out, &i);
+    match class {
+        0 => {
+            if out.is_null() || len < 48 {
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            match mem::virtual_query(addr) {
+                Some(i) => {
+                    kernel32::write_mbi(out, &i);
+                    if !ret.is_null() {
+                        // SAFETY: the caller's out pointer.
+                        unsafe { *ret = 48 };
+                    }
+                    STATUS_SUCCESS
+                }
+                None => STATUS_INVALID_PARAMETER,
+            }
+        }
+        2 => {
+            // MemoryMappedFilenameInformation: UNICODE_STRING + NT path
+            // of the image containing the address.
+            if mem::virtual_query(addr).is_none() {
+                return STATUS_INVALID_PARAMETER;
+            }
+            let Some((base, _)) = loader::image_containing(addr) else {
+                return STATUS_ACCESS_DENIED;
+            };
+            let Some(m) = loader::modules().into_iter().find(|m| m.base == base) else {
+                return STATUS_UNSUCCESSFUL;
+            };
+            let text = crate::path::nt_path(&m.path);
+            let units: Vec<u16> = text.encode_utf16().collect();
+            let bytes = units.len() * 2;
+            let need = 16 + bytes + 2;
             if !ret.is_null() {
-                // SAFETY: the caller's out pointer.
-                unsafe { *ret = 48 };
+                // SAFETY: caller's out pointer.
+                unsafe { *ret = need };
+            }
+            if out.is_null() || len < need {
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            // SAFETY: caller's buffer of len bytes (checked).
+            unsafe {
+                core::ptr::write_bytes(out, 0, need);
+                core::ptr::write_unaligned(out as *mut u16, bytes as u16);
+                core::ptr::write_unaligned((out as *mut u16).add(1), (bytes + 2) as u16);
+                core::ptr::write_unaligned(out.add(8) as *mut u64, out as u64 + 16);
+                core::ptr::copy_nonoverlapping(units.as_ptr() as *const u8, out.add(16), bytes);
+                core::ptr::write_unaligned(out.add(16 + bytes) as *mut u16, 0);
             }
             STATUS_SUCCESS
         }
-        None => STATUS_INVALID_PARAMETER,
+        _ => STATUS_INVALID_INFO_CLASS,
     }
 }
 
@@ -521,6 +1159,60 @@ extern "win64" fn NtDelayExecution(alertable: u8, interval: *const i64) -> NtSta
 
 const PROCESS_BASIC_INFORMATION: u32 = 0;
 
+fn put_ret(ret: *mut u32, n: u32) {
+    if !ret.is_null() {
+        // SAFETY: the caller's out pointer.
+        unsafe { *ret = n };
+    }
+}
+
+unsafe fn wide_z_units(p: u64) -> Vec<u16> {
+    let mut out = Vec::new();
+    if p == 0 {
+        return out;
+    }
+    for i in 0..(1usize << 16) {
+        // SAFETY: a NUL-terminated UTF-16 string from the caller/process state.
+        let u = unsafe { core::ptr::read_unaligned((p + i as u64 * 2) as *const u16) };
+        if u == 0 {
+            break;
+        }
+        out.push(u);
+    }
+    out
+}
+
+fn write_unicode_buffer(out: *mut u8, len: u32, ret: *mut u32, text: &str) -> NtStatus {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let bytes = units.len() * 2;
+    let need = 16 + bytes + 2;
+    put_ret(ret, need as u32);
+    if out.is_null() || (len as usize) < need {
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+    // SAFETY: the caller's buffer of len bytes (checked).
+    unsafe {
+        core::ptr::write_bytes(out, 0, need);
+        core::ptr::write_unaligned(out as *mut u16, bytes as u16);
+        core::ptr::write_unaligned((out as *mut u16).add(1), (bytes + 2) as u16);
+        core::ptr::write_unaligned((out.add(8)) as *mut u64, out as u64 + 16);
+        core::ptr::copy_nonoverlapping(units.as_ptr() as *const u8, out.add(16), bytes);
+        core::ptr::write_unaligned((out.add(16 + bytes)) as *mut u16, 0);
+    }
+    STATUS_SUCCESS
+}
+
+fn own_process(process: u64) -> Option<bool> {
+    if process == objects::CURRENT_PROCESS {
+        return Some(true);
+    }
+    match crate::process::handle_pid(process) {
+        Some(pid) if pid == kernel32::pid() => Some(true),
+        Some(_) => Some(false),
+        None => None,
+    }
+}
+
 extern "win64" fn NtQueryInformationProcess(
     process: u64,
     class: u32,
@@ -528,28 +1220,481 @@ extern "win64" fn NtQueryInformationProcess(
     len: u32,
     ret: *mut u32,
 ) -> NtStatus {
-    if process != objects::CURRENT_PROCESS {
+    let Some(own) = own_process(process) else { return STATUS_INVALID_HANDLE };
+    if !own {
         return STATUS_NOT_SUPPORTED;
     }
-    if class != PROCESS_BASIC_INFORMATION {
-        return STATUS_INVALID_INFO_CLASS;
-    }
-    if out.is_null() || len < 48 {
-        return STATUS_INFO_LENGTH_MISMATCH;
-    }
-    // SAFETY: PROCESS_BASIC_INFORMATION is 48 bytes (checked).
-    unsafe {
-        core::ptr::write_bytes(out, 0, 48);
-        teb::put(out as u64, 0, 259u64); // ExitStatus: STILL_ACTIVE
-        teb::put(out as u64, 8, teb::peb());
-        teb::put(out as u64, 16, 1u64); // affinity
-        teb::put(out as u64, 24, 8u64); // base priority
-        teb::put(out as u64, 32, kernel32::pid());
-        if !ret.is_null() {
-            *ret = 48;
+    let pid = kernel32::pid();
+    let o = out as u64;
+    match class {
+        PROCESS_BASIC_INFORMATION => {
+            if out.is_null() || len < 48 {
+                put_ret(ret, 48);
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            // SAFETY: PROCESS_BASIC_INFORMATION is 48 bytes (checked).
+            unsafe {
+                core::ptr::write_bytes(out, 0, 48);
+                teb::put(o, 0, 259u64); // ExitStatus: STILL_ACTIVE
+                teb::put(o, 8, teb::peb());
+                teb::put(o, 16, 1u64); // affinity
+                teb::put(o, 24, 8u64); // base priority
+                teb::put(o, 32, pid);
+            }
+            put_ret(ret, 48);
+            STATUS_SUCCESS
         }
+        2 => {
+            // ProcessIoCounters: six zero counters.
+            if out.is_null() || len < 48 {
+                put_ret(ret, 48);
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            // SAFETY: the caller's 48-byte structure.
+            unsafe { core::ptr::write_bytes(out, 0, 48) };
+            put_ret(ret, 48);
+            STATUS_SUCCESS
+        }
+        3 => {
+            // ProcessVmCounters (11 SIZE_Ts).
+            if out.is_null() || len < 88 {
+                put_ret(ret, 88);
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            let bytes = crate::procinfo::process_info(pid).map(|i| i.frames.saturating_mul(4096)).unwrap_or(0);
+            // SAFETY: the caller's 88-byte structure.
+            unsafe {
+                core::ptr::write_bytes(out, 0, 88);
+                teb::put(o, 0, bytes); // PeakVirtualSize
+                teb::put(o, 8, bytes); // VirtualSize
+                teb::put(o, 32, bytes); // PeakWorkingSetSize
+                teb::put(o, 40, bytes); // WorkingSetSize
+                teb::put(o, 72, bytes); // PagefileUsage
+                teb::put(o, 80, bytes); // PeakPagefileUsage
+            }
+            put_ret(ret, 88);
+            STATUS_SUCCESS
+        }
+        4 => {
+            // ProcessTimes: CreationTime, ExitTime, KernelTime, UserTime.
+            if out.is_null() || len < 32 {
+                put_ret(ret, 32);
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            let info = crate::procinfo::process_info(pid);
+            let ticks = info.as_ref().map_or(0, |i| i.cpu_ticks);
+            // SAFETY: the caller's 32-byte structure.
+            unsafe {
+                core::ptr::write_bytes(out, 0, 32);
+                teb::put(o, 0, kernel32::filetime(crate::sysext::process_start_ns() as i64));
+                teb::put(o, 24, ticks.saturating_mul(10_000));
+            }
+            put_ret(ret, 32);
+            STATUS_SUCCESS
+        }
+        7 => {
+            // ProcessDebugPort: 0 when not debugged.
+            if out.is_null() || len < 8 {
+                put_ret(ret, 8);
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            // SAFETY: caller's ULONG_PTR.
+            unsafe { core::ptr::write_unaligned(out as *mut u64, 0) };
+            put_ret(ret, 8);
+            STATUS_SUCCESS
+        }
+        12 => {
+            // ProcessDefaultHardErrorMode
+            if out.is_null() || len < 4 {
+                put_ret(ret, 4);
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            // SAFETY: caller's ULONG.
+            unsafe { core::ptr::write_unaligned(out as *mut u32, 0) };
+            put_ret(ret, 4);
+            STATUS_SUCCESS
+        }
+        18 | 33 => {
+            // ProcessPriorityClass (NORMAL_PRIORITY_CLASS), ProcessIoPriority (normal).
+            if out.is_null() || len < 4 {
+                put_ret(ret, 4);
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            let v = if class == 18 { 0x20u32 } else { 2u32 };
+            // SAFETY: caller's ULONG.
+            unsafe { core::ptr::write_unaligned(out as *mut u32, v) };
+            put_ret(ret, 4);
+            STATUS_SUCCESS
+        }
+        20 => {
+            // ProcessHandleCount
+            if out.is_null() || len < 4 {
+                put_ret(ret, 4);
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            // SAFETY: caller's ULONG.
+            unsafe { core::ptr::write_unaligned(out as *mut u32, objects::count() as u32) };
+            put_ret(ret, 4);
+            STATUS_SUCCESS
+        }
+        21 => {
+            // ProcessAffinityMask
+            if out.is_null() || len < 8 {
+                put_ret(ret, 8);
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            let count = os_sys::cpu_info().map_or(1u32, |(c, _)| c).clamp(1, 64);
+            let mask = if count >= 64 { u64::MAX } else { (1u64 << count) - 1 };
+            // SAFETY: caller's KAFFINITY.
+            unsafe { core::ptr::write_unaligned(out as *mut u64, mask) };
+            put_ret(ret, 8);
+            STATUS_SUCCESS
+        }
+        22 | 24 => {
+            // ProcessPriorityBoost, ProcessSessionInformation
+            if out.is_null() || len < 4 {
+                put_ret(ret, 4);
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            let v = if class == 24 { 1u32 } else { 0u32 };
+            // SAFETY: caller's ULONG.
+            unsafe { core::ptr::write_unaligned(out as *mut u32, v) };
+            put_ret(ret, 4);
+            STATUS_SUCCESS
+        }
+        26 => {
+            // ProcessWow64Information
+            if out.is_null() || len < 8 {
+                put_ret(ret, 8);
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            // SAFETY: caller's ULONG_PTR.
+            unsafe { core::ptr::write_unaligned(out as *mut u64, 0) };
+            put_ret(ret, 8);
+            STATUS_SUCCESS
+        }
+        27 | 43 => {
+            // ProcessImageFileName (NT path) / ProcessImageFileNameWin32.
+            let Some(name) = kernel32::module_name(0) else { return STATUS_UNSUCCESSFUL };
+            let text = if class == 27 { crate::path::nt_path(&name) } else { name };
+            write_unicode_buffer(out, len, ret, &text)
+        }
+        29 | 34 => {
+            // ProcessBreakOnTermination / ProcessExecuteFlags
+            if out.is_null() || len < 4 {
+                put_ret(ret, 4);
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            // SAFETY: caller's ULONG.
+            unsafe { core::ptr::write_unaligned(out as *mut u32, 0) };
+            put_ret(ret, 4);
+            STATUS_SUCCESS
+        }
+        30 => {
+            // ProcessDebugObjectHandle: no debug object.
+            if out.is_null() || len < 8 {
+                put_ret(ret, 8);
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            // SAFETY: caller's HANDLE.
+            unsafe { core::ptr::write_unaligned(out as *mut u64, 0) };
+            put_ret(ret, 8);
+            STATUS_PORT_NOT_SET
+        }
+        31 => {
+            // ProcessDebugFlags: 1 (NoDebugInherit) when not debugged.
+            if out.is_null() || len < 4 {
+                put_ret(ret, 4);
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            // SAFETY: caller's ULONG.
+            unsafe { core::ptr::write_unaligned(out as *mut u32, 1) };
+            put_ret(ret, 4);
+            STATUS_SUCCESS
+        }
+        36 => {
+            // ProcessCookie
+            if out.is_null() || len < 4 {
+                put_ret(ret, 4);
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            let cookie = crate::rtl::EncodePointer(0x1234_5678) as u32 ^ pid as u32;
+            // SAFETY: caller's ULONG.
+            unsafe { core::ptr::write_unaligned(out as *mut u32, cookie) };
+            put_ret(ret, 4);
+            STATUS_SUCCESS
+        }
+        40 => {
+            // ProcessInstrumentationCallback: report none.
+            if out.is_null() || len < 16 {
+                put_ret(ret, 16);
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            // SAFETY: caller's PROCESS_INSTRUMENTATION_CALLBACK_INFORMATION.
+            unsafe { core::ptr::write_bytes(out, 0, 16) };
+            put_ret(ret, 16);
+            STATUS_SUCCESS
+        }
+        60 => {
+            // ProcessCommandLineInformation
+            let cmd_ptr = kernel32::with_process(|p| p.command_line_w);
+            // SAFETY: process command line is a NUL-terminated UTF-16 string.
+            let units = unsafe { wide_z_units(cmd_ptr) };
+            let text = String::from_utf16_lossy(&units);
+            write_unicode_buffer(out, len, ret, &text)
+        }
+        _ => STATUS_INVALID_INFO_CLASS,
     }
+}
+
+const PROCESS_PRIORITY_CLASS_IDLE: u32 = 0x40;
+const PROCESS_PRIORITY_CLASS_NORMAL: u32 = 0x20;
+const PROCESS_PRIORITY_CLASS_HIGH: u32 = 0x80;
+const PROCESS_PRIORITY_CLASS_REALTIME: u32 = 0x100;
+const PROCESS_PRIORITY_CLASS_BELOW_NORMAL: u32 = 0x4000;
+const PROCESS_PRIORITY_CLASS_ABOVE_NORMAL: u32 = 0x8000;
+
+extern "win64" fn NtSetInformationProcess(process: u64, class: u32, info: *mut u8, len: u32) -> NtStatus {
+    let Some(own) = own_process(process) else { return STATUS_INVALID_HANDLE };
+    if !own {
+        return STATUS_ACCESS_DENIED;
+    }
+    if info.is_null() && len != 0 {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let p = info as u64;
+    match class {
+        18 => {
+            if len < 4 {
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            // SAFETY: caller's ULONG priority class.
+            let v = unsafe { core::ptr::read_unaligned(info as *const u32) };
+            if matches!(
+                v,
+                PROCESS_PRIORITY_CLASS_IDLE
+                    | PROCESS_PRIORITY_CLASS_NORMAL
+                    | PROCESS_PRIORITY_CLASS_HIGH
+                    | PROCESS_PRIORITY_CLASS_REALTIME
+                    | PROCESS_PRIORITY_CLASS_BELOW_NORMAL
+                    | PROCESS_PRIORITY_CLASS_ABOVE_NORMAL
+            ) {
+                STATUS_SUCCESS
+            } else {
+                STATUS_INVALID_PARAMETER
+            }
+        }
+        21 => {
+            if len < 8 {
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            // SAFETY: caller's KAFFINITY.
+            let mask = unsafe { core::ptr::read_unaligned(info as *const u64) };
+            if mask == 0 {
+                return STATUS_INVALID_PARAMETER;
+            }
+            // Best effort: apply to the calling thread.
+            match os_sys::thread_affinity(0, mask) {
+                Ok(_) => STATUS_SUCCESS,
+                Err(_) => STATUS_SUCCESS,
+            }
+        }
+        29 | 34 | 48 => {
+            if len < 4 {
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            STATUS_SUCCESS
+        }
+        40 => {
+            if len < 16 {
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            // SAFETY: caller's PROCESS_INSTRUMENTATION_CALLBACK_INFORMATION.
+            let callback = unsafe { core::ptr::read_unaligned((p + 8) as *const u64) };
+            if callback == 0 {
+                STATUS_SUCCESS
+            } else {
+                STATUS_NOT_SUPPORTED
+            }
+        }
+        52 => {
+            if len < 4 || info.is_null() {
+                return STATUS_INVALID_PARAMETER;
+            }
+            STATUS_SUCCESS
+        }
+        12 => {
+            if len < 4 {
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            STATUS_SUCCESS
+        }
+        _ => STATUS_INVALID_INFO_CLASS,
+    }
+}
+
+fn thread_id_of(h: u64) -> Option<u32> {
+    if h == objects::CURRENT_THREAD {
+        return Some(teb::current_tid() as u32);
+    }
+    match objects::get(h) {
+        Some(Object::Thread(t)) => Some(t.tid.load(Ordering::SeqCst)),
+        _ => None,
+    }
+}
+
+extern "win64" fn NtSetInformationThread(h: u64, class: u32, info: *mut u8, len: u32) -> NtStatus {
+    let Some(tid) = thread_id_of(h) else { return STATUS_INVALID_HANDLE };
+    if class == 17 {
+        // ThreadHideFromDebugger: success (we have no debugger to hide from).
+        return if len <= 1 { STATUS_SUCCESS } else { STATUS_INFO_LENGTH_MISMATCH };
+    }
+    match class {
+        2 => {
+            // ThreadPriority
+            if len < 4 || info.is_null() {
+                return STATUS_INVALID_PARAMETER;
+            }
+            // SAFETY: caller's LONG priority.
+            let prio = unsafe { core::ptr::read_unaligned(info as *const i32) };
+            kernel32::apply_priority(tid as u64, prio);
+            STATUS_SUCCESS
+        }
+        3 => {
+            // ThreadAffinityMask
+            if len < 8 || info.is_null() {
+                return STATUS_INVALID_PARAMETER;
+            }
+            // SAFETY: caller's KAFFINITY.
+            let mask = unsafe { core::ptr::read_unaligned(info as *const u64) };
+            if mask == 0 {
+                return STATUS_INVALID_PARAMETER;
+            }
+            match os_sys::thread_affinity(tid as u64, mask) {
+                Ok(_) => STATUS_SUCCESS,
+                Err(e) => errno_to_status(e),
+            }
+        }
+        10 | 12 | 29 => {
+            if len < 4 && class != 12 {
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            STATUS_SUCCESS
+        }
+        5 => STATUS_SUCCESS,  // ThreadImpersonationToken: no impersonation state
+        38 => STATUS_SUCCESS, // ThreadNameInformation: accepted
+        _ => STATUS_INVALID_INFO_CLASS,
+    }
+}
+
+extern "win64" fn NtOpenProcess(out: *mut u64, _access: u32, _oa: u64, client_id: *const u64) -> NtStatus {
+    if out.is_null() || client_id.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    // SAFETY: caller's CLIENT_ID { UniqueProcess, UniqueThread }.
+    let pid = unsafe { core::ptr::read_unaligned(client_id) };
+    let Some(proc) = crate::process::process_for_pid(pid) else { return STATUS_INVALID_CID };
+    let h = objects::insert(Object::Process(proc));
+    // SAFETY: caller's out pointer.
+    unsafe { *out = h };
     STATUS_SUCCESS
+}
+
+extern "win64" fn NtOpenThread(out: *mut u64, _access: u32, _oa: u64, client_id: *const u64) -> NtStatus {
+    if out.is_null() || client_id.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    // SAFETY: caller's CLIENT_ID { UniqueProcess, UniqueThread }.
+    let (pid, tid) = unsafe { (core::ptr::read_unaligned(client_id), core::ptr::read_unaligned(client_id.add(1))) };
+    if pid != kernel32::pid() {
+        return STATUS_NOT_SUPPORTED;
+    }
+    let Some(t) = kernel32::thread_object(tid as u32) else { return STATUS_INVALID_CID };
+    let h = objects::insert(Object::Thread(t));
+    // SAFETY: caller's out pointer.
+    unsafe { *out = h };
+    STATUS_SUCCESS
+}
+
+extern "win64" fn NtGetContextThread(h: u64, ctx: u64) -> NtStatus {
+    if crate::unwind::GetThreadContext(h, ctx) != 0 {
+        STATUS_SUCCESS
+    } else {
+        win32_to_status(teb::last_error())
+    }
+}
+
+extern "win64" fn NtSetContextThread(h: u64, ctx: u64) -> NtStatus {
+    if crate::unwind::SetThreadContext(h, ctx) != 0 {
+        STATUS_SUCCESS
+    } else {
+        win32_to_status(teb::last_error())
+    }
+}
+
+extern "win64" fn NtSuspendThread(h: u64, previous: *mut u32) -> NtStatus {
+    let Some(tid) = thread_id_of(h) else { return STATUS_INVALID_HANDLE };
+    let created = match objects::get(h) {
+        Some(Object::Thread(t)) => {
+            if t.done.load(Ordering::SeqCst) {
+                return STATUS_ACCESS_DENIED;
+            }
+            t.suspended.load(Ordering::SeqCst) as u64
+        }
+        _ => 0,
+    };
+    match os_sys::thread_suspend(tid as u64, fernt_abi::suspend::SUSPEND) {
+        Ok(prev) => {
+            if !previous.is_null() {
+                // SAFETY: caller's out pointer.
+                unsafe { *previous = (prev + created) as u32 };
+            }
+            STATUS_SUCCESS
+        }
+        Err(e) => errno_to_status(e),
+    }
+}
+
+extern "win64" fn NtResumeThread(h: u64, previous: *mut u32) -> NtStatus {
+    let r = kernel32::ResumeThread(h);
+    if r == u32::MAX {
+        win32_to_status(teb::last_error())
+    } else {
+        if !previous.is_null() {
+            // SAFETY: caller's out pointer.
+            unsafe { *previous = r };
+        }
+        STATUS_SUCCESS
+    }
+}
+
+extern "win64" fn NtWaitForMultipleObjects(
+    count: u32,
+    handles: *const u64,
+    wait_type: u32,
+    alertable: u8,
+    timeout: *const i64,
+) -> NtStatus {
+    if handles.is_null() || count == 0 || count > 64 || wait_type > 1 {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let ms = match timeout_ms(timeout) {
+        Ok(ms) => ms,
+        Err(s) => return s,
+    };
+    let all = (wait_type == 1) as i32;
+    let r = if alertable != 0 {
+        crate::apc::alertable_wait(ms, objects::WAIT_TIMEOUT, |slice| {
+            kernel32::WaitForMultipleObjectsEx(count, handles, all, slice, 0)
+        })
+    } else {
+        kernel32::WaitForMultipleObjects(count, handles, all, ms)
+    };
+    match r {
+        objects::WAIT_FAILED => win32_to_status(teb::last_error()),
+        objects::WAIT_TIMEOUT => STATUS_TIMEOUT,
+        other => other,
+    }
 }
 
 extern "win64" fn NtTerminateProcess(process: u64, status: u32) -> NtStatus {
@@ -646,6 +1791,206 @@ extern "win64" fn LdrUnlockLoaderLock(flags: u32, cookie: u64) -> NtStatus {
     STATUS_SUCCESS
 }
 
+/// ANSI_STRING (Length, MaximumLength, Buffer) → String.
+///
+/// # Safety
+/// `p` is NULL or a valid ANSI_STRING.
+unsafe fn ansi_string(p: u64) -> Option<String> {
+    if p == 0 {
+        return None;
+    }
+    // SAFETY: caller's ANSI_STRING (Length u16 at 0, Buffer u64 at 8).
+    unsafe {
+        let len: u16 = teb::get(p, 0);
+        let buf: u64 = teb::get(p, 8);
+        if len == 0 {
+            return Some(String::new());
+        }
+        if buf == 0 {
+            return None;
+        }
+        let bytes = core::slice::from_raw_parts(buf as *const u8, len as usize);
+        Some(match core::str::from_utf8(bytes) {
+            Ok(s) => String::from(s),
+            Err(_) => bytes.iter().map(|&b| b as char).collect(),
+        })
+    }
+}
+
+extern "win64" fn LdrLoadDll(_path: u64, _flags: u32, name: *const u64, out: *mut u64) -> NtStatus {
+    if out.is_null() || name.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    // SAFETY: caller's UNICODE_STRING DllName.
+    let Some(dll) = (unsafe { unicode(name as u64) }) else { return STATUS_INVALID_PARAMETER };
+    if dll.is_empty() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    match loader::load_library(&dll) {
+        Ok(h) => {
+            // SAFETY: caller's out pointer.
+            unsafe { *out = h };
+            STATUS_SUCCESS
+        }
+        Err(e) => {
+            teb::set_last_error(e);
+            match e {
+                ERROR_MOD_NOT_FOUND => STATUS_DLL_NOT_FOUND,
+                ERROR_PROC_NOT_FOUND => STATUS_ENTRYPOINT_NOT_FOUND,
+                ERROR_DLL_INIT_FAILED => STATUS_DLL_INIT_FAILED,
+                _ => win32_to_status(e),
+            }
+        }
+    }
+}
+
+extern "win64" fn LdrUnloadDll(h: u64) -> NtStatus {
+    match loader::free_library(h) {
+        Ok(()) => STATUS_SUCCESS,
+        Err(e) => {
+            teb::set_last_error(e);
+            if e == ERROR_MOD_NOT_FOUND {
+                STATUS_DLL_NOT_FOUND
+            } else {
+                win32_to_status(e)
+            }
+        }
+    }
+}
+
+fn ldr_address_status(e: u32) -> NtStatus {
+    match e {
+        ERROR_MOD_NOT_FOUND => STATUS_DLL_NOT_FOUND,
+        ERROR_PROC_NOT_FOUND => STATUS_ENTRYPOINT_NOT_FOUND,
+        _ => win32_to_status(e),
+    }
+}
+
+extern "win64" fn LdrGetProcedureAddress(module: u64, name: u64, ordinal: u16, out: *mut u64) -> NtStatus {
+    if out.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let sym_name;
+    let sym = if name == 0 {
+        if ordinal == 0 {
+            return STATUS_INVALID_PARAMETER;
+        }
+        Symbol::Ordinal(ordinal)
+    } else {
+        // SAFETY: caller's ANSI_STRING.
+        let Some(s) = (unsafe { ansi_string(name) }) else { return STATUS_INVALID_PARAMETER };
+        if s.is_empty() && ordinal == 0 {
+            return STATUS_INVALID_PARAMETER;
+        }
+        sym_name = s;
+        if sym_name.is_empty() {
+            Symbol::Ordinal(ordinal)
+        } else {
+            Symbol::Name(&sym_name)
+        }
+    };
+    match loader::get_proc_address(module, sym) {
+        Ok(a) => {
+            // SAFETY: caller's out pointer.
+            unsafe { *out = a };
+            STATUS_SUCCESS
+        }
+        Err(e) => ldr_address_status(e),
+    }
+}
+
+extern "win64" fn LdrGetProcedureAddressEx(
+    module: u64,
+    name: u64,
+    ordinal: u16,
+    out: *mut u64,
+    _flags: u32,
+) -> NtStatus {
+    LdrGetProcedureAddress(module, name, ordinal, out)
+}
+
+fn ldr_get_dll_handle(name: u64, out: *mut u64) -> NtStatus {
+    if out.is_null() || name == 0 {
+        return STATUS_INVALID_PARAMETER;
+    }
+    // SAFETY: caller's UNICODE_STRING.
+    let Some(dll) = (unsafe { unicode(name) }) else { return STATUS_INVALID_PARAMETER };
+    if dll.is_empty() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    match loader::get_module_handle(Some(&dll)) {
+        Some(h) => {
+            // SAFETY: caller's out pointer.
+            unsafe { *out = h };
+            STATUS_SUCCESS
+        }
+        None => STATUS_DLL_NOT_FOUND,
+    }
+}
+
+extern "win64" fn LdrGetDllHandle(_path: u64, _chars: u32, name: u64, out: *mut u64) -> NtStatus {
+    ldr_get_dll_handle(name, out)
+}
+
+extern "win64" fn LdrGetDllHandleEx(_flags: u32, _path: u64, _chars: u64, name: u64, out: *mut u64) -> NtStatus {
+    ldr_get_dll_handle(name, out)
+}
+
+extern "win64" fn LdrQueryProcessModuleInformation(info: *mut u8, len: u32, ret: *mut u32) -> NtStatus {
+    let bytes = process_modules_bytes();
+    put_ret(ret, bytes.len() as u32);
+    if info.is_null() || (len as usize) < bytes.len() {
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+    // SAFETY: caller's buffer of len bytes.
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), info, bytes.len()) };
+    STATUS_SUCCESS
+}
+
+unsafe fn safe_read64(addr: u64) -> Option<u64> {
+    if addr == 0 || crate::sysext::is_bad_read(addr, 8) {
+        None
+    } else {
+        // SAFETY: probed readable.
+        Some(unsafe { core::ptr::read_unaligned(addr as *const u64) })
+    }
+}
+
+extern "win64" fn LdrFindEntryForAddress(addr: u64, out: *mut u64) -> NtStatus {
+    if out.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let peb = teb::peb();
+    // PEB.Ldr at 0x18; LDR_DATA_TABLE_ENTRY.InMemoryOrderLinks at 0x10,
+    // DllBase at 0x30, SizeOfImage at 0x40; PEB_LDR_DATA list head at 0x20.
+    let Some(ldr) = (unsafe { safe_read64(peb + 0x18) }) else { return STATUS_NOT_FOUND };
+    let head = ldr + 0x20;
+    let Some(mut cur) = (unsafe { safe_read64(head) }) else { return STATUS_NOT_FOUND };
+    for _ in 0..1024 {
+        if cur == head || crate::sysext::is_bad_read(cur, 8) {
+            break;
+        }
+        let entry = cur.wrapping_sub(0x10);
+        let base = unsafe { safe_read64(entry + 0x30) };
+        let size = if crate::sysext::is_bad_read(entry + 0x40, 4) {
+            0
+        } else {
+            // SAFETY: probed readable; SizeOfImage is a ULONG.
+            unsafe { core::ptr::read_unaligned((entry + 0x40) as *const u32) as u64 }
+        };
+        if let Some(base) = base {
+            if addr >= base && addr < base.saturating_add(size) {
+                // SAFETY: caller's out pointer.
+                unsafe { *out = entry };
+                return STATUS_SUCCESS;
+            }
+        }
+        let Some(next) = (unsafe { safe_read64(cur) }) else { break };
+        cur = next;
+    }
+    STATUS_NOT_FOUND
+}
+
 /// The unload event trace: RTL_UNLOAD_EVENT_TRACE records of DLLs that
 /// were unloaded. Its size, count and (empty) array, as the variables
 /// Windows exposes: FreeLibrary keeps no history here.
@@ -674,6 +2019,23 @@ extern "win64" fn RtlGetUnloadEventTraceEx(size: *mut *const u32, count: *mut *c
 const LAST_STATUS: usize = 0x1250;
 
 /// Also records `s` as the thread's last NTSTATUS, as Windows does.
+extern "win64" fn RtlNtStatusToDosErrorNoTeb(s: NtStatus) -> u32 {
+    status_to_win32(s)
+}
+
+extern "win64" fn RtlSetLastWin32ErrorAndNtStatusFromNtStatus(s: NtStatus) {
+    teb::set_last_error(status_to_win32(s));
+    let t = teb::current();
+    if t != 0 {
+        // SAFETY: the calling thread's TEB.
+        unsafe { teb::put(t, LAST_STATUS, s) };
+    }
+}
+
+extern "win64" fn NtCurrentTeb() -> u64 {
+    teb::current()
+}
+
 extern "win64" fn RtlNtStatusToDosError(s: NtStatus) -> u32 {
     let t = teb::current();
     if t != 0 {
@@ -710,12 +2072,22 @@ extern "win64" fn RtlGetVersion(info: *mut u8) -> NtStatus {
     if info.is_null() {
         return STATUS_INVALID_PARAMETER;
     }
-    // SAFETY: the structure starts with its size and holds the 4 DWORDs written.
+    let p = info as u64;
+    // SAFETY: the structure starts with its size (u32) and fields up to the
+    // caller's declared size; clearing all but OSVersionInfoSize leaves
+    // szCSDVersion and the service pack fields zeroed.
+    let size = unsafe { core::ptr::read_unaligned(info as *const u32) } as usize;
+    if size < 20 {
+        return STATUS_INVALID_PARAMETER;
+    }
     unsafe {
-        teb::put(info as u64, 4, 10u32);
-        teb::put(info as u64, 8, 0u32);
-        teb::put(info as u64, 12, 19041u32);
-        teb::put(info as u64, 16, 2u32);
+        if size > 20 {
+            core::ptr::write_bytes(info.add(20), 0, size.min(284) - 20);
+        }
+        teb::put(p, 4, 10u32);
+        teb::put(p, 8, 0u32);
+        teb::put(p, 12, 19041u32);
+        teb::put(p, 16, 2u32);
     }
     STATUS_SUCCESS
 }
@@ -906,35 +2278,154 @@ extern "win64" fn NtQueryDirectoryObject(
 /// SystemBasicInformation (0) and SystemProcessorPerformanceInformation
 /// (8) from the kernel's memory and scheduler counters; other classes are
 /// not available.
-extern "win64" fn NtQuerySystemInformation(class: u32, buf: *mut u8, len: u32, ret: *mut u32) -> NtStatus {
-    let Ok(info) = os_sys::sysinfo() else { return STATUS_UNSUCCESSFUL };
-    // SYSTEM_BASIC_INFORMATION is 64 bytes for 64-bit callers and 44 for PE32 ones.
-    let narrow = crate::wow64::is_active();
-    let need: u32 = match class {
-        0 => {
-            if narrow {
-                44
+/// RTL_PROCESS_MODULES (header count + 0x128-byte entries) from the
+/// loaded modules.
+fn process_modules_bytes() -> Vec<u8> {
+    let mods = loader::modules();
+    let mut out = alloc::vec![0u8; 8 + mods.len() * 0x128];
+    out[0..4].copy_from_slice(&(mods.len() as u32).to_le_bytes());
+    for (i, m) in mods.iter().enumerate() {
+        let e = 8 + i * 0x128;
+        let base = m.base.to_le_bytes();
+        out[e + 8..e + 16].copy_from_slice(&base); // MappedBase
+        out[e + 16..e + 24].copy_from_slice(&base); // ImageBase
+        out[e + 24..e + 28].copy_from_slice(&(m.size.min(u32::MAX as u64) as u32).to_le_bytes());
+        out[e + 32..e + 34].copy_from_slice(&(i as u16).to_le_bytes());
+        out[e + 34..e + 36].copy_from_slice(&(i as u16).to_le_bytes());
+        out[e + 36..e + 38].copy_from_slice(&1u16.to_le_bytes());
+        let path = crate::path::nt_path(&m.path);
+        let bytes = path.as_bytes();
+        let file_off = path.rfind('\\').map_or(0, |k| k + 1);
+        out[e + 38..e + 40].copy_from_slice(&(file_off.min(u16::MAX as usize) as u16).to_le_bytes());
+        let n = bytes.len().min(255);
+        out[e + 40..e + 40 + n].copy_from_slice(&bytes[..n]);
+    }
+    out
+}
+
+struct ProcRow {
+    pid: u64,
+    parent: u64,
+    threads: u32,
+    frames: u64,
+    cpu_ticks: u64,
+    name: Vec<u16>,
+    tids: Vec<u32>,
+}
+
+fn process_rows() -> Vec<ProcRow> {
+    let own = kernel32::pid();
+    let mut raw = alloc::vec![fernt_abi::ipc::ProcInfo::default(); 512];
+    let n = os_sys::proc_list(&mut raw).unwrap_or(0);
+    let own_tids: Vec<u32> = kernel32::thread_list().into_iter().map(|(tid, _)| tid).collect();
+    let mut rows = Vec::new();
+    for p in raw.into_iter().take(n) {
+        let threads = p.threads.max(1);
+        let tids: Vec<u32> = if p.pid == own {
+            if own_tids.is_empty() {
+                alloc::vec![teb::current_tid() as u32]
             } else {
-                64
+                own_tids.clone()
+            }
+        } else {
+            (0..threads).map(|i| (p.pid as u32).wrapping_mul(0x10000).wrapping_add(i) | 1).collect()
+        };
+        let threads = tids.len().max(1) as u32;
+        let name_text = fernt_abi::ipc::field_str(&p.name);
+        rows.push(ProcRow {
+            pid: p.pid,
+            parent: p.parent,
+            threads,
+            frames: p.frames,
+            cpu_ticks: p.cpu_ticks,
+            name: name_text.encode_utf16().collect(),
+            tids,
+        });
+    }
+    rows
+}
+
+fn process_row_len(r: &ProcRow) -> usize {
+    let threads = r.tids.len().max(1);
+    (0x100 + threads * 0x50 + r.name.len() * 2 + 7) & !7
+}
+
+fn system_processes_bytes(rows: &[ProcRow], buf: *mut u8) -> usize {
+    let own = kernel32::pid();
+    let mut at = 0usize;
+    for (i, r) in rows.iter().enumerate() {
+        let entry_len = process_row_len(r);
+        let name_off = 0x100 + r.tids.len().max(1) * 0x50;
+        unsafe {
+            core::ptr::write_bytes(buf.add(at), 0, entry_len);
+            let e = buf.add(at) as *mut u8;
+            let next = if i + 1 == rows.len() { 0 } else { entry_len } as u32;
+            core::ptr::write_unaligned(e as *mut u32, next);
+            core::ptr::write_unaligned(e.add(4) as *mut u32, r.threads);
+            let bytes = r.frames.saturating_mul(4096);
+            core::ptr::write_unaligned(e.add(8) as *mut u64, bytes);
+            core::ptr::write_unaligned(e.add(20) as *mut u32, r.threads);
+            if r.pid == own {
+                core::ptr::write_unaligned(
+                    e.add(32) as *mut u64,
+                    kernel32::filetime(crate::sysext::process_start_ns() as i64),
+                );
+            }
+            core::ptr::write_unaligned(e.add(40) as *mut u64, r.cpu_ticks.saturating_mul(10_000));
+            let name_bytes = r.name.len() * 2;
+            core::ptr::write_unaligned(e.add(56) as *mut u16, name_bytes as u16);
+            core::ptr::write_unaligned(e.add(58) as *mut u16, (name_bytes + 2) as u16);
+            core::ptr::write_unaligned(
+                e.add(64) as *mut u64,
+                if r.name.is_empty() { 0 } else { (buf.add(at + name_off)) as u64 },
+            );
+            core::ptr::write_unaligned(e.add(72) as *mut i32, 8);
+            core::ptr::write_unaligned(e.add(80) as *mut u64, r.pid);
+            core::ptr::write_unaligned(e.add(88) as *mut u64, r.parent);
+            core::ptr::write_unaligned(e.add(100) as *mut u32, 1);
+            core::ptr::write_unaligned(e.add(112) as *mut u64, bytes);
+            core::ptr::write_unaligned(e.add(120) as *mut u64, bytes);
+            core::ptr::write_unaligned(e.add(136) as *mut u64, bytes);
+            core::ptr::write_unaligned(e.add(144) as *mut u64, bytes);
+            core::ptr::write_unaligned(e.add(184) as *mut u64, bytes);
+            core::ptr::write_unaligned(e.add(192) as *mut u64, bytes);
+            core::ptr::write_unaligned(e.add(200) as *mut u64, bytes);
+            if !r.name.is_empty() {
+                core::ptr::copy_nonoverlapping(r.name.as_ptr() as *const u8, e.add(name_off), name_bytes);
+            }
+            let tids: &[u32] = &r.tids;
+            let count = tids.len().max(1);
+            for t in 0..count {
+                let tid = tids.get(t).copied().unwrap_or(1);
+                let th = e.add(0x100 + t * 0x50);
+                core::ptr::write_unaligned(th.add(32) as *mut u64, 0);
+                core::ptr::write_unaligned(th.add(40) as *mut u64, r.pid);
+                core::ptr::write_unaligned(th.add(48) as *mut u64, tid as u64);
+                core::ptr::write_unaligned(th.add(56) as *mut i32, 8);
+                core::ptr::write_unaligned(th.add(60) as *mut i32, 8);
+                core::ptr::write_unaligned(th.add(68) as *mut u32, 5); // Waiting
             }
         }
-        8 => 48,
-        _ => return STATUS_INVALID_INFO_CLASS,
-    };
-    if !ret.is_null() {
-        // SAFETY: the caller's out length.
-        unsafe { *ret = need };
+        at += entry_len;
     }
-    if buf.is_null() || len != need {
-        return STATUS_INFO_LENGTH_MISMATCH;
-    }
+    at
+}
+
+extern "win64" fn NtQuerySystemInformation(class: u32, buf: *mut u8, len: u32, ret: *mut u32) -> NtStatus {
+    let narrow = crate::wow64::is_active();
     let p = buf as u64;
-    // SAFETY: the caller's buffer of `need` bytes.
-    unsafe {
-        core::ptr::write_bytes(buf, 0, need as usize);
-        match class {
-            0 => {
-                teb::put(p, 4, 156_250u32); // timer resolution: 15.625 ms in 100 ns units
+    match class {
+        0 => {
+            let Ok(info) = os_sys::sysinfo() else { return STATUS_UNSUCCESSFUL };
+            let need: u32 = if narrow { 44 } else { 64 };
+            put_ret(ret, need);
+            if buf.is_null() || len < need {
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            // SAFETY: the caller's buffer of need bytes.
+            unsafe {
+                core::ptr::write_bytes(buf, 0, need as usize);
+                teb::put(p, 4, 156_250u32);
                 teb::put(p, 8, 4096u32);
                 teb::put(p, 12, (info.total_memory / 4096) as u32);
                 teb::put(p, 16, 1u32);
@@ -952,22 +2443,136 @@ extern "win64" fn NtQuerySystemInformation(class: u32, buf: *mut u8, len: u32, r
                     teb::put(p, 56, 1u8);
                 }
             }
-            _ => {
-                // Samples are 1 ms; kernel time includes idle time.
-                let idle = info.idle_ticks * 10_000;
-                let busy = info.ticks.saturating_sub(info.idle_ticks) * 10_000;
-                teb::put(p, 0, idle);
-                teb::put(p, 8, idle);
-                teb::put(p, 16, busy);
-            }
+            STATUS_SUCCESS
         }
+        3 => {
+            // SystemTimeOfDayInformation
+            let need = 48u32;
+            put_ret(ret, need);
+            if buf.is_null() || len < need {
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            let now = os_sys::clock(fernt_abi::CLOCK_REALTIME).unwrap_or(0) as i64;
+            // SAFETY: caller's 48-byte structure.
+            unsafe {
+                core::ptr::write_bytes(buf, 0, 48);
+                teb::put(p, 0, kernel32::filetime(crate::sysext::process_start_ns() as i64));
+                teb::put(p, 8, kernel32::filetime(now));
+            }
+            STATUS_SUCCESS
+        }
+        5 => {
+            // SystemProcessInformation
+            let rows = process_rows();
+            let need: usize = rows.iter().map(process_row_len).sum();
+            put_ret(ret, need as u32);
+            if buf.is_null() || (len as usize) < need {
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            let written = system_processes_bytes(&rows, buf);
+            put_ret(ret, written as u32);
+            STATUS_SUCCESS
+        }
+        8 => {
+            // SystemProcessorPerformanceInformation: one entry per CPU.
+            let Ok(info) = os_sys::sysinfo() else { return STATUS_UNSUCCESSFUL };
+            let cpus = os_sys::cpu_info().map_or(1u32, |(c, _)| c).max(1);
+            let need = cpus * 48;
+            put_ret(ret, need);
+            if buf.is_null() || len < need {
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            // SAFETY: caller's buffer of need bytes.
+            unsafe {
+                core::ptr::write_bytes(buf, 0, need as usize);
+                let idle = (info.idle_ticks / cpus as u64) * 10_000;
+                let kernel = (info.ticks / cpus as u64) * 10_000;
+                let busy = kernel.saturating_sub(idle);
+                for i in 0..cpus as usize {
+                    let at = p + i as u64 * 48;
+                    teb::put(at, 0, idle);
+                    teb::put(at, 8, kernel);
+                    teb::put(at, 16, busy);
+                }
+            }
+            STATUS_SUCCESS
+        }
+        11 => {
+            // SystemModuleInformation
+            let bytes = process_modules_bytes();
+            put_ret(ret, bytes.len() as u32);
+            if buf.is_null() || (len as usize) < bytes.len() {
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            // SAFETY: caller's buffer of len bytes.
+            unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, bytes.len()) };
+            STATUS_SUCCESS
+        }
+        35 => {
+            // SystemKernelDebuggerInformation: enabled=0, not present=1.
+            let need = 2u32;
+            put_ret(ret, need);
+            if buf.is_null() || len < need {
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            // SAFETY: caller's 2-byte structure.
+            unsafe {
+                *buf = 0;
+                *buf.add(1) = 1;
+            }
+            STATUS_SUCCESS
+        }
+        61 => {
+            // SystemLogicalProcessorInformation: one core relationship per CPU.
+            let cpus = os_sys::cpu_info().map_or(1u32, |(c, _)| c).clamp(1, 64);
+            let need = cpus * 32;
+            put_ret(ret, need);
+            if buf.is_null() || len < need {
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            // SAFETY: caller's buffer of need bytes.
+            unsafe {
+                core::ptr::write_bytes(buf, 0, need as usize);
+                for i in 0..cpus as usize {
+                    let at = p + i as u64 * 32;
+                    teb::put(at, 0, 1u64 << i);
+                    teb::put(at, 8, 0u32); // RelationProcessorCore
+                }
+            }
+            STATUS_SUCCESS
+        }
+        103 => {
+            // SystemCodeIntegrityInformation: Length=8, enabled.
+            let need = 8u32;
+            put_ret(ret, need);
+            if buf.is_null() || len < need {
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+            // SAFETY: caller's 8-byte structure.
+            unsafe {
+                teb::put(p, 0, 8u32);
+                teb::put(p, 4, 1u32);
+            }
+            STATUS_SUCCESS
+        }
+        _ => STATUS_INVALID_INFO_CLASS,
     }
-    STATUS_SUCCESS
 }
 
 /// DOS path → "\??\C:\..." NT path in a process-heap UNICODE_STRING
 /// (RtlFreeUnicodeString frees it), with the file part pointed to.
-extern "win64" fn RtlDosPathNameToNtPathName_U_WithStatus(
+const STATUS_PORT_NOT_SET: NtStatus = 0xC000_0353;
+const STATUS_INVALID_CID: NtStatus = 0xC000_000B;
+const STATUS_SEMAPHORE_LIMIT_EXCEEDED: NtStatus = 0xC000_004C;
+const STATUS_NO_MORE_FILES: NtStatus = 0x8000_0006;
+const STATUS_NO_SUCH_FILE: NtStatus = 0xC000_000F;
+const STATUS_NOT_A_DIRECTORY: NtStatus = 0xC000_0103;
+const STATUS_BUFFER_OVERFLOW: NtStatus = 0x8000_0005;
+
+/// Per-handle cursor of NtQueryDirectoryFile scans.
+static DIRECTORY_CURSORS: os_std::sync::Mutex<BTreeMap<u64, usize>> = os_std::sync::Mutex::new(BTreeMap::new());
+
+pub(crate) extern "win64" fn RtlDosPathNameToNtPathName_U_WithStatus(
     dos: *const u16,
     nt: *mut u8,
     file_part: *mut u64,
@@ -1082,16 +2687,14 @@ extern "win64" fn NtOpenEvent(out: *mut u64, _access: u32, oa: u64) -> NtStatus 
 
 extern "win64" fn NtSetEvent(h: u64, prev: *mut i32) -> NtStatus {
     let Some(e) = event_of(h) else { return STATUS_INVALID_HANDLE };
-    let was = e.is_set();
-    e.set(true);
+    let was = e.set_ex(true);
     put_prev(prev, was);
     STATUS_SUCCESS
 }
 
 extern "win64" fn NtResetEvent(h: u64, prev: *mut i32) -> NtStatus {
     let Some(e) = event_of(h) else { return STATUS_INVALID_HANDLE };
-    let was = e.is_set();
-    e.set(false);
+    let was = e.set_ex(false);
     put_prev(prev, was);
     STATUS_SUCCESS
 }
@@ -1103,9 +2706,8 @@ extern "win64" fn NtClearEvent(h: u64, prev: *mut i32) -> NtStatus {
 
 extern "win64" fn NtPulseEvent(h: u64, prev: *mut i32) -> NtStatus {
     let Some(e) = event_of(h) else { return STATUS_INVALID_HANDLE };
-    let was = e.is_set();
-    e.set(true);
-    e.set(false);
+    let was = e.set_ex(true);
+    e.set_ex(false);
     put_prev(prev, was);
     STATUS_SUCCESS
 }
@@ -1158,15 +2760,18 @@ extern "win64" fn NtOpenMutant(out: *mut u64, _access: u32, oa: u64) -> NtStatus
     }
 }
 
-extern "win64" fn NtReleaseMutant(h: u64) -> NtStatus {
+extern "win64" fn NtReleaseMutant(h: u64, previous: *mut i32) -> NtStatus {
     match objects::get(h) {
-        Some(Object::Mutex(m)) => {
-            if m.release(teb::current_tid() as u32).is_ok() {
+        Some(Object::Mutex(m)) => match m.release(teb::current_tid() as u32) {
+            Ok(old) => {
+                if !previous.is_null() {
+                    // SAFETY: the caller's optional out pointer.
+                    unsafe { *previous = old as i32 };
+                }
                 STATUS_SUCCESS
-            } else {
-                STATUS_MUTANT_NOT_OWNED
             }
-        }
+            Err(()) => STATUS_MUTANT_NOT_OWNED,
+        },
         _ => STATUS_INVALID_HANDLE,
     }
 }
@@ -1197,11 +2802,34 @@ extern "win64" fn NtQueryMutant(h: u64, class: u32, out: *mut u8, len: u32, ret:
     }
 }
 
-/// Semaphores are unnamed here (see CreateSemaphore in kernel32.rs), so
-/// the name in the attributes is not kept.
-extern "win64" fn NtCreateSemaphore(out: *mut u64, _access: u32, _oa: u64, initial: i32, maximum: i32) -> NtStatus {
+/// Named semaphores made through the native API, kept by name for later
+/// NtOpenSemaphore calls in this process (kernel32's CreateSemaphore does
+/// not name them).
+static NAMED_SEMAPHORES: os_std::sync::Mutex<Vec<(String, alloc::sync::Weak<objects::SemaphoreObj>)>> =
+    os_std::sync::Mutex::new(Vec::new());
+
+extern "win64" fn NtCreateSemaphore(out: *mut u64, _access: u32, oa: u64, initial: i32, maximum: i32) -> NtStatus {
     if out.is_null() || maximum <= 0 || initial < 0 || initial > maximum {
         return STATUS_INVALID_PARAMETER;
+    }
+    let name = if oa != 0 {
+        // SAFETY: the caller's OBJECT_ATTRIBUTES.
+        unsafe { nt_object_name(oa) }
+    } else {
+        None
+    };
+    if let Some(name) = &name {
+        let mut named = NAMED_SEMAPHORES.lock().unwrap();
+        named.retain(|(_, w)| w.strong_count() > 0);
+        if named.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
+            return STATUS_OBJECT_NAME_COLLISION;
+        }
+        let s = objects::SemaphoreObj::new(initial, maximum);
+        let h = objects::insert(Object::Semaphore(s.clone()));
+        named.push((name.clone(), Arc::downgrade(&s)));
+        // SAFETY: the caller's out pointer.
+        unsafe { *out = h };
+        return STATUS_SUCCESS;
     }
     let h = kernel32::CreateSemaphoreA(0, initial, maximum, core::ptr::null());
     if h == 0 {
@@ -1216,7 +2844,42 @@ extern "win64" fn NtOpenSemaphore(out: *mut u64, _access: u32, oa: u64) -> NtSta
     if out.is_null() || oa == 0 {
         return STATUS_INVALID_PARAMETER;
     }
-    STATUS_OBJECT_NAME_NOT_FOUND
+    // SAFETY: the caller's OBJECT_ATTRIBUTES.
+    let Some(name) = (unsafe { nt_object_name(oa) }) else { return STATUS_INVALID_PARAMETER };
+    let mut named = NAMED_SEMAPHORES.lock().unwrap();
+    named.retain(|(_, w)| w.strong_count() > 0);
+    match named.iter().find(|(n, _)| n.eq_ignore_ascii_case(&name)).and_then(|(_, w)| w.upgrade()) {
+        Some(s) => {
+            drop(named);
+            let h = objects::insert(Object::Semaphore(s));
+            // SAFETY: the caller's out pointer.
+            unsafe { *out = h };
+            STATUS_SUCCESS
+        }
+        None => {
+            drop(named);
+            if objects::find_named(&name).is_some() {
+                STATUS_OBJECT_TYPE_MISMATCH
+            } else {
+                STATUS_OBJECT_NAME_NOT_FOUND
+            }
+        }
+    }
+}
+
+extern "win64" fn NtReleaseSemaphore(h: u64, count: i32, previous: *mut i32) -> NtStatus {
+    let Some(Object::Semaphore(s)) = objects::get(h) else { return STATUS_INVALID_HANDLE };
+    let old = match s.release(count) {
+        Ok(old) => old,
+        Err(298) => return STATUS_SEMAPHORE_LIMIT_EXCEEDED,
+        Err(_) => return STATUS_INVALID_PARAMETER,
+    };
+    if !previous.is_null() {
+        // SAFETY: the caller's optional out pointer.
+        unsafe { *previous = old };
+    }
+    objects::signal_all();
+    STATUS_SUCCESS
 }
 
 /// SemaphoreBasicInformation (0): CurrentCount and MaximumCount.
@@ -1233,7 +2896,7 @@ extern "win64" fn NtQuerySemaphore(h: u64, class: u32, out: *mut u8, len: u32, r
     }
     match objects::get(h) {
         Some(Object::Semaphore(s)) => {
-            let both = (*s.count.lock().unwrap() as u32 as u64) | ((s.max as u32 as u64) << 32);
+            let both = (s.count() as u32 as u64) | ((s.max as u32 as u64) << 32);
             // SAFETY: the caller's buffer holds the structure checked above.
             unsafe { teb::put(out as u64, 0, both) };
             STATUS_SUCCESS
@@ -1396,6 +3059,26 @@ extern "win64" fn NtDuplicateObject(
     STATUS_SUCCESS
 }
 
+extern "win64" fn NtCancelIoFile(h: u64, io: u64) -> NtStatus {
+    NtCancelIoFileEx(h, io, 0)
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn NtFsControlFile(
+    h: u64,
+    e: u64,
+    apc: u64,
+    ctx: u64,
+    io: u64,
+    code: u32,
+    i: u64,
+    il: u32,
+    o: u64,
+    ol: u32,
+) -> NtStatus {
+    NtDeviceIoControlFile(h, e, apc, ctx, io, code, i, il, o, ol)
+}
+
 extern "win64" fn NtFlushBuffersFile(h: u64, io: u64) -> NtStatus {
     let s = match objects::get(h) {
         Some(Object::File(f)) => match os_sys::fsync(f.fd) {
@@ -1423,6 +3106,157 @@ extern "win64" fn NtQueryPerformanceCounter(counter: *mut i64, frequency: *mut i
     STATUS_SUCCESS
 }
 
+extern "win64" fn NtWriteVirtualMemory(h: u64, addr: u64, buf: u64, len: usize, done: *mut usize) -> NtStatus {
+    if !done.is_null() {
+        // SAFETY: caller's out pointer.
+        unsafe { *done = 0 };
+    }
+    let own = h == objects::CURRENT_PROCESS
+        || matches!(objects::get(h), Some(Object::Process(p)) if p.pid == kernel32::pid());
+    if !own {
+        return STATUS_ACCESS_DENIED;
+    }
+    if len == 0 {
+        return STATUS_SUCCESS;
+    }
+    if addr == 0 || buf == 0 || crate::sysext::is_bad_read(addr, len) || crate::sysext::is_bad_read(buf, len) {
+        return 0x8000_000D; // STATUS_PARTIAL_COPY
+    }
+    let first = addr & !(mem::PAGE as u64 - 1);
+    let end = (addr + len as u64).next_multiple_of(mem::PAGE as u64);
+    let span = (end - first) as usize;
+    let info = mem::virtual_query(first);
+    let writable = info.as_ref().is_some_and(|i| {
+        matches!(
+            i.protect & 0xFF,
+            mem::PAGE_READWRITE | mem::PAGE_WRITECOPY | mem::PAGE_EXECUTE_READWRITE | mem::PAGE_EXECUTE_WRITECOPY
+        )
+    });
+    // SAFETY: both ranges were probed readable; if the destination is not
+    // writable, temporarily make its pages writable through the memory
+    // bookkeeping and restore them afterwards.
+    unsafe {
+        if writable {
+            core::ptr::copy(buf as *const u8, addr as *mut u8, len);
+        } else {
+            let old = match mem::virtual_protect(first, span, mem::PAGE_READWRITE) {
+                Ok(o) => o,
+                Err(s) => return s,
+            };
+            core::ptr::copy(buf as *const u8, addr as *mut u8, len);
+            let _ = mem::virtual_protect(first, span, old);
+        }
+    }
+    if !done.is_null() {
+        // SAFETY: caller's out pointer.
+        unsafe { *done = len };
+    }
+    STATUS_SUCCESS
+}
+
+extern "win64" fn NtAllocateLocallyUniqueId(out: *mut u8) -> NtStatus {
+    if out.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    static NEXT_LUID: AtomicU32 = AtomicU32::new(1);
+    let low = NEXT_LUID.fetch_add(1, Ordering::Relaxed);
+    // SAFETY: caller's LUID (LowPart u32, HighPart u32).
+    unsafe {
+        teb::put(out as u64, 0, low);
+        teb::put(out as u64, 4, 0u32);
+    }
+    STATUS_SUCCESS
+}
+
+extern "win64" fn NtYieldExecution() -> NtStatus {
+    os_std::thread::yield_now();
+    STATUS_SUCCESS
+}
+
+extern "win64" fn NtTestAlert() -> NtStatus {
+    let _ = crate::apc::drain();
+    STATUS_SUCCESS
+}
+
+extern "win64" fn NtAlertThread(h: u64) -> NtStatus {
+    if thread_id_of(h).is_some() {
+        STATUS_SUCCESS
+    } else {
+        STATUS_INVALID_HANDLE
+    }
+}
+
+extern "win64" fn NtTerminateThread(h: u64, status: u32) -> NtStatus {
+    let Some(tid) = thread_id_of(h) else { return STATUS_INVALID_HANDLE };
+    if h == objects::CURRENT_THREAD || tid == teb::current_tid() as u32 {
+        kernel32::ExitThread(status);
+    }
+    if crate::procinfo::TerminateThread(h, status) != 0 {
+        STATUS_SUCCESS
+    } else {
+        win32_to_status(teb::last_error())
+    }
+}
+
+extern "win64" fn NtQueryTimerResolution(coarsest: *mut u32, finest: *mut u32, current: *mut u32) -> NtStatus {
+    // 15.625 ms, the Windows default and the FerNT scheduler tick.
+    // SAFETY: each pointer is NULL or the caller's out slot.
+    unsafe {
+        if !coarsest.is_null() {
+            *coarsest = 156_250;
+        }
+        if !finest.is_null() {
+            *finest = 156_250;
+        }
+        if !current.is_null() {
+            *current = 156_250;
+        }
+    }
+    STATUS_SUCCESS
+}
+
+extern "win64" fn NtSetTimerResolution(desired: u32, set: u8, current: *mut u32) -> NtStatus {
+    let _ = (desired, set);
+    if !current.is_null() {
+        // SAFETY: caller's out slot.
+        unsafe { *current = 156_250 };
+    }
+    STATUS_SUCCESS
+}
+
+/// Raises a breakpoint exception through the normal Windows fault path.
+extern "win64" fn DbgBreakPoint() {
+    // SAFETY: int3 raises EXCEPTION_BREAKPOINT, as on Windows.
+    unsafe { core::arch::asm!("int3") };
+}
+
+/// No kernel debugger is connected on FerNT: log the prompt under -v,
+/// return an empty response and report zero bytes read.
+extern "win64" fn DbgPrompt(prompt: *const u8, response: *mut u8, max: u32) -> u32 {
+    if crate::VERBOSE.load(core::sync::atomic::Ordering::Relaxed) && !prompt.is_null() {
+        // SAFETY: a NUL-terminated debug prompt from the caller.
+        if let Some(s) = unsafe { crate::path::ansi_to_string(prompt) } {
+            os_std::eprintln!("[dbg] {}", s.trim_end());
+        }
+    }
+    if !response.is_null() && max > 0 {
+        // SAFETY: the caller's response buffer.
+        unsafe { *response = 0 };
+    }
+    0
+}
+
+/// No kernel debugger is connected: drop the formatted debug print.
+extern "win64" fn DbgPrintEx(component: u32, level: u32, fmt: *const u8) -> u32 {
+    if crate::VERBOSE.load(core::sync::atomic::Ordering::Relaxed) && !fmt.is_null() {
+        // SAFETY: a NUL-terminated format string from the caller.
+        if let Some(s) = unsafe { crate::path::ansi_to_string(fmt) } {
+            os_std::eprintln!("[dbg {component}:{level}] {}", s.trim_end());
+        }
+    }
+    0
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     let mut exports = export_table![
         NtCreateFile,
@@ -1432,6 +3266,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         NtQueryInformationFile,
         NtClose,
         NtCreateSection,
+        NtOpenSection,
         NtQuerySection,
         NtMapViewOfSection,
         NtUnmapViewOfSection,
@@ -1446,6 +3281,11 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         NtTerminateProcess,
         NtQuerySystemTime,
         RtlNtStatusToDosError,
+        RtlNtStatusToDosErrorNoTeb,
+        RtlSetLastWin32ErrorAndNtStatusFromNtStatus,
+        NtCurrentTeb,
+        NtCancelIoFile,
+        NtFsControlFile,
         RtlGetLastNtStatus,
         LdrLockLoaderLock,
         LdrRegisterDllNotification,
@@ -1485,6 +3325,40 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         NtCancelTimer,
         NtQueryTimer,
         NtCompareObjects,
+        NtSetInformationFile,
+        NtQueryAttributesFile,
+        NtQueryFullAttributesFile,
+        NtQueryVolumeInformationFile,
+        NtQueryDirectoryFile,
+        NtSetInformationProcess,
+        NtSetInformationThread,
+        NtOpenProcess,
+        NtOpenThread,
+        NtWriteVirtualMemory,
+        NtGetContextThread,
+        NtSetContextThread,
+        NtSuspendThread,
+        NtResumeThread,
+        NtWaitForMultipleObjects,
+        NtReleaseSemaphore,
+        NtAllocateLocallyUniqueId,
+        NtYieldExecution,
+        NtTestAlert,
+        NtAlertThread,
+        NtTerminateThread,
+        NtQueryTimerResolution,
+        NtSetTimerResolution,
+        DbgBreakPoint,
+        DbgPrompt,
+        DbgPrintEx,
+        LdrLoadDll,
+        LdrUnloadDll,
+        LdrGetProcedureAddress,
+        LdrGetProcedureAddressEx,
+        LdrGetDllHandle,
+        LdrGetDllHandleEx,
+        LdrQueryProcessModuleInformation,
+        LdrFindEntryForAddress,
     ];
     exports.extend(crate::tokens::ntdll_exports());
     exports.extend(crate::security::ntdll_exports());
@@ -1499,6 +3373,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         ("ZwQueryInformationFile", NtQueryInformationFile as *const () as u64),
         ("ZwClose", NtClose as *const () as u64),
         ("ZwCreateSection", NtCreateSection as *const () as u64),
+        ("ZwOpenSection", NtOpenSection as *const () as u64),
         ("ZwQuerySection", NtQuerySection as *const () as u64),
         ("ZwMapViewOfSection", NtMapViewOfSection as *const () as u64),
         ("ZwUnmapViewOfSection", NtUnmapViewOfSection as *const () as u64),
@@ -1513,7 +3388,9 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         ("ZwTerminateProcess", NtTerminateProcess as *const () as u64),
         ("ZwQuerySystemTime", NtQuerySystemTime as *const () as u64),
         ("ZwCancelIoFileEx", NtCancelIoFileEx as *const () as u64),
+        ("ZwCancelIoFile", NtCancelIoFile as *const () as u64),
         ("ZwDeviceIoControlFile", NtDeviceIoControlFile as *const () as u64),
+        ("ZwFsControlFile", NtFsControlFile as *const () as u64),
         ("ZwOpenDirectoryObject", NtOpenDirectoryObject as *const () as u64),
         ("ZwQueryDirectoryObject", NtQueryDirectoryObject as *const () as u64),
         ("ZwQuerySystemInformation", NtQuerySystemInformation as *const () as u64),
@@ -1540,6 +3417,29 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         ("ZwCancelTimer", NtCancelTimer as *const () as u64),
         ("ZwQueryTimer", NtQueryTimer as *const () as u64),
         ("ZwCompareObjects", NtCompareObjects as *const () as u64),
+        ("ZwSetInformationFile", NtSetInformationFile as *const () as u64),
+        ("ZwQueryAttributesFile", NtQueryAttributesFile as *const () as u64),
+        ("ZwQueryFullAttributesFile", NtQueryFullAttributesFile as *const () as u64),
+        ("ZwQueryVolumeInformationFile", NtQueryVolumeInformationFile as *const () as u64),
+        ("ZwQueryDirectoryFile", NtQueryDirectoryFile as *const () as u64),
+        ("ZwSetInformationProcess", NtSetInformationProcess as *const () as u64),
+        ("ZwSetInformationThread", NtSetInformationThread as *const () as u64),
+        ("ZwOpenProcess", NtOpenProcess as *const () as u64),
+        ("ZwOpenThread", NtOpenThread as *const () as u64),
+        ("ZwWriteVirtualMemory", NtWriteVirtualMemory as *const () as u64),
+        ("ZwGetContextThread", NtGetContextThread as *const () as u64),
+        ("ZwSetContextThread", NtSetContextThread as *const () as u64),
+        ("ZwSuspendThread", NtSuspendThread as *const () as u64),
+        ("ZwResumeThread", NtResumeThread as *const () as u64),
+        ("ZwWaitForMultipleObjects", NtWaitForMultipleObjects as *const () as u64),
+        ("ZwReleaseSemaphore", NtReleaseSemaphore as *const () as u64),
+        ("ZwAllocateLocallyUniqueId", NtAllocateLocallyUniqueId as *const () as u64),
+        ("ZwYieldExecution", NtYieldExecution as *const () as u64),
+        ("ZwTestAlert", NtTestAlert as *const () as u64),
+        ("ZwAlertThread", NtAlertThread as *const () as u64),
+        ("ZwTerminateThread", NtTerminateThread as *const () as u64),
+        ("ZwQueryTimerResolution", NtQueryTimerResolution as *const () as u64),
+        ("ZwSetTimerResolution", NtSetTimerResolution as *const () as u64),
     ]);
     exports.extend(crate::exceptions::native_exports());
     exports.extend(crate::rtl::ntdll_exports());

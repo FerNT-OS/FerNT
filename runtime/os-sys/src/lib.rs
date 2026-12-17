@@ -18,7 +18,7 @@ pub use fernt_abi::{
     STDOUT,
 };
 
-pub use fernt_abi::{ipc, net, HANDLE_NONE, KILLED_STATUS, MAP_ALIGN_64K, MAP_FIXED, STDIN};
+pub use fernt_abi::{ipc, net, win, HANDLE_NONE, KILLED_STATUS, MAP_ALIGN_64K, MAP_FIXED, STDIN};
 
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 mod imp {
@@ -78,6 +78,18 @@ mod imp {
         // SAFETY: as in `syscall1`.
         unsafe {
             asm!("syscall", inlateout("rax") n => ret, in("rdi") a1, in("rsi") a2, in("rdx") a3, in("r10") a4, in("r8") a5,
+                 lateout("rcx") _, lateout("r11") _, options(nostack));
+        }
+        ret
+    }
+
+    #[inline]
+    fn syscall6(n: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64) -> u64 {
+        let ret: u64;
+        // SAFETY: as in syscall1.
+        unsafe {
+            asm!("syscall", inlateout("rax") n => ret, in("rdi") a1, in("rsi") a2, in("rdx") a3,
+                 in("r10") a4, in("r8") a5, in("r9") a6,
                  lateout("rcx") _, lateout("r11") _, options(nostack));
         }
         ret
@@ -178,6 +190,30 @@ mod imp {
     /// Wakes up to `count` waiters on `word`; returns how many were woken.
     pub fn futex_wake(word: *const u32, count: u32) -> u64 {
         decode(syscall2(nr::FUTEX_WAKE, word as u64, count as u64)).unwrap_or(0)
+    }
+
+    /// Creates a native Windows synchronization object; returns its kernel
+    /// handle. `kind` and `flags` are from [`fernt_abi::win`].
+    pub fn win_object_create(kind: u64, flags: u64, initial: u64, max: u64) -> Result<u64, Errno> {
+        decode(syscall4(nr::WIN_OBJECT_CREATE, kind, flags, initial, max))
+    }
+
+    /// Applies `op` to a native Windows synchronization object; returns the
+    /// operation's previous value (see [`fernt_abi::win`]).
+    pub fn win_object_set(handle: u64, op: u64, value: u64, extra: u64) -> Result<u64, Errno> {
+        decode(syscall4(nr::WIN_OBJECT_SET, handle, op, value, extra))
+    }
+
+    /// Reads a native Windows synchronization object's state without
+    /// consuming it.
+    pub fn win_object_query(handle: u64) -> Result<u64, Errno> {
+        decode(syscall1(nr::WIN_OBJECT_QUERY, handle))
+    }
+
+    /// Waits on native Windows synchronization handles; returns the raw
+    /// result (index plus [`fernt_abi::win::WAIT_ABANDONED`]).
+    pub fn win_wait(handles: &[u64], flags: u64, timeout_ns: u64) -> Result<u64, Errno> {
+        decode(syscall4(nr::WIN_WAIT, handles.as_ptr() as u64, handles.len() as u64, flags, timeout_ns))
     }
 
     pub fn set_fs_base(base: usize) -> Result<(), Errno> {
@@ -544,7 +580,7 @@ mod imp {
             return None;
         }
         let step = CAL_STEP.load(Ordering::Relaxed);
-        let delta = rdtsc().wrapping_sub(CAL_TSC.load(Ordering::Relaxed));
+        let delta = rdtsc().saturating_sub(CAL_TSC.load(Ordering::Relaxed));
         Some((((delta as u128) * step as u128) >> 32) as u64)
     }
 
@@ -1006,6 +1042,21 @@ mod imp {
     /// Presents several changed rectangles `[x, y, w, h]` at once (owner only).
     pub fn display_flush_rects(rects: &[[u32; 4]]) -> Result<(), Errno> {
         decode(syscall2(nr::DISPLAY_FLUSH_RECTS, rects.as_ptr() as u64, rects.len() as u64)).map(|_| ())
+    }
+
+    /// Fills a rectangle of the display with one canonical 0x00RRGGBB color
+    /// through the native GPU render backend (owner only). NotSupported while
+    /// the CPU/GOP fallback is active.
+    pub fn display_gpu_fill(x: u32, y: u32, w: u32, h: u32, color: u32) -> Result<(), Errno> {
+        decode(syscall5(nr::DISPLAY_GPU_FILL, x as u64, y as u64, w as u64, h as u64, color as u64)).map(|_| ())
+    }
+
+    /// Copies a rectangle of canonical 0x00RRGGBB pixels from src (stride
+    /// src_stride pixels) to the display through the native GPU render
+    /// backend (owner only). NotSupported while the CPU/GOP fallback is active.
+    pub fn display_gpu_blit(src: *const u32, src_stride: u32, x: u32, y: u32, w: u32, h: u32) -> Result<(), Errno> {
+        decode(syscall6(nr::DISPLAY_GPU_BLIT, src as u64, src_stride as u64, x as u64, y as u64, w as u64, h as u64))
+            .map(|_| ())
     }
 
     /// Shows `image` (`CURSOR_SIZE` squared ARGB pixels) as the hardware

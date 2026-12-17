@@ -15,7 +15,7 @@
 use crate::error::*;
 use crate::{mem, path, teb, wow64};
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -219,6 +219,7 @@ fn builtin(name: &'static str, mut exports: Vec<(&'static str, u64)>, mut ordina
 fn builtins() -> Vec<Arc<Builtin>> {
     let k32 = [
         crate::kernel32::exports(),
+        crate::actctx::kernel32_exports(),
         crate::apc::exports(),
         crate::apiextra::kernel32_exports(),
         crate::clientapi::kernel32_exports(),
@@ -226,16 +227,41 @@ fn builtins() -> Vec<Arc<Builtin>> {
         crate::client64::kernel32_exports(),
     ]
     .concat();
+    let appcore = k32
+        .iter()
+        .filter(|(name, _)| {
+            matches!(
+                *name,
+                "AppPolicyGetProcessTerminationMethod"
+                    | "AppPolicyGetShowDeveloperDiagnostic"
+                    | "AppPolicyGetWindowingModel"
+                    | "AppPolicyGetThreadInitializationType"
+                    | "AppPolicyGetCreateFileAccess"
+                    | "AppPolicyGetClrCompat"
+                    | "AppPolicyGetMediaFoundationCodecLoading"
+                    | "AppPolicyGetLifecycleManagement"
+                    | "GetCurrentPackageFullName"
+                    | "GetCurrentPackageFamilyName"
+                    | "GetCurrentPackageId"
+                    | "GetCurrentPackagePath"
+            )
+        })
+        .copied()
+        .collect();
+    let gdi = [crate::user32::gdi_exports(), crate::apiextra::gdi32_exports()].concat();
     alloc::vec![
         builtin("ntdll.dll", crate::ntdll::exports(), Vec::new()),
         builtin("kernel32.dll", k32.clone(), Vec::new()),
         builtin("kernelbase.dll", k32, Vec::new()),
+        builtin("kernel.appcore.dll", appcore, Vec::new()),
         builtin(
             "user32.dll",
             [crate::user32::exports(), crate::winsta::exports(), crate::clientapi::user32_exports()].concat(),
             Vec::new()
         ),
-        builtin("gdi32.dll", [crate::user32::gdi_exports(), crate::apiextra::gdi32_exports()].concat(), Vec::new()),
+        builtin("winsta.dll", crate::winsta::exports(), Vec::new()),
+        builtin("gdi32.dll", gdi.clone(), Vec::new()),
+        builtin("gdi32full.dll", gdi, Vec::new()),
         builtin(
             "ws2_32.dll",
             [crate::ws2_32::exports(), crate::apiextra::ws2_32_exports()].concat(),
@@ -268,6 +294,7 @@ fn builtins() -> Vec<Arc<Builtin>> {
                 crate::eventlog::exports(),
                 crate::registry::exports(),
                 crate::etw::exports(),
+                crate::safer::exports(),
                 crate::credman::exports(),
                 crate::accounts::exports(),
                 crate::scm::exports(),
@@ -290,7 +317,7 @@ fn builtins() -> Vec<Arc<Builtin>> {
             [crate::shlwapi::combase_exports(), crate::ole32::exports(), crate::client64::ole32_exports()].concat(),
             Vec::new()
         ),
-        builtin("ucrtbase.dll", crate::ucrt::exports(), Vec::new()),
+        builtin("ucrtbase.dll", [crate::ucrt::exports(), crate::cxxrt::ucrt_exports()].concat(), Vec::new()),
         builtin(
             "shell32.dll",
             [crate::shell32::exports(), crate::commdlg::shell_exports(), crate::client64::shell32_exports()].concat(),
@@ -347,9 +374,17 @@ fn builtins() -> Vec<Arc<Builtin>> {
         builtin("winhttp.dll", crate::winhttp::exports(), Vec::new()),
         builtin("powrprof.dll", crate::minordlls::powrprof_exports(), Vec::new()),
         builtin("dhcpcsvc.dll", crate::iphlpapi::dhcp_exports(), Vec::new()),
-        builtin("wintrust.dll", crate::minordlls::wintrust_exports(), Vec::new()),
+        builtin(
+            "wintrust.dll",
+            [crate::minordlls::wintrust_exports(), crate::crypt32::wintrust::exports()].concat(),
+            Vec::new(),
+        ),
         builtin("dxgi.dll", crate::fernt_dx::dxgi_exports(), Vec::new()),
         builtin("d3dcompiler_47.dll", crate::fernt_dx::d3dcompiler_exports(), Vec::new()),
+        builtin("d3dcompiler_47_cor3.dll", crate::fernt_dx::d3dcompiler_exports(), Vec::new()),
+        builtin("wldp.dll", crate::wldp::exports(), Vec::new()),
+        builtin("mpr.dll", crate::mpr::exports(), Vec::new()),
+        builtin("amsi.dll", crate::amsi::exports(), Vec::new()),
         builtin("wevtapi.dll", crate::wevtapi::exports(), Vec::new()),
         builtin("netapi32.dll", crate::netapi32::exports(), Vec::new()),
         builtin("atlthunk.dll", crate::atlthunk::exports(), Vec::new()),
@@ -361,7 +396,9 @@ fn builtins() -> Vec<Arc<Builtin>> {
 /// imports through those fail with "no host".)
 fn schema() -> Vec<u8> {
     let mut b = SchemaBuilder::new();
+    b.add("api-ms-win-core-version-l1-1-0", "version.dll", &[]).expect("version contract");
     b.add("api-ms-win-core-version-l1-1-1", "version.dll", &[]).expect("version contract");
+    b.add("api-ms-win-downlevel-version-l1-1-0", "version.dll", &[]).expect("version contract");
     b.add("api-ms-win-security-base-l1-1-0", "advapi32.dll", &[]).expect("security contract");
     let k32 = [
         "api-ms-win-core-psapi-l1-1-0",
@@ -394,11 +431,92 @@ fn schema() -> Vec<u8> {
         "api-ms-win-core-processenvironment-l1-1-0",
         "api-ms-win-core-realtime-l1-1-1",
         "api-ms-win-core-sysinfo-l1-1-0",
+        // API-set presence queries and the delay-load failure/resolver helpers.
+        "api-ms-win-core-threadpool-l1-2-0",
+        "api-ms-win-core-libraryloader-l1-1-1",
+        "api-ms-win-core-apiquery-l1-1-0",
+        "api-ms-win-core-delayload-l1-1-0",
+        "api-ms-win-core-delayload-l1-1-1",
     ];
     for c in k32 {
         b.add(c, "kernel32.dll", &[("kernel32.dll", "kernelbase.dll")]).expect("valid contract name");
     }
+    let k32_extra = [
+        "api-ms-win-core-synch-l1-2-0",
+        "api-ms-win-core-synch-l1-2-2",
+        "api-ms-win-core-synch-l1-2-3",
+        "api-ms-win-core-processthreads-l1-1-0",
+        "api-ms-win-core-processthreads-l1-1-1",
+        "api-ms-win-core-processthreads-l1-1-2",
+        "api-ms-win-core-processthreads-l1-1-4",
+        "api-ms-win-core-file-l1-1-1",
+        "api-ms-win-core-file-l1-1-2",
+        "api-ms-win-core-file-l1-2-0",
+        "api-ms-win-core-file-l1-2-1",
+        "api-ms-win-core-file-l1-2-2",
+        "api-ms-win-core-file-l1-2-3",
+        "api-ms-win-core-file-l2-1-1",
+        "api-ms-win-core-file-l2-1-2",
+        "api-ms-win-core-file-l2-1-3",
+        "api-ms-win-core-memory-l1-1-0",
+        "api-ms-win-core-memory-l1-1-1",
+        "api-ms-win-core-memory-l1-1-2",
+        "api-ms-win-core-memory-l1-1-3",
+        "api-ms-win-core-memory-l1-1-4",
+        "api-ms-win-core-memory-l1-1-5",
+        "api-ms-win-core-memory-l1-1-6",
+        "api-ms-win-core-memory-l1-1-7",
+        "api-ms-win-core-sysinfo-l1-1-1",
+        "api-ms-win-core-sysinfo-l1-2-0",
+        "api-ms-win-core-sysinfo-l1-2-2",
+        "api-ms-win-core-sysinfo-l1-2-3",
+        "api-ms-win-core-sysinfo-l1-2-4",
+        "api-ms-win-core-sysinfo-l1-2-5",
+        "api-ms-win-core-errorhandling-l1-1-0",
+        "api-ms-win-core-errorhandling-l1-1-1",
+        "api-ms-win-core-errorhandling-l1-1-2",
+        "api-ms-win-core-heap-l1-1-0",
+        "api-ms-win-core-libraryloader-l1-1-0",
+        "api-ms-win-core-libraryloader-l1-1-2",
+        "api-ms-win-core-libraryloader-l1-2-1",
+        "api-ms-win-core-libraryloader-l1-2-2",
+        "api-ms-win-core-libraryloader-l1-2-4",
+        "api-ms-win-core-libraryloader-l1-2-5",
+        "api-ms-win-core-libraryloader-l1-2-6",
+        "api-ms-win-core-processenvironment-l1-2-1",
+        "api-ms-win-core-processenvironment-l1-2-2",
+        "api-ms-win-core-processenvironment-l1-2-3",
+        "api-ms-win-core-string-l2-1-0",
+        "api-ms-win-core-util-l1-1-0",
+        "api-ms-win-core-datetime-l1-1-0",
+        "api-ms-win-core-datetime-l1-1-1",
+        "api-ms-win-core-fibers-l1-1-0",
+        "api-ms-win-core-localization-l1-1-0",
+        "api-ms-win-core-localization-l1-2-2",
+        "api-ms-win-core-localization-l1-2-3",
+        "api-ms-win-core-localization-l1-2-4",
+        "api-ms-win-core-interlocked-l1-1-1",
+        "api-ms-win-core-realtime-l1-1-0",
+        "api-ms-win-core-namedpipe-l1-1-1",
+        "api-ms-win-core-namedpipe-l1-2-0",
+        "api-ms-win-core-threadpool-l1-1-0",
+        "api-ms-win-core-wow64-l1-1-0",
+        "api-ms-win-core-wow64-l1-1-1",
+        "api-ms-win-core-io-l1-1-1",
+        "api-ms-win-downlevel-kernel32-l2-1-0",
+    ];
+    for c in k32_extra {
+        b.add(c, "kernel32.dll", &[("kernel32.dll", "kernelbase.dll")]).expect("valid contract name");
+    }
     b.add("api-ms-win-core-rtlsupport-l1-2-0", "ntdll.dll", &[]).expect("valid contract name");
+    for c in [
+        "api-ms-win-eventing-provider-l1-1-0",
+        "api-ms-win-eventing-consumer-l1-1-0",
+        "api-ms-win-eventing-controller-l1-1-0",
+    ] {
+        b.add(c, "advapi32.dll", &[]).expect("valid contract name");
+    }
+    b.add("api-ms-win-devices-config-l1-1-1", "cfgmgr32.dll", &[]).expect("valid contract name");
     // The package and AppPolicy queries (the CRT probes l1-1-2).
     for c in [
         "api-ms-win-appmodel-runtime-l1-1-0",
@@ -407,19 +525,95 @@ fn schema() -> Vec<u8> {
     ] {
         b.add(c, "kernel32.dll", &[("kernel32.dll", "kernelbase.dll")]).expect("valid contract name");
     }
-    b.add("api-ms-win-shcore-scaling-l1-1-1", "shcore.dll", &[]).expect("valid contract name");
+    for c in ["api-ms-win-shcore-scaling-l1-1-0", "api-ms-win-shcore-scaling-l1-1-1"] {
+        b.add(c, "shcore.dll", &[]).expect("valid contract name");
+    }
     // The Windows 7 "downlevel" contracts that programs still import.
-    b.add("api-ms-win-downlevel-shell32-l1-1-0", "shell32.dll", &[]).expect("valid contract name");
+    for c in ["api-ms-win-downlevel-shell32-l1-1-0", "api-ms-win-downlevel-shell32-l2-1-0"] {
+        b.add(c, "shell32.dll", &[]).expect("valid contract name");
+    }
+    for c in ["api-ms-win-downlevel-shlwapi-l1-1-0", "api-ms-win-downlevel-shlwapi-l2-1-0"] {
+        b.add(c, "shlwapi.dll", &[]).expect("valid contract name");
+    }
+    for c in [
+        "api-ms-win-downlevel-ole32-l1-1-0",
+        "api-ms-win-core-com-l1-1-0",
+        "api-ms-win-core-com-l1-1-1",
+        "api-ms-win-core-com-l1-1-2",
+        "api-ms-win-core-com-l1-1-3",
+        "api-ms-win-core-com-l2-1-0",
+        "api-ms-win-core-winrt-l1-1-0",
+        "api-ms-win-core-winrt-l1-1-1",
+        "api-ms-win-core-winrt-error-l1-1-0",
+        "api-ms-win-core-winrt-error-l1-1-1",
+        "api-ms-win-core-winrt-object-l1-1-0",
+        "api-ms-win-core-winrt-registration-l1-1-0",
+        "api-ms-win-core-winrt-robuffer-l1-1-0",
+        "api-ms-win-core-winrt-roparameterizediid-l1-1-0",
+        "api-ms-win-core-winrt-string-l1-1-0",
+        "api-ms-win-core-winrt-string-l1-1-1",
+    ] {
+        b.add(c, "combase.dll", &[]).expect("valid contract name");
+    }
+    for c in ["api-ms-win-downlevel-user32-l1-1-0"] {
+        b.add(c, "user32.dll", &[]).expect("valid contract name");
+    }
+    for c in ["api-ms-win-downlevel-gdi32-l1-1-0"] {
+        b.add(c, "gdi32.dll", &[]).expect("valid contract name");
+    }
     b.add("api-ms-win-core-path-l1-1-0", "kernelbase.dll", &[]).expect("valid contract name");
     b.add("api-ms-win-core-rtlsupport-l1-1-0", "ntdll.dll", &[]).expect("valid contract name");
-    b.add("api-ms-win-core-registry-l1-1-0", "advapi32.dll", &[]).expect("valid contract name");
-    b.add("api-ms-win-core-winrt-l1-1-0", "combase.dll", &[]).expect("valid contract name");
+    for c in [
+        "api-ms-win-core-registry-l1-1-0",
+        "api-ms-win-core-registry-l1-1-1",
+        "api-ms-win-core-registry-l1-2-0",
+        "api-ms-win-downlevel-advapi32-l1-1-0",
+    ] {
+        b.add(c, "advapi32.dll", &[]).expect("valid contract name");
+    }
     b.add("api-ms-win-power-base-l1-1-0", "powrprof.dll", &[]).expect("valid contract name");
     b.add("api-ms-win-power-setting-l1-1-0", "powrprof.dll", &[]).expect("valid contract name");
-    b.add("api-ms-win-core-winrt-string-l1-1-0", "combase.dll", &[]).expect("valid contract name");
+    for c in [
+        "api-ms-win-core-console-l1-1-0",
+        "api-ms-win-core-console-l1-1-1",
+        "api-ms-win-core-console-l1-2-0",
+        "api-ms-win-core-console-l1-2-1",
+        "api-ms-win-core-console-l2-1-0",
+        "api-ms-win-core-file-l2-1-0",
+        "api-ms-win-core-io-l1-1-0",
+        "api-ms-win-core-kernel32-legacy-l1-1-0",
+        "api-ms-win-core-kernel32-legacy-l1-1-1",
+        "api-ms-win-core-libraryloader-l1-2-0",
+        "api-ms-win-core-localization-l1-2-1",
+        "api-ms-win-core-misc-l1-1-0",
+        "api-ms-win-core-namedpipe-l1-1-0",
+        "api-ms-win-core-processsecurity-l1-1-0",
+        "api-ms-win-core-sysinfo-l1-2-1",
+        "api-ms-win-core-timezone-l1-1-0",
+        "api-ms-win-downlevel-kernel32-l1-1-0",
+    ] {
+        b.add(c, "kernel32.dll", &[("kernel32.dll", "kernelbase.dll")]).expect("valid contract name");
+    }
+    for c in [
+        "api-ms-win-downlevel-advapi32-l1-1-1",
+        "api-ms-win-downlevel-advapi32-l4-1-0",
+        "api-ms-win-security-base-l1-2-0",
+        "api-ms-win-security-lsalookup-l2-1-0",
+        "api-ms-win-security-lsapolicy-l1-1-0",
+        "api-ms-win-security-provider-l1-1-0",
+        "api-ms-win-security-sddl-l1-1-0",
+        "api-ms-win-service-management-l1-1-0",
+        "api-ms-win-service-management-l2-1-0",
+    ] {
+        b.add(c, "advapi32.dll", &[]).expect("valid contract name");
+    }
+    b.add("api-ms-win-security-cpwl-l1-1-0", "crypt32.dll", &[]).expect("valid contract name");
+    b.add("api-ms-win-security-cryptoapi-l1-1-0", "crypt32.dll", &[]).expect("valid contract name");
     b.add("ext-ms-win-ntuser-window-l1-1-4", "user32.dll", &[]).expect("valid contract name");
     b.add("ext-ms-win-gdi-dc-l1-2-0", "gdi32.dll", &[]).expect("valid contract name");
-    // The Universal C Runtime.
+    // The Universal C Runtime, including the contracts MSVC executables
+    // use for console I/O, process/thread startup and the CRT's private
+    // helpers.
     for c in [
         "runtime",
         "heap",
@@ -433,10 +627,20 @@ fn schema() -> Vec<u8> {
         "time",
         "utility",
         "multibyte",
+        "conio",
+        "process",
+        "private",
     ] {
         b.add(&alloc::format!("api-ms-win-crt-{c}-l1-1-0"), "ucrtbase.dll", &[]).expect("valid contract name");
     }
     b.build()
+}
+
+/// Whether the API-set contract `name` resolves to a host DLL FerNT has.
+pub(crate) fn api_set_present(name: &str) -> bool {
+    let ns = schema();
+    let Ok(s) = Schema::parse(&ns) else { return false };
+    matches!(s.resolve(name, None), Ok(Some(_)))
 }
 
 /// Reports the actual compiled export tables and API-set schema, for
@@ -699,7 +903,7 @@ impl Host for WinHost {
                 mem::free_pages(base, size as usize);
             }
         }
-        let base = mem::alloc_pages(size as usize, mem::Prot::ReadWrite).ok_or(LinkError::NoMemory)?;
+        let base = mem::alloc_below(size as usize, mem::Prot::ReadWrite, max).ok_or(LinkError::NoMemory)?;
         if !fits(base) {
             mem::free_pages(base, size as usize);
             return Err(LinkError::NoMemory);
@@ -853,6 +1057,7 @@ struct ModState {
     /// Loader entry in the PEB lists (0 for built-ins).
     ldr: u64,
     refs: u32,
+    pending_loads: u32,
     attached: bool,
     tls_callbacks: Vec<u64>,
     /// DisableThreadLibraryCalls: no DLL_THREAD_ATTACH/DETACH to DllMain.
@@ -906,6 +1111,10 @@ struct Loader {
 }
 
 static LOADER: Mutex<Option<Loader>> = Mutex::new(None);
+/// LoadLibrary names (lower-cased as written) whose DLL was not found, so
+/// repeated optional probes such as Gecko's Windows.* checks do not rescan
+/// the search paths and log on every call.
+static MISSING_DLLS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 pub(crate) fn release_if_owner_gone(tid: u64) -> bool {
     LOADER.release_if_owner_gone(tid)
@@ -934,7 +1143,7 @@ fn module_handle(l: &Loader, i: usize) -> u64 {
 }
 
 fn module_by_handle(l: &Loader, h: u64) -> Option<usize> {
-    (0..l.linker.modules.len()).find(|&i| module_handle(l, i) == h)
+    (0..l.linker.modules.len()).find(|&i| l.state.get(i).is_some_and(|s| s.attached) && module_handle(l, i) == h)
 }
 
 /// Registers modules that were just linked: PEB loader entries, TLS slots.
@@ -942,10 +1151,10 @@ fn module_by_handle(l: &Loader, h: u64) -> Option<usize> {
 fn register_new(l: &mut Loader, root: usize) -> Vec<(u64, u64, Vec<u64>, bool)> {
     let order = l.linker.init_order(root);
     while l.state.len() < l.linker.modules.len() {
-        // Held by whatever imports it until LoadLibrary says otherwise.
         l.state.push(ModState {
             ldr: 0,
-            refs: 1,
+            refs: 0,
+            pending_loads: 0,
             attached: false,
             tls_callbacks: Vec::new(),
             no_thread_calls: false,
@@ -966,6 +1175,7 @@ fn register_new(l: &mut Loader, root: usize) -> Vec<(u64, u64, Vec<u64>, bool)> 
             if let Kind::Pe { file, .. } = &l.linker.modules[i].kind {
                 reset_section_protection(file.as_ref(), l.linker.modules[i].base);
             }
+            l.state[i].no_thread_calls = false;
             for (at, bytes) in &l.state[i].pristine {
                 // SAFETY: the module's own writable sections, as copied.
                 unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), *at as *mut u8, bytes.len()) };
@@ -999,6 +1209,9 @@ fn register_new(l: &mut Loader, root: usize) -> Vec<(u64, u64, Vec<u64>, bool)> 
             let cbs: Vec<u64> = tls.callbacks().filter_map(|c| c.ok()).map(|rva| base + rva as u64).collect();
             l.state[i].tls_callbacks = cbs;
         }
+        if is_dll {
+            l.state[i].pristine = writable_sections(file.as_ref(), base);
+        }
         todo.push((base, entry, l.state[i].tls_callbacks.clone(), is_dll));
     }
     todo
@@ -1007,7 +1220,11 @@ fn register_new(l: &mut Loader, root: usize) -> Vec<(u64, u64, Vec<u64>, bool)> 
 /// Delivers DLL_PROCESS_ATTACH (TLS callbacks, then DllMain). Returns false
 /// if a DllMain refused.
 fn deliver_attach(todo: &[(u64, u64, Vec<u64>, bool)]) -> bool {
-    for (base, entry, cbs, _) in todo {
+    deliver_attach_checked(todo).is_ok()
+}
+
+fn deliver_attach_checked(todo: &[(u64, u64, Vec<u64>, bool)]) -> Result<(), usize> {
+    for (index, (base, entry, cbs, _)) in todo.iter().enumerate() {
         for &cb in cbs {
             // SAFETY: a TLS callback of a mapped image.
             let f: TlsCallback = unsafe { core::mem::transmute(cb as usize) };
@@ -1022,11 +1239,11 @@ fn deliver_attach(todo: &[(u64, u64, Vec<u64>, bool)]) -> bool {
                 os_std::eprintln!("winrun: DllMain(PROCESS_ATTACH) {name} = {ok}");
             }
             if ok == 0 {
-                return false;
+                return Err(index);
             }
         }
     }
-    true
+    Ok(())
 }
 
 /// Slots reserved in every thread's TLS array. A program loads its DLLs over
@@ -1133,6 +1350,7 @@ pub fn disable_thread_calls(h: u64) -> Result<(), u32> {
             l.state.push(ModState {
                 ldr: 0,
                 refs: 0,
+                pending_loads: 0,
                 attached: false,
                 tls_callbacks: Vec::new(),
                 no_thread_calls: false,
@@ -1198,7 +1416,7 @@ pub fn notify_process_detach() {
     let list: Vec<(u64, u64, Vec<u64>)> = match LOADER.try_lock() {
         Ok(mut g) => match g.as_mut() {
             Some(l) => {
-                let order = l.linker.init_order(l.exe);
+                let order = l.linker.init_order_from((0..l.linker.modules.len()).rev());
                 order
                     .into_iter()
                     .rev()
@@ -1416,7 +1634,8 @@ pub fn run_pe32(bytes: Vec<u8>, args: &[String], cmd: &str, env: &[String]) -> R
     let mut state: Vec<ModState> = (0..linker.modules.len())
         .map(|_| ModState {
             ldr: 0,
-            refs: 1,
+            refs: PINNED,
+            pending_loads: 0,
             attached: true,
             tls_callbacks: Vec::new(),
             no_thread_calls: false,
@@ -1537,7 +1756,7 @@ pub fn get_module_handle(name: Option<&str>) -> Option<u64> {
         None => Some(l.linker.modules[l.exe].base),
         Some(n) => {
             let i = l.linker.find(n)?;
-            Some(module_handle(l, i))
+            l.state.get(i).filter(|s| s.attached).map(|_| module_handle(l, i))
         }
     });
     // ntdll, kernel32 and kernelbase are in every Windows process, whether
@@ -1571,28 +1790,94 @@ pub fn module_file_name(h: Option<u64>, exe_path: &str) -> Option<String> {
 
 /// `GetProcAddress`: a name, or an ordinal (`name` < 0x10000).
 pub fn get_proc_address(h: u64, sym: Symbol<'_>) -> Result<u64, u32> {
-    with(|l| {
+    // Resolving a forwarded export can load another DLL at run time. Such a
+    // module needs the same registration and DLL_PROCESS_ATTACH delivery as
+    // LoadLibrary's (loader state, LDR entry, TLS, DllMain); otherwise the
+    // loader state falls behind the module table and later lookups panic.
+    let (result, todo, loaded) = match with(|l| {
         let i = module_by_handle(l, h).ok_or(ERROR_MOD_NOT_FOUND)?;
         let importer = l.linker.modules[l.exe].name.clone();
-        let address = l.linker.resolve(i, sym, &importer, 0).map_err(|_| ERROR_PROC_NOT_FOUND)?;
-        if !wow64::is_active()
-            || l.linker.host.images.iter().any(|img| address >= img.base && address < img.base + img.size)
-        {
-            return Ok(address);
-        }
-        let name = match sym {
-            Symbol::Name(name) => Some(name),
-            Symbol::Ordinal(_) => l
-                .linker
-                .host
-                .builtins
+        let before = l.linker.modules.len();
+        let resolved = l.linker.resolve(i, sym, &importer, 0);
+        let (todo, loaded) = if l.linker.modules.len() != before {
+            let todo = register_new(l, i);
+            let loaded = todo
                 .iter()
-                .chain(l.linker.host.backends.iter())
-                .flat_map(|b| b.by_name.iter())
-                .find_map(|(n, a)| (*a == address).then_some(*n)),
+                .filter_map(|t| {
+                    (0..l.linker.modules.len())
+                        .find(|&k| l.linker.modules[k].base == t.0)
+                        .map(|k| (l.state[k].ldr, t.0))
+                })
+                .collect();
+            (todo, loaded)
+        } else {
+            (Vec::new(), Vec::new())
         };
-        name.and_then(|name| wow64::import_active(name, address)).map(u64::from).ok_or(ERROR_PROC_NOT_FOUND)
-    })
+        let address = match resolved {
+            Err(_) => Err(ERROR_PROC_NOT_FOUND),
+            Ok(address) => {
+                let active = !wow64::is_active()
+                    || l.linker.host.images.iter().any(|img| address >= img.base && address < img.base + img.size);
+                if active {
+                    Ok(address)
+                } else {
+                    let name = match sym {
+                        Symbol::Name(name) => Some(name),
+                        Symbol::Ordinal(_) => l
+                            .linker
+                            .host
+                            .builtins
+                            .iter()
+                            .chain(l.linker.host.backends.iter())
+                            .flat_map(|b| b.by_name.iter())
+                            .find_map(|(n, a)| (*a == address).then_some(*n)),
+                    };
+                    name.and_then(|name| wow64::import_active(name, address)).map(u64::from).ok_or(ERROR_PROC_NOT_FOUND)
+                }
+            }
+        };
+        Ok((address, todo, loaded))
+    }) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    if !todo.is_empty() {
+        if !wow64::is_active() {
+            setup_tls_everywhere();
+        } else {
+            for teb32 in wow64::thread_tebs32() {
+                setup_thread_tls32(teb32);
+            }
+        }
+        notify_dlls(1, &loaded);
+        let attached = if wow64::is_active() {
+            todo.iter().enumerate().try_for_each(|(index, (base, entry, callbacks, _))| {
+                for &callback in callbacks {
+                    wow64::call32(callback as u32, &[*base as u32, DLL_PROCESS_ATTACH, 0]);
+                }
+                if *entry == 0 || wow64::call32(*entry as u32, &[*base as u32, DLL_PROCESS_ATTACH, 0]) != 0 {
+                    Ok(())
+                } else {
+                    Err(index)
+                }
+            })
+        } else {
+            deliver_attach_checked(&todo)
+        };
+        let detach = with(|l| {
+            if let Err(failed) = attached {
+                for (base, _, _, _) in &todo[failed..] {
+                    if let Some(k) = l.linker.modules.iter().position(|m| m.base == *base) {
+                        l.state[k].attached = false;
+                    }
+                }
+            }
+            collect_unreferenced(l)
+        });
+        deliver_detach(&detach);
+        attached.map_err(|_| ERROR_DLL_INIT_FAILED)?;
+    }
+    result
 }
 
 /// A resource type or name: a 16-bit id or a string.
@@ -1676,9 +1961,97 @@ pub(crate) fn numeric_resource(module: u64, kind: u16, name: u64) -> Result<Vec<
     })
 }
 
+/// Resource data of any type and name (numeric or string), copied from a
+/// mapped PE module (0: the program). Used for RT_MANIFEST activation
+/// contexts, which programs often embed as a named or numbered resource.
+pub(crate) fn resource_data(module: u64, kind: &ResId, name: &ResId) -> Result<Vec<u8>, u32> {
+    const ERROR_RESOURCE_DATA_NOT_FOUND: u32 = 1812;
+    const ERROR_RESOURCE_NAME_NOT_FOUND: u32 = 1814;
+    const ERROR_RESOURCE_TYPE_NOT_FOUND: u32 = 1813;
+    with(|l| {
+        let index = if module == 0 { Some(l.exe) } else { module_by_handle(l, module) };
+        let Some(i) = index else { return Err(ERROR_MOD_NOT_FOUND) };
+        let Kind::Pe { size, .. } = &l.linker.modules[i].kind else {
+            return Err(ERROR_RESOURCE_DATA_NOT_FOUND);
+        };
+        let (base, size) = (l.linker.modules[i].base, *size as u64);
+        // SAFETY: a mapped PE image (validated when loaded); the resource
+        // directory entries and data RVA are bounds-checked below.
+        unsafe {
+            let rd16 = |a: u64| core::ptr::read_unaligned(a as *const u16);
+            let rd32 = |a: u64| core::ptr::read_unaligned(a as *const u32);
+            let nt = base + rd32(base + 0x3C) as u64;
+            let opt = nt + 24;
+            let dirs = if rd16(opt) == 0x20B { opt + 112 } else { opt + 96 };
+            let rsrc = rd32(dirs + 8 * 2) as u64;
+            if rsrc == 0 {
+                return Err(ERROR_RESOURCE_DATA_NOT_FOUND);
+            }
+            let root = base + rsrc;
+            let same = |a: &ResId, b: &ResId| match (a, b) {
+                (ResId::Id(x), ResId::Id(y)) => x == y,
+                (ResId::Name(x), ResId::Name(y)) => {
+                    String::from_utf16_lossy(x).to_uppercase() == String::from_utf16_lossy(y).to_uppercase()
+                }
+                _ => false,
+            };
+            let find = |dir: u64, want: &ResId| -> Option<u32> {
+                let n = rd16(dir + 12) as u64 + rd16(dir + 14) as u64;
+                for k in 0..n {
+                    let e = dir + 16 + 8 * k;
+                    let name_field = rd32(e);
+                    let id = if name_field & 0x8000_0000 != 0 {
+                        let s = root + (name_field & 0x7FFF_FFFF) as u64;
+                        let len = rd16(s) as usize;
+                        if len > 4096 {
+                            continue;
+                        }
+                        ResId::Name((0..len).map(|k| rd16(s + 2 + 2 * k as u64)).collect())
+                    } else {
+                        ResId::Id(name_field as u16)
+                    };
+                    if same(&id, want) {
+                        return Some(rd32(e + 4));
+                    }
+                }
+                None
+            };
+            let Some(type_off) = find(root, kind) else { return Err(ERROR_RESOURCE_TYPE_NOT_FOUND) };
+            if type_off & 0x8000_0000 == 0 {
+                return Err(ERROR_RESOURCE_TYPE_NOT_FOUND);
+            }
+            let type_dir = root + (type_off & 0x7FFF_FFFF) as u64;
+            let Some(name_off) = find(type_dir, name) else { return Err(ERROR_RESOURCE_NAME_NOT_FOUND) };
+            if name_off & 0x8000_0000 == 0 {
+                return Err(ERROR_RESOURCE_NAME_NOT_FOUND);
+            }
+            let lang_dir = root + (name_off & 0x7FFF_FFFF) as u64;
+            let languages = rd16(lang_dir + 12) as u64 + rd16(lang_dir + 14) as u64;
+            if languages == 0 {
+                return Err(ERROR_RESOURCE_DATA_NOT_FOUND);
+            }
+            let data_off = rd32(lang_dir + 16 + 4);
+            if data_off & 0x8000_0000 != 0 {
+                return Err(ERROR_RESOURCE_DATA_NOT_FOUND);
+            }
+            let entry = root + data_off as u64;
+            let rva = rd32(entry) as u64;
+            let len = rd32(entry + 4) as u64;
+            if rva.checked_add(len).is_none_or(|end| end > size) || len > 64 * 1024 * 1024 {
+                return Err(ERROR_RESOURCE_DATA_NOT_FOUND);
+            }
+            Ok(core::slice::from_raw_parts((base + rva) as *const u8, len as usize).to_vec())
+        }
+    })
+}
+
 /// `LoadLibrary`: a DLL name or a Windows path. Returns its handle.
 pub fn load_library(name: &str) -> Result<u64, u32> {
-    let (todo, h, loaded) = {
+    let key = name.to_ascii_lowercase();
+    if MISSING_DLLS.lock().unwrap().contains(&key) {
+        return Err(ERROR_MOD_NOT_FOUND);
+    }
+    let (todo, h, loaded, root) = {
         let mut g = LOADER.lock().unwrap();
         let l = g.as_mut().expect("loader initialised");
         let file = name.rsplit(['\\', '/']).next().unwrap_or(name);
@@ -1704,6 +2077,15 @@ pub fn load_library(name: &str) -> Result<u64, u32> {
             // Preserve the dependency error before reducing it to a Win32
             // code. A browser otherwise reports only "Couldn't load XPCOM".
             os_std::eprintln!("winrun: LoadLibrary({name}) failed: {e}");
+            let top_missing = match &e {
+                LinkError::DllNotFound { name: missing, .. } | LinkError::NoApiSetHost { name: missing, .. } => {
+                    missing == &n
+                }
+                _ => false,
+            };
+            if top_missing {
+                MISSING_DLLS.lock().unwrap().insert(key.clone());
+            }
             match e {
                 LinkError::DllNotFound { .. } | LinkError::NoApiSetHost { .. } => ERROR_MOD_NOT_FOUND,
                 LinkError::SymbolNotFound { .. } | LinkError::ForwarderTooDeep { .. } => ERROR_PROC_NOT_FOUND,
@@ -1712,38 +2094,8 @@ pub fn load_library(name: &str) -> Result<u64, u32> {
             }
         })?;
         let todo = register_new(l, i);
-        while l.state.len() < l.linker.modules.len() {
-            l.state.push(ModState {
-                ldr: 0,
-                refs: 0,
-                attached: true,
-                tls_callbacks: Vec::new(),
-                no_thread_calls: false,
-                pristine: Vec::new(),
-            });
-        }
-        // The DLLs linked with this one are held by it: only the DLL
-        // LoadLibrary named is released by the matching FreeLibrary.
-        let base = l.linker.modules[i].base;
-        for (b, ..) in &todo {
-            if *b != base {
-                if let Some(k) = (0..l.linker.modules.len()).find(|&k| l.linker.modules[k].base == *b) {
-                    l.state[k].refs = l.state[k].refs.max(1);
-                }
-            }
-        }
-        if todo.iter().any(|t| t.0 == base) {
-            if l.state[i].pristine.is_empty() {
-                if let Kind::Pe { file, .. } = &l.linker.modules[i].kind {
-                    l.state[i].pristine = writable_sections(file.as_ref(), base);
-                }
-            }
-            if l.state[i].refs != PINNED {
-                l.state[i].refs = 1;
-            }
-        } else {
-            l.state[i].refs = add_ref(l.state[i].refs);
-        }
+        l.state[i].refs = add_ref(l.state[i].refs);
+        l.state[i].pending_loads += 1;
         // The loader entries of the DLLs this load maps, for the
         // notification callbacks.
         let loaded: Vec<(u64, u64)> = todo
@@ -1752,7 +2104,7 @@ pub fn load_library(name: &str) -> Result<u64, u32> {
                 (0..l.linker.modules.len()).find(|&k| l.linker.modules[k].base == t.0).map(|k| (l.state[k].ldr, t.0))
             })
             .collect();
-        (todo, module_handle(l, i), loaded)
+        (todo, module_handle(l, i), loaded, i)
     };
     if crate::VERBOSE.load(core::sync::atomic::Ordering::Relaxed)
         || crate::kernel32::TRACE.load(core::sync::atomic::Ordering::Relaxed)
@@ -1777,30 +2129,33 @@ pub fn load_library(name: &str) -> Result<u64, u32> {
     // initialization, as on Windows.
     notify_dlls(1, &loaded);
     let attached = if wow64::is_active() {
-        todo.iter().all(|(base, entry, callbacks, _)| {
+        todo.iter().enumerate().try_for_each(|(index, (base, entry, callbacks, _))| {
             for &callback in callbacks {
                 wow64::call32(callback as u32, &[*base as u32, DLL_PROCESS_ATTACH, 0]);
             }
-            *entry == 0 || wow64::call32(*entry as u32, &[*base as u32, DLL_PROCESS_ATTACH, 0]) != 0
+            if *entry == 0 || wow64::call32(*entry as u32, &[*base as u32, DLL_PROCESS_ATTACH, 0]) != 0 {
+                Ok(())
+            } else {
+                Err(index)
+            }
         })
     } else {
-        deliver_attach(&todo)
+        deliver_attach_checked(&todo)
     };
-    if !attached {
-        // The image may stay mapped, but a later LoadLibrary must retry
-        // initialization instead of returning an uninitialized module.
-        with(|l| {
-            for (base, _, _, _) in &todo {
-                if let Some(i) = (0..l.linker.modules.len()).find(|&i| l.linker.modules[i].base == *base) {
+    let detach = with(|l| {
+        l.state[root].pending_loads -= 1;
+        if let Err(failed) = attached {
+            l.state[root].refs = drop_ref(l.state[root].refs);
+            for (base, _, _, _) in &todo[failed..] {
+                if let Some(i) = l.linker.modules.iter().position(|m| m.base == *base) {
                     l.state[i].attached = false;
                 }
             }
-            if let Some(i) = module_by_handle(l, h) {
-                l.state[i].refs = drop_ref(l.state[i].refs);
-            }
-        });
-        return Err(ERROR_DLL_INIT_FAILED);
-    }
+        }
+        collect_unreferenced(l)
+    });
+    deliver_detach(&detach);
+    attached.map_err(|_| ERROR_DLL_INIT_FAILED)?;
     Ok(h)
 }
 
@@ -1890,30 +2245,52 @@ pub fn free_library(h: u64) -> Result<(), u32> {
         if i == l.exe || l.linker.modules[i].is_builtin() {
             return Ok(());
         }
-        let s = &mut l.state[i];
-        s.refs = drop_ref(s.refs);
-        if s.refs == 0 && s.attached {
-            s.attached = false;
-            let m = &l.linker.modules[i];
-            Some((m.base, m.entry(), s.ldr))
-        } else {
-            None
-        }
+        l.state[i].refs = drop_ref(l.state[i].refs);
+        collect_unreferenced(l)
     };
-    if let Some((base, entry, ldr)) = detach {
-        if entry != 0 {
-            // SAFETY: the entry point of a mapped DLL image.
-            if wow64::is_active() {
-                wow64::call32(entry as u32, &[base as u32, DLL_PROCESS_DETACH, 0]);
-            } else {
-                let f: DllMain = unsafe { core::mem::transmute(entry as usize) };
-                f(base, DLL_PROCESS_DETACH, 0);
+    deliver_detach(&detach);
+    Ok(())
+}
+
+fn collect_unreferenced(l: &mut Loader) -> Vec<(u64, u64, Vec<u64>, u64)> {
+    let mut retained = alloc::vec![false; l.linker.modules.len()];
+    let roots = l.state.iter().enumerate().filter_map(|(i, s)| (s.refs != 0 || s.pending_loads != 0).then_some(i));
+    for i in l.linker.init_order_from(roots) {
+        retained[i] = true;
+    }
+    let mut detach = Vec::new();
+    for i in l.linker.init_order_from((0..l.linker.modules.len()).rev()).into_iter().rev() {
+        let m = &l.linker.modules[i];
+        let s = &mut l.state[i];
+        if !retained[i] && s.attached && !m.is_builtin() && i != l.exe {
+            s.attached = false;
+            detach.push((m.base, m.entry(), s.tls_callbacks.clone(), s.ldr));
+        }
+    }
+    detach
+}
+
+fn deliver_detach(detach: &[(u64, u64, Vec<u64>, u64)]) {
+    for (base, entry, callbacks, ldr) in detach {
+        if wow64::is_active() {
+            for &callback in callbacks {
+                wow64::call32(callback as u32, &[*base as u32, DLL_PROCESS_DETACH, 0]);
+            }
+            if *entry != 0 {
+                wow64::call32(*entry as u32, &[*base as u32, DLL_PROCESS_DETACH, 0]);
+            }
+        } else {
+            for &callback in callbacks {
+                let f: TlsCallback = unsafe { core::mem::transmute(callback as usize) };
+                f(*base, DLL_PROCESS_DETACH, 0);
+            }
+            if *entry != 0 {
+                let f: DllMain = unsafe { core::mem::transmute(*entry as usize) };
+                f(*base, DLL_PROCESS_DETACH, 0);
             }
         }
-        // The image stays mapped, but to the program it is unloaded.
-        notify_dlls(2, &[(ldr, base)]);
+        notify_dlls(2, &[(*ldr, *base)]);
     }
-    Ok(())
 }
 
 /// DLL file search after the application directory: an optional

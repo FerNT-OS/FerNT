@@ -13,14 +13,16 @@
 //!
 //! What a handle can carry to another process: sections backed by
 //! page-file memory (shared memory objects, which the kernel passes on a
-//! channel), events (their state moves to shared memory, see objects.rs),
-//! connected pipes (relayed, see pipes.rs) and process handles (the child
-//! opens the same process, see process_for_pid). Other objects live inside
-//! one winrun (mutexes, semaphores...), so CreateProcess refuses to inherit
-//! them with ERROR_NOT_SUPPORTED rather than start a child that would find
-//! nothing behind a handle it was promised. Regular files opened as
-//! inheritable are the exception: they are not passed, and the child starts
-//! without them (it can open the same path).
+//! channel), events, mutants, connected pipes (relayed, see pipes.rs) and
+//! process handles (the child opens the same process, see process_for_pid).
+//! Events and mutants are native kernel objects, so the kernel handle itself
+//! travels on the channel and both processes wait on the same kernel wait
+//! queue. Other objects live inside one winrun (semaphores...), so
+//! CreateProcess refuses to inherit them with ERROR_NOT_SUPPORTED rather
+//! than start a child that would find nothing behind a handle it was
+//! promised. Regular files opened as inheritable are the exception: they
+//! are not passed, and the child starts without them (it can open the same
+//! path).
 use crate::error::*;
 use crate::objects::{self, Object, SectionObj};
 use alloc::string::String;
@@ -122,7 +124,7 @@ fn item(h: u64) -> Result<Item, u32> {
         }
         Some(Object::Event(e)) => Ok(Item {
             handle: h,
-            kernel: Some(e.share()?),
+            kernel: Some(e.kernel_handle()),
             kind: KIND_EVENT,
             flags: if e.manual { EVENT_MANUAL } else { 0 },
             size: 0,
@@ -138,7 +140,9 @@ fn item(h: u64) -> Result<Item, u32> {
             })
         }
         Some(Object::Process(p)) => Ok(Item { handle: h, kernel: None, kind: KIND_PROCESS, flags: 0, size: p.pid }),
-        Some(Object::Mutex(m)) => Ok(Item { handle: h, kernel: Some(m.share()?), kind: KIND_MUTEX, flags: 0, size: 0 }),
+        Some(Object::Mutex(m)) => {
+            Ok(Item { handle: h, kernel: Some(m.kernel_handle()), kind: KIND_MUTEX, flags: 0, size: 0 })
+        }
         Some(Object::File(f)) if f.key.0 == objects::PIPE_DEV => Ok(Item {
             handle: h,
             kernel: Some(f.fd),
@@ -163,7 +167,9 @@ pub fn offer(handles: &[u64]) -> Result<Option<String>, u32> {
     // failing for a handle the program rarely hands on.
     let items = handles
         .iter()
-        .filter(|&&h| !matches!(objects::get(h), Some(Object::File(_))))
+        // Regular files stay with the parent (the child can open the path
+        // again); anonymous pipe ends (File with PIPE_DEV) do cross.
+        .filter(|&&h| !matches!(objects::get(h), Some(Object::File(f)) if f.key.0 != objects::PIPE_DEV))
         .map(|&h| item(h))
         .collect::<Result<Vec<_>, _>>()?;
     if items.is_empty() {
@@ -340,6 +346,9 @@ pub fn receive(name: &str) -> Result<usize, String> {
 
 const PUT: u32 = 1;
 const TAKE: u32 = 2;
+/// Internal broker reply: the handle is a connected pipe and needs a channel
+/// endpoint granted to this child before it can be relayed out.
+const TAKE_NEEDS_CHANNEL: u32 = 0x4e43_4843;
 /// Pixels for a window of the serving process: (hwnd, x, y, w, h) and a
 /// shared memory object holding `w * h` pixels, rows top-down. The reply
 /// is 1 if they were drawn.
@@ -427,9 +436,9 @@ fn object(r: &[u8], kernel: Option<u64>, extra: &[u8], direct: bool) -> Option<O
             }
             o
         }
-        KIND_EVENT => crate::objects::EventObj::from_shared(kernel?, half(12) & EVENT_MANUAL != 0).map(Object::Event),
+        KIND_EVENT => crate::objects::EventObj::from_kernel(kernel?, half(12) & EVENT_MANUAL != 0).map(Object::Event),
         KIND_PROCESS => crate::process::process_for_pid(size).map(Object::Process),
-        KIND_MUTEX => crate::objects::MutexObj::from_shared(kernel?).map(Object::Mutex),
+        KIND_MUTEX => crate::objects::MutexObj::from_kernel(kernel?).map(Object::Mutex),
         KIND_ANON_PIPE => {
             let fd = kernel?;
             let access = (half(12) & FILE_READ != 0, half(12) & FILE_WRITE != 0, false);
@@ -499,15 +508,32 @@ fn serve(c: u64, direct: bool) -> bool {
         TAKE if n >= 4 + 8 + 4 => {
             let h = u64::from_le_bytes(buf[4..12].try_into().unwrap());
             let close = u32::from_le_bytes(buf[12..16].try_into().unwrap()) != 0;
-            let reply = match file_item(h) {
-                Ok(Some((i, path))) => {
-                    let mut msg = record(&i).to_vec();
-                    msg.extend_from_slice(path.as_bytes());
-                    Ok((msg, None))
+            let grant = if n >= 4 + 8 + 4 + 8 { u64::from_le_bytes(buf[16..24].try_into().unwrap()) } else { 0 };
+            let mut grant_consumed = false;
+            let reply = if direct && matches!(objects::get(h), Some(Object::Pipe(_))) {
+                if grant == 0 {
+                    Err(TAKE_NEEDS_CHANNEL)
+                } else {
+                    grant_consumed = true;
+                    crate::pipes::relay_out_to_channel(h, grant).map(|flags| {
+                        let i = Item { handle: h, kernel: None, kind: KIND_PIPE_CHANNEL, flags, size: 0 };
+                        (record(&i).to_vec(), None)
+                    })
                 }
-                Ok(None) => item(h).map(|i| (record(&i).to_vec(), i.kernel)),
-                Err(e) => Err(e),
+            } else {
+                match file_item(h) {
+                    Ok(Some((i, path))) => {
+                        let mut msg = record(&i).to_vec();
+                        msg.extend_from_slice(path.as_bytes());
+                        Ok((msg, None))
+                    }
+                    Ok(None) => item(h).map(|i| (record(&i).to_vec(), i.kernel)),
+                    Err(e) => Err(e),
+                }
             };
+            if grant != 0 && !grant_consumed {
+                let _ = os_sys::close(grant);
+            }
             match reply {
                 Ok((msg, kernel)) => {
                     let _ = os_sys::channel_send(c, &msg, kernel.as_slice());
@@ -516,7 +542,9 @@ fn serve(c: u64, direct: bool) -> bool {
                     }
                 }
                 Err(e) => {
-                    os_std::eprintln!("winrun: handle service: handle {h:#x} cannot be taken: error {e}");
+                    if e != TAKE_NEEDS_CHANNEL {
+                        os_std::eprintln!("winrun: handle service: handle {h:#x} cannot be taken: error {e}");
+                    }
                     let _ = os_sys::channel_send(c, &e.to_le_bytes(), &[]);
                 }
             }
@@ -747,13 +775,88 @@ pub fn put(pid: u64, h: u64) -> Result<u64, u32> {
     r
 }
 
-/// DuplicateHandle of handle `h` of process `pid` into this process.
-pub fn take(pid: u64, h: u64, close_source: bool) -> Result<u64, u32> {
-    let c = connect(pid)?;
-    let mut msg = Vec::with_capacity(16);
+fn take_request(
+    c: u64,
+    h: u64,
+    close_source: bool,
+    grant: u64,
+    buf: &mut [u8],
+    hs: &mut [u64; 1],
+) -> Result<(usize, usize), u32> {
+    let mut msg = Vec::with_capacity(24);
     msg.extend_from_slice(&TAKE.to_le_bytes());
     msg.extend_from_slice(&h.to_le_bytes());
     msg.extend_from_slice(&(close_source as u32).to_le_bytes());
+    msg.extend_from_slice(&grant.to_le_bytes());
+    os_sys::channel_send(c, &msg, &[]).map_err(errno_to_win32)?;
+    recv_wait(c, buf, hs)
+}
+
+/// DuplicateHandle of handle `h` of process `pid` into this process.
+pub fn take(pid: u64, h: u64, close_source: bool) -> Result<u64, u32> {
+    // A restricted child has no named handle service; it serves PUT/TAKE on
+    // the broker channel its parent already holds. Ask it there.
+    let broker = BROKERS.lock().unwrap().iter().find(|(id, _)| *id == pid).map(|(_, b)| b.clone());
+    if let Some(broker) = broker {
+        let _guard = broker.lock.lock().unwrap();
+        let c = broker.channel.0;
+        let mut buf = alloc::vec![0u8; RECORD + MAX_PATH_BYTES];
+        let mut hs = [0u64; 1];
+        let (n, k) = take_request(c, h, close_source, 0, &mut buf, &mut hs)?;
+        if n == 4 {
+            let e = u32::from_le_bytes(buf[0..4].try_into().unwrap());
+            if e != TAKE_NEEDS_CHANNEL {
+                return Err(e);
+            }
+            // A connected pipe is relayed in this child through a channel
+            // endpoint granted to it; the parent keeps the other end.
+            let (keep, give) = os_sys::channel_pair().map_err(errno_to_win32)?;
+            let target = match os_sys::grant_child_channel(pid, give) {
+                Ok(t) => t,
+                Err(e) => {
+                    let _ = os_sys::close(keep);
+                    let _ = os_sys::close(give);
+                    return Err(errno_to_win32(e));
+                }
+            };
+            let _ = os_sys::close(give);
+            let (n, k) = match take_request(c, h, close_source, target, &mut buf, &mut hs) {
+                Ok(r) => r,
+                Err(e) => {
+                    let _ = os_sys::close(keep);
+                    return Err(e);
+                }
+            };
+            if n == 4 {
+                let _ = os_sys::close(keep);
+                return Err(u32::from_le_bytes(buf[0..4].try_into().unwrap()));
+            }
+            if n >= RECORD && u32::from_le_bytes(buf[8..12].try_into().unwrap()) == KIND_PIPE_CHANNEL {
+                if k != 0 {
+                    for &h in &hs[..k] {
+                        let _ = os_sys::close(h);
+                    }
+                    let _ = os_sys::close(keep);
+                    return Err(ERROR_NOT_SUPPORTED);
+                }
+                let flags = u32::from_le_bytes(buf[12..16].try_into().unwrap());
+                return Ok(objects::insert(crate::pipes::relay_in_channel(keep, flags)));
+            }
+            let _ = os_sys::close(keep);
+        }
+        if n >= RECORD && k == has_kernel(&buf) as usize {
+            if let Some(o) = object(&buf[..RECORD], (k == 1).then_some(hs[0]), &buf[RECORD..n], false) {
+                return Ok(objects::insert(o));
+            }
+        }
+        return Err(ERROR_NOT_SUPPORTED);
+    }
+    let c = connect(pid)?;
+    let mut msg = Vec::with_capacity(24);
+    msg.extend_from_slice(&TAKE.to_le_bytes());
+    msg.extend_from_slice(&h.to_le_bytes());
+    msg.extend_from_slice(&(close_source as u32).to_le_bytes());
+    msg.extend_from_slice(&0u64.to_le_bytes());
     let r = os_sys::channel_send(c, &msg, &[]).map_err(errno_to_win32).and_then(|()| {
         let mut buf = alloc::vec![0u8; RECORD + MAX_PATH_BYTES];
         let mut hs = [0u64; 1];

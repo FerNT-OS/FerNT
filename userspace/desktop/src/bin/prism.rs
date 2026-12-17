@@ -189,6 +189,8 @@ fn main() -> i32 {
         height: info.height,
         rgb,
         gpu,
+        gpu_blit: !gpu,
+        gpu_blits: 0,
         batched_flush: gpu,
         hw_cursor: false,
         hw_cursor_shape: None,
@@ -236,6 +238,10 @@ struct Prism {
     rgb: bool,
     /// VirtIO-GPU backend: changed rectangles must be flushed.
     gpu: bool,
+    /// Native AMD/NVIDIA present path; disabled after the kernel refuses it.
+    gpu_blit: bool,
+    /// Rectangles presented through the native GPU backend.
+    gpu_blits: u64,
     /// The kernel takes a frame's rectangles in one call (one device flush).
     batched_flush: bool,
     /// The pointer is the GPU's cursor plane, not pixels drawn here.
@@ -928,6 +934,18 @@ impl Prism {
         if r.w == 0 || r.h == 0 {
             return;
         }
+        if self.gpu_blit {
+            match system::display_gpu_blit(&self.back, self.width, r.x as u32, r.y as u32, r.w, r.h) {
+                Ok(()) => {
+                    self.gpu_blits += 1;
+                    return;
+                }
+                Err(e) => {
+                    self.gpu_blit = false;
+                    println!("prism: native GPU present unavailable ({e}); using CPU copy");
+                }
+            }
+        }
         if self.stride == self.width && r.x == 0 && r.w == self.width {
             let start = r.y as usize * self.width as usize;
             let n = r.w as usize * r.h as usize;
@@ -1062,6 +1080,9 @@ impl Prism {
             println!("prism: {} hardware cursor updates (no pixels drawn or flushed)", self.cursor_updates);
         } else {
             println!("prism: {} cursor overlay updates without desktop recomposition", self.cursor_updates);
+        }
+        if self.gpu_blits > 0 {
+            println!("prism: native GPU render backend presented {} rectangles", self.gpu_blits);
         }
         if self.gpu {
             let per = self.flush_time_us.checked_div(self.flush_calls).unwrap_or(0);

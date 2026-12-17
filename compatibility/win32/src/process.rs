@@ -39,6 +39,38 @@ pub struct ProcessObj {
 
 static CHILDREN: Mutex<Vec<Arc<ProcessObj>>> = Mutex::new(Vec::new());
 
+/// FerNT path of a `file://` URL naming a local file, percent-decoded.
+fn file_url_path(arg: &str) -> Option<String> {
+    let rest = arg.strip_prefix("file://")?;
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+    let bytes = rest.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    let hex = |b: u8| -> Option<u8> { (b as char).to_digit(16).map(|d| d as u8) };
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            decoded.push(hex(bytes[i + 1])? * 16 + hex(bytes[i + 2])?);
+            i += 3;
+        } else {
+            decoded.push(bytes[i]);
+            i += 1;
+        }
+    }
+    let path = String::from_utf8(decoded).ok()?;
+    let win = path
+        .strip_prefix('/')
+        .filter(|p| p.len() >= 2 && p.as_bytes()[0].is_ascii_alphabetic() && p.as_bytes()[1] == b':')
+        .unwrap_or(&path);
+    if !(win.len() >= 3
+        && win.as_bytes()[0].is_ascii_alphabetic()
+        && win.as_bytes()[1] == b':'
+        && matches!(win.as_bytes()[2], b'/' | b'\\'))
+    {
+        return None;
+    }
+    path::to_fernt(win, "C:\\").ok()
+}
+
 /// Starts a Zen content process with FerNT's deny-by-default filesystem and
 /// syscall policy. The kernel installs the policy before loading `/bin/winrun`
 /// and before the child executes any instruction.
@@ -50,11 +82,26 @@ fn spawn_content_candidate(
     channels: &[u64],
     suspended: bool,
 ) -> Result<u64, fernt_abi::Errno> {
-    use fernt_abi::sandbox::{PathRule, ZEN_CONTENT_PATHS, ZEN_CONTENT_SYSCALLS};
-    let rules: Vec<PathRule> = ZEN_CONTENT_PATHS
+    use fernt_abi::sandbox::{PathRule, MAX_PATH_RULES, PATH_READ, ZEN_CONTENT_PATHS, ZEN_CONTENT_SYSCALLS};
+    // Local files named on the browser's command line are opened by the
+    // content process; grant read access to those exact files only.
+    let mut extra: Vec<String> = Vec::new();
+    for arg in os_std::env::args() {
+        let Some(p) = file_url_path(&arg) else { continue };
+        if !ZEN_CONTENT_PATHS.iter().any(|&(q, _)| q == p) && !extra.contains(&p) {
+            if ZEN_CONTENT_PATHS.len() + extra.len() >= MAX_PATH_RULES as usize {
+                break;
+            }
+            extra.push(p);
+        }
+    }
+    let mut rules: Vec<PathRule> = ZEN_CONTENT_PATHS
         .iter()
         .map(|&(p, access)| PathRule { path: p.as_ptr() as u64, path_len: p.len() as u64, access })
         .collect();
+    for p in &extra {
+        rules.push(PathRule { path: p.as_ptr() as u64, path_len: p.len() as u64, access: PATH_READ });
+    }
     let flags = if suspended { fernt_abi::sandbox::SPAWN_SUSPENDED } else { 0 };
     os_sys::spawn_restricted_with_channels(path, argv, env, &rules, ZEN_CONTENT_SYSCALLS, channel, flags, channels)
 }
@@ -299,9 +346,14 @@ pub(crate) extern "win64" fn CreateProcessW(
     startup: *const u8,
     info: *mut u64,
 ) -> i32 {
-    if let Err(e) = crate::security::validate_attributes(psa).and_then(|()| crate::security::validate_attributes(tsa)) {
-        return fail(e, 0);
-    }
+    let proc_inherit = match crate::security::validate_inheritable(psa) {
+        Ok(i) => i,
+        Err(e) => return fail(e, 0),
+    };
+    let thread_inherit = match crate::security::validate_inheritable(tsa) {
+        Ok(i) => i,
+        Err(e) => return fail(e, 0),
+    };
     if flags & (DEBUG_PROCESS | DEBUG_ONLY_THIS_PROCESS) != 0 {
         if crate::VERBOSE.load(Ordering::Relaxed) {
             os_std::eprintln!("winrun: CreateProcessW unsupported creation flags {flags:#x}");
@@ -578,6 +630,12 @@ pub(crate) extern "win64" fn CreateProcessW(
     }
     let hp = objects::insert(Object::Process(p.clone()));
     let ht = objects::insert(Object::Process(p));
+    if proc_inherit {
+        objects::set_inheritable(hp, true);
+    }
+    if thread_inherit {
+        objects::set_inheritable(ht, true);
+    }
     // SAFETY: the caller's PROCESS_INFORMATION.
     unsafe {
         *info = hp;
@@ -775,6 +833,23 @@ extern "win64" fn VirtualAllocEx(h: u64, addr: u64, size: usize, kind: u32, prot
     }
 }
 
+/// VirtualAllocExNuma: FerNT has a single NUMA node (node 0).
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn VirtualAllocExNuma(
+    h: u64,
+    addr: u64,
+    zero_bits: u32,
+    size: usize,
+    kind: u32,
+    protect: u32,
+    node: u32,
+) -> u64 {
+    if node != 0 || zero_bits > 16 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    VirtualAllocEx(h, addr, size, kind, protect)
+}
+
 extern "win64" fn VirtualFreeEx(h: u64, addr: u64, size: usize, kind: u32) -> i32 {
     match local(h).and_then(|()| mem::virtual_free(addr, size, kind).map_err(status_to_win32)) {
         Ok(()) => 1,
@@ -967,6 +1042,7 @@ const JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION: u32 = 0x400;
 pub struct JobObj {
     processes: Mutex<Vec<Arc<ProcessObj>>>,
     limits: AtomicU32,
+    ui_restrictions: AtomicU32,
 }
 
 impl Drop for JobObj {
@@ -980,13 +1056,40 @@ impl Drop for JobObj {
 }
 
 pub(crate) extern "win64" fn CreateJobObjectW(sa: u64, name: *const u16) -> u64 {
-    if let Err(e) = crate::security::validate_attributes(sa) {
-        return fail(e, 0);
-    }
+    let inherit = match crate::security::validate_inheritable(sa) {
+        Ok(i) => i,
+        Err(e) => return fail(e, 0),
+    };
     if !name.is_null() {
         return fail(ERROR_NOT_SUPPORTED, 0); // named jobs
     }
-    objects::insert(Object::Job(Arc::new(JobObj { processes: Mutex::new(Vec::new()), limits: AtomicU32::new(0) })))
+    let h = objects::insert(Object::Job(Arc::new(JobObj {
+        processes: Mutex::new(Vec::new()),
+        limits: AtomicU32::new(0),
+        ui_restrictions: AtomicU32::new(0),
+    })));
+    if inherit {
+        objects::set_inheritable(h, true);
+    }
+    h
+}
+
+/// Named jobs are not created on FerNT, so no job can be opened by name.
+extern "win64" fn OpenJobObjectW(_access: u32, inherit: i32, name: *const u16) -> u64 {
+    if name.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let _ = inherit;
+    fail(ERROR_FILE_NOT_FOUND, 0)
+}
+
+extern "win64" fn OpenJobObjectA(access: u32, inherit: i32, name: *const u8) -> u64 {
+    if name.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: a NUL-terminated name.
+    let Some(w) = (unsafe { path::ansi_to_wide(name) }) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    OpenJobObjectW(access, inherit, w.as_ptr())
 }
 
 fn job(h: u64) -> Result<Arc<JobObj>, u32> {
@@ -1003,6 +1106,10 @@ extern "win64" fn AssignProcessToJobObject(h: u64, process: u64) -> i32 {
     };
     match process_of(process) {
         Ok(Some(p)) if p.child => {
+            // A process belongs to at most one job (FerNT has no nested jobs).
+            if p.jobbed.load(Ordering::SeqCst) {
+                return fail(ERROR_ACCESS_DENIED, 0);
+            }
             p.jobbed.store(true, Ordering::SeqCst);
             j.processes.lock().unwrap().push(p);
             1
@@ -1021,11 +1128,23 @@ extern "win64" fn SetInformationJobObject(h: u64, class: u32, info: *const u8, l
     };
     let need = match class {
         2 => 64,
+        4 => 4,
         9 => 144,
         _ => return fail(ERROR_NOT_SUPPORTED, 0),
     };
     if info.is_null() || len < need {
         return fail(ERROR_BAD_LENGTH, 0);
+    }
+    if class == 4 {
+        // JOBOBJECT_BASIC_UI_RESTRICTIONS: FerNT enforces none of the Win32
+        // job UI restrictions, so only an empty restriction set is accepted.
+        // SAFETY: the caller's structure of 4 bytes.
+        let restrictions = unsafe { teb::get::<u32>(info as u64, 0) };
+        if restrictions != 0 {
+            return fail(ERROR_NOT_SUPPORTED, 0);
+        }
+        j.ui_restrictions.store(0, Ordering::SeqCst);
+        return 1;
     }
     // SAFETY: the caller's structure of `need` bytes.
     let flags = unsafe { teb::get::<u32>(info as u64, 16) };
@@ -1053,6 +1172,7 @@ extern "win64" fn QueryInformationJobObject(h: u64, class: u32, info: *mut u8, l
         1 => 48,
         2 => 64,
         3 => 8 + 8 * processes.len() as u32,
+        4 => 4,
         9 => 144,
         _ => return fail(ERROR_NOT_SUPPORTED, 0),
     };
@@ -1073,6 +1193,7 @@ extern "win64" fn QueryInformationJobObject(h: u64, class: u32, info: *mut u8, l
                 teb::put(info as u64, 40, active);
             }
             2 | 9 => teb::put(info as u64, 16, j.limits.load(Ordering::SeqCst)),
+            4 => teb::put(info as u64, 0, j.ui_restrictions.load(Ordering::SeqCst)),
             _ => {
                 let fit = ((len - 8) / 8).min(processes.len() as u32);
                 teb::put(info as u64, 0, processes.len() as u32);
@@ -1120,10 +1241,84 @@ extern "win64" fn IsProcessInJob(process: u64, h: u64, result: *mut i32) -> i32 
     1
 }
 
+/// CreateProcessAsUserW in kernel32: token checks live in tokens.rs, which
+/// also exports the advapi32 entry point.
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn CreateProcessAsUserW(
+    h: u64,
+    app: *const u16,
+    cmd: *mut u16,
+    psa: u64,
+    tsa: u64,
+    inherit: i32,
+    flags: u32,
+    env: u64,
+    cwd: *const u16,
+    startup: *const u8,
+    info: *mut u64,
+) -> i32 {
+    crate::tokens::CreateProcessAsUserW(h, app, cmd, psa, tsa, inherit, flags, env, cwd, startup, info)
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn CreateProcessAsUserA(
+    h: u64,
+    app: *const u8,
+    cmd: *mut u8,
+    psa: u64,
+    tsa: u64,
+    inherit: i32,
+    flags: u32,
+    env: u64,
+    cwd: *const u8,
+    startup: *const u8,
+    info: *mut u64,
+) -> i32 {
+    // SAFETY: NULL or NUL-terminated ANSI strings from the caller.
+    let (a, c, d) = unsafe { (path::ansi_to_wide(app), path::ansi_to_wide(cmd), path::ansi_to_wide(cwd)) };
+    let mut c = c;
+    let p = |w: &Option<Vec<u16>>| w.as_ref().map_or(core::ptr::null(), |w| w.as_ptr());
+    let cp = c.as_mut().map_or(core::ptr::null_mut(), |w| w.as_mut_ptr());
+    CreateProcessAsUserW(h, p(&a), cp, psa, tsa, inherit, flags, env, p(&d), startup, info)
+}
+
+/// WinExec: the old CreateProcess wrapper; returns a value greater than 31
+/// on success (32, as Windows documents) and the Win32 error on failure.
+extern "win64" fn WinExec(cmdline: *const u8, _show: u32) -> u32 {
+    // SAFETY: NULL or a NUL-terminated ANSI command line.
+    let Some(mut line) = (unsafe { path::ansi_to_wide(cmdline) }) else {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    };
+    let mut si = [0u8; 104];
+    si[0] = 104; // STARTUPINFOW.cb
+    let mut info = [0u64; 4];
+    if CreateProcessW(
+        core::ptr::null(),
+        line.as_mut_ptr(),
+        0,
+        0,
+        0,
+        0,
+        0,
+        core::ptr::null(),
+        si.as_ptr(),
+        info.as_mut_ptr(),
+    ) == 0
+    {
+        return teb::last_error();
+    }
+    crate::kernel32::CloseHandle(info[0]);
+    crate::kernel32::CloseHandle(info[1]);
+    32
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         CreateProcessW,
         CreateProcessA,
+        CreateProcessAsUserW,
+        CreateProcessAsUserA,
+        WinExec,
         OpenProcess,
         QueryFullProcessImageNameW,
         ReadProcessMemory,
@@ -1138,11 +1333,14 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         UpdateProcThreadAttribute,
         DeleteProcThreadAttributeList,
         CreateJobObjectW,
+        OpenJobObjectW,
+        OpenJobObjectA,
         AssignProcessToJobObject,
         SetInformationJobObject,
         QueryInformationJobObject,
         TerminateJobObject,
         IsProcessInJob,
+        VirtualAllocExNuma,
     ]
 }
 

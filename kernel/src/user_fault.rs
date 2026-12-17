@@ -8,6 +8,7 @@ use crate::{
     sync::IrqSpinLock,
 };
 use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
 use core::arch::global_asm;
 use fernt_abi::{
     fault::{self, Context},
@@ -88,8 +89,12 @@ fn compat(cs: u64) -> bool {
 }
 struct Registration {
     entry: u64,
-    active: BTreeMap<u64, Pending>,
+    /// Pending fault frames per thread, newest last: handlers may raise
+    /// Windows exceptions nested inside another handler.
+    active: BTreeMap<u64, Vec<Pending>>,
 }
+
+const MAX_NESTED_FAULTS: usize = 16;
 static REG: IrqSpinLock<BTreeMap<u64, Registration>> = IrqSpinLock::new(BTreeMap::new());
 
 global_asm!(
@@ -188,17 +193,18 @@ pub fn deliver(f: &mut TrapFrame) -> bool {
         crate::kprintln!("user fault: thread {tid} faulted at rip {:#x} with no fault handler registered", f.rip);
         return false;
     };
-    if r.entry == 0 || r.active.contains_key(&tid) {
-        // A fault while this thread's previous one is still being handled
-        // ends the process: say where both happened.
-        let first = r.active.get(&tid).map(|p| p.frame.rip);
+    if r.entry == 0 {
         drop(registry);
-        match first {
-            Some(first) => report_nested(tid, first, f),
-            None => {
-                crate::kprintln!("user fault: thread {tid} faulted at rip {:#x} with no fault handler entry", f.rip)
-            }
-        }
+        crate::kprintln!("user fault: thread {tid} faulted at rip {:#x} with no fault handler entry", f.rip);
+        return false;
+    }
+    let depth = r.active.get(&tid).map_or(0, |stack| stack.len());
+    if depth >= MAX_NESTED_FAULTS {
+        // A fault while this thread's previous ones are still being handled
+        // ends the process: say where both happened.
+        let first = r.active.get(&tid).and_then(|stack| stack.last()).map(|p| p.frame.rip);
+        drop(registry);
+        report_nested(tid, first.unwrap_or(f.rip), f);
         return false;
     }
     let mut c = from_frame(f);
@@ -243,7 +249,11 @@ pub fn deliver(f: &mut TrapFrame) -> bool {
         return false;
     }
     let fs32 = if compat { sched::current_fs32_base() } else { 0 };
-    r.active.insert(tid, Pending { frame: *f, mxcsr_mask: if mask == 0 { 0xffbf } else { mask }, fs32 });
+    r.active.entry(tid).or_default().push(Pending {
+        frame: *f,
+        mxcsr_mask: if mask == 0 { 0xffbf } else { mask },
+        fs32,
+    });
     f.rip = r.entry;
     f.rdi = addr;
     f.rsp = stack;
@@ -285,12 +295,19 @@ pub fn resume(addr: u64) -> Result<u64, Errno> {
     let outcome = (|| {
         let mut registry = REG.lock();
         let r = registry.get_mut(&pid).ok_or(Errno::InvalidArgument)?;
-        let pending = r.active.get(&tid).ok_or(Errno::InvalidArgument)?;
         let mxcsr = u32::from_le_bytes(c.fx[24..28].try_into().unwrap());
-        if mxcsr & !pending.mxcsr_mask != 0 {
-            return Err(Errno::InvalidArgument);
+        let (pending, empty) = {
+            let stack = r.active.get_mut(&tid).ok_or(Errno::InvalidArgument)?;
+            let top = stack.last().ok_or(Errno::InvalidArgument)?;
+            if mxcsr & !top.mxcsr_mask != 0 {
+                return Err(Errno::InvalidArgument);
+            }
+            let pending = stack.pop().unwrap();
+            (pending, stack.is_empty())
+        };
+        if empty {
+            r.active.remove(&tid);
         }
-        let pending = r.active.remove(&tid).unwrap();
         Ok((pending.frame, pending.fs32))
     })();
     let (mut f, fs32) = match outcome {

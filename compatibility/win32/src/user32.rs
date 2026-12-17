@@ -36,6 +36,8 @@ pub(crate) mod dialogs;
 mod extra;
 mod gdi;
 mod keyboard;
+mod more;
+mod palette;
 pub(crate) use gdi::GetObjectW32;
 use gdi::{Bitmap, GdiPath, Region, Xform};
 
@@ -189,6 +191,13 @@ struct Win {
     /// Place in the Z order among this process's windows: higher is nearer
     /// the top (see `raise`).
     z: u64,
+    /// Scroll positions for SB_HORZ, SB_VERT and SB_CTL.
+    scroll_pos: [i32; 3],
+    /// Scroll ranges, pages and visibility for the same three bars.
+    scroll_min: [i32; 3],
+    scroll_max: [i32; 3],
+    scroll_page: [u32; 3],
+    scroll_show: [bool; 3],
 }
 
 impl Win {
@@ -367,6 +376,10 @@ struct Dc {
     miter: f32,
     saved: Vec<Dc>,
     path: GdiPath,
+    /// Selected palette handle (0: default system palette).
+    palette: u64,
+    /// SetLayout flags (LAYOUT_RTL and friends).
+    layout: u32,
 }
 
 struct Gui {
@@ -387,6 +400,8 @@ struct Gui {
     /// Characters of key presses waiting for TranslateMessage (vk, char).
     chars: VecDeque<(u32, char)>,
     gdi: BTreeMap<u64, Gdi>,
+    /// Logical palettes created by CreatePalette: handle -> entries.
+    palettes: BTreeMap<u64, Vec<[u8; 4]>>,
     dcs: BTreeMap<u64, Dc>,
     bitmaps: BTreeMap<u64, Bitmap>,
     image_lists: BTreeMap<u64, ImageList>,
@@ -496,6 +511,7 @@ fn with<R>(f: impl FnOnce(&mut Gui) -> R) -> R {
             focus: 0,
             chars: VecDeque::new(),
             gdi,
+            palettes: BTreeMap::new(),
             dcs: BTreeMap::new(),
             bitmaps: BTreeMap::new(),
             image_lists: BTreeMap::new(),
@@ -1776,6 +1792,11 @@ fn create_window(
                 props: BTreeMap::new(),
                 menu: if style & WS_CHILD == 0 && g.menus.contains_key(&menu) { menu } else { 0 },
                 z: next_z(),
+                scroll_pos: [0; 3],
+                scroll_min: [0; 3],
+                scroll_max: [0; 3],
+                scroll_page: [0; 3],
+                scroll_show: [true; 3],
             },
         );
         Ok(hwnd)
@@ -2602,6 +2623,153 @@ extern "win64" fn SetWindowLongA(hwnd: u64, idx: i32, v: i32) -> i32 {
 /// `size` pixels; 0 when the data is no icon.
 pub(crate) fn icon_from_resource(data: &[u8], size: u32) -> u64 {
     client::icon_from_resource(data, size)
+}
+
+fn icon_u16(data: &[u8], at: usize) -> Option<u32> {
+    data.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as u32)
+}
+
+fn icon_u32(data: &[u8], at: usize) -> Option<u32> {
+    data.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+fn ico_entry_count(data: &[u8]) -> Option<usize> {
+    if icon_u16(data, 0)? != 0 || icon_u16(data, 2)? != 1 {
+        return None;
+    }
+    let count = icon_u16(data, 4)? as usize;
+    (count > 0 && data.len() >= 6 + 16 * count).then_some(count)
+}
+
+/// Whether `data` is a .ico file (one logical icon, possibly several images).
+pub(crate) fn ico_count(data: &[u8]) -> u32 {
+    if ico_entry_count(data).is_some() {
+        1
+    } else {
+        0
+    }
+}
+
+/// A HICON from a .ico file, choosing the entry closest to `size` pixels.
+/// Returns 0 for malformed data or an image format FerNT cannot decode.
+pub(crate) fn icon_from_ico(data: &[u8], size: u32) -> u64 {
+    let Some(count) = ico_entry_count(data) else { return 0 };
+    let target = size.clamp(1, 256);
+    let mut candidates: Vec<(u32, usize, usize)> = Vec::new();
+    for i in 0..count {
+        let entry = 6 + i * 16;
+        let w = match data.get(entry).copied() {
+            Some(0) | None => 256,
+            Some(v) => v as u32,
+        };
+        let h = match data.get(entry + 1).copied() {
+            Some(0) | None => 256,
+            Some(v) => v as u32,
+        };
+        let bpp = icon_u16(data, entry + 6).unwrap_or(0);
+        let bytes = icon_u32(data, entry + 8).unwrap_or(0) as usize;
+        let offset = icon_u32(data, entry + 12).unwrap_or(0) as usize;
+        let Some(end) = offset.checked_add(bytes) else { continue };
+        if bytes == 0 || end > data.len() {
+            continue;
+        }
+        let score = (w.abs_diff(target) + h.abs_diff(target)) * 64 + 32 - bpp.min(32);
+        candidates.push((score, offset, bytes));
+    }
+    candidates.sort_unstable_by_key(|c| c.0);
+    for (_, offset, bytes) in candidates {
+        let Some(image) = data.get(offset..offset + bytes) else { continue };
+        let h = icon_from_resource(image, size);
+        if h != 0 {
+            return h;
+        }
+    }
+    0
+}
+
+fn pe_icon_groups(data: &[u8]) -> Vec<u16> {
+    let Ok(pe) = fernt_pe::PeFile::parse_any(data) else { return Vec::new() };
+    (1..=4096u16).filter(|&id| pe.resource(14, Some(id), None).ok().flatten().is_some()).collect()
+}
+
+/// A HICON from one of a PE file's RT_GROUP_ICON resources: `index` >= 0 is
+/// the zero-based group position, a negative index names resource id -index.
+fn icon_from_pe(data: &[u8], index: i32, size: u32) -> u64 {
+    let Ok(pe) = fernt_pe::PeFile::parse_any(data) else { return 0 };
+    let group_id = if index < 0 {
+        let Some(id) = index.checked_neg().and_then(|v| u16::try_from(v).ok()) else { return 0 };
+        if id == 0 || pe.resource(14, Some(id), None).ok().flatten().is_none() {
+            return 0;
+        }
+        id
+    } else {
+        let mut seen = 0i32;
+        let mut found = None;
+        for id in 1..=4096u16 {
+            if pe.resource(14, Some(id), None).ok().flatten().is_some() {
+                if seen == index {
+                    found = Some(id);
+                    break;
+                }
+                seen += 1;
+            }
+        }
+        let Some(id) = found else { return 0 };
+        id
+    };
+    let Ok(Some(group)) = pe.resource(14, Some(group_id), None) else { return 0 };
+    let Some(count) = icon_u16(group, 4).map(|n| n as usize) else { return 0 };
+    if group.len() < 6 + 14 * count {
+        return 0;
+    }
+    let target = size.clamp(1, 256);
+    let mut best: Option<(u32, u16)> = None;
+    for i in 0..count {
+        let entry = 6 + 14 * i;
+        let w = match group.get(entry).copied() {
+            Some(0) | None => 256,
+            Some(v) => v as u32,
+        };
+        let h = match group.get(entry + 1).copied() {
+            Some(0) | None => 256,
+            Some(v) => v as u32,
+        };
+        let bpp = icon_u16(group, entry + 6).unwrap_or(0);
+        let Some(icon_id) = group.get(entry + 12..entry + 14) else { return 0 };
+        let icon_id = u16::from_le_bytes([icon_id[0], icon_id[1]]);
+        let score = (w.abs_diff(target) + h.abs_diff(target)) * 64 + 32 - bpp.min(32);
+        if best.is_none_or(|(s, _)| score < s) {
+            best = Some((score, icon_id));
+        }
+    }
+    let Some((_, icon_id)) = best else { return 0 };
+    let Ok(Some(image)) = pe.resource(3, Some(icon_id), None) else { return 0 };
+    icon_from_resource(image, size)
+}
+
+fn read_icon_file(win: &str) -> Option<Vec<u8>> {
+    let (p, true) = crate::kernel32::locate(win).ok()? else { return None };
+    os_std::fs::read(&p).ok()
+}
+
+/// The number of icons a file offers to ExtractIcon: one for a .ico file,
+/// the RT_GROUP_ICON count for a PE, zero otherwise.
+pub(crate) fn icon_count_file(win: &str) -> u32 {
+    let Some(data) = read_icon_file(win) else { return 0 };
+    if ico_count(&data) > 0 {
+        return 1;
+    }
+    pe_icon_groups(&data).len() as u32
+}
+
+/// A HICON from a .ico file or a PE image's icon groups. `index` has the
+/// ExtractIcon semantics; .ico files represent one icon at index 0.
+pub(crate) fn icon_from_file(win: &str, index: i32, size: u32) -> u64 {
+    let Some(data) = read_icon_file(win) else { return 0 };
+    if ico_count(&data) > 0 {
+        return if index == 0 { icon_from_ico(&data, size) } else { 0 };
+    }
+    icon_from_pe(&data, index, size)
 }
 
 /// DragAcceptFiles (shell32): sets or clears WS_EX_ACCEPTFILES.
@@ -4779,6 +4947,52 @@ pub(crate) fn stock_icon(kind: u32, size: u32) -> u64 {
                         0
                     }
                 }
+                4 => {
+                    if inside(fx, fy, 4, 5, 28, 27) {
+                        if inside(fx, fy, 4, 5, 28, 10) {
+                            0xFF2A5DB0
+                        } else if inside(fx, fy, 6, 11, 26, 25) {
+                            if inside(fx, fy, 9, 14, 11, 16)
+                                || inside(fx, fy, 11, 16, 13, 18)
+                                || inside(fx, fy, 13, 18, 15, 20)
+                                || inside(fx, fy, 11, 20, 13, 22)
+                                || inside(fx, fy, 9, 22, 11, 24)
+                                || inside(fx, fy, 16, 21, 24, 23)
+                            {
+                                0xFF2E6BC4
+                            } else {
+                                0xFFE8EEF8
+                            }
+                        } else {
+                            0xFF2A5DB0
+                        }
+                    } else {
+                        0
+                    }
+                }
+                5 => {
+                    if inside(fx, fy, 6, 3, 24, 28) {
+                        if fx >= 18 && fy < 9 {
+                            0xFFD0D5DB
+                        } else if fx == 6 || fx == 23 || fy == 3 || fy == 27 {
+                            0xFF8A93A0
+                        } else {
+                            0xFFFFFFFF
+                        }
+                    } else if inside(fx, fy, 17, 17, 30, 30) {
+                        if inside(fx, fy, 19, 19, 28, 28) {
+                            if (fx as i32 - 23).abs() <= 1 && (fy as i32 - 23).abs() <= 1 {
+                                0xFFFFFFFF
+                            } else {
+                                0xFF3B7DDD
+                            }
+                        } else {
+                            0
+                        }
+                    } else {
+                        0
+                    }
+                }
                 _ => {
                     let (dx, dy) = (fx as i32 - 16, fy as i32 - 16);
                     if dx * dx + dy * dy <= 13 * 13 {
@@ -4950,6 +5164,38 @@ fn load_bitmap(inst: u64, name: u64, flags: u32) -> u64 {
     }
 }
 
+/// An icon from a loaded module's RT_GROUP_ICON resource (numeric name).
+fn icon_from_module_group(inst: u64, name: u64, size: u32) -> Option<u64> {
+    let group = crate::loader::numeric_resource(inst, 14, name).ok()?;
+    let count = icon_u16(&group, 4)? as usize;
+    if group.len() < 6 + 14 * count {
+        return None;
+    }
+    let target = size.clamp(1, 256);
+    let mut best: Option<(u32, u16)> = None;
+    for i in 0..count {
+        let entry = 6 + 14 * i;
+        let w = match group.get(entry).copied() {
+            Some(0) | None => 256,
+            Some(v) => v as u32,
+        };
+        let h = match group.get(entry + 1).copied() {
+            Some(0) | None => 256,
+            Some(v) => v as u32,
+        };
+        let bpp = icon_u16(&group, entry + 6).unwrap_or(0);
+        let icon_id = u16::from_le_bytes([*group.get(entry + 12)?, *group.get(entry + 13)?]);
+        let score = (w.abs_diff(target) + h.abs_diff(target)) * 64 + 32 - bpp.min(32);
+        if best.is_none_or(|(s, _)| score < s) {
+            best = Some((score, icon_id));
+        }
+    }
+    let (_, icon_id) = best?;
+    let data = crate::loader::numeric_resource(inst, 3, icon_id as u64).ok()?;
+    let h = icon_from_resource(&data, size);
+    (h != 0).then_some(h)
+}
+
 extern "win64" fn LoadImageW(inst: u64, name: u64, kind: u32, w: i32, h: i32, flags: u32) -> u64 {
     if kind == IMAGE_BITMAP {
         let bitmap = load_bitmap(inst, name, flags);
@@ -4963,8 +5209,36 @@ extern "win64" fn LoadImageW(inst: u64, name: u64, kind: u32, w: i32, h: i32, fl
         }
         return bitmap;
     }
-    if inst == 0 && name < 0x10000 && flags & LR_LOADFROMFILE == 0 && matches!(kind, IMAGE_ICON | IMAGE_CURSOR) {
-        return LoadCursorA(0, name);
+    if kind == IMAGE_ICON {
+        let size = if w > 0 {
+            w as u32
+        } else if h > 0 {
+            h as u32
+        } else {
+            32
+        };
+        if flags & LR_LOADFROMFILE != 0 {
+            let Some(file) = wide(name as *const u16) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+            let hicon = icon_from_file(&file, 0, size);
+            if hicon != 0 {
+                return hicon;
+            }
+            let missing = crate::kernel32::locate(&file).map_or(true, |(_, exists)| !exists);
+            return fail(if missing { ERROR_FILE_NOT_FOUND } else { ERROR_INVALID_PARAMETER }, 0);
+        }
+        if inst == 0 && name < 0x10000 {
+            return LoadCursorA(0, name);
+        }
+        if let Some(hicon) = icon_from_module_group(inst, name, size) {
+            return hicon;
+        }
+        return fail(ERROR_RESOURCE_NAME_NOT_FOUND, 0);
+    }
+    if kind == IMAGE_CURSOR {
+        if inst == 0 && name < 0x10000 && flags & LR_LOADFROMFILE == 0 {
+            return LoadCursorA(0, name);
+        }
+        return fail(ERROR_RESOURCE_NAME_NOT_FOUND, 0);
     }
     fail(ERROR_RESOURCE_NAME_NOT_FOUND, 0)
 }
@@ -4978,11 +5252,17 @@ extern "win64" fn LoadCursorW(inst: u64, id: u64) -> u64 {
 }
 
 extern "win64" fn LoadIconA(inst: u64, id: u64) -> u64 {
+    // System icon ordinals (IDI_APPLICATION and up) are never resources.
+    if !(inst == 0 && id >= 0x8000) {
+        if let Some(hicon) = icon_from_module_group(inst, id, 32) {
+            return hicon;
+        }
+    }
     LoadCursorA(inst, id)
 }
 
 extern "win64" fn LoadIconW(inst: u64, id: u64) -> u64 {
-    LoadCursorA(inst, id)
+    LoadIconA(inst, id)
 }
 
 /// SetCursor: returns the previous cursor (GetCursor reads the current).
@@ -5084,6 +5364,8 @@ fn new_dc(g: &mut Gui, hwnd: u64, paint: Rect) -> u64 {
             miter: 10.0,
             saved: Vec::new(),
             path: GdiPath::default(),
+            palette: 0,
+            layout: 0,
         },
     );
     h
@@ -5383,14 +5665,8 @@ extern "win64" fn DrawFocusRect(dc: u64, r: *const i32) -> Bool {
     .map_or(FALSE, |_| TRUE)
 }
 
-/// Keyboard navigation (TAB, arrows, mnemonics) of dialog boxes is not
-/// implemented: no message is consumed, so the caller dispatches every
-/// message itself. Only the window handle is validated.
 extern "win64" fn IsDialogMessageW(dialog: u64, msg: *const u8) -> Bool {
-    if msg.is_null() || with(|g| !g.windows.contains_key(&dialog)) {
-        return fail(ERROR_INVALID_WINDOW_HANDLE, FALSE);
-    }
-    FALSE
+    more::is_dialog_message_w(dialog, msg)
 }
 
 // ---- fonts and text -----------------------------------------------------------------
@@ -5809,7 +6085,8 @@ extern "win64" fn DeleteObject(obj: u64) -> Bool {
             g.recycle_bitmap_storage(b.into_storage());
         }
         g.regions.remove(&obj);
-        g.gdi.remove(&obj).is_some()
+        let palette = g.palettes.remove(&obj).is_some();
+        g.gdi.remove(&obj).is_some() || palette
     }) as Bool
 }
 
@@ -7229,8 +7506,8 @@ extern "win64" fn FindWindowW(class: *const u16, title: *const u16) -> u64 {
     })
 }
 
-extern "win64" fn FindWindowExW(_parent: u64, _after: u64, class: *const u16, title: *const u16) -> u64 {
-    FindWindowW(class, title)
+extern "win64" fn FindWindowExW(parent: u64, after: u64, class: *const u16, title: *const u16) -> u64 {
+    more::find_window_ex_w(parent, after, class, title)
 }
 
 // ---- displays ----------------------------------------------------------------------------
@@ -8217,6 +8494,57 @@ extern "win64" fn GetMenu(wnd: u64) -> u64 {
     })
 }
 
+const OBJID_MENU: i32 = -3;
+const OBJID_SYSMENU: i32 = -16;
+
+/// GetMenuBarInfo: reports a window's menu handle and its menu bar
+/// rectangle (the top strip of the window in screen coordinates).
+extern "win64" fn GetMenuBarInfo(hwnd: u64, id_object: i32, id_item: i32, mbi: *mut u8) -> Bool {
+    if mbi.is_null() || id_item < 0 {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    let p = mbi as u64;
+    // SAFETY: the caller's MENUBARINFO cbSize.
+    let cb = unsafe { teb::get::<u32>(p, 0) };
+    if cb < 44 {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    let info = with(|g| {
+        let Some(w) = g.windows.get(&hwnd) else {
+            return Err(ERROR_INVALID_WINDOW_HANDLE);
+        };
+        let menu = match id_object {
+            OBJID_MENU => w.menu,
+            OBJID_SYSMENU | -1 => w.system_menu,
+            _ => return Err(ERROR_INVALID_PARAMETER),
+        };
+        if id_item > 0 {
+            let count = g.menus.get(&menu).map_or(0, |m| m.items.len());
+            if id_item as usize > count {
+                return Err(ERROR_INVALID_PARAMETER);
+            }
+        }
+        let (x, y) = screen_origin(&g.windows, hwnd).unwrap_or(w.pos);
+        Ok((menu, w.size.0 as i32, w.size.1 as i32, x, y))
+    });
+    let (menu, width, _height, x, y) = match info {
+        Ok(v) => v,
+        Err(e) => return fail(e, FALSE),
+    };
+    let bar_h = if menu != 0 { 20 } else { 0 };
+    // SAFETY: the caller's MENUBARINFO (cbSize >= 44 bytes).
+    unsafe {
+        teb::put(p, 4, x);
+        teb::put(p, 8, y);
+        teb::put(p, 12, x.saturating_add(width));
+        teb::put(p, 16, y.saturating_add(bar_h));
+        teb::put(p, 24, menu);
+        teb::put(p, 32, 0u64); // no submenu window in the menu model
+        teb::put(p, 40, 0u32);
+    }
+    TRUE
+}
+
 /// Assigns a menu bar (NULL removes it). A child window cannot have one.
 extern "win64" fn SetMenu(wnd: u64, menu: u64) -> Bool {
     with(|g| {
@@ -8901,6 +9229,45 @@ extern "win64" fn CharNextW(p: *const u16) -> *const u16 {
     }
 }
 
+/// CharNextExA: advances past one character in the given ANSI code page.
+/// UTF-8 (and GB18030) sequences use their lead byte; DBCS code pages use
+/// two bytes for a lead byte; other code pages are single-byte.
+extern "win64" fn CharNextExA(code_page: u16, p: *const u8, _flags: u32) -> *const u8 {
+    if p.is_null() {
+        return p;
+    }
+    // SAFETY: a NUL-terminated ANSI string.
+    let b = unsafe { *p };
+    if b == 0 {
+        return p;
+    }
+    let step = if code_page == 65001 || code_page == 54936 {
+        if b < 0x80 {
+            1
+        } else if b & 0xE0 == 0xC0 {
+            2
+        } else if b & 0xF0 == 0xE0 {
+            3
+        } else if b & 0xF8 == 0xF0 {
+            4
+        } else {
+            1
+        }
+    } else if matches!(code_page, 932 | 936 | 949 | 950 | 1361) && (0x81..=0xFE).contains(&b) {
+        2
+    } else {
+        1
+    };
+    for i in 1..step {
+        // Do not run past the terminator on a truncated sequence.
+        // SAFETY: i < step <= 4 and the string is NUL-terminated.
+        if unsafe { *p.add(i) } == 0 {
+            return unsafe { p.add(i) };
+        }
+    }
+    unsafe { p.add(step) }
+}
+
 extern "win64" fn IsGUIThread(_convert: Bool) -> Bool {
     TRUE // winrun's threads are user-interface threads
 }
@@ -9390,6 +9757,44 @@ extern "win64" fn EnumDisplayMonitors(_dc: u64, _clip: *const u8, proc_: u64, da
     TRUE
 }
 
+extern "win64" fn SetScrollPos(hwnd: u64, bar: i32, pos: i32, redraw: i32) -> i32 {
+    if !(0..=2).contains(&bar) {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let old = with(|g| {
+        let Some(w) = g.windows.get_mut(&hwnd) else { return fail(ERROR_INVALID_WINDOW_HANDLE, 0) };
+        core::mem::replace(&mut w.scroll_pos[bar as usize], pos)
+    });
+    if redraw != 0 && with(|g| g.windows.contains_key(&hwnd)) {
+        InvalidateRect(hwnd, core::ptr::null(), FALSE);
+    }
+    old
+}
+
+extern "win64" fn GetScrollPos(hwnd: u64, bar: i32) -> i32 {
+    if !(0..=2).contains(&bar) {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    with(|g| {
+        let Some(w) = g.windows.get(&hwnd) else { return fail(ERROR_INVALID_WINDOW_HANDLE, 0) };
+        w.scroll_pos[bar as usize]
+    })
+}
+
+extern "win64" fn SetLayout(dc: u64, layout: u32) -> u32 {
+    if layout & !0xF != 0 {
+        return 0xffff_ffff;
+    }
+    with(|g| {
+        let Some(d) = g.dcs.get_mut(&dc) else { return 0xffff_ffff };
+        core::mem::replace(&mut d.layout, layout)
+    })
+}
+
+extern "win64" fn GetLayout(dc: u64) -> u32 {
+    with(|g| g.dcs.get(&dc).map_or(0xffff_ffff, |d| d.layout))
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         RegisterClassA,
@@ -9424,6 +9829,8 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         SendDlgItemMessageA,
         GetDlgCtrlID,
         SetWindowRgn,
+        SetScrollPos,
+        GetScrollPos,
         CheckDlgButton,
         CreateDialogParamW,
         DialogBoxParamW,
@@ -9618,6 +10025,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         AnimateWindow,
         FlashWindowEx,
         GetMenu,
+        GetMenuBarInfo,
         CreatePopupMenu,
         AppendMenuW,
         CreateMenu,
@@ -9635,6 +10043,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         CharPrevW,
         CharNextA,
         CharNextW,
+        CharNextExA,
         IsGUIThread,
         GetGUIThreadInfo,
         SetSysColors,
@@ -9703,6 +10112,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
     .chain(client::exports())
     .chain(extra::exports())
     .chain(cefui::exports())
+    .chain(more::exports())
     .collect()
 }
 
@@ -9803,11 +10213,14 @@ pub fn gdi_exports() -> Vec<(&'static str, u64)> {
         StartPage,
         EndPage,
         AbortDoc,
+        SetLayout,
+        GetLayout,
     ]
     .into_iter()
     .chain(gdi::exports())
     .chain(gdi::client_exports())
     .chain(gdi::blend_exports())
     .chain(cefui::gdi_exports())
+    .chain(palette::exports())
     .collect()
 }

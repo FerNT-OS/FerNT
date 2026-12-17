@@ -169,6 +169,10 @@ extern "win64" fn _crt_atexit(f: u64) -> i32 {
     _register_onexit_function(table_ptr(false), f)
 }
 
+pub(crate) fn register_onexit(f: u64) -> i32 {
+    _crt_atexit(f)
+}
+
 extern "win64" fn _crt_at_quick_exit(f: u64) -> i32 {
     _register_onexit_function(table_ptr(true), f)
 }
@@ -377,6 +381,11 @@ fn exception_signal(code: u32) -> Option<i32> {
         0xC000_008D..=0xC000_0093 | 0xC000_02B4 | 0xC000_02B5 => SIGFPE,
         _ => return None,
     })
+}
+
+/// The signal filter shared with the legacy msvcrt `_XcptFilter` entry point.
+pub(crate) fn xcpt_filter(code: u32, ptrs: u64) -> i32 {
+    _seh_filter_exe(code, ptrs)
 }
 
 /// The C signal view of a structured exception: a program's SIGSEGV,
@@ -1000,6 +1009,96 @@ extern "win64" fn _endthreadex(code: u32) -> ! {
     crate::loader::exit_thread(code)
 }
 
+// ---- additional startup/runtime helpers ----------------------------------------------
+
+static PURECALL_HANDLER: AtomicU64 = AtomicU64::new(0);
+
+extern "win64" fn _get_purecall_handler() -> u64 {
+    PURECALL_HANDLER.load(Ordering::SeqCst)
+}
+
+extern "win64" fn _set_purecall_handler(h: u64) -> u64 {
+    PURECALL_HANDLER.swap(h, Ordering::SeqCst)
+}
+
+extern "win64" fn _purecall() -> i32 {
+    let h = PURECALL_HANDLER.load(Ordering::SeqCst);
+    if h != 0 {
+        // SAFETY: handler installed by the program.
+        let f: Pvfv = unsafe { core::mem::transmute(h as usize) };
+        f();
+    }
+    abort();
+}
+
+static SE_TRANSLATOR: AtomicU64 = AtomicU64::new(0);
+
+extern "win64" fn _set_se_translator(f: u64) -> u64 {
+    SE_TRANSLATOR.swap(f, Ordering::SeqCst)
+}
+
+extern "win64" fn _seterrormode(mode: i32) {
+    let _ = _set_error_mode(mode);
+}
+
+extern "win64" fn _resetstkoflw() -> i32 {
+    1
+}
+
+static UNEXPECTED_HANDLER: AtomicU64 = AtomicU64::new(0);
+
+extern "win64" fn set_unexpected(f: u64) -> u64 {
+    UNEXPECTED_HANDLER.swap(f, Ordering::SeqCst)
+}
+
+extern "win64" fn _get_unexpected() -> u64 {
+    UNEXPECTED_HANDLER.load(Ordering::SeqCst)
+}
+
+extern "win64" fn unexpected() -> ! {
+    let h = UNEXPECTED_HANDLER.load(Ordering::SeqCst);
+    if h != 0 {
+        // SAFETY: handler installed by the program.
+        let f: Pvfv = unsafe { core::mem::transmute(h as usize) };
+        f();
+    }
+    terminate()
+}
+
+struct Begin {
+    func: u64,
+    arg: u64,
+}
+
+extern "win64" fn begin_thread_proc(param: u64) -> u32 {
+    // SAFETY: the box made by _beginthread for this thread.
+    let Begin { func, arg } = *unsafe { Box::from_raw(param as *mut Begin) };
+    // SAFETY: the program's void (__stdcall *)(void *).
+    let f: extern "win64" fn(u64) = unsafe { core::mem::transmute(func as usize) };
+    f(arg);
+    0
+}
+
+extern "win64" fn _beginthread(func: u64, stack: u32, arg: u64) -> u64 {
+    if func == 0 {
+        set_errno(EINVAL);
+        invalid_parameter();
+        return u64::MAX;
+    }
+    let p = Box::into_raw(Box::new(Begin { func, arg })) as u64;
+    let h = _beginthreadex(0, stack, begin_thread_proc as *const () as u64, p, 0, core::ptr::null_mut());
+    if h == 0 {
+        // SAFETY: the thread never started; the box is still ours.
+        drop(unsafe { Box::from_raw(p as *mut Begin) });
+        return u64::MAX;
+    }
+    h
+}
+
+extern "win64" fn _endthread() {
+    _endthreadex(0)
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     let mut v = export_table![
         _initterm,
@@ -1059,6 +1158,17 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         _get_initial_wide_environment,
         _beginthreadex,
         _endthreadex,
+        _get_purecall_handler,
+        _set_purecall_handler,
+        _purecall,
+        _set_se_translator,
+        _seterrormode,
+        _resetstkoflw,
+        set_unexpected,
+        _get_unexpected,
+        unexpected,
+        _beginthread,
+        _endthread,
     ];
     v.push(("_Exit", _exit as *const () as u64));
     v

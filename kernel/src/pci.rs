@@ -84,10 +84,16 @@ impl Address {
     }
 
     pub fn write16(&self, offset: u8, value: u16) {
+        let _g = CONFIG.lock();
         let shift = (offset & 2) * 8;
-        let old = self.read32(offset);
-        let new = (old & !(0xFFFF << shift)) | (value as u32) << shift;
-        self.write32(offset, new);
+        // SAFETY: as in `read32`; the read-modify-write holds the lock so
+        // another function's write cannot slip between the two accesses.
+        unsafe {
+            cpu::outl(CONFIG_ADDRESS, self.cf8(offset));
+            let old = cpu::inl(CONFIG_DATA);
+            let new = (old & !(0xFFFF << shift)) | (value as u32) << shift;
+            cpu::outl(CONFIG_DATA, new);
+        }
     }
 }
 

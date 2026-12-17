@@ -17,6 +17,7 @@ const S_OK: u32 = 0;
 const E_POINTER: u32 = 0x8000_4003;
 const E_FAIL: u32 = 0x8000_4005;
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ShaderOp {
     Solid(u8, u8, u8, u8),
@@ -355,7 +356,7 @@ static GENERIC_VTBL: [Vptr; 24] = [
     Vptr(stub_ok as *const ()),
 ];
 
-static D2D_FACTORY_VTBL: [Vptr; 16] = [
+static D2D_FACTORY_VTBL: [Vptr; 17] = [
     Vptr(com_qi as *const ()),
     Vptr(com_addref as *const ()),
     Vptr(com_release as *const ()),
@@ -371,6 +372,7 @@ static D2D_FACTORY_VTBL: [Vptr; 16] = [
     Vptr(stub_ok as *const ()),
     Vptr(stub_ok as *const ()),
     Vptr(d2d1_create_hwnd_rt as *const ()),
+    Vptr(stub_ok as *const ()),
     Vptr(stub_ok as *const ()),
 ];
 
@@ -438,20 +440,55 @@ fn new_com_obj_with_fb(hwnd: u64, w: u32, h: u32, vtbl: *const Vptr) -> u64 {
 
 // ---- DXGI ---------------------------------------------------------------------------------------
 
-extern "win64" fn CreateDXGIFactory1(_riid: *const u8, out: *mut u64) -> u32 {
-    if out.is_null() {
-        return E_POINTER;
+extern "win64" fn CreateDXGIFactory(riid: *const crate::dxgi::Guid, out: *mut u64) -> u32 {
+    crate::dxgi::create_factory(riid, out)
+}
+
+extern "win64" fn CreateDXGIFactory1(riid: *const crate::dxgi::Guid, out: *mut u64) -> u32 {
+    crate::dxgi::create_factory1(riid, out)
+}
+
+extern "win64" fn CreateDXGIFactory2(flags: u32, riid: *const crate::dxgi::Guid, out: *mut u64) -> u32 {
+    crate::dxgi::create_factory2(flags, riid, out)
+}
+
+/// Framebuffer storage shared with the DXGI swap-chain objects in dxgi.rs.
+pub(crate) fn dxgi_attach_framebuffer(id: u64, hwnd: u64, w: u32, h: u32) {
+    FRAMEBUFFERS.lock().unwrap().insert(id, Framebuffer::new(hwnd, w, h));
+}
+
+pub(crate) fn dxgi_present_framebuffer(id: u64) {
+    if let Some(fb) = FRAMEBUFFERS.lock().unwrap().get(&id) {
+        fb.present();
     }
-    unsafe { *out = new_com_obj_with_fb(0, 0, 0, GENERIC_VTBL.as_ptr()) };
-    S_OK
 }
 
-extern "win64" fn CreateDXGIFactory(riid: *const u8, out: *mut u64) -> u32 {
-    CreateDXGIFactory1(riid, out)
+pub(crate) fn dxgi_resize_framebuffer(id: u64, w: u32, h: u32) {
+    let mut map = FRAMEBUFFERS.lock().unwrap();
+    if let Some(fb) = map.get_mut(&id) {
+        *fb = Framebuffer::new(fb.hwnd, w.max(1), h.max(1));
+    }
 }
 
-extern "win64" fn CreateDXGIFactory2(_flags: u32, riid: *const u8, out: *mut u64) -> u32 {
-    CreateDXGIFactory1(riid, out)
+pub(crate) fn dxgi_detach_framebuffer(id: u64) {
+    FRAMEBUFFERS.lock().unwrap().remove(&id);
+}
+
+/// Copies BGRA software surface pixels (top row first) into the framebuffer
+/// of a swap chain; used by IDXGISurface::Unmap.
+pub(crate) fn dxgi_commit_surface(id: u64, w: u32, h: u32, bgra: &[u8]) {
+    let mut map = FRAMEBUFFERS.lock().unwrap();
+    let Some(fb) = map.get_mut(&id) else { return };
+    if fb.w != w || fb.h != h || bgra.len() < (w as usize * h as usize * 4) {
+        return;
+    }
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let at = (y * w as usize + x) * 4;
+            let (b, g, r) = (bgra[at], bgra[at + 1], bgra[at + 2]);
+            fb.pixels[y * w as usize + x] = fernt_gfx::rgb(r, g, b);
+        }
+    }
 }
 
 // ---- D3D11 --------------------------------------------------------------------------------------
@@ -496,13 +533,11 @@ extern "win64" fn D3D11CreateDeviceAndSwapChain(
     level: *mut u32,
     context: *mut u64,
 ) -> u32 {
-    let (w, h, hwnd) = if desc.is_null() {
-        (640, 480, 0)
-    } else {
-        unsafe { (*(desc as *const u32), *(desc.add(4) as *const u32), *(desc.add(40) as *const u64)) }
-    };
     if !swapchain.is_null() {
-        unsafe { *swapchain = new_com_obj_with_fb(hwnd, w, h, GENERIC_VTBL.as_ptr()) };
+        let hr = crate::dxgi::create_swap_chain_from_desc(desc, swapchain);
+        if hr != S_OK {
+            return hr;
+        }
     }
     D3D11CreateDevice(adapter, driver, software, flags, levels, n, sdk, device, level, context)
 }
@@ -603,8 +638,27 @@ extern "win64" fn D3DCompile(
     S_OK
 }
 
+extern "win64" fn DXGIDeclareAdapterRemovalSupport() -> u32 {
+    crate::dxgi::declare_adapter_removal_support()
+}
+
+extern "win64" fn DXGIGetDebugInterface1(flags: u32, riid: *const crate::dxgi::Guid, out: *mut u64) -> u32 {
+    crate::dxgi::get_debug_interface1(flags, riid, out)
+}
+
+extern "win64" fn DXGIDisableVBlankVirtualization() -> u32 {
+    crate::dxgi::disable_vblank_virtualization()
+}
+
 pub fn dxgi_exports() -> Vec<(&'static str, u64)> {
-    export_table![CreateDXGIFactory, CreateDXGIFactory1, CreateDXGIFactory2]
+    export_table![
+        CreateDXGIFactory,
+        CreateDXGIFactory1,
+        CreateDXGIFactory2,
+        DXGIDeclareAdapterRemovalSupport,
+        DXGIGetDebugInterface1,
+        DXGIDisableVBlankVirtualization
+    ]
 }
 
 pub fn d3d11_exports() -> Vec<(&'static str, u64)> {

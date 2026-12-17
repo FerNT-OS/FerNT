@@ -92,6 +92,32 @@ pub fn alloc_fixed(addr: u64, size: usize, prot: Prot) -> Option<u64> {
         .map(|p| p as u64)
 }
 
+static LOW_CURSOR: Mutex<u64> = Mutex::new(0x0100_0000);
+
+/// Zeroed pages below `max` (for 32-bit images whose preferred base is
+/// taken). The kernel's anonymous allocator hands out high addresses, so
+/// reserve low candidates with MAP_FIXED, moving past collisions.
+pub fn alloc_below(size: usize, prot: Prot, max: u64) -> Option<u64> {
+    const ALIGN: u64 = 0x1_0000;
+    let len = size.next_multiple_of(PAGE) as u64;
+    let mut cursor = LOW_CURSOR.lock().unwrap();
+    let mut at = (*cursor).max(0x0100_0000).next_multiple_of(ALIGN);
+    while let Some(end) = at.checked_add(len) {
+        if end > max {
+            break;
+        }
+        if let Ok(p) = os_sys::map_ex(at as usize, len as usize, prot_bits(prot), fernt_abi::MAP_FIXED) {
+            *cursor = end;
+            return Some(p as u64);
+        }
+        at = match at.checked_add(ALIGN) {
+            Some(v) => v,
+            None => break,
+        };
+    }
+    None
+}
+
 /// Changes the protection of whole pages of a mapping made here.
 pub fn protect(addr: u64, size: usize, prot: Prot) -> Result<(), fernt_abi::Errno> {
     // SAFETY: callers only change pages of mappings they own and no
@@ -134,6 +160,9 @@ pub fn arena_alloc(size: usize, align: usize) -> u64 {
 
 struct Region {
     size: usize,
+    /// The protection given when the range was reserved (VirtualQuery's
+    /// AllocationProtect).
+    alloc_protect: u32,
     /// Per page: Windows protection (0 = reserved, not committed).
     pages: Pages,
 }
@@ -221,7 +250,7 @@ pub fn alloc_stack(size: usize) -> Option<u64> {
     }
     let mut pages = Pages::new(size / PAGE + 1, PAGE_READWRITE);
     pages.set(0, 1, PAGE_READONLY);
-    REGIONS.lock().unwrap().insert(reserve, Region { size: size + PAGE, pages });
+    REGIONS.lock().unwrap().insert(reserve, Region { size: size + PAGE, alloc_protect: PAGE_READWRITE, pages });
     Some(reserve + PAGE as u64)
 }
 
@@ -263,7 +292,7 @@ pub fn virtual_alloc(addr: u64, size: usize, kind: u32, protect: u32) -> Result<
     }
     let prot = private_prot(protect)?;
     let mut regions = REGIONS.lock().unwrap();
-    if kind & MEM_RESERVE == 0 {
+    if kind & MEM_RESERVE == 0 && addr != 0 {
         // Commit inside an existing reservation.
         let (&base, r) = regions.range_mut(..=addr).next_back().ok_or(STATUS_MEMORY_NOT_ALLOCATED)?;
         let first = (addr - base) as usize / PAGE;
@@ -284,7 +313,7 @@ pub fn virtual_alloc(addr: u64, size: usize, kind: u32, protect: u32) -> Result<
         alloc_pages(size, prot).ok_or(STATUS_NO_MEMORY)?
     };
     let state = if kind & MEM_COMMIT != 0 { protect } else { 0 };
-    regions.insert(base, Region { size, pages: Pages::new(size / PAGE, state) });
+    regions.insert(base, Region { size, alloc_protect: protect, pages: Pages::new(size / PAGE, state) });
     Ok(base)
 }
 
@@ -494,7 +523,7 @@ pub fn virtual_query(addr: u64) -> Option<Info> {
             return Some(Info {
                 base: base + (i * PAGE) as u64,
                 allocation_base: base,
-                allocation_protect: r.pages.get(0).unwrap_or(0).max(PAGE_READWRITE),
+                allocation_protect: r.alloc_protect,
                 size: (run * PAGE) as u64,
                 state: if state == 0 { MEM_RESERVE } else { MEM_COMMIT },
                 protect: state,

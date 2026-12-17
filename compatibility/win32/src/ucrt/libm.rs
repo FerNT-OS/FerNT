@@ -21,67 +21,6 @@ use super::*;
 const PI: Dd = Dd { hi: core::f64::consts::PI, lo: 1.224_646_799_147_353_2e-16 };
 const PI_2: Dd = Dd { hi: core::f64::consts::FRAC_PI_2, lo: 6.123_233_995_736_766e-17 };
 
-// TEMP call counters: which libm entry the graphics stack hammers.
-static LIBM_CALLS: [core::sync::atomic::AtomicU64; 22] = [const { core::sync::atomic::AtomicU64::new(0) }; 22];
-static LIBM_TRACE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
-
-/// Opt-in (`FERNT_LIBM_TRACE=1`): the per-call counters stay cheap and silent
-/// in normal runs.
-fn libm_trace() -> bool {
-    match LIBM_TRACE.load(core::sync::atomic::Ordering::Relaxed) {
-        0 => {
-            let on = os_std::env::var("FERNT_LIBM_TRACE").is_ok_and(|v| v == "1");
-            LIBM_TRACE.store(if on { 2 } else { 1 }, core::sync::atomic::Ordering::Relaxed);
-            on
-        }
-        2 => true,
-        _ => false,
-    }
-}
-fn note_libm(i: usize) {
-    let c = LIBM_CALLS[i].fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
-    if c.is_multiple_of(20_000) && libm_trace() {
-        const NAMES: [&str; 22] = [
-            "sin",
-            "cos",
-            "tan",
-            "asin",
-            "acos",
-            "atan",
-            "sinh",
-            "cosh",
-            "tanh",
-            "asinh",
-            "acosh",
-            "atanh",
-            "expm1",
-            "log1p",
-            "log2",
-            "exp2",
-            "cbrt",
-            "atan2",
-            "hypot",
-            "fma",
-            "remainder",
-            "nextafter",
-        ];
-        // The stack above this frame holds return addresses; anything in the
-        // browser's own image range identifies the caller.
-        let rsp: u64;
-        // SAFETY: reading upwards stays inside this thread's mapped stack.
-        unsafe { core::arch::asm!("mov {}, rsp", out(reg) rsp, options(nomem, nostack, preserves_flags)) };
-        let mut caller = 0u64;
-        for j in 0..96u64 {
-            let w = unsafe { core::ptr::read_volatile((rsp + j * 8) as *const u64) };
-            if (0x100_0000_0000..0x8000_0000_0000).contains(&w) {
-                caller = w;
-                break;
-            }
-        }
-        os_std::eprintln!("winrun: libmcall {} n={c} caller={caller:#x} tid={}", NAMES[i], os_sys::gettid());
-    }
-}
-
 /// 2/pi as a binary fraction, 64 bits per word.
 const TWO_OVER_PI: [u64; 20] = [
     0xa2f9836e4e441529,
@@ -247,7 +186,6 @@ pub(crate) fn bench_math(iterations: u64) -> [u128; 3] {
 }
 
 fn sin_f(x: f64) -> f64 {
-    note_libm(0);
     if x == 0.0 || x.is_nan() {
         return x + x;
     }
@@ -258,7 +196,6 @@ fn sin_f(x: f64) -> f64 {
 }
 
 fn cos_f(x: f64) -> f64 {
-    note_libm(1);
     if x.is_nan() {
         return x + x;
     }
@@ -269,7 +206,6 @@ fn cos_f(x: f64) -> f64 {
 }
 
 fn tan_f(x: f64) -> f64 {
-    note_libm(2);
     if x == 0.0 || x.is_nan() {
         return x + x;
     }
@@ -314,7 +250,6 @@ fn atan_dd(t: Dd) -> Dd {
 }
 
 fn atan_f(x: f64) -> f64 {
-    note_libm(5);
     if x == 0.0 || x.is_nan() {
         return x + x;
     }
@@ -323,7 +258,6 @@ fn atan_f(x: f64) -> f64 {
 }
 
 fn atan2_f(y: f64, x: f64) -> f64 {
-    note_libm(17);
     if x.is_nan() || y.is_nan() {
         return x + y;
     }
@@ -371,7 +305,6 @@ fn atan2_f(y: f64, x: f64) -> f64 {
     copysign_soft(round(a), y)
 }
 fn asin_f(x: f64) -> f64 {
-    note_libm(3);
     if x.is_nan() || x == 0.0 {
         return x + x;
     }
@@ -387,7 +320,6 @@ fn asin_f(x: f64) -> f64 {
 }
 
 fn acos_f(x: f64) -> f64 {
-    note_libm(4);
     if x.is_nan() {
         return x + x;
     }
@@ -441,7 +373,6 @@ fn expm1_dd(x: Dd) -> Dd {
 }
 
 fn expm1_f(x: f64) -> f64 {
-    note_libm(12);
     if x == 0.0 || x.is_nan() {
         return x + x;
     }
@@ -463,7 +394,6 @@ fn expm1_f(x: f64) -> f64 {
 }
 
 fn log1p_f(x: f64) -> f64 {
-    note_libm(13);
     if x == 0.0 || x.is_nan() {
         return x + x;
     }
@@ -481,7 +411,6 @@ fn log1p_f(x: f64) -> f64 {
 }
 
 fn log2_f(x: f64) -> f64 {
-    note_libm(14);
     if x.is_nan() {
         return x;
     }
@@ -526,7 +455,6 @@ fn exp2_small(r: f64) -> f64 {
 }
 
 fn exp2_f(x: f64) -> f64 {
-    note_libm(15);
     if x.is_nan() {
         return x;
     }
@@ -551,7 +479,6 @@ fn exp2_f(x: f64) -> f64 {
 }
 
 fn cbrt_f(x: f64) -> f64 {
-    note_libm(16);
     if x == 0.0 || !x.is_finite() {
         return x + x;
     }
@@ -566,7 +493,6 @@ fn cbrt_f(x: f64) -> f64 {
 }
 
 fn hypot_f(x: f64, y: f64) -> f64 {
-    note_libm(18);
     if x.is_infinite() || y.is_infinite() {
         return f64::INFINITY;
     }
@@ -603,7 +529,6 @@ fn hypot_f(x: f64, y: f64) -> f64 {
 // ---- hyperbolic ---------------------------------------------------------------------------
 
 fn sinh_f(x: f64) -> f64 {
-    note_libm(6);
     if x == 0.0 || !x.is_finite() {
         return x + x;
     }
@@ -629,7 +554,6 @@ fn sinh_f(x: f64) -> f64 {
 }
 
 fn cosh_f(x: f64) -> f64 {
-    note_libm(7);
     if x.is_nan() {
         return x + x;
     }
@@ -655,7 +579,6 @@ fn cosh_f(x: f64) -> f64 {
 }
 
 fn tanh_f(x: f64) -> f64 {
-    note_libm(8);
     if x == 0.0 || x.is_nan() {
         return x + x;
     }
@@ -668,7 +591,6 @@ fn tanh_f(x: f64) -> f64 {
 }
 
 fn asinh_f(x: f64) -> f64 {
-    note_libm(9);
     if x == 0.0 || !x.is_finite() {
         return x + x;
     }
@@ -683,7 +605,6 @@ fn asinh_f(x: f64) -> f64 {
 }
 
 fn acosh_f(x: f64) -> f64 {
-    note_libm(10);
     if x.is_nan() {
         return x + x;
     }
@@ -706,7 +627,6 @@ fn acosh_f(x: f64) -> f64 {
 }
 
 fn atanh_f(x: f64) -> f64 {
-    note_libm(11);
     if x == 0.0 || x.is_nan() {
         return x + x;
     }
@@ -737,7 +657,6 @@ fn add_round_odd(a: f64, b: f64) -> f64 {
 }
 
 fn fma_f(x: f64, y: f64, z: f64) -> f64 {
-    note_libm(19);
     if !x.is_finite() || !y.is_finite() || !z.is_finite() || x == 0.0 || y == 0.0 {
         return x * y + z;
     }
@@ -764,7 +683,6 @@ fn fmaf_f(x: f32, y: f32, z: f32) -> f32 {
 }
 
 fn remainder_f(x: f64, y: f64) -> f64 {
-    note_libm(20);
     if x.is_nan() || y.is_nan() {
         return x + y;
     }
@@ -807,7 +725,6 @@ fn remainder_f(x: f64, y: f64) -> f64 {
 }
 
 fn next_after(x: f64, y: f64) -> f64 {
-    note_libm(21);
     if x.is_nan() || y.is_nan() {
         return x + y;
     }
@@ -1100,19 +1017,348 @@ extern "win64" fn scalbnf_soft(x: f32, n: i32) -> f32 {
     r
 }
 
+// ---- additional libm entry points ----------------------------------------------------
+
+extern "win64" fn expm1f_soft(x: f32) -> f32 {
+    let r = expm1_f(x as f64);
+    let f = r as f32;
+    if f.is_infinite() && r.is_finite() {
+        return error(OVERFLOW, b"expm1f\0", x as f64, 0.0, f as f64) as f32;
+    }
+    f
+}
+
+extern "win64" fn llroundf_soft(x: f32) -> i64 {
+    to_llong(round_away(x as f64))
+}
+
+fn max_num(x: f64, y: f64) -> f64 {
+    if x.is_nan() {
+        return y;
+    }
+    if y.is_nan() {
+        return x;
+    }
+    if x == 0.0 && y == 0.0 {
+        return if x.is_sign_positive() || y.is_sign_positive() { 0.0 } else { -0.0 };
+    }
+    if x > y {
+        x
+    } else {
+        y
+    }
+}
+
+fn min_num(x: f64, y: f64) -> f64 {
+    if x.is_nan() {
+        return y;
+    }
+    if y.is_nan() {
+        return x;
+    }
+    if x == 0.0 && y == 0.0 {
+        return if x.is_sign_negative() || y.is_sign_negative() { -0.0 } else { 0.0 };
+    }
+    if x < y {
+        x
+    } else {
+        y
+    }
+}
+
+extern "win64" fn fmax_soft(x: f64, y: f64) -> f64 {
+    max_num(x, y)
+}
+
+extern "win64" fn fmaxf_soft(x: f32, y: f32) -> f32 {
+    max_num(x as f64, y as f64) as f32
+}
+
+extern "win64" fn fmin_soft(x: f64, y: f64) -> f64 {
+    min_num(x, y)
+}
+
+extern "win64" fn fminf_soft(x: f32, y: f32) -> f32 {
+    min_num(x as f64, y as f64) as f32
+}
+
+extern "win64" fn fdim_soft(x: f64, y: f64) -> f64 {
+    if x.is_nan() || y.is_nan() {
+        return x + y;
+    }
+    if x > y {
+        x - y
+    } else {
+        0.0
+    }
+}
+
+extern "win64" fn fdimf_soft(x: f32, y: f32) -> f32 {
+    fdim_soft(x as f64, y as f64) as f32
+}
+
+fn logb_f(x: f64) -> f64 {
+    if x.is_nan() {
+        return x;
+    }
+    if x == 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    if x.is_infinite() {
+        return f64::INFINITY;
+    }
+    let ax = fabs_soft(x);
+    let (_, e) = super::math::frexp_parts(ax);
+    (e - 1) as f64
+}
+
+fn ilogb_f(x: f64) -> i32 {
+    if x.is_nan() || x == 0.0 {
+        return i32::MIN;
+    }
+    if x.is_infinite() {
+        return i32::MAX;
+    }
+    let ax = fabs_soft(x);
+    let (_, e) = super::math::frexp_parts(ax);
+    e - 1
+}
+
+extern "win64" fn logb_soft(x: f64) -> f64 {
+    logb_f(x)
+}
+
+extern "win64" fn logbf_soft(x: f32) -> f32 {
+    logb_f(x as f64) as f32
+}
+
+extern "win64" fn ilogb_soft(x: f64) -> i32 {
+    ilogb_f(x)
+}
+
+extern "win64" fn ilogbf_soft(x: f32) -> i32 {
+    ilogb_f(x as f64)
+}
+
+extern "win64" fn remainderf_soft(x: f32, y: f32) -> f32 {
+    remainder_f(x as f64, y as f64) as f32
+}
+
+extern "win64" fn remquo_soft(x: f64, y: f64, quo: *mut i32) -> f64 {
+    let r = remainder_f(x, y);
+    if !quo.is_null() {
+        let q = if y == 0.0 || x.is_nan() || y.is_nan() || x.is_infinite() {
+            0
+        } else if y.is_infinite() {
+            0
+        } else {
+            ((x - r) / y) as i64 as i32
+        };
+        // SAFETY: caller's quotient output.
+        unsafe { *quo = q };
+    }
+    r
+}
+
+extern "win64" fn remquof_soft(x: f32, y: f32, quo: *mut i32) -> f32 {
+    remquo_soft(x as f64, y as f64, quo) as f32
+}
+
+extern "win64" fn scalbln_soft(x: f64, n: i32) -> f64 {
+    scalbn_soft(x, n)
+}
+
+extern "win64" fn scalblnf_soft(x: f32, n: i32) -> f32 {
+    scalbnf_soft(x, n)
+}
+
+extern "win64" fn nexttowardf_soft(x: f32, y: f64) -> f32 {
+    if x.is_nan() || y.is_nan() {
+        return (x as f64 + y) as f32;
+    }
+    if x as f64 == y {
+        return x;
+    }
+    if y > x as f64 {
+        next_after_f(x, f32::INFINITY)
+    } else {
+        next_after_f(x, f32::NEG_INFINITY)
+    }
+}
+
+extern "win64" fn chgsign_soft(x: f64) -> f64 {
+    f64::from_bits(x.to_bits() ^ (1u64 << 63))
+}
+
+extern "win64" fn chgsignf_soft(x: f32) -> f32 {
+    f32::from_bits(x.to_bits() ^ (1u32 << 31))
+}
+
+extern "win64" fn scalb_soft(x: f64, n: i32) -> f64 {
+    scalbn_soft(x, n)
+}
+
+extern "win64" fn scalbf_soft(x: f32, n: i32) -> f32 {
+    scalbnf_soft(x, n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numeric_helpers() {
+        let pz = max_num(0.0, -0.0);
+        assert!(pz == 0.0 && pz.is_sign_positive());
+        let nz = min_num(0.0, -0.0);
+        assert!(nz == 0.0 && nz.is_sign_negative());
+        assert_eq!(max_num(f64::NAN, 2.0), 2.0);
+        assert_eq!(min_num(3.0, f64::NAN), 3.0);
+        assert_eq!(fdim_soft(5.0, 2.0), 3.0);
+        assert_eq!(fdim_soft(2.0, 5.0), 0.0);
+        assert_eq!(logb_f(8.0), 3.0);
+        assert_eq!(logb_f(0.5), -1.0);
+        assert_eq!(logb_f(f64::from_bits(1)), -1074.0);
+        assert_eq!(ilogb_f(8.0), 3);
+        assert_eq!(ilogb_f(0.0), i32::MIN);
+        assert_eq!(ilogb_f(f64::INFINITY), i32::MAX);
+    }
+
+    #[test]
+    fn remquo_and_nexttowardf() {
+        let mut q = 0i32;
+        let r = remquo_soft(7.0, 2.0, &mut q);
+        assert_eq!((r, q), (-1.0, 4));
+        let mut qf = 0i32;
+        let rf = remquof_soft(7.0f32, 2.0f32, &mut qf);
+        assert_eq!((rf, qf), (-1.0, 4));
+        assert_eq!(nexttowardf_soft(1.0f32, 2.0), f32::from_bits(1.0f32.to_bits() + 1));
+        assert_eq!(nexttowardf_soft(1.0f32, 0.5), f32::from_bits(1.0f32.to_bits() - 1));
+        assert_eq!(nexttowardf_soft(1.0f32, 1.0), 1.0f32);
+    }
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     let mut v = export_table![
-        sin, cos, tan, asin, acos, atan, atan2, sinh, cosh, tanh, asinh, acosh, atanh, expm1, log1p, log2, exp2, cbrt,
-        hypot, fma, remainder, nextafter, rint, nearbyint, lrint, llrint, llrintf, lround, llround, modf, scalbn, sinf,
-        cosf, tanf, asinf, acosf, atanf, atan2f, sinhf, coshf, tanhf, asinhf, acoshf, atanhf, log1pf, log2f, exp2f,
-        cbrtf, expf, sqrtf, hypotf, fmaf, fmodf, nextafterf, rintf, nearbyintf, lrintf, lroundf, roundf, modff,
+        sin,
+        cos,
+        tan,
+        asin,
+        acos,
+        atan,
+        atan2,
+        sinh,
+        cosh,
+        tanh,
+        asinh,
+        acosh,
+        atanh,
+        expm1,
+        log1p,
+        log2,
+        exp2,
+        cbrt,
+        hypot,
+        fma,
+        remainder,
+        nextafter,
+        rint,
+        nearbyint,
+        lrint,
+        llrint,
+        llrintf,
+        lround,
+        llround,
+        modf,
+        scalbn,
+        sinf,
+        cosf,
+        tanf,
+        asinf,
+        acosf,
+        atanf,
+        atan2f,
+        sinhf,
+        coshf,
+        tanhf,
+        asinhf,
+        acoshf,
+        atanhf,
+        log1pf,
+        log2f,
+        exp2f,
+        cbrtf,
+        expf,
+        sqrtf,
+        hypotf,
+        fmaf,
+        fmodf,
+        nextafterf,
+        rintf,
+        nearbyintf,
+        lrintf,
+        lroundf,
+        roundf,
+        modff,
         scalbnf,
+        expm1f,
+        llroundf,
+        fmax,
+        fmaxf,
+        fmin,
+        fminf,
+        fdim,
+        fdimf,
+        logb,
+        logbf,
+        ilogb,
+        ilogbf,
+        remainderf,
+        remquo,
+        remquof,
+        scalbln,
+        scalblnf,
+        nexttowardf,
+        _chgsign,
+        _chgsignf,
+        _logb,
+        _logbf,
+        _scalb,
+        _scalbf,
+        _nextafterf,
     ];
     v.extend([
         ("_hypot", hypot as *const () as u64),
         ("_hypotf", hypotf as *const () as u64),
         ("nexttoward", nextafter as *const () as u64), // long double is double
         ("_nextafter", nextafter as *const () as u64),
+        // long double is the same 64-bit format as double in MSVC.
+        ("expm1l", expm1 as *const () as u64),
+        ("log1pl", log1p as *const () as u64),
+        ("log2l", log2 as *const () as u64),
+        ("exp2l", exp2 as *const () as u64),
+        ("cbrtl", cbrt as *const () as u64),
+        ("fmal", fma as *const () as u64),
+        ("fmaxl", fmax as *const () as u64),
+        ("fminl", fmin as *const () as u64),
+        ("fdiml", fdim as *const () as u64),
+        ("logbl", logb as *const () as u64),
+        ("ilogbl", ilogb as *const () as u64),
+        ("remainderl", remainder as *const () as u64),
+        ("remquol", remquo as *const () as u64),
+        ("scalbnl", scalbn as *const () as u64),
+        ("scalblnl", scalbln as *const () as u64),
+        ("nextafterl", nextafter as *const () as u64),
+        ("nexttowardl", nextafter as *const () as u64),
+        ("acoshl", acosh as *const () as u64),
+        ("asinhl", asinh as *const () as u64),
+        ("atanhl", atanh as *const () as u64),
+        ("rintl", rint as *const () as u64),
+        ("nearbyintl", nearbyint as *const () as u64),
+        ("lrintl", lrint as *const () as u64),
+        ("llrintl", llrint as *const () as u64),
+        ("lroundl", lround as *const () as u64),
+        ("llroundl", llround as *const () as u64),
     ]);
     v
 }
@@ -1179,4 +1425,29 @@ xmm_abi! {
     roundf => roundf_soft ["movd ecx, xmm0"] "movd xmm0, eax";
     modff => modff_soft ["movd ecx, xmm0"] "movd xmm0, eax";
     scalbnf => scalbnf_soft ["movd ecx, xmm0"] "movd xmm0, eax";
+    expm1f => expm1f_soft ["movd ecx, xmm0"] "movd xmm0, eax";
+    llroundf => llroundf_soft ["movd ecx, xmm0"] "";
+    fmax => fmax_soft ["movq rcx, xmm0", "movq rdx, xmm1"] "movq xmm0, rax";
+    fmaxf => fmaxf_soft ["movd ecx, xmm0", "movd edx, xmm1"] "movd xmm0, eax";
+    fmin => fmin_soft ["movq rcx, xmm0", "movq rdx, xmm1"] "movq xmm0, rax";
+    fminf => fminf_soft ["movd ecx, xmm0", "movd edx, xmm1"] "movd xmm0, eax";
+    fdim => fdim_soft ["movq rcx, xmm0", "movq rdx, xmm1"] "movq xmm0, rax";
+    fdimf => fdimf_soft ["movd ecx, xmm0", "movd edx, xmm1"] "movd xmm0, eax";
+    logb => logb_soft ["movq rcx, xmm0"] "movq xmm0, rax";
+    logbf => logbf_soft ["movd ecx, xmm0"] "movd xmm0, eax";
+    ilogb => ilogb_soft ["movq rcx, xmm0"] "";
+    ilogbf => ilogbf_soft ["movd ecx, xmm0"] "";
+    remainderf => remainderf_soft ["movd ecx, xmm0", "movd edx, xmm1"] "movd xmm0, eax";
+    remquo => remquo_soft ["movq rcx, xmm0", "movq rdx, xmm1"] "movq xmm0, rax";
+    remquof => remquof_soft ["movd ecx, xmm0", "movd edx, xmm1"] "movd xmm0, eax";
+    scalbln => scalbln_soft ["movq rcx, xmm0"] "movq xmm0, rax";
+    scalblnf => scalblnf_soft ["movd ecx, xmm0"] "movd xmm0, eax";
+    nexttowardf => nexttowardf_soft ["movd ecx, xmm0", "movq rdx, xmm1"] "movd xmm0, eax";
+    _logb => logb_soft ["movq rcx, xmm0"] "movq xmm0, rax";
+    _logbf => logbf_soft ["movd ecx, xmm0"] "movd xmm0, eax";
+    _chgsign => chgsign_soft ["movq rcx, xmm0"] "movq xmm0, rax";
+    _chgsignf => chgsignf_soft ["movd ecx, xmm0"] "movd xmm0, eax";
+    _scalb => scalb_soft ["movq rcx, xmm0"] "movq xmm0, rax";
+    _scalbf => scalbf_soft ["movd ecx, xmm0"] "movd xmm0, eax";
+    _nextafterf => nextafterf_soft ["movd ecx, xmm0", "movd edx, xmm1"] "movd xmm0, eax";
 }

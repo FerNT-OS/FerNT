@@ -1,7 +1,7 @@
 //! Heaps: the process heap and private heaps made by `HeapCreate`.
 //!
-//! All blocks come from the runtime's allocator and carry a 16-byte header
-//! (size, owner). The owner word is 0 for the process heap and the heap
+//! All blocks come from the runtime's allocator and carry a 32-byte header
+//! (capacity, size, owner). The owner word is 0 for the process heap and the heap
 //! handle for a private heap, so a free or size query with the wrong heap is
 //! caught, and `HeapDestroy` can release every block of its heap. Private
 //! heaps keep the set of their live blocks (for validation, walking and
@@ -302,7 +302,7 @@ pub fn walk(h: u64, entry: *mut u8) -> Bool {
         core::ptr::write_bytes(entry, 0, 40);
         teb::put(entry as u64, 0, block);
         teb::put(entry as u64, 8, kernel32::heap_size(block) as u32);
-        teb::put(entry as u64, 12, 16u8);
+        teb::put(entry as u64, 12, 32u8);
         teb::put(entry as u64, 14, PROCESS_HEAP_ENTRY_BUSY);
     }
     TRUE

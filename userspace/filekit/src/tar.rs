@@ -78,13 +78,26 @@ pub struct Entry {
 }
 
 fn parse_octal(field: &[u8]) -> Option<u64> {
-    let text: Vec<u8> = field.iter().copied().take_while(|&b| b != 0).filter(|&b| b != b' ').collect();
-    if text.is_empty() {
-        return Some(0);
+    let mut acc = 0u64;
+    let mut digits = 0usize;
+    for &b in field {
+        if b == 0 {
+            break;
+        }
+        if b == b' ' {
+            continue;
+        }
+        if !(b'0'..=b'7').contains(&b) {
+            return None;
+        }
+        acc = acc.checked_mul(8)?.checked_add((b - b'0') as u64)?;
+        digits += 1;
     }
-    text.iter().try_fold(0u64, |acc, &b| {
-        (b'0'..=b'7').contains(&b).then(|| acc.checked_mul(8)?.checked_add((b - b'0') as u64)).flatten()
-    })
+    if digits == 0 {
+        Some(0)
+    } else {
+        Some(acc)
+    }
 }
 
 /// All entries of a plain tar archive. Links, devices and other types are
@@ -109,7 +122,10 @@ pub fn parse(data: &[u8]) -> Result<Vec<Entry>, String> {
         };
         let name = field(0..100);
         let prefix = if &h[257..262] == b"ustar" { field(345..500) } else { String::new() };
-        let path = if prefix.is_empty() { name } else { alloc::format!("{prefix}/{name}") };
+        let mut path = if prefix.is_empty() { name } else { alloc::format!("{prefix}/{name}") };
+        while path.ends_with('/') {
+            path.pop();
+        }
         let size = parse_octal(&h[124..136]).ok_or("bad tar size")? as usize;
         let start = pos + BLOCK;
         let end =
@@ -121,7 +137,7 @@ pub fn parse(data: &[u8]) -> Result<Vec<Entry>, String> {
         };
         if let Some(kind) = kind {
             out.push(Entry {
-                path: String::from(path.trim_end_matches('/')),
+                path,
                 kind,
                 mode: parse_octal(&h[100..108]).unwrap_or(0o644) as u32,
                 mtime: parse_octal(&h[136..148]).unwrap_or(0),

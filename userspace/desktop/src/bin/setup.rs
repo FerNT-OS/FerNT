@@ -2,7 +2,7 @@
 //! system. A step list on the left (Welcome, Disk, Account, Options,
 //! Summary, Install, Finish) and one page per step, in the style of
 //! Calamares. The work is done by `fernt-install` on the raw disk node
-//! (`/dev/disks/<name>`). The disk the running system uses (`/` or
+//! (`/Device/disks/<name>`). The disk the running system uses (`/` or
 //! `/boot`, i.e. the live medium) is shown as unavailable; other disks
 //! whose volumes are merely mounted (below `/mnt`) can be chosen, and
 //! Setup unmounts those volumes before it writes.
@@ -13,8 +13,7 @@
 //! same disk as `--disk`.
 //!
 //! The installer runs as root (it opens raw disks). Its log goes to
-//! `/tmp/fernt-install.log` here and to `/var/log/fernt-install.log` on the
-//! installed system.
+//! `/Temp/fernt-install.log` here.
 
 #![no_std]
 #![no_main]
@@ -38,11 +37,18 @@ const SIDEBAR: u32 = 230;
 const PAYLOAD: &str = "/FerNT/Share/fernt-setup";
 const LOG: &str = "/Temp/fernt-install.log";
 /// The live system's "Install FerNT" entries (not part of the installed system).
-const LIVE_ENTRIES: [&str; 2] = ["/Users/user/Desktop/05-setup.app", "/FerNT/Share/Applications/05-setup.app"];
+const LIVE_ENTRIES: [&str; 5] = [
+    "/Users/user/Desktop/05-setup.lnk",
+    "/Users/user/Desktop/05-setup.app",
+    "/FerNT/Share/Applications/05-setup.app",
+    "/ProgramData/Microsoft/Windows/Start Menu/Programs/05-setup.lnk",
+    "/ProgramData/Microsoft/Windows/Start Menu/Programs/05-setup.app",
+];
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Step {
     Welcome,
+    Disclaimer,
     Disk,
     Account,
     Summary,
@@ -50,8 +56,9 @@ enum Step {
     Finish,
 }
 
-const STEPS: [(Step, &str); 6] = [
+const STEPS: [(Step, &str); 7] = [
     (Step::Welcome, "Welcome"),
+    (Step::Disclaimer, "Disclaimer"),
     (Step::Disk, "Disk"),
     (Step::Account, "Account"),
     (Step::Summary, "Summary"),
@@ -110,7 +117,7 @@ fn release_disk(disk: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Whole disks below `/dev/disks` (partition nodes are named after their
+/// Whole disks below `/Device/disks` (partition nodes are named after their
 /// disk plus a number, optionally after a `p`).
 fn scan_disks() -> Vec<DiskInfo> {
     let mut names: Vec<String> = match fs::read_dir("/Device/disks") {
@@ -305,7 +312,7 @@ fn start_job(disk: String, plan: Plan, config: Config) -> Arc<Mutex<JobState>> {
     os_std::thread::spawn(move || {
         let file = fs::File::create(LOG).ok();
         let mut rep = Reporter { state: shared.clone(), file };
-        rep.log(&format!("FerNT Setup: installing on /dev/disks/{disk} for host {}", config.hostname));
+        rep.log(&format!("FerNT Setup: installing on /Device/disks/{disk} for host {}", config.hostname));
         let result = release_disk(&disk)
             .and_then(|_| RawDisk::open(&disk))
             .map_err(fernt_install::Error::Io)
@@ -347,6 +354,7 @@ struct Setup {
     next: Button,
     rescan: Button,
     reboot: Button,
+    accept: Checkbox,
     focus: usize,
     message: String,
     dialog: Option<Dialog>,
@@ -420,6 +428,12 @@ impl Setup {
         /// A network interface with an IPv4 address (a DHCP lease implies a
         /// working link; Wi-Fi does not always report its link flag).
         match self.step {
+            Step::Disclaimer => {
+                if !self.accept.checked {
+                    return Err(String::from("You must accept the disclaimer to install FerNT."));
+                }
+                Ok(())
+            }
             Step::Disk => self.plan().map(|_| ()),
             Step::Account => {
                 if self.password.text() != self.password2.text() {
@@ -438,7 +452,8 @@ impl Setup {
         }
         self.message.clear();
         self.step = match self.step {
-            Step::Welcome => Step::Disk,
+            Step::Welcome => Step::Disclaimer,
+            Step::Disclaimer => Step::Disk,
             Step::Disk => Step::Account,
             Step::Account => Step::Summary,
             Step::Summary => {
@@ -477,6 +492,7 @@ impl Setup {
     fn page_title(&self) -> &'static str {
         match self.step {
             Step::Welcome => "Welcome to FerNT",
+            Step::Disclaimer => "Important disclaimer",
             Step::Disk => "Where should FerNT be installed?",
             Step::Account => "Who will use this computer?",
 
@@ -532,6 +548,7 @@ impl App for Setup {
         {
             f.rect = Rect::new(c.x + 200, c.y + 70 + i as i32 * 52, fw, 34);
         }
+        self.accept.rect = Rect::new(c.x, c.y + 330, c.w, 28);
 
         if let Some(d) = &mut self.dialog {
             d.layout(Rect::new(0, 0, w, h), &_cx.fonts);
@@ -575,7 +592,7 @@ impl App for Setup {
                         redraw = true;
                     }
                 }
-                Step::Welcome | Step::Summary | Step::Install | Step::Finish => {}
+                Step::Welcome | Step::Disclaimer | Step::Summary | Step::Install | Step::Finish => {}
                 Step::Account => {}
             }
             let mut hit = None;
@@ -598,6 +615,12 @@ impl App for Setup {
         }
         let focus = self.focus;
         let focused = cx.focused;
+        if self.step == Step::Disclaimer {
+            match self.accept.event(&ev, focused) {
+                Response::Changed => redraw = true,
+                r => redraw |= r.needs_redraw(),
+            }
+        }
         for (i, f) in self.fields().into_iter().enumerate() {
             match f.event_with_clipboard(&ev, focused && i == focus, &cx.fonts, &mut cx.clipboard) {
                 Response::Submitted => {}
@@ -615,7 +638,8 @@ impl App for Setup {
         {
             self.message.clear();
             self.step = match self.step {
-                Step::Disk => Step::Welcome,
+                Step::Disclaimer => Step::Welcome,
+                Step::Disk => Step::Disclaimer,
                 Step::Account => Step::Disk,
                 Step::Summary => Step::Account,
                 s => s,
@@ -758,6 +782,35 @@ impl App for Setup {
                     c.y + 310,
                     &format!("Memory: {mem}    Disks: {} found, {usable} usable", self.disks.len()),
                     t.text,
+                );
+            }
+            Step::Disclaimer => {
+                p.text(
+                    FontKind::Bold,
+                    c.x,
+                    c.y + 44,
+                    "FerNT is experimental software, provided \"as is\" without warranties of any kind.",
+                    t.text,
+                );
+                let lines = [
+                    "Installing FerNT erases the selected disk and replaces its data. Back up anything",
+                    "important first. Installation may also leave a computer unbootable or cause data",
+                    "loss, hardware or software problems.",
+                    "",
+                    "By continuing you confirm that you install and use FerNT entirely at your own",
+                    "risk, and that the authors and contributors are not liable for any loss or damage",
+                    "arising from its installation or use.",
+                ];
+                for (i, l) in lines.iter().enumerate() {
+                    p.text(FontKind::Ui, c.x, c.y + 90 + i as i32 * 26, l, t.text_dim);
+                }
+                self.accept.draw(p, focused);
+                p.text(
+                    FontKind::Ui,
+                    c.x,
+                    c.y + 376,
+                    "You must accept the disclaimer before installation can continue.",
+                    t.text_faint,
                 );
             }
             Step::Disk => {
@@ -937,7 +990,7 @@ impl App for Setup {
                     let note = if matches!(result, Some(Ok(_))) {
                         "Remove the installation medium, then restart."
                     } else {
-                        "The disk is not bootable. The full log is in /tmp/fernt-install.log."
+                        "The disk is not bootable. The full log is in /Temp/fernt-install.log."
                     };
                     p.text(FontKind::Ui, c.x + 196, c.y + 160, note, t.text_dim);
                 }
@@ -1002,6 +1055,7 @@ fn main() -> i32 {
         next: Button::new(2, "Next", ButtonStyle::Primary),
         rescan: Button::new(3, "Refresh", ButtonStyle::Secondary),
         reboot: Button::new(4, "Restart now", ButtonStyle::Primary),
+        accept: Checkbox::new("I understand the risks and install FerNT at my own risk", false),
         focus: 0,
         message: String::new(),
         dialog: None,
@@ -1024,6 +1078,12 @@ fn main() -> i32 {
             println!("SETUP_RESULT refused no confirmation");
             return 2;
         }
+        if !args.iter().any(|a| a == "--accept-risk") {
+            eprintln!("setup: --auto needs --accept-risk (install at your own risk)");
+            println!("SETUP_RESULT refused disclaimer not accepted");
+            return 2;
+        }
+        app.accept.checked = true;
         app.disk = app.disks.iter().position(|d| d.name == disk);
         if let Some(v) = arg_value(&args, "--hostname") {
             app.hostname.set_text(&v);
@@ -1047,7 +1107,7 @@ fn main() -> i32 {
                 return 2;
             }
         }
-        println!("setup: unattended installation on {disk} confirmed by --confirm-erase");
+        println!("setup: unattended installation on {disk} confirmed by --confirm-erase and --accept-risk");
         app.begin();
         app.auto = Some(AutoPlan { reboot: args.iter().any(|a| a == "--reboot"), reboot_at: None });
     }

@@ -162,6 +162,10 @@ pub const ZEN_CONTENT_SYSCALLS: &[u64] = &[
     crate::nr::THREAD_SUSPEND,
     crate::nr::THREAD_TIMES,
     crate::nr::THREAD_KILL,
+    crate::nr::WIN_OBJECT_CREATE,
+    crate::nr::WIN_OBJECT_SET,
+    crate::nr::WIN_OBJECT_QUERY,
+    crate::nr::WIN_WAIT,
 ];
 
 #[cfg(test)]

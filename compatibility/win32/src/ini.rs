@@ -231,6 +231,157 @@ fn profile_int(text: &str) -> u32 {
 
 /// The integer value of `key` in `section`, `default` when the file,
 /// section or key is missing.
+
+pub extern "win64" fn GetPrivateProfileStringA(
+    section: *const u8,
+    key: *const u8,
+    default: *const u8,
+    buf: *mut u8,
+    size: u32,
+    file: *const u8,
+) -> u32 {
+    if buf.is_null() || size == 0 {
+        return 0;
+    }
+    // SAFETY: Windows contract: NUL-terminated strings or null.
+    let s = unsafe { path::ansi_to_wide(section) };
+    let k = unsafe { path::ansi_to_wide(key) };
+    let d = unsafe { path::ansi_to_wide(default) };
+    let f = unsafe { path::ansi_to_wide(file) };
+    let ptr = |v: &Option<Vec<u16>>| v.as_ref().map_or(core::ptr::null(), |w| w.as_ptr());
+    let mut wide = alloc::vec![0u16; size as usize];
+    let n = GetPrivateProfileStringW(ptr(&s), ptr(&k), ptr(&d), wide.as_mut_ptr(), size, ptr(&f)) as usize;
+    let mut out = Vec::new();
+    if s.is_none() || k.is_none() {
+        // NUL-separated list (section names or keys).
+        let mut start = 0usize;
+        for i in 0..n {
+            if wide[i] == 0 {
+                if i > start {
+                    let part = String::from_utf16_lossy(&wide[start..i]);
+                    out.extend_from_slice(part.as_bytes());
+                    out.push(0);
+                }
+                start = i + 1;
+            }
+        }
+        if start < n {
+            let part = String::from_utf16_lossy(&wide[start..n]);
+            out.extend_from_slice(part.as_bytes());
+            out.push(0);
+        }
+    } else {
+        let text = String::from_utf16_lossy(&wide[..n]);
+        out.extend_from_slice(text.as_bytes());
+    }
+    let cap = size as usize - 1;
+    let take = out.len().min(cap);
+    // SAFETY: caller's buffer of size bytes; take < size.
+    unsafe {
+        core::ptr::copy_nonoverlapping(out.as_ptr(), buf, take);
+        *buf.add(take) = 0;
+    }
+    if take < out.len() {
+        crate::teb::set_last_error(ERROR_MORE_DATA);
+    }
+    take as u32
+}
+
+fn win_ini() -> Vec<u16> {
+    "win.ini".encode_utf16().chain(core::iter::once(0)).collect()
+}
+
+pub extern "win64" fn GetProfileStringW(
+    section: *const u16,
+    key: *const u16,
+    default: *const u16,
+    buf: *mut u16,
+    size: u32,
+) -> u32 {
+    let file = win_ini();
+    GetPrivateProfileStringW(section, key, default, buf, size, file.as_ptr())
+}
+
+pub extern "win64" fn GetProfileStringA(
+    section: *const u8,
+    key: *const u8,
+    default: *const u8,
+    buf: *mut u8,
+    size: u32,
+) -> u32 {
+    let file: Vec<u16> = "win.ini".encode_utf16().chain(core::iter::once(0)).collect();
+    let s = unsafe { path::ansi_to_wide(section) };
+    let k = unsafe { path::ansi_to_wide(key) };
+    let d = unsafe { path::ansi_to_wide(default) };
+    let ptr = |v: &Option<Vec<u16>>| v.as_ref().map_or(core::ptr::null(), |w| w.as_ptr());
+    if buf.is_null() || size == 0 {
+        return 0;
+    }
+    let mut wide = alloc::vec![0u16; size as usize];
+    let n = GetPrivateProfileStringW(ptr(&s), ptr(&k), ptr(&d), wide.as_mut_ptr(), size, file.as_ptr()) as usize;
+    let text = String::from_utf16_lossy(&wide[..n]);
+    let bytes = text.as_bytes();
+    let take = bytes.len().min(size as usize - 1);
+    unsafe {
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, take);
+        *buf.add(take) = 0;
+    }
+    if take < bytes.len() {
+        crate::teb::set_last_error(ERROR_MORE_DATA);
+    }
+    take as u32
+}
+
+pub extern "win64" fn GetProfileIntW(section: *const u16, key: *const u16, default: i32) -> u32 {
+    let file = win_ini();
+    GetPrivateProfileIntW(section, key, default, file.as_ptr())
+}
+
+pub extern "win64" fn GetProfileIntA(section: *const u8, key: *const u8, default: i32) -> u32 {
+    let file: Vec<u16> = "win.ini".encode_utf16().chain(core::iter::once(0)).collect();
+    let s = unsafe { path::ansi_to_wide(section) };
+    let k = unsafe { path::ansi_to_wide(key) };
+    let ptr = |v: &Option<Vec<u16>>| v.as_ref().map_or(core::ptr::null(), |w| w.as_ptr());
+    GetPrivateProfileIntW(ptr(&s), ptr(&k), default, file.as_ptr())
+}
+
+pub extern "win64" fn WriteProfileStringW(section: *const u16, key: *const u16, value: *const u16) -> i32 {
+    let file = win_ini();
+    WritePrivateProfileStringW(section, key, value, file.as_ptr())
+}
+
+pub extern "win64" fn WriteProfileStringA(section: *const u8, key: *const u8, value: *const u8) -> i32 {
+    let file: Vec<u16> = "win.ini".encode_utf16().chain(core::iter::once(0)).collect();
+    let s = unsafe { path::ansi_to_wide(section) };
+    let k = unsafe { path::ansi_to_wide(key) };
+    let v = unsafe { path::ansi_to_wide(value) };
+    let ptr = |x: &Option<Vec<u16>>| x.as_ref().map_or(core::ptr::null(), |w| w.as_ptr());
+    WritePrivateProfileStringW(ptr(&s), ptr(&k), ptr(&v), file.as_ptr())
+}
+
+pub extern "win64" fn GetProfileSectionW(section: *const u16, buf: *mut u16, size: u32) -> u32 {
+    let file = win_ini();
+    GetPrivateProfileSectionW(section, buf, size, file.as_ptr())
+}
+
+pub extern "win64" fn GetProfileSectionA(section: *const u8, buf: *mut u8, size: u32) -> u32 {
+    const WIN_INI_A: &[u8] = b"win.ini\0";
+    get_section_a(section, buf, size, WIN_INI_A.as_ptr(), false)
+}
+
+pub extern "win64" fn WriteProfileSectionW(section: *const u16, string: *const u16) -> i32 {
+    let file = win_ini();
+    WritePrivateProfileSectionW(section, string, file.as_ptr())
+}
+
+pub extern "win64" fn WriteProfileSectionA(section: *const u8, string: *const u8) -> i32 {
+    let file: Vec<u16> = "win.ini".encode_utf16().chain(core::iter::once(0)).collect();
+    let s = unsafe { path::ansi_to_wide(section) };
+    let v = unsafe { path::ansi_to_wide(string) };
+    let ptr = |x: &Option<Vec<u16>>| x.as_ref().map_or(core::ptr::null(), |w| w.as_ptr());
+    WritePrivateProfileSectionW(ptr(&s), ptr(&v), file.as_ptr())
+}
+
 pub extern "win64" fn GetPrivateProfileIntW(
     section: *const u16,
     key: *const u16,
@@ -320,5 +471,352 @@ pub extern "win64" fn WritePrivateProfileStringW(
     match os_std::fs::write(&path, render(&ini)) {
         Ok(()) => 1,
         Err(_) => fail(ERROR_FILE_NOT_FOUND, 0),
+    }
+}
+
+/// Reads a profile for editing; a missing file starts empty.
+fn read_for_write(path: &str) -> Result<Ini, u32> {
+    match os_std::fs::read(path) {
+        Ok(b) => Ok(parse(&b)),
+        Err(e) if e.kind() == os_std::error::ErrorKind::NotFound => {
+            Ok(Ini { sections: alloc::vec![(String::new(), Vec::new())], encoding: Encoding::Utf8 { bom: false } })
+        }
+        Err(e) if e.kind() == os_std::error::ErrorKind::PermissionDenied => Err(ERROR_ACCESS_DENIED),
+        Err(_) => Err(ERROR_FILE_NOT_FOUND),
+    }
+}
+
+fn write_ini(path: &str, ini: &Ini) -> i32 {
+    match os_std::fs::write(path, render(ini)) {
+        Ok(()) => 1,
+        Err(e) if e.kind() == os_std::error::ErrorKind::PermissionDenied => fail(ERROR_ACCESS_DENIED, 0),
+        Err(_) => fail(ERROR_FILE_NOT_FOUND, 0),
+    }
+}
+
+pub extern "win64" fn GetPrivateProfileSectionW(
+    section: *const u16,
+    buf: *mut u16,
+    size: u32,
+    file: *const u16,
+) -> u32 {
+    // SAFETY: Windows contract: NUL-terminated strings or null.
+    let (section, file) = unsafe { (path::wide_to_string(section), path::wide_to_string(file)) };
+    let Some(file) = file else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    let ini = file_path(&file).ok().and_then(|p| os_std::fs::read(&p).ok()).map(|b| parse(&b));
+    let Some(ini) = ini else {
+        crate::teb::set_last_error(ERROR_FILE_NOT_FOUND);
+        return put(buf, size, &[], true);
+    };
+    let items: Vec<String> = section
+        .as_deref()
+        .and_then(|s| find(&ini, s))
+        .map(|entries| entries.iter().filter_map(|(k, v)| v.as_ref().map(|v| alloc::format!("{k}={v}"))).collect())
+        .unwrap_or_default();
+    put(buf, size, &items, true)
+}
+
+pub extern "win64" fn GetPrivateProfileSectionNamesW(buf: *mut u16, size: u32, file: *const u16) -> u32 {
+    // SAFETY: Windows contract: NUL-terminated strings or null.
+    let file = unsafe { path::wide_to_string(file) };
+    let Some(file) = file else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    let ini = file_path(&file).ok().and_then(|p| os_std::fs::read(&p).ok()).map(|b| parse(&b));
+    let Some(ini) = ini else {
+        crate::teb::set_last_error(ERROR_FILE_NOT_FOUND);
+        return put(buf, size, &[], true);
+    };
+    let names: Vec<String> = ini.sections.iter().skip(1).map(|(n, _)| n.clone()).collect();
+    put(buf, size, &names, true)
+}
+
+pub extern "win64" fn WritePrivateProfileSectionW(section: *const u16, string: *const u16, file: *const u16) -> i32 {
+    // SAFETY: Windows contract: NUL-terminated strings or null.
+    let (section, file) = unsafe { (path::wide_to_string(section), path::wide_to_string(file)) };
+    let (Some(section), Some(file)) = (section, file) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    let path = match file_path(&file) {
+        Ok(p) => p,
+        Err(e) => return fail(e, 0),
+    };
+    let mut ini = match read_for_write(&path) {
+        Ok(i) => i,
+        Err(e) => return fail(e, 0),
+    };
+    let at = ini.sections.iter().skip(1).position(|(n, _)| n.eq_ignore_ascii_case(&section)).map(|i| i + 1);
+    if string.is_null() {
+        if let Some(i) = at {
+            ini.sections.remove(i);
+        }
+        return write_ini(&path, &ini);
+    }
+    let mut entries: Vec<(String, Option<String>)> = Vec::new();
+    let mut p = string;
+    // SAFETY: the caller passes a double-NUL-terminated list of entries.
+    unsafe {
+        while *p != 0 {
+            let text = path::wide_to_string(p).unwrap_or_default();
+            let trimmed = text.trim();
+            if let Some((k, v)) = trimmed.split_once('=') {
+                entries.push((String::from(k.trim()), Some(String::from(v.trim()))));
+            } else if !trimmed.is_empty() {
+                entries.push((String::from(trimmed), None));
+            }
+            let mut n = 0usize;
+            while *p.add(n) != 0 {
+                n += 1;
+            }
+            p = p.add(n + 1);
+        }
+    }
+    match at {
+        Some(i) => ini.sections[i].1 = entries,
+        None => {
+            ini.sections.push((section, entries));
+        }
+    }
+    write_ini(&path, &ini)
+}
+
+fn hex_bytes(data: &[u8]) -> String {
+    data.iter().map(|b| alloc::format!("{b:02x}")).collect()
+}
+
+fn unhex_bytes(s: &str) -> Option<Vec<u8>> {
+    if !s.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+}
+
+pub extern "win64" fn WritePrivateProfileStructW(
+    section: *const u16,
+    key: *const u16,
+    data: *const u8,
+    size: u32,
+    file: *const u16,
+) -> i32 {
+    // SAFETY: Windows contract: the pointers are the caller's.
+    let (section, key, file) =
+        unsafe { (path::wide_to_string(section), path::wide_to_string(key), path::wide_to_string(file)) };
+    let (Some(section), Some(key), Some(file)) = (section, key, file) else {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    };
+    if data.is_null() && size != 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: the caller's size bytes.
+    let bytes =
+        if size == 0 { Vec::new() } else { unsafe { core::slice::from_raw_parts(data, size as usize) }.to_vec() };
+    let hex = hex_bytes(&bytes);
+    let text: Vec<u16> = hex.encode_utf16().chain(core::iter::once(0)).collect();
+    let s: Vec<u16> = section.encode_utf16().chain(core::iter::once(0)).collect();
+    let k: Vec<u16> = key.encode_utf16().chain(core::iter::once(0)).collect();
+    let f: Vec<u16> = file.encode_utf16().chain(core::iter::once(0)).collect();
+    WritePrivateProfileStringW(s.as_ptr(), k.as_ptr(), text.as_ptr(), f.as_ptr())
+}
+
+pub extern "win64" fn GetPrivateProfileStructW(
+    section: *const u16,
+    key: *const u16,
+    data: *mut u8,
+    size: u32,
+    file: *const u16,
+) -> i32 {
+    // SAFETY: Windows contract: the pointers are the caller's.
+    let (section, key, file) =
+        unsafe { (path::wide_to_string(section), path::wide_to_string(key), path::wide_to_string(file)) };
+    let (Some(section), Some(key), Some(file)) = (section, key, file) else {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    };
+    if data.is_null() && size != 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let ini = file_path(&file).ok().and_then(|p| os_std::fs::read(&p).ok()).map(|b| parse(&b));
+    let Some(ini) = ini else {
+        return fail(ERROR_FILE_NOT_FOUND, 0);
+    };
+    let Some(value) = find(&ini, &section)
+        .and_then(|e| e.iter().find(|(n, v)| v.is_some() && n.eq_ignore_ascii_case(&key)))
+        .and_then(|(_, v)| v.clone())
+    else {
+        crate::teb::set_last_error(ERROR_FILE_NOT_FOUND);
+        return 0;
+    };
+    let Some(bytes) = unhex_bytes(unquote(&value)) else {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    };
+    if bytes.len() != size as usize {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: the caller's buffer of size bytes.
+    unsafe {
+        if size != 0 {
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), data, size as usize);
+        }
+    }
+    1
+}
+
+pub extern "win64" fn WritePrivateProfileStringA(
+    section: *const u8,
+    key: *const u8,
+    value: *const u8,
+    file: *const u8,
+) -> i32 {
+    // SAFETY: Windows contract: NUL-terminated strings or null.
+    let (s, k, v, f) = unsafe {
+        (path::ansi_to_wide(section), path::ansi_to_wide(key), path::ansi_to_wide(value), path::ansi_to_wide(file))
+    };
+    let ptr = |x: &Option<Vec<u16>>| x.as_ref().map_or(core::ptr::null(), |w| w.as_ptr());
+    WritePrivateProfileStringW(ptr(&s), ptr(&k), ptr(&v), ptr(&f))
+}
+
+pub extern "win64" fn WritePrivateProfileSectionA(section: *const u8, string: *const u8, file: *const u8) -> i32 {
+    // SAFETY: Windows contract: NUL-terminated strings or null.
+    let (s, f) = unsafe { (path::ansi_to_wide(section), path::ansi_to_wide(file)) };
+    if string.is_null() {
+        return WritePrivateProfileSectionW(
+            s.as_ref().map_or(core::ptr::null(), |w| w.as_ptr()),
+            core::ptr::null(),
+            f.as_ref().map_or(core::ptr::null(), |w| w.as_ptr()),
+        );
+    }
+    // Convert the double-NUL ANSI list to a double-NUL UTF-16 list.
+    let mut wide: Vec<u16> = Vec::new();
+    let mut p = string;
+    // SAFETY: caller's double-NUL list.
+    unsafe {
+        loop {
+            if *p == 0 {
+                wide.push(0);
+                if *p.add(1) == 0 {
+                    break;
+                }
+                p = p.add(1);
+                continue;
+            }
+            let text = path::ansi_to_string(p).unwrap_or_default();
+            wide.extend(text.encode_utf16());
+            wide.push(0);
+            let mut n = 0usize;
+            while *p.add(n) != 0 {
+                n += 1;
+            }
+            p = p.add(n + 1);
+        }
+    }
+    WritePrivateProfileSectionW(
+        s.as_ref().map_or(core::ptr::null(), |w| w.as_ptr()),
+        wide.as_ptr(),
+        f.as_ref().map_or(core::ptr::null(), |w| w.as_ptr()),
+    )
+}
+
+fn get_section_a(section: *const u8, buf: *mut u8, size: u32, file: *const u8, names: bool) -> u32 {
+    if buf.is_null() || size == 0 {
+        return 0;
+    }
+    let (s, f) = unsafe { (path::ansi_to_wide(section), path::ansi_to_wide(file)) };
+    let sp = s.as_ref().map_or(core::ptr::null(), |w| w.as_ptr());
+    let fp = f.as_ref().map_or(core::ptr::null(), |w| w.as_ptr());
+    let mut w = alloc::vec![0u16; 65536];
+    let n = if names {
+        GetPrivateProfileSectionNamesW(w.as_mut_ptr(), w.len() as u32, fp)
+    } else {
+        GetPrivateProfileSectionW(sp, w.as_mut_ptr(), w.len() as u32, fp)
+    } as usize;
+    let text = String::from_utf16_lossy(&w[..n]);
+    let bytes = text.as_bytes();
+    let cap = size as usize;
+    let take = bytes.len().min(cap - 1);
+    // SAFETY: caller buffer of size bytes.
+    unsafe {
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, take);
+        *buf.add(take) = 0;
+    }
+    take as u32
+}
+
+pub extern "win64" fn GetPrivateProfileSectionA(section: *const u8, buf: *mut u8, size: u32, file: *const u8) -> u32 {
+    get_section_a(section, buf, size, file, false)
+}
+
+pub extern "win64" fn GetPrivateProfileSectionNamesA(buf: *mut u8, size: u32, file: *const u8) -> u32 {
+    get_section_a(core::ptr::null(), buf, size, file, true)
+}
+
+pub extern "win64" fn WritePrivateProfileStructA(
+    section: *const u8,
+    key: *const u8,
+    data: *const u8,
+    size: u32,
+    file: *const u8,
+) -> i32 {
+    let (s, k, f) = unsafe { (path::ansi_to_wide(section), path::ansi_to_wide(key), path::ansi_to_wide(file)) };
+    let ptr = |x: &Option<Vec<u16>>| x.as_ref().map_or(core::ptr::null(), |w| w.as_ptr());
+    WritePrivateProfileStructW(ptr(&s), ptr(&k), data, size, ptr(&f))
+}
+
+pub extern "win64" fn GetPrivateProfileStructA(
+    section: *const u8,
+    key: *const u8,
+    data: *mut u8,
+    size: u32,
+    file: *const u8,
+) -> i32 {
+    let (s, k, f) = unsafe { (path::ansi_to_wide(section), path::ansi_to_wide(key), path::ansi_to_wide(file)) };
+    let ptr = |x: &Option<Vec<u16>>| x.as_ref().map_or(core::ptr::null(), |w| w.as_ptr());
+    GetPrivateProfileStructW(ptr(&s), ptr(&k), data, size, ptr(&f))
+}
+
+pub fn extra_exports() -> Vec<(&'static str, u64)> {
+    export_table![
+        GetPrivateProfileStringA,
+        GetProfileStringW,
+        GetProfileStringA,
+        GetProfileIntW,
+        GetProfileIntA,
+        WriteProfileStringW,
+        WriteProfileStringA,
+        GetProfileSectionW,
+        GetProfileSectionA,
+        WriteProfileSectionW,
+        WriteProfileSectionA,
+        GetPrivateProfileSectionW,
+        GetPrivateProfileSectionNamesW,
+        WritePrivateProfileSectionW,
+        GetPrivateProfileSectionA,
+        GetPrivateProfileSectionNamesA,
+        WritePrivateProfileSectionA,
+        WritePrivateProfileStringA,
+        WritePrivateProfileStructW,
+        GetPrivateProfileStructW,
+        WritePrivateProfileStructA,
+        GetPrivateProfileStructA,
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_and_render_roundtrip() {
+        let ini = parse(b"[Setup]\r\nPath=C:\\Steam\r\nQuoted=\"C:\\Program Files\"\r\n; note\r\n");
+        let entries = find(&ini, "setup").unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].0, "Path");
+        assert_eq!(unquote(entries[1].1.as_deref().unwrap()), "C:\\Program Files");
+        assert_eq!(unquote("\"x\""), "x");
+        assert_eq!(unquote("'x'"), "x");
+        let again = parse(&render(&ini));
+        assert_eq!(again.sections.len(), ini.sections.len());
+    }
+
+    #[test]
+    fn profile_int_prefix() {
+        assert_eq!(profile_int("  -5x"), (-5i32) as u32);
+        assert_eq!(profile_int("0x10zz"), 16);
+        assert_eq!(profile_int("42"), 42);
+        assert_eq!(profile_int("nope"), 0);
     }
 }

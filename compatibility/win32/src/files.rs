@@ -12,8 +12,8 @@ use crate::{
     kernel32::{self, fail},
     objects, path, teb,
 };
-use alloc::{string::String, vec::Vec};
-use core::sync::atomic::Ordering;
+use alloc::{collections::BTreeMap, string::String, sync::Arc, vec::Vec};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 const KNOWN_ATTRIBUTES: u32 = kernel32::FILE_ATTRIBUTE_READONLY
     | kernel32::FILE_ATTRIBUTE_HIDDEN
@@ -46,34 +46,79 @@ fn stat_of(win: &str) -> Result<(String, fernt_abi::FileStat), u32> {
     }
 }
 
+/// File APIs use the ANSI/UTF-8 code page until a program selects OEM.
+/// FerNT's ANSI and OEM code pages are both UTF-8, so the setting only
+/// changes what AreFileApisANSI reports, as on a UTF-8 Windows locale.
+static FILE_APIS_ANSI: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+
 extern "win64" fn AreFileApisANSI() -> i32 {
-    1 // SetFileApisToOEM is not offered: file APIs always use the ANSI code page.
+    FILE_APIS_ANSI.load(Ordering::Relaxed) as i32
+}
+
+extern "win64" fn SetFileApisToANSI() {
+    FILE_APIS_ANSI.store(true, Ordering::Relaxed);
+}
+
+extern "win64" fn SetFileApisToOEM() {
+    FILE_APIS_ANSI.store(false, Ordering::Relaxed);
 }
 
 /// CREATEFILE2_EXTENDED_PARAMETERS: size, attributes, flags, security QoS,
 /// security attributes, template.
 extern "win64" fn CreateFile2(name_w: *const u16, access: u32, share: u32, disposition: u32, params: *const u8) -> u64 {
     let mut flags = 0;
+    let mut inherit = false;
+    let mut template = 0u64;
     if !params.is_null() {
-        // SAFETY: the caller's structure.
+        // SAFETY: the caller's structure (24 bytes in a 32-bit field layout,
+        // 32 bytes for 64-bit callers).
         unsafe {
-            if teb::get::<u32>(params as u64, 0) < 32 {
+            let narrow = crate::wow64::is_active();
+            let want = if narrow { 24 } else { 32 };
+            if teb::get::<u32>(params as u64, 0) < want {
                 return fail(ERROR_INVALID_PARAMETER, u64::MAX);
             }
             flags = teb::get::<u32>(params as u64, 4) | teb::get::<u32>(params as u64, 8);
-            if let Err(e) = crate::security::validate_attributes(teb::get::<u64>(params as u64, 16)) {
-                return fail(e, u64::MAX);
-            }
-            if teb::get::<u64>(params as u64, 24) != 0 {
-                return fail(ERROR_NOT_SUPPORTED, u64::MAX); // template files
+            let (sec_ptr, tmpl) = if narrow {
+                (teb::get::<u32>(params as u64, 16) as u64, teb::get::<u32>(params as u64, 20) as u64)
+            } else {
+                (teb::get::<u64>(params as u64, 16), teb::get::<u64>(params as u64, 24))
+            };
+            inherit = match crate::security::validate_inheritable(sec_ptr) {
+                Ok(i) => i,
+                Err(e) => return fail(e, u64::MAX),
+            };
+            template = tmpl;
+        }
+    }
+    let template_attrs = if template != 0 {
+        match template_attributes(template) {
+            Ok(a) => Some(a),
+            Err(e) => return fail(e, u64::MAX),
+        }
+    } else {
+        None
+    };
+    let h = kernel32::create_file_common(name(name_w), access, share, disposition, flags);
+    if h != u64::MAX {
+        if inherit {
+            objects::set_inheritable(h, true);
+        }
+        // A template supplies attributes for a newly created file.
+        if let Some(attrs) = template_attrs {
+            if attrs != 0 && teb::last_error() != ERROR_ALREADY_EXISTS {
+                if set_handle_attributes(h, attrs).is_err() {
+                    objects::close(h);
+                    return fail(ERROR_ACCESS_DENIED, u64::MAX);
+                }
             }
         }
     }
-    kernel32::create_file_common(name(name_w), access, share, disposition, flags)
+    h
 }
 
 /// Copies data and the read-only bit; `fail_if_exists` like CopyFileW.
-fn copy(from: &str, to: &str, fail_if_exists: bool) -> Result<(), u32> {
+pub(crate) fn copy(from: &str, to: &str, fail_if_exists: bool) -> Result<(), u32> {
     let (src, st) = stat_of(from)?;
     if st.kind == fernt_abi::KIND_DIR {
         return Err(ERROR_ACCESS_DENIED);
@@ -234,6 +279,21 @@ extern "win64" fn CopyFileExW(
     1
 }
 
+extern "win64" fn CopyFileExA(
+    from: *const u8,
+    to: *const u8,
+    progress: u64,
+    data: u64,
+    cancel: *const i32,
+    flags: u32,
+) -> i32 {
+    // SAFETY: NULL or NUL-terminated ANSI names.
+    let (Some(f), Some(t)) = (unsafe { path::ansi_to_wide(from) }, unsafe { path::ansi_to_wide(to) }) else {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    };
+    CopyFileExW(f.as_ptr(), t.as_ptr(), progress, data, cancel, flags)
+}
+
 /// ReplaceFile: `replacement` takes `replaced`'s name, after `replaced`
 /// is moved to `backup` when one is given. Attributes and ACLs are not
 /// merged (FerNT keeps only the read-only bit). REPLACEFILE_WRITE_THROUGH
@@ -295,41 +355,109 @@ fn replace_file(old: String, new: String, b: Option<String>, flags: u32) -> i32 
     1
 }
 
-/// FerNT file systems have no 8.3 names: the long and the short form of an
-/// existing path are the path itself.
-fn same_name(src: *const u16, buf: *mut u16, len: u32) -> u32 {
-    let Some(n) = name(src) else { return fail(ERROR_INVALID_PARAMETER, 0) };
-    if let Err(e) = stat_of(&n) {
-        return fail(e, 0);
+/// FerNT file systems have no 8.3 names: the long and short forms of an
+/// existing path are its canonical spelling (case matched on disk).
+fn canonical_name(win: &str) -> Result<String, u32> {
+    match kernel32::locate(win)? {
+        (p, true) => Ok(path::to_windows(&p)),
+        _ => Err(ERROR_FILE_NOT_FOUND),
     }
-    kernel32::out_w(&n, buf, len)
+}
+
+fn long_name_w(src: *const u16, buf: *mut u16, len: u32) -> u32 {
+    let Some(n) = name(src) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    match canonical_name(&n) {
+        Ok(p) => {
+            let r = kernel32::out_w(&p, buf, len);
+            if r >= len {
+                fail(ERROR_INSUFFICIENT_BUFFER, r)
+            } else {
+                r
+            }
+        }
+        Err(e) => fail(e, 0),
+    }
 }
 
 extern "win64" fn GetLongPathNameW(src: *const u16, buf: *mut u16, len: u32) -> u32 {
-    same_name(src, buf, len)
+    long_name_w(src, buf, len)
+}
+
+extern "win64" fn GetLongPathNameA(src: *const u8, buf: *mut u8, len: u32) -> u32 {
+    // SAFETY: NULL or a NUL-terminated name.
+    let Some(n) = (unsafe { path::ansi_to_string(src) }) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    match canonical_name(&n) {
+        Ok(p) => {
+            let r = kernel32::out_a(&p, buf, len);
+            if r >= len {
+                fail(ERROR_INSUFFICIENT_BUFFER, r)
+            } else {
+                r
+            }
+        }
+        Err(e) => fail(e, 0),
+    }
 }
 
 extern "win64" fn GetShortPathNameW(src: *const u16, buf: *mut u16, len: u32) -> u32 {
-    same_name(src, buf, len)
+    long_name_w(src, buf, len)
+}
+
+extern "win64" fn GetShortPathNameA(src: *const u8, buf: *mut u8, len: u32) -> u32 {
+    GetLongPathNameA(src, buf, len)
 }
 
 /// The path an open handle was opened with, in DOS form (with the
 /// long-path prefix), NT device form (HarddiskVolumeN) or volume-relative.
+const VOLUME_NAME_GUID: u32 = 1;
+const FILE_NAME_OPENED: u32 = 0x8;
+
+fn final_path_string(f: &objects::FileObj, flags: u32) -> Result<String, u32> {
+    if flags & !(0x7 | FILE_NAME_OPENED) != 0 {
+        return Err(ERROR_INVALID_PARAMETER);
+    }
+    let win = path::to_windows(&f.path);
+    let rest = win.get(2..).unwrap_or("\\");
+    match flags & 0x7 {
+        0 => Ok(alloc::format!("\\\\?\\{win}")), // VOLUME_NAME_DOS
+        VOLUME_NAME_GUID => {
+            let st = os_sys::fstat(f.fd).map_err(errno_to_win32)?;
+            // The volume GUID path of the volume holding the file, from
+            // its device id, matching GetVolumeNameForVolumeMountPointW.
+            Ok(alloc::format!(
+                "\\\\?\\Volume{{{:08x}-0000-0000-0000-{:012x}}}{rest}",
+                st.dev as u32,
+                (st.dev >> 32) & 0xFFFF_FFFF_FFFF
+            ))
+        }
+        2 => Ok(path::nt_path(&win)), // VOLUME_NAME_NT
+        4 => Ok(String::from(rest)),  // VOLUME_NAME_NONE
+        _ => Err(ERROR_INVALID_PARAMETER),
+    }
+}
+
 extern "win64" fn GetFinalPathNameByHandleW(h: u64, buf: *mut u16, len: u32, flags: u32) -> u32 {
     let f = match objects::file(h) {
         Ok(f) if !f.path.is_empty() => f,
         Ok(_) => return fail(ERROR_INVALID_FUNCTION, 0), // a pipe
         Err(e) => return fail(e, 0),
     };
-    let win = path::to_windows(&f.path);
-    let rest = win.get(2..).unwrap_or("\\");
-    let s = match flags & 0x7 {
-        0 => alloc::format!("\\\\?\\{win}"),      // VOLUME_NAME_DOS
-        2 => path::nt_path(&win),                 // VOLUME_NAME_NT
-        4 => String::from(rest),                  // VOLUME_NAME_NONE
-        _ => return fail(ERROR_NOT_SUPPORTED, 0), // VOLUME_NAME_GUID
+    match final_path_string(&f, flags) {
+        Ok(s) => kernel32::out_w(&s, buf, len),
+        Err(e) => fail(e, 0),
+    }
+}
+
+extern "win64" fn GetFinalPathNameByHandleA(h: u64, buf: *mut u8, len: u32, flags: u32) -> u32 {
+    let f = match objects::file(h) {
+        Ok(f) if !f.path.is_empty() => f,
+        Ok(_) => return fail(ERROR_INVALID_FUNCTION, 0),
+        Err(e) => return fail(e, 0),
     };
-    kernel32::out_w(&s, buf, len)
+    match final_path_string(&f, flags) {
+        Ok(s) => kernel32::out_a(&s, buf, len),
+        Err(e) => fail(e, 0),
+    }
 }
 
 /// COPYFILE2_EXTENDED_PARAMETERS: size, flags, cancel flag, progress
@@ -339,6 +467,9 @@ extern "win64" fn CopyFile2(from: *const u16, to: *const u16, params: *const u8)
     if !params.is_null() {
         // SAFETY: the caller's structure.
         unsafe {
+            if teb::get::<u32>(params as u64, 0) < 32 {
+                return 0x8007_0057; // ERROR_INVALID_PARAMETER
+            }
             flags = teb::get::<u32>(params as u64, 4);
             if teb::get::<u64>(params as u64, 16) != 0 {
                 return 0x8000_4001; // E_NOTIMPL: progress callbacks
@@ -348,12 +479,18 @@ extern "win64" fn CopyFile2(from: *const u16, to: *const u16, params: *const u8)
                 return 0x8007_04c7; // HRESULT_FROM_WIN32(ERROR_CANCELLED)
             }
         }
-        if flags & !COPY_FILE_FAIL_IF_EXISTS != 0 {
-            return 0x8007_0032; // HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)
+        if flags & !COPY_FILE_KNOWN != 0 {
+            return 0x8007_0057; // ERROR_INVALID_PARAMETER
         }
     }
     let (Some(f), Some(t)) = (name(from), name(to)) else { return 0x8007_0057 };
-    match copy(&f, &t, flags & COPY_FILE_FAIL_IF_EXISTS != 0) {
+    let fail_if_exists = flags & COPY_FILE_FAIL_IF_EXISTS != 0;
+    let r = if flags & COPY_FILE_COPY_SYMLINK != 0 {
+        copy_link(&f, &t, fail_if_exists).unwrap_or_else(|| copy(&f, &t, fail_if_exists))
+    } else {
+        copy(&f, &t, fail_if_exists)
+    };
+    match r {
         Ok(()) => 0,
         Err(e) => 0x8007_0000 | e,
     }
@@ -395,6 +532,14 @@ extern "win64" fn CreateHardLinkW(new: *const u16, existing: *const u16, sa: u64
     }
 }
 
+extern "win64" fn CreateHardLinkA(new: *const u8, existing: *const u8, sa: u64) -> i32 {
+    // SAFETY: NULL or NUL-terminated names.
+    let (Some(n), Some(e)) = (unsafe { path::ansi_to_wide(new) }, unsafe { path::ansi_to_wide(existing) }) else {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    };
+    CreateHardLinkW(n.as_ptr(), e.as_ptr(), sa)
+}
+
 const SYMBOLIC_LINK_FLAG_DIRECTORY: u32 = 0x1;
 const SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE: u32 = 0x2;
 
@@ -424,6 +569,14 @@ extern "win64" fn CreateSymbolicLinkW(link: *const u16, target: *const u16, flag
     }
 }
 
+extern "win64" fn CreateSymbolicLinkA(link: *const u8, target: *const u8, flags: u32) -> u8 {
+    // SAFETY: NULL or NUL-terminated names.
+    let (Some(l), Some(t)) = (unsafe { path::ansi_to_wide(link) }, unsafe { path::ansi_to_wide(target) }) else {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    };
+    CreateSymbolicLinkW(l.as_ptr(), t.as_ptr(), flags)
+}
+
 /// FINDEX_INFO_LEVELS: standard (0) and basic (1, no short names, which
 /// FerNT never has); FINDEX_SEARCH_OPS: name match (0) and the advisory
 /// directory filter (1).
@@ -450,8 +603,14 @@ extern "win64" fn GetFileAttributesExW(name_w: *const u16, level: u32, out: u64)
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
     let Some(n) = name(name_w) else { return fail(ERROR_INVALID_PARAMETER, 0) };
-    let st = match stat_of(&n) {
-        Ok((_, st)) => st,
+    let st = match kernel32::locate(&n).and_then(|(p, exists)| {
+        if exists {
+            os_sys::lstat(&p).map_err(errno_to_win32)
+        } else {
+            Err(ERROR_FILE_NOT_FOUND)
+        }
+    }) {
+        Ok(st) => st,
         Err(e) => {
             if kernel32::TRACE.load(core::sync::atomic::Ordering::Relaxed) {
                 os_std::eprintln!("winrun: GetFileAttributesExW({n}) failed: {e}");
@@ -612,6 +771,26 @@ fn set_attributes(p: &str, st: &fernt_abi::FileStat, mut attrs: u32) -> Result<(
     }
 }
 
+/// Attributes a template file handle supplies for a newly created file.
+pub(crate) fn template_attributes(template: u64) -> Result<u32, u32> {
+    let f = objects::file(template)?;
+    let st = os_sys::fstat(f.fd).map_err(errno_to_win32)?;
+    Ok(kernel32::attributes(&st)
+        & (kernel32::FILE_ATTRIBUTE_READONLY
+            | kernel32::FILE_ATTRIBUTE_HIDDEN
+            | kernel32::FILE_ATTRIBUTE_SYSTEM
+            | kernel32::FILE_ATTRIBUTE_ARCHIVE
+            | kernel32::FILE_ATTRIBUTE_TEMPORARY
+            | kernel32::FILE_ATTRIBUTE_NOT_CONTENT_INDEXED))
+}
+
+/// Sets attributes on an open file handle's path.
+pub(crate) fn set_handle_attributes(h: u64, attrs: u32) -> Result<(), u32> {
+    let f = objects::file(h)?;
+    let st = os_sys::fstat(f.fd).map_err(errno_to_win32)?;
+    set_attributes(&f.path, &st, attrs)
+}
+
 pub(crate) extern "win64" fn SetFileAttributesW(name_w: *const u16, attrs: u32) -> i32 {
     let Some(n) = name(name_w) else { return fail(ERROR_INVALID_PARAMETER, 0) };
     match stat_of(&n).and_then(|(p, st)| set_attributes(&p, &st, attrs)) {
@@ -715,7 +894,9 @@ extern "win64" fn GetFileInformationByHandleEx(h: u64, class: u32, out: u64, siz
             }),
             FILE_ATTRIBUTE_TAG_INFO => need(8).map(|()| {
                 teb::put(out, 0, kernel32::attributes(&st));
-                teb::put(out, 4, 0u32);
+                // IO_REPARSE_TAG_SYMLINK when the entry is a symbolic link.
+                let tag: u32 = if st.kind == fernt_abi::KIND_SYMLINK { 0xA000_000C } else { 0 };
+                teb::put(out, 4, tag);
             }),
             FILE_ID_INFO => need(24).map(|()| {
                 teb::put(out, 0, st.dev);
@@ -762,9 +943,13 @@ extern "win64" fn SetFileInformationByHandle(h: u64, class: u32, data: u64, size
                 }
                 Ok(())
             }),
-            FILE_DISPOSITION_INFO => {
-                need(1).map(|()| f.delete_on_close.store(teb::get::<u8>(data, 0) != 0, Ordering::SeqCst))
-            }
+            FILE_DISPOSITION_INFO => need(1).and_then(|()| {
+                if !f.access.2 {
+                    return Err(ERROR_ACCESS_DENIED);
+                }
+                f.delete_on_close.store(teb::get::<u8>(data, 0) != 0, Ordering::SeqCst);
+                Ok(())
+            }),
             FILE_DISPOSITION_INFO_EX => need(4).and_then(|()| {
                 const DELETE: u32 = 0x1;
                 const POSIX: u32 = 0x2;
@@ -777,6 +962,9 @@ extern "win64" fn SetFileInformationByHandle(h: u64, class: u32, data: u64, size
                     f.delete_on_close.store(false, Ordering::SeqCst);
                     return Ok(());
                 }
+                if !f.access.2 {
+                    return Err(ERROR_ACCESS_DENIED);
+                }
                 if flags & IGNORE_READ_ONLY != 0 {
                     let st = os_sys::fstat(f.fd).map_err(errno_to_win32)?;
                     set_attributes(&f.path, &st, kernel32::FILE_ATTRIBUTE_NORMAL)?;
@@ -784,13 +972,17 @@ extern "win64" fn SetFileInformationByHandle(h: u64, class: u32, data: u64, size
                 if flags & POSIX != 0 {
                     // POSIX semantics: the name disappears now even if the
                     // file is still open; the inode goes with the last handle.
-                    let p = path::to_fernt(&f.path, &kernel32::cwd_win())?;
-                    os_sys::unlink(&p).map_err(errno_to_win32)?;
+                    os_sys::unlink(&f.path).map_err(errno_to_win32)?;
+                    f.delete_on_close.store(false, Ordering::SeqCst);
+                    return Ok(());
                 }
                 f.delete_on_close.store(true, Ordering::SeqCst);
                 Ok(())
             }),
             FILE_RENAME_INFO => need(24).and_then(|()| {
+                if !f.access.2 {
+                    return Err(ERROR_ACCESS_DENIED);
+                }
                 // ReplaceIfExists (u8), RootDirectory, FileNameLength, FileName.
                 let replace = teb::get::<u8>(data, 0) != 0;
                 let root = teb::get::<u64>(data, 8);
@@ -849,23 +1041,224 @@ extern "win64" fn SetFileInformationByHandle(h: u64, class: u32, data: u64, size
     }
 }
 
+/// GetCompressedFileSize: FerNT volumes do not compress files, so the
+/// compressed size of a file is its size. Directories report 0, as on NTFS.
+extern "win64" fn GetCompressedFileSizeW(name_w: *const u16, high: *mut u32) -> u32 {
+    let Some(n) = name(name_w) else { return fail(ERROR_INVALID_PARAMETER, u32::MAX) };
+    match stat_of(&n) {
+        Ok((_, st)) => {
+            let size = if st.kind == fernt_abi::KIND_DIR { 0 } else { st.size };
+            if !high.is_null() {
+                // SAFETY: the caller's out pointer.
+                unsafe { *high = (size >> 32) as u32 };
+            }
+            size as u32
+        }
+        Err(e) => fail(e, u32::MAX),
+    }
+}
+
+extern "win64" fn GetCompressedFileSizeA(name_a: *const u8, high: *mut u32) -> u32 {
+    // SAFETY: NULL or a NUL-terminated ANSI name.
+    let Some(w) = (unsafe { path::ansi_to_wide(name_a) }) else { return fail(ERROR_INVALID_PARAMETER, u32::MAX) };
+    GetCompressedFileSizeW(w.as_ptr(), high)
+}
+
+// ---- directory change notifications ----------------------------------------------
+//
+// FerNT has no file system change notification. Like ReadDirectoryChangesW,
+// the notification handles poll their directory: a watcher thread compares
+// listings and signals the handle's event when the requested kind of entry
+// changes. FindNextChangeNotification resets the event and starts a fresh
+// baseline.
+
+type WatchListing = BTreeMap<String, (bool, u64, i64, i64, i64, u32)>;
+
+struct ChangeWatch {
+    generation: AtomicU64,
+}
+
+static CHANGE_WATCHES: os_std::sync::Mutex<BTreeMap<u64, Arc<ChangeWatch>>> = os_std::sync::Mutex::new(BTreeMap::new());
+
+fn watch_list_dir(root: &str, rel: &str, subtree: bool, depth: u32, out: &mut WatchListing) {
+    let dir = if rel.is_empty() { String::from(root) } else { alloc::format!("{root}/{}", rel.replace('\\', "/")) };
+    let Ok(entries) = os_std::fs::read_dir(&dir) else { return };
+    for e in entries {
+        let name = e.file_name();
+        let full = alloc::format!("{dir}/{name}");
+        let Ok(st) = os_sys::stat(&full) else { continue };
+        let is_dir = st.kind == fernt_abi::KIND_DIR;
+        let key = if rel.is_empty() { String::from(name) } else { alloc::format!("{rel}\\{name}") };
+        out.insert(key.clone(), (is_dir, st.size, st.mtime_ns, st.atime_ns, st.ctime_ns, kernel32::attributes(&st)));
+        if is_dir && subtree && depth < 32 {
+            watch_list_dir(root, &key, subtree, depth + 1, out);
+        }
+    }
+}
+
+fn watch_changed(old: &WatchListing, new: &WatchListing, filter: u32) -> bool {
+    const FILE_NOTIFY_CHANGE_FILE_NAME: u32 = 0x1;
+    const FILE_NOTIFY_CHANGE_DIR_NAME: u32 = 0x2;
+    const FILE_NOTIFY_CHANGE_ATTRIBUTES: u32 = 0x4;
+    const FILE_NOTIFY_CHANGE_SIZE: u32 = 0x8;
+    const FILE_NOTIFY_CHANGE_LAST_WRITE: u32 = 0x10;
+    const FILE_NOTIFY_CHANGE_LAST_ACCESS: u32 = 0x20;
+    const FILE_NOTIFY_CHANGE_CREATION: u32 = 0x40;
+    for (name, n) in new {
+        match old.get(name) {
+            None => {
+                let flag = if n.0 { FILE_NOTIFY_CHANGE_DIR_NAME } else { FILE_NOTIFY_CHANGE_FILE_NAME };
+                if filter & flag != 0 {
+                    return true;
+                }
+            }
+            Some(o) => {
+                if (filter & FILE_NOTIFY_CHANGE_SIZE != 0 && !n.0 && o.1 != n.1)
+                    || (filter & FILE_NOTIFY_CHANGE_LAST_WRITE != 0 && o.2 != n.2)
+                    || (filter & FILE_NOTIFY_CHANGE_LAST_ACCESS != 0 && o.3 != n.3)
+                    || (filter & FILE_NOTIFY_CHANGE_CREATION != 0 && o.4 != n.4)
+                    || (filter & FILE_NOTIFY_CHANGE_ATTRIBUTES != 0 && o.5 != n.5)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    for (name, o) in old {
+        if !new.contains_key(name) {
+            let flag = if o.0 { FILE_NOTIFY_CHANGE_DIR_NAME } else { FILE_NOTIFY_CHANGE_FILE_NAME };
+            if filter & flag != 0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn change_watch_thread(handle: u64, dir: String, subtree: bool, filter: u32, state: Arc<ChangeWatch>) {
+    let mut generation = state.generation.load(Ordering::Acquire);
+    let mut baseline = WatchListing::new();
+    watch_list_dir(&dir, "", subtree, 0, &mut baseline);
+    let gen_after = state.generation.load(Ordering::Acquire);
+    if gen_after != generation {
+        generation = gen_after;
+        baseline.clear();
+        watch_list_dir(&dir, "", subtree, 0, &mut baseline);
+    }
+    loop {
+        if objects::get(handle).is_none() {
+            break;
+        }
+        let current_gen = state.generation.load(Ordering::Acquire);
+        if current_gen != generation {
+            generation = current_gen;
+            baseline.clear();
+            watch_list_dir(&dir, "", subtree, 0, &mut baseline);
+        }
+        let mut current = WatchListing::new();
+        watch_list_dir(&dir, "", subtree, 0, &mut current);
+        let changed = watch_changed(&baseline, &current, filter);
+        baseline = current;
+        if changed && state.generation.load(Ordering::Acquire) == generation {
+            kernel32::set_event(handle);
+        }
+        os_std::thread::sleep(core::time::Duration::from_millis(100));
+    }
+    CHANGE_WATCHES.lock().unwrap().remove(&handle);
+}
+
+fn first_change(win: Option<String>, subtree: i32, filter: u32) -> u64 {
+    const KNOWN_FILTER: u32 = 0x17F;
+    if filter == 0 || filter & !KNOWN_FILTER != 0 {
+        return fail(ERROR_INVALID_PARAMETER, u64::MAX);
+    }
+    let Some(win) = win else { return fail(ERROR_INVALID_PARAMETER, u64::MAX) };
+    let dir = match kernel32::locate(&win) {
+        Ok((p, true)) => p,
+        Ok((_, false)) => return fail(ERROR_FILE_NOT_FOUND, u64::MAX),
+        Err(e) => return fail(e, u64::MAX),
+    };
+    match os_sys::stat(&dir) {
+        Ok(st) if st.kind == fernt_abi::KIND_DIR => {}
+        Ok(_) => return fail(ERROR_DIRECTORY, u64::MAX),
+        Err(e) => return fail(errno_to_win32(e), u64::MAX),
+    }
+    let handle = kernel32::new_event(true, false);
+    let state = Arc::new(ChangeWatch { generation: AtomicU64::new(0) });
+    CHANGE_WATCHES.lock().unwrap().insert(handle, state.clone());
+    let watcher_dir = dir;
+    let spawned = os_std::thread::Builder::new().stack_size(64 * 1024).spawn(move || {
+        change_watch_thread(handle, watcher_dir, subtree != 0, filter, state);
+    });
+    if spawned.is_err() {
+        CHANGE_WATCHES.lock().unwrap().remove(&handle);
+        kernel32::CloseHandle(handle);
+        return fail(ERROR_NOT_ENOUGH_MEMORY, u64::MAX);
+    }
+    teb::set_last_error(ERROR_SUCCESS);
+    handle
+}
+
+extern "win64" fn FindFirstChangeNotificationW(path: *const u16, subtree: i32, filter: u32) -> u64 {
+    first_change(name(path), subtree, filter)
+}
+
+extern "win64" fn FindFirstChangeNotificationA(path: *const u8, subtree: i32, filter: u32) -> u64 {
+    // SAFETY: NULL or the caller's NUL-terminated ANSI path.
+    first_change(unsafe { path::ansi_to_string(path) }, subtree, filter)
+}
+
+extern "win64" fn FindNextChangeNotification(handle: u64) -> i32 {
+    let state = match CHANGE_WATCHES.lock().unwrap().get(&handle).cloned() {
+        Some(s) => s,
+        None => return fail(ERROR_INVALID_HANDLE, 0),
+    };
+    if objects::get(handle).is_none() {
+        CHANGE_WATCHES.lock().unwrap().remove(&handle);
+        return fail(ERROR_INVALID_HANDLE, 0);
+    }
+    kernel32::reset_event(handle);
+    state.generation.fetch_add(1, Ordering::AcqRel);
+    1
+}
+
+extern "win64" fn FindCloseChangeNotification(handle: u64) -> i32 {
+    if CHANGE_WATCHES.lock().unwrap().remove(&handle).is_none() {
+        return fail(ERROR_INVALID_HANDLE, 0);
+    }
+    if kernel32::CloseHandle(handle) == 0 {
+        return fail(ERROR_INVALID_HANDLE, 0);
+    }
+    1
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         AreFileApisANSI,
+        SetFileApisToANSI,
+        SetFileApisToOEM,
+        GetCompressedFileSizeW,
+        GetCompressedFileSizeA,
         CreateFile2,
         CopyFileW,
         CopyFile2,
         CreateHardLinkW,
+        CreateHardLinkA,
         CreateSymbolicLinkW,
+        CreateSymbolicLinkA,
         FindFirstFileExW,
         GetFileAttributesExW,
         GetFileAttributesExA,
         CopyFileExW,
+        CopyFileExA,
         ReplaceFileA,
         ReplaceFileW,
         GetLongPathNameW,
+        GetLongPathNameA,
         GetShortPathNameW,
+        GetShortPathNameA,
         GetFinalPathNameByHandleW,
+        GetFinalPathNameByHandleA,
         LockFile,
         UnlockFile,
         LockFileEx,
@@ -874,5 +1267,9 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         SetFileTime,
         GetFileInformationByHandleEx,
         SetFileInformationByHandle,
+        FindFirstChangeNotificationW,
+        FindFirstChangeNotificationA,
+        FindNextChangeNotification,
+        FindCloseChangeNotification,
     ]
 }

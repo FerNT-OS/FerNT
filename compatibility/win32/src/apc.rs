@@ -26,6 +26,8 @@ enum Apc {
     User { func: u64, arg: u64 },
     /// LPOVERLAPPED_COMPLETION_ROUTINE(dwErrorCode, dwNumberOfBytesTransfered, lpOverlapped)
     Completion { func: u64, error: u32, bytes: u32, ov: u64 },
+    /// PTIMERAPCROUTINE(lpArgToCompletionRoutine, dwTimerLowValue, dwTimerHighValue)
+    Timer { func: u64, arg: u64, low: u32, high: u32 },
 }
 
 /// Pending calls by thread id.
@@ -40,6 +42,11 @@ fn current() -> u32 {
 
 fn queue(tid: u32, apc: Apc) {
     QUEUES.lock().unwrap().entry(tid).or_default().push_back(apc);
+}
+
+/// Queues a waitable timer's APC routine to the thread that armed it.
+pub(crate) fn queue_timer_apc(tid: u32, func: u64, arg: u64, low: u32, high: u32) {
+    queue(tid, Apc::Timer { func, arg, low, high });
 }
 
 /// Runs the current thread's queued calls in order; whether any ran.
@@ -67,6 +74,15 @@ pub fn drain() -> bool {
                     // SAFETY: the completion routine the program passed.
                     let f: extern "win64" fn(u32, u32, u64) = unsafe { core::mem::transmute(func) };
                     f(error, bytes, ov);
+                }
+            }
+            Apc::Timer { func, arg, low, high } => {
+                if crate::wow64::is_active() {
+                    crate::wow64::call32(func as u32, &[arg as u32, low, high]);
+                } else {
+                    // SAFETY: the PTIMERAPCROUTINE the program passed.
+                    let f: extern "win64" fn(u64, u32, u32) = unsafe { core::mem::transmute(func) };
+                    f(arg, low, high);
                 }
             }
         }
@@ -139,6 +155,13 @@ extern "win64" fn QueueUserAPC(func: u64, thread: u64, arg: u64) -> u32 {
     1
 }
 
+extern "win64" fn QueueUserAPC2(func: u64, thread: u64, arg: u64, flags: u32) -> u32 {
+    if flags > 1 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    QueueUserAPC(func, thread, arg)
+}
+
 const ERROR_HANDLE_EOF: u32 = 38;
 
 /// ReadFileEx/WriteFileEx: the transfer runs as an overlapped one; its
@@ -187,5 +210,5 @@ extern "win64" fn WriteFileEx(h: u64, buf: *const u8, n: u32, ov: *mut u8, routi
 }
 
 pub fn exports() -> alloc::vec::Vec<(&'static str, u64)> {
-    export_table![QueueUserAPC, ReadFileEx, WriteFileEx]
+    export_table![QueueUserAPC, QueueUserAPC2, ReadFileEx, WriteFileEx]
 }

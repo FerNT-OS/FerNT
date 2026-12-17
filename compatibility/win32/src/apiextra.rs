@@ -59,6 +59,10 @@ pub(crate) static CTRL_HANDLERS: Mutex<(Vec<u64>, bool)> = Mutex::new((Vec::new(
 /// whether Ctrl+C is ignored. The handlers run for the console control
 /// events the program raises (GenerateConsoleCtrlEvent); FerNT's terminal
 /// sends Windows programs none of its own.
+extern "win64" fn SetConsoleCtrlHandlerW(handler: u64, add: Bool) -> Bool {
+    SetConsoleCtrlHandler(handler, add)
+}
+
 extern "win64" fn SetConsoleCtrlHandler(handler: u64, add: Bool) -> Bool {
     let mut h = CTRL_HANDLERS.lock().unwrap();
     if handler == 0 {
@@ -90,6 +94,245 @@ extern "win64" fn IsValidCodePage(cp: u32) -> Bool {
 /// (en-US), the user and system default.
 extern "win64" fn LCMapStringW(_lcid: u32, flags: u32, src: *const u16, n: i32, dst: *mut u16, cap: i32) -> i32 {
     crate::locale::LCMapStringEx(core::ptr::null(), flags, src, n, dst, cap, 0, 0, 0)
+}
+
+extern "win64" fn LCMapStringA(_lcid: u32, flags: u32, src: *const u8, n: i32, dst: *mut u8, cap: i32) -> i32 {
+    if src.is_null() || cap < 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if flags & 0x400 != 0 {
+        // Sort keys are raw bytes; map the wide form directly into dst.
+        let units: Vec<u16> = if n < 0 {
+            let mut v = Vec::new();
+            let mut i = 0;
+            // SAFETY: NUL-terminated ANSI input.
+            unsafe {
+                while *src.add(i) != 0 {
+                    v.push(*src.add(i) as u16);
+                    i += 1;
+                }
+            }
+            v
+        } else {
+            // SAFETY: caller's buffer of n bytes.
+            unsafe { core::slice::from_raw_parts(src, n as usize) }.iter().map(|&b| b as u16).collect()
+        };
+        return crate::locale::LCMapStringEx(
+            core::ptr::null(),
+            flags,
+            units.as_ptr(),
+            units.len() as i32,
+            dst as *mut u16,
+            cap,
+            0,
+            0,
+            0,
+        );
+    }
+    let mut input: Vec<u16> = if n < 0 {
+        // SAFETY: NULL or NUL-terminated ANSI string.
+        let s = unsafe { crate::path::ansi_to_string(src) }.unwrap_or_default();
+        let mut v: Vec<u16> = s.chars().map(|c| c as u32 as u16).collect();
+        v.push(0);
+        v
+    } else {
+        // SAFETY: caller's buffer of n bytes.
+        unsafe { core::slice::from_raw_parts(src, n as usize) }.iter().map(|&b| b as u16).collect()
+    };
+    let mut wide = alloc::vec![0u16; input.len() * 2 + 4];
+    let got = crate::locale::LCMapStringEx(
+        core::ptr::null(),
+        flags,
+        input.as_mut_ptr(),
+        input.len() as i32,
+        wide.as_mut_ptr(),
+        wide.len() as i32,
+        0,
+        0,
+        0,
+    );
+    if got <= 0 {
+        return got;
+    }
+    let n_out = got as usize;
+    if cap == 0 {
+        return n_out as i32;
+    }
+    if (cap as usize) < n_out {
+        return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+    }
+    // SAFETY: caller's buffer of cap bytes.
+    unsafe {
+        for i in 0..n_out {
+            *dst.add(i) = if wide[i] < 0x100 { wide[i] as u8 } else { b'?' };
+        }
+    }
+    n_out as i32
+}
+
+/// Code page conversions for the supported code pages: UTF-8 (the ANSI and
+/// OEM code page), UTF-16LE/BE, US-ASCII, Latin-1, CP1252, CP437 and CP850.
+extern "win64" fn MultiByteToWideChar(cp: u32, flags: u32, src: *const u8, len: i32, dst: *mut u16, cap: i32) -> i32 {
+    crate::nls::mb_to_wide(cp, flags, src, len, dst, cap)
+}
+
+extern "win64" fn WideCharToMultiByte(
+    cp: u32,
+    flags: u32,
+    src: *const u16,
+    len: i32,
+    dst: *mut u8,
+    cap: i32,
+    def: *const u8,
+    used_def: *mut Bool,
+) -> i32 {
+    crate::nls::wide_to_mb(cp, flags, src, len, dst, cap, def, used_def)
+}
+
+/// GetNumberFormatW: the LCID form of GetNumberFormatEx.
+extern "win64" fn GetNumberFormatW(
+    _lcid: u32,
+    flags: u32,
+    value: *const u16,
+    fmt: u64,
+    buf: *mut u16,
+    size: i32,
+) -> i32 {
+    crate::nls::GetNumberFormatEx(core::ptr::null(), flags, value, fmt, buf, size)
+}
+
+extern "win64" fn GetCurrencyFormatW(
+    _lcid: u32,
+    flags: u32,
+    value: *const u16,
+    fmt: u64,
+    buf: *mut u16,
+    size: i32,
+) -> i32 {
+    crate::nls::GetCurrencyFormatEx(core::ptr::null(), flags, value, fmt, buf, size)
+}
+
+fn ansi_value(value: *const u8) -> Option<Vec<u16>> {
+    if value.is_null() {
+        return None;
+    }
+    // SAFETY: the caller's NUL-terminated ANSI string.
+    let s = unsafe { path::ansi_to_string(value) }?;
+    Some(s.encode_utf16().chain(core::iter::once(0)).collect())
+}
+
+fn write_ansi_result(got: i32, wide: &[u16], buf: *mut u8, size: i32) -> i32 {
+    if got <= 0 {
+        return got;
+    }
+    let n = got as usize;
+    if size == 0 {
+        return n as i32;
+    }
+    if (size as usize) < n || buf.is_null() {
+        return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+    }
+    // SAFETY: the caller's buffer of size bytes.
+    unsafe {
+        for i in 0..n {
+            *buf.add(i) = if wide[i] < 0x100 { wide[i] as u8 } else { b'?' };
+        }
+    }
+    n as i32
+}
+
+fn read_ansi_numfmt(fmt: u64) -> Option<([u8; 40], Vec<u16>, Vec<u16>)> {
+    if fmt == 0 {
+        return None;
+    }
+    let narrow = wow64::is_active();
+    let get_ptr = |o: u64| -> u64 {
+        // SAFETY: caller's NUMBERFMTA/CURRENCYFMTA.
+        unsafe {
+            if narrow {
+                teb::get::<u32>(fmt, o as usize) as u64
+            } else {
+                teb::get::<u64>(fmt, o as usize)
+            }
+        }
+    };
+    let (dec_o, thou_o) = if narrow { (12, 16) } else { (16, 24) };
+    let dec_ptr = get_ptr(dec_o) as *const u8;
+    let thou_ptr = get_ptr(thou_o) as *const u8;
+    // SAFETY: caller's ANSI separators.
+    let dec: Vec<u16> = unsafe { path::ansi_to_string(dec_ptr) }?.encode_utf16().chain(core::iter::once(0)).collect();
+    let thou: Vec<u16> = unsafe { path::ansi_to_string(thou_ptr) }?.encode_utf16().chain(core::iter::once(0)).collect();
+    let mut block = [0u8; 40];
+    // Copy scalar fields through teb layout for the W form.
+    let mut outw = [0u16; 20];
+    // Write W NUMBERFMTW manually at its 64-bit offsets.
+    // SAFETY: caller's structure fields.
+    let (num_digits, leading, grouping, negative) = unsafe {
+        (
+            teb::get::<u32>(fmt, 0),
+            teb::get::<u32>(fmt, 4),
+            teb::get::<u32>(fmt, 8),
+            teb::get::<u32>(fmt, if narrow { 20 } else { 32 }),
+        )
+    };
+    let p = outw.as_mut_ptr() as u64;
+    // SAFETY: outw has room for the 64-bit NUMBERFMTW layout.
+    unsafe {
+        teb::put(p, 0, num_digits);
+        teb::put(p, 4, leading);
+        teb::put(p, 8, grouping);
+        teb::put(p, 16, dec.as_ptr() as u64);
+        teb::put(p, 24, thou.as_ptr() as u64);
+        teb::put(p, 32, negative);
+    }
+    // SAFETY: copy the packed 40-byte W structure.
+    unsafe { core::ptr::copy_nonoverlapping(p as *const u8, block.as_mut_ptr(), 40) };
+    Some((block, dec, thou))
+}
+
+extern "win64" fn GetNumberFormatA(_lcid: u32, flags: u32, value: *const u8, fmt: u64, buf: *mut u8, size: i32) -> i32 {
+    let Some(wide_val) = ansi_value(value) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    let keep = if fmt != 0 {
+        match read_ansi_numfmt(fmt) {
+            Some(k) => Some(k),
+            None => return fail(ERROR_INVALID_PARAMETER, 0),
+        }
+    } else {
+        None
+    };
+    let wide_fmt = keep.as_ref().map_or(0, |k| k.0.as_ptr() as u64);
+    let cap = if size <= 0 { 0 } else { size };
+    let mut wide_out = alloc::vec![0u16; cap.max(1) as usize];
+    let got = crate::nls::GetNumberFormatEx(
+        core::ptr::null(),
+        flags,
+        wide_val.as_ptr(),
+        wide_fmt,
+        wide_out.as_mut_ptr(),
+        cap,
+    );
+    write_ansi_result(got, &wide_out, buf, size)
+}
+
+extern "win64" fn GetCurrencyFormatA(
+    _lcid: u32,
+    flags: u32,
+    value: *const u8,
+    fmt: u64,
+    buf: *mut u8,
+    size: i32,
+) -> i32 {
+    if fmt != 0 {
+        // CURRENCYFMTA string field layout is converted by callers through Ex;
+        // use the default locale currency formatting when a custom A struct is given.
+        let _ = fmt;
+    }
+    let Some(wide_val) = ansi_value(value) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    let cap = if size <= 0 { 0 } else { size };
+    let mut wide_out = alloc::vec![0u16; cap.max(1) as usize];
+    let got =
+        crate::nls::GetCurrencyFormatEx(core::ptr::null(), flags, wide_val.as_ptr(), 0, wide_out.as_mut_ptr(), cap);
+    write_ansi_result(got, &wide_out, buf, size)
 }
 
 pub(crate) extern "win64" fn CompareStringW(
@@ -526,6 +769,7 @@ extern "win64" fn InitCommonControlsEx(init: *const u32) -> Bool {
         return FALSE;
     }
     crate::user32::register_common_controls();
+    crate::comctl32::register_extra_classes();
     TRUE
 }
 
@@ -576,14 +820,48 @@ extern "win64" fn SetSystemPowerState(_suspend: Bool, _force: Bool) -> Bool {
     fail(ERROR_NOT_SUPPORTED, FALSE)
 }
 
+/// TlsGetValue2: TlsGetValue without touching the last error.
+extern "win64" fn TlsGetValue2(i: u32) -> u64 {
+    let old = teb::last_error();
+    let t = teb::current();
+    let v = if (i as usize) < teb::TLS_MINIMUM_AVAILABLE {
+        // SAFETY: a slot in the current thread's TEB.
+        unsafe { teb::get::<u64>(t, teb::TEB_TLS_SLOTS + i as usize * 8) }
+    } else {
+        let j = i as usize - teb::TLS_MINIMUM_AVAILABLE;
+        if j >= teb::TLS_EXPANSION_SLOTS {
+            0
+        } else {
+            // SAFETY: the current thread's expansion array pointer.
+            let exp: u64 = unsafe { teb::get(t, teb::TEB_TLS_EXPANSION) };
+            if exp == 0 {
+                0
+            } else {
+                // SAFETY: the expansion array is allocated for all slots.
+                unsafe { *((exp as usize + j * 8) as *const u64) }
+            }
+        }
+    };
+    teb::set_last_error(old);
+    v
+}
+
 pub fn kernel32_exports() -> Vec<(&'static str, u64)> {
     export_table![
         SetSystemPowerState,
         ReadConsoleA,
         ReadConsoleW,
         SetConsoleCtrlHandler,
+        SetConsoleCtrlHandlerW,
         IsValidCodePage,
         LCMapStringW,
+        LCMapStringA,
+        MultiByteToWideChar,
+        WideCharToMultiByte,
+        GetNumberFormatW,
+        GetNumberFormatA,
+        GetCurrencyFormatW,
+        GetCurrencyFormatA,
         CompareStringW,
         GetDateFormatW,
         GetTimeFormatW,
@@ -603,6 +881,7 @@ pub fn kernel32_exports() -> Vec<(&'static str, u64)> {
         GetModuleFileNameExW,
         GetModuleInformation,
         GetProcessMemoryInfo,
+        TlsGetValue2,
     ]
     .into_iter()
     .chain([
@@ -610,6 +889,7 @@ pub fn kernel32_exports() -> Vec<(&'static str, u64)> {
         ("K32GetModuleInformation", GetModuleInformation as *const () as u64),
         ("K32GetProcessMemoryInfo", GetProcessMemoryInfo as *const () as u64),
     ])
+    .chain(crate::shlwapi::path_cch_exports())
     .collect()
 }
 

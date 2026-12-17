@@ -192,7 +192,55 @@ extern "C" fn fernt_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
             }
             cpu::enable_interrupts();
             sched::yield_now();
+            crate::smp::note_lock_free(f.rax);
             return fernt_abi::encode(Ok(0));
+        }
+        // Sleeping only takes the scheduler lock and the wake-up heap.
+        nr::SLEEP => {
+            cpu::enable_interrupts();
+            sched::sleep_ticks(ns_to_ticks(f.rdi));
+            return fast_finish(f, Ok(0), diag);
+        }
+        // The FS/GS base setters update the current thread under SCHED only.
+        nr::SET_FS_BASE => {
+            cpu::enable_interrupts();
+            let r = if f.rdi != 0 && !crate::fixup::user_range_ok(f.rdi, 1) {
+                Err(Errno::InvalidArgument)
+            } else {
+                sched::set_current_fs_base(f.rdi);
+                Ok(0)
+            };
+            return fast_finish(f, r, diag);
+        }
+        nr::SET_FS32_BASE => {
+            cpu::enable_interrupts();
+            let r = if f.rdi >= 1 << 32
+                || !f.rdi.is_multiple_of(mem::PAGE_SIZE)
+                || (f.rdi != 0 && !crate::fixup::user_range_ok(f.rdi, 1))
+            {
+                Err(Errno::InvalidArgument)
+            } else {
+                sched::set_current_fs32_base(f.rdi);
+                Ok(0)
+            };
+            return fast_finish(f, r, diag);
+        }
+        nr::SET_GS_BASE => {
+            cpu::enable_interrupts();
+            let r = if f.rdi != 0 && !crate::fixup::user_range_ok(f.rdi, 1) {
+                Err(Errno::InvalidArgument)
+            } else {
+                sched::set_current_gs_base(f.rdi);
+                Ok(0)
+            };
+            return fast_finish(f, r, diag);
+        }
+        // The caller's credentials live in TABLE; copying them out is one
+        // short lock, no file or memory state.
+        nr::GETUID => {
+            cpu::enable_interrupts();
+            let c = process::current_cred();
+            return fast_finish(f, Ok(c.uid as u64 | (c.gid as u64) << 32), diag);
         }
         // Futexes touch only their own wait table and the scheduler, both
         // protected by private locks. Windows critical sections and SRW locks
@@ -216,12 +264,79 @@ extern "C" fn fernt_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
             } else {
                 crate::futex::wake(f.rdi, f.rsi as u32)
             };
+            crate::smp::note_lock_free(f.rax);
+            fast_safe_point();
             return fernt_abi::encode(r);
         }
         // Wait objects own their readiness state and waitqueues. In particular,
         // Winsock select() must not serialise both CPUs behind the entry lock
         // while it only polls socket atomics or sleeps on their waitqueue.
+        // Device waitables and not-yet-present user pages stay on the normal
+        // path.
         nr::WAIT_HANDLES => {
+            cpu::enable_interrupts();
+            let bytes = (f.rsi as usize).saturating_mul(core::mem::size_of::<fernt_abi::ipc::WaitItem>());
+            if f.rsi != 0
+                && f.rsi <= fernt_abi::ipc::MAX_WAIT_ITEMS as u64
+                && user_read_ready(f.rdi, bytes)
+                && user_write_ready(f.rdi, bytes)
+            {
+                if let Some(r) = sys_objects::wait_handles_unlocked(f.rdi, f.rsi, f.rdx) {
+                    if diag {
+                        let tid = crate::smp::cached_tid();
+                        crate::smp::note_syscall(f.rax);
+                        crate::smp::note_pid_syscall(crate::smp::cached_pid(), f.rax);
+                        crate::smp::note_tid_syscall(tid, f.rax);
+                        crate::smp::note_callsite(tid, f.rip, f.rax);
+                    }
+                    crate::smp::note_lock_free(f.rax);
+                    fast_safe_point();
+                    return fernt_abi::encode(r);
+                }
+            }
+        }
+        // Native Windows synchronization waits and object mutations own
+        // their state, wait queues and process handle-table locks: like
+        // futexes they run without the global kernel entry lock. The handle
+        // array is checked as fully present before it is copied.
+        nr::WIN_WAIT => {
+            cpu::enable_interrupts();
+            let count = f.rsi;
+            let r = if count == 0 || count > fernt_abi::ipc::MAX_WAIT_ITEMS as u64 {
+                Some(Err(Errno::InvalidArgument))
+            } else if !crate::fixup::user_range_ok(f.rdi, count * 8) {
+                Some(Err(Errno::Fault))
+            } else if !user_read_ready(f.rdi, (count * 8) as usize) {
+                None
+            } else {
+                let mut handles = alloc::vec![0u64; count as usize];
+                let bytes =
+                    unsafe { core::slice::from_raw_parts_mut(handles.as_mut_ptr() as *mut u8, handles.len() * 8) };
+                match crate::fixup::copy_from_user(bytes, f.rdi) {
+                    Ok(()) => Some(crate::win::wait_objects(&handles, f.rdx, f.r10)),
+                    Err(e) => Some(Err(e)),
+                }
+            };
+            if let Some(r) = r {
+                if diag {
+                    let tid = crate::smp::cached_tid();
+                    crate::smp::note_syscall(f.rax);
+                    crate::smp::note_pid_syscall(crate::smp::cached_pid(), f.rax);
+                    crate::smp::note_tid_syscall(tid, f.rax);
+                    crate::smp::note_callsite(tid, f.rip, f.rax);
+                }
+                crate::smp::note_lock_free(f.rax);
+                fast_safe_point();
+                return fernt_abi::encode(r);
+            }
+        }
+        nr::WIN_OBJECT_SET | nr::WIN_OBJECT_QUERY => {
+            cpu::enable_interrupts();
+            let r = if f.rax == nr::WIN_OBJECT_SET {
+                crate::win::set(f.rdi, f.rsi, f.rdx, f.r10)
+            } else {
+                crate::win::query(f.rdi)
+            };
             if diag {
                 let tid = crate::smp::cached_tid();
                 crate::smp::note_syscall(f.rax);
@@ -229,11 +344,8 @@ extern "C" fn fernt_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
                 crate::smp::note_tid_syscall(tid, f.rax);
                 crate::smp::note_callsite(tid, f.rip, f.rax);
             }
-            cpu::enable_interrupts();
-            let r = sys_objects::wait_handles(f.rdi, f.rsi, f.rdx);
-            if sched::current_kill_pending() {
-                process::finish_current_thread(crate::sched::current_kill_code());
-            }
+            crate::smp::note_lock_free(f.rax);
+            fast_safe_point();
             return fernt_abi::encode(r);
         }
         // A regular file read touches only per-file state: the handle table,
@@ -243,6 +355,10 @@ extern "C" fn fernt_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
         // for hundreds of milliseconds. Pipes, sockets and buffers that are
         // not mapped yet stay on the normal path.
         nr::READ => {
+            // File locks are sleeping mutexes: interrupts must be enabled
+            // before read_cached/read_file take one, or a contended lock
+            // would block with interrupts masked.
+            cpu::enable_interrupts();
             let r = read_cached(f.rdi, f.rsi, f.rdx).or_else(|| read_file(f.rdi, f.rsi, f.rdx));
             if let Some(r) = r {
                 if diag {
@@ -252,15 +368,14 @@ extern "C" fn fernt_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
                     crate::smp::note_tid_syscall(tid, f.rax);
                     crate::smp::note_callsite(tid, f.rip, f.rax);
                 }
-                cpu::enable_interrupts();
+                crate::smp::note_lock_free(f.rax);
+                fast_safe_point();
                 return fernt_abi::encode(r);
             }
         }
-        // Seeking except relative to the end only rewrites this file's own
-        // offset; SQLite seeks before every small read and write. Seeking to
-        // the end needs the file size from the file system, so it stays on
-        // the normal path.
-        nr::SEEK if f.rdx != fernt_abi::SEEK_END => {
+        // Seeking only rewrites this file's own offset; SEEK_END reads the
+        // file system's size under the same per-file and volume locks.
+        nr::SEEK => {
             if diag {
                 let tid = crate::smp::cached_tid();
                 crate::smp::note_syscall(f.rax);
@@ -269,7 +384,49 @@ extern "C" fn fernt_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
                 crate::smp::note_callsite(tid, f.rip, f.rax);
             }
             cpu::enable_interrupts();
-            return fernt_abi::encode(with_file(f.rdi, |o| o.seek(f.rsi as i64, f.rdx)));
+            let r = with_file(f.rdi, |o| o.seek(f.rsi as i64, f.rdx));
+            crate::smp::note_lock_free(f.rax);
+            fast_safe_point();
+            return fernt_abi::encode(r);
+        }
+        // Handle-only operations: the handle table and open file have their
+        // own locks and there are no user buffers to fault on.
+        nr::FSTAT => {
+            if let Some(r) = fstat_unlocked(f.rdi, f.rsi) {
+                return fast_finish(f, r, diag);
+            }
+        }
+        nr::CLOSE => {
+            cpu::enable_interrupts();
+            return fast_finish(f, process::close_handle(f.rdi).map(|_| 0), diag);
+        }
+        // Path operations resolve under the VFS d-cache and per-volume
+        // locks; the path and result are checked as fully present user pages
+        // before enabling interrupts so a lock-free copy cannot fault.
+        nr::OPEN => {
+            if let Some(r) = open_unlocked(f.rdi, f.rsi, f.rdx, f.r10 as u32) {
+                return fast_finish(f, r, diag);
+            }
+        }
+        nr::STAT => {
+            if let Some(r) = stat_unlocked(f.rdi, f.rsi, f.rdx, true) {
+                return fast_finish(f, r, diag);
+            }
+        }
+        nr::LSTAT => {
+            if let Some(r) = stat_unlocked(f.rdi, f.rsi, f.rdx, false) {
+                return fast_finish(f, r, diag);
+            }
+        }
+        nr::STATFS => {
+            if let Some(r) = statfs_unlocked(f.rdi, f.rsi, f.rdx) {
+                return fast_finish(f, r, diag);
+            }
+        }
+        nr::GETCWD => {
+            if let Some(r) = getcwd_unlocked(f.rdi, f.rsi) {
+                return fast_finish(f, r, diag);
+            }
         }
         _ => {}
     }
@@ -313,13 +470,16 @@ extern "C" fn fernt_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
         if diag {
             crate::smp::note_syscall(f.rax);
         }
+        crate::smp::note_lock_free(f.rax);
         cpu::enable_interrupts();
-        return fernt_abi::encode(if !crate::fixup::user_range_ok(f.rdi, f.rsi) {
+        let r = if !crate::fixup::user_range_ok(f.rdi, f.rsi) {
             Err(Errno::Fault)
         } else {
             process::prefault_write(f.rdi, f.rsi as usize);
             Ok(0)
-        });
+        };
+        fast_safe_point();
+        return fernt_abi::encode(r);
     }
     // Channel messages without handles and waits on channels, pipes,
     // listeners and sockets only take the spinlocks of those objects, the
@@ -330,10 +490,7 @@ extern "C" fn fernt_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
         if diag {
             crate::smp::note_syscall(f.rax);
         }
-        if sched::current_kill_pending() {
-            let _entry = crate::smp::KernelEntry::new_yielding();
-            process::finish_current_thread(crate::sched::current_kill_code());
-        }
+        fast_safe_point();
         return fernt_abi::encode(r);
     }
     let _entry = crate::smp::KernelEntry::new_yielding();
@@ -506,6 +663,10 @@ extern "C" fn fernt_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
         nr::IMAGE_PUBLISH => sys_objects::image_publish(f.rdi, f.rsi, f.rdx),
         nr::IMAGE_QUERY => sys_objects::image_query(f.rdi),
         nr::SHM_SIZE => sys_objects::shm_size(f.rdi),
+        nr::WIN_OBJECT_CREATE => crate::win::create(f.rdi, f.rsi, f.rdx, f.r10),
+        nr::WIN_OBJECT_SET => crate::win::set(f.rdi, f.rsi, f.rdx, f.r10),
+        nr::WIN_OBJECT_QUERY => crate::win::query(f.rdi),
+        nr::WIN_WAIT => crate::win::sys_wait(f.rdi, f.rsi, f.rdx, f.r10),
         nr::WAIT_HANDLES => sys_objects::wait_handles(f.rdi, f.rsi, f.rdx),
         nr::DISPLAY_INFO => sys_objects::display_info(f.rdi),
         nr::DISPLAY_ACQUIRE => sys_objects::display_acquire(),
@@ -544,6 +705,8 @@ extern "C" fn fernt_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
         nr::DISPLAY_FLUSH_RECTS => sys_objects::display_flush_rects(f.rdi, f.rsi),
         nr::DISPLAY_CURSOR => sys_objects::display_cursor(f.rdi, f.rsi, f.rdx),
         nr::DISPLAY_CURSOR_MOVE => sys_objects::display_cursor_move(f.rdi, f.rsi),
+        nr::DISPLAY_GPU_FILL => sys_objects::display_gpu_fill(f.rdi, f.rsi, f.rdx, f.r10, f.r8),
+        nr::DISPLAY_GPU_BLIT => sys_objects::display_gpu_blit(f.rdi, f.rsi, f.rdx, f.r10, f.r8, f.r9),
         nr::FAULT_HANDLER => crate::user_fault::register(f.rdi),
         nr::FAULT_RETURN => crate::user_fault::resume(f.rdi),
         nr::FIRMWARE => crate::firmware::syscall(f.rdi, f.rsi, f.rdx, f.r10, f.r8),
@@ -559,26 +722,13 @@ extern "C" fn fernt_syscall_dispatch(f: &mut SyscallFrame) -> u64 {
     fernt_abi::encode(r)
 }
 
-/// The IPC system calls that run without the entry lock, with interrupts
+/// IPC and network calls that run without the entry lock, with interrupts
 /// enabled; `None` sends the call down the normal path.
 fn lock_free_ipc(f: &SyscallFrame) -> Option<Result<u64, Errno>> {
     let r = match f.rax {
         nr::CHANNEL_SEND => sys_objects::channel_send_unlocked(f.rdi, f.rsi),
         nr::CHANNEL_RECV => sys_objects::channel_recv_unlocked(f.rdi, f.rsi),
-        nr::WAIT_HANDLES => sys_objects::wait_handles_unlocked(f.rdi, f.rsi, f.rdx),
         nr::WRITE => write_unlocked(f.rdi, f.rsi, f.rdx),
-        // Futexes have their own waiter lock and recheck the word after
-        // registering, so a wake on another CPU cannot be lost; user copies
-        // happen without that lock held.
-        nr::FUTEX_WAIT => {
-            let timeout = (f.rdx != 0).then(|| ns_to_ticks(f.rdx));
-            cpu::enable_interrupts();
-            Some(crate::futex::wait(f.rdi, f.rsi as u32, timeout).map(|_| 0))
-        }
-        nr::FUTEX_WAKE => {
-            cpu::enable_interrupts();
-            Some(crate::futex::wake(f.rdi, f.rsi as u32))
-        }
         nr::SOCK_SEND => {
             cpu::enable_interrupts();
             Some(crate::net::sys_send(f.rdi, f.rsi, f.rdx, f.r10, f.r8))
@@ -595,18 +745,162 @@ fn lock_free_ipc(f: &SyscallFrame) -> Option<Result<u64, Errno>> {
     r
 }
 
-/// `write` to a pipe or to the console (standard output or error without a
-/// handle), which only take the pipe's and the process table's spinlocks
-/// and the serial port's; files and sockets take the normal path.
+/// `write` to a pipe, a regular file or the console (standard output or
+/// error without a handle), which only take per-object/process locks.
+/// Files and the console stay on the normal path when the source pages are
+/// not all present user pages yet (that copy may need to fault).
 fn write_unlocked(fd: u64, buf: u64, len: u64) -> Option<Result<u64, Errno>> {
-    let object = process::get_object(fd);
-    if !matches!(object, Ok(Object::Pipe(_)))
-        && (object.is_ok() || (fd != fernt_abi::STDOUT && fd != fernt_abi::STDERR))
-    {
+    match process::get_object(fd) {
+        Ok(Object::File(file)) => write_file_unlocked(file, buf, len),
+        Ok(Object::Pipe(_)) => {
+            cpu::enable_interrupts();
+            Some(sys_write(fd, buf, len))
+        }
+        Ok(_) => None,
+        Err(_) if fd == fernt_abi::STDOUT || fd == fernt_abi::STDERR => {
+            cpu::enable_interrupts();
+            Some(sys_write(fd, buf, len))
+        }
+        Err(_) => None,
+    }
+}
+
+/// Regular-file write without the entry lock. The user bytes are copied
+/// before taking the open-file KMutex, so a copy fault never happens while
+/// a lock is held; present user pages were checked first.
+fn write_file_unlocked(file: process::FileHandle, buf: u64, len: u64) -> Option<Result<u64, Errno>> {
+    cpu::enable_interrupts();
+    if len > fernt_abi::MAX_WRITE as u64 {
+        return Some(Err(Errno::InvalidArgument));
+    }
+    if !crate::fixup::user_range_ok(buf, len) {
+        return Some(Err(Errno::Fault));
+    }
+    let len = len as usize;
+    if !user_read_ready(buf, len) {
         return None;
     }
+    let data = match crate::fixup::copy_vec_from_user(buf, len) {
+        Ok(data) => data,
+        Err(e) => return Some(Err(e)),
+    };
+    let mut f = file.lock();
+    // Device nodes have their own hardware paths and stay under the entry
+    // lock; only regular file-system files take this unlocked writer.
+    if f.device().is_some() {
+        return None;
+    }
+    let mut done = 0usize;
+    while done < len {
+        let n = len - done;
+        match f.write(&data[done..]) {
+            Ok(w) => {
+                done += w;
+                if w < n {
+                    break;
+                }
+            }
+            Err(e) if done == 0 => return Some(Err(e)),
+            Err(_) => break,
+        }
+    }
+    Some(Ok(done as u64))
+}
+
+/// Runs the kill and suspend safe points after a lock-free system call.
+fn fast_safe_point() {
+    if sched::current_kill_pending() {
+        let _entry = crate::smp::KernelEntry::new_yielding();
+        process::finish_current_thread(crate::sched::current_kill_code());
+    }
+    sched::park_if_suspended();
+}
+
+fn fast_finish(f: &SyscallFrame, r: Result<u64, Errno>, diag: bool) -> u64 {
+    if diag {
+        let tid = crate::smp::cached_tid();
+        crate::smp::note_syscall(f.rax);
+        crate::smp::note_pid_syscall(crate::smp::cached_pid(), f.rax);
+        crate::smp::note_tid_syscall(tid, f.rax);
+        if matches!(f.rax, nr::FUTEX_WAIT | nr::FUTEX_WAIT_OWNED | nr::FUTEX_WAKE | nr::YIELD) {
+            crate::smp::note_tid_futex(tid, f.rax);
+        }
+        crate::smp::note_callsite(tid, f.rip, f.rax);
+    }
+    crate::smp::note_lock_free(f.rax);
+    fast_safe_point();
+    fernt_abi::encode(r)
+}
+
+fn open_unlocked(path_ptr: u64, path_len: u64, flags: u64, mode: u32) -> Option<Result<u64, Errno>> {
     cpu::enable_interrupts();
-    Some(sys_write(fd, buf, len))
+    let path = match user_path_ready(path_ptr, path_len) {
+        Some(Ok(path)) => path,
+        Some(Err(e)) => return Some(Err(e)),
+        None => return None,
+    };
+    Some(vfs::open(&Lookup::current(), &path, flags, mode).and_then(process::add_handle))
+}
+
+fn stat_unlocked(path_ptr: u64, path_len: u64, out: u64, follow: bool) -> Option<Result<u64, Errno>> {
+    cpu::enable_interrupts();
+    let path = match user_path_ready(path_ptr, path_len) {
+        Some(Ok(path)) => path,
+        Some(Err(e)) => return Some(Err(e)),
+        None => return None,
+    };
+    if !user_write_ready(out, core::mem::size_of::<fernt_abi::FileStat>()) {
+        return None;
+    }
+    let cx = Lookup::current();
+    let st = if follow { vfs::stat(&cx, &path) } else { vfs::lstat(&cx, &path) };
+    Some(st.and_then(|st| put_user(out, &st)))
+}
+
+fn statfs_unlocked(path_ptr: u64, path_len: u64, out: u64) -> Option<Result<u64, Errno>> {
+    cpu::enable_interrupts();
+    let path = match user_path_ready(path_ptr, path_len) {
+        Some(Ok(path)) => path,
+        Some(Err(e)) => return Some(Err(e)),
+        None => return None,
+    };
+    if !user_write_ready(out, core::mem::size_of::<fernt_abi::FsStat>()) {
+        return None;
+    }
+    let st = vfs::statfs(&Lookup::current(), &path);
+    Some(st.and_then(|st| put_user(out, &st)))
+}
+
+fn fstat_unlocked(handle: u64, out: u64) -> Option<Result<u64, Errno>> {
+    cpu::enable_interrupts();
+    let file = match process::get_handle(handle) {
+        Ok(file) => file,
+        Err(e) => return Some(Err(e)),
+    };
+    if !user_write_ready(out, core::mem::size_of::<fernt_abi::FileStat>()) {
+        return None;
+    }
+    let st = {
+        let mut f = file.lock();
+        if f.device().is_some() {
+            // Device stats (block size, char devices) keep the normal path.
+            return None;
+        }
+        f.stat()
+    };
+    Some(st.and_then(|st| put_user(out, &st)))
+}
+
+fn getcwd_unlocked(out: u64, cap: u64) -> Option<Result<u64, Errno>> {
+    cpu::enable_interrupts();
+    let cwd = process::current_identity().1;
+    if (cwd.len() as u64) > cap {
+        return Some(Err(Errno::InvalidArgument));
+    }
+    if !user_write_ready(out, cwd.len()) {
+        return None;
+    }
+    Some(copy_to_user(out, cwd.as_bytes()).map(|_| cwd.len() as u64))
 }
 
 /// Nanoseconds to timer ticks, rounded up, plus one tick for ns > 0: the
@@ -686,8 +980,11 @@ fn put_user<T: Copy>(addr: u64, v: &T) -> Result<u64, Errno> {
 /// handler takes the entry lock, and its holder may be waiting for a lock
 /// this thread holds.
 fn user_write_ready(addr: u64, len: usize) -> bool {
+    if len == 0 {
+        return true;
+    }
+    let Some(end) = addr.checked_add(len as u64) else { return false };
     let page = crate::mem::PAGE_SIZE;
-    let end = addr + len as u64;
     let mut at = addr & !(page - 1);
     while at < end {
         match crate::mem::paging::translate(at) {
@@ -697,6 +994,51 @@ fn user_write_ready(addr: u64, len: usize) -> bool {
         at += page;
     }
     true
+}
+
+/// True when every page of `[addr, addr + len)` is mapped and readable from
+/// user mode (the read-side counterpart of [`user_write_ready`]).
+fn user_read_ready(addr: u64, len: usize) -> bool {
+    if len == 0 {
+        return true;
+    }
+    let Some(end) = addr.checked_add(len as u64) else { return false };
+    let page = crate::mem::PAGE_SIZE;
+    let mut at = addr & !(page - 1);
+    while at < end {
+        match crate::mem::paging::translate(at) {
+            Some(t) if t.user => {}
+            _ => return false,
+        }
+        at += page;
+    }
+    true
+}
+
+/// Copies a path from user memory when its pages are already present, so the
+/// copy made without the entry lock cannot fault. `None` keeps the normal
+/// path (which can resolve a missing page).
+fn user_path_ready(ptr: u64, len: u64) -> Option<Result<alloc::string::String, Errno>> {
+    if len == 0 || len > fernt_abi::MAX_PATH as u64 {
+        return Some(Err(Errno::InvalidArgument));
+    }
+    if !crate::fixup::user_range_ok(ptr, len) {
+        return Some(Err(Errno::Fault));
+    }
+    if !user_read_ready(ptr, len as usize) {
+        return None;
+    }
+    let buf = match crate::fixup::copy_vec_from_user(ptr, len as usize) {
+        Ok(buf) => buf,
+        Err(e) => return Some(Err(e)),
+    };
+    if buf.contains(&0) {
+        return Some(Err(Errno::InvalidArgument));
+    }
+    match alloc::string::String::from_utf8(buf) {
+        Ok(s) => Some(Ok(s)),
+        Err(_) => Some(Err(Errno::InvalidArgument)),
+    }
 }
 
 /// Reads at the current position when the page cache already holds the data.
@@ -744,23 +1086,13 @@ fn read_file(handle: u64, buf: u64, len: u64) -> Option<Result<u64, Errno>> {
     if !f.cache_readable() {
         return None;
     }
-    let mut k = alloc::vec![0u8; len.min(FILE_CHUNK)];
-    let mut done = 0;
-    while done < len {
-        let want = (len - done).min(k.len());
-        let read = f.read(&mut k[..want]);
-        let n = match read.and_then(|n| copy_to_user(buf + done as u64, &k[..n]).map(|_| n)) {
-            Ok(n) => n,
-            Err(e) if done == 0 => return Some(Err(e)),
-            Err(_) => break,
-        };
-        f.advance(n);
-        done += n;
-        if n < want {
-            break;
+    Some(match f.read_to_user(buf, len) {
+        Ok(n) => {
+            f.advance(n);
+            Ok(n as u64)
         }
-    }
-    Some(Ok(done as u64))
+        Err(e) => Err(e),
+    })
 }
 
 /// Reads in chunks; after a chunk has been delivered, a later failure ends
@@ -800,12 +1132,13 @@ fn sys_read(handle: u64, buf: u64, len: u64) -> Result<u64, Errno> {
 
 fn write_file(handle: u64, buf: u64, len: usize) -> Result<u64, Errno> {
     with_file(handle, |o| {
-        let mut k = alloc::vec![0u8; len.min(FILE_CHUNK)];
         let mut done = 0;
         while done < len {
-            let n = (len - done).min(k.len());
-            let r = copy_from_user(&mut k[..n], buf + done as u64).and_then(|_| o.write(&k[..n]));
-            match r {
+            let n = (len - done).min(FILE_CHUNK);
+            // Copy from user without zeroing the buffer first; copy_vec_from_user
+            // leaves the bytes uninitialised until the copy fills them.
+            let k = crate::fixup::copy_vec_from_user(buf + done as u64, n)?;
+            match o.write(&k) {
                 Ok(w) => {
                     done += w;
                     if w < n {

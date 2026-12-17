@@ -273,7 +273,7 @@ pub(super) extern "win64" fn fabs_soft(x: f64) -> f64 {
 }
 
 /// Rounds toward zero by clearing fraction bits.
-pub(super) fn trunc_f(x: f64) -> f64 {
+pub(crate) fn trunc_f(x: f64) -> f64 {
     let e = ((x.to_bits() >> 52) & 0x7FF) as i32 - 1023;
     if e >= 52 {
         return x; // integral, inf or NaN
@@ -749,6 +749,235 @@ extern "win64" fn nan_soft(_s: *const u8) -> f64 {
 extern "win64" fn nanf_soft(_s: *const u8) -> f32 {
     f32::from_bits(0x7FC0_0000)
 }
+
+// ---- error function and gamma --------------------------------------------------------
+
+const SQRT_PI: f64 = 1.772_453_850_905_516_027_298_167_493_393_398;
+
+fn erf_series(x: f64) -> f64 {
+    let x2 = x * x;
+    let mut term = x;
+    let mut sum = x;
+    let mut n = 1;
+    while n < 200 {
+        term *= -x2 / n as f64;
+        let add = term / (2 * n + 1) as f64;
+        sum += add;
+        if fabs_soft(add) <= 1e-18 * fabs_soft(sum) {
+            break;
+        }
+        n += 1;
+    }
+    2.0 / SQRT_PI * sum
+}
+
+fn erfc_cf(x: f64) -> f64 {
+    let mut f = x;
+    let mut k = 100;
+    while k >= 1 {
+        f = x + (k as f64 / 2.0) / f;
+        k -= 1;
+    }
+    let ex = exp_dd(dd(-x * x), consts().0);
+    ex / SQRT_PI / f
+}
+
+fn erf_f(x: f64) -> f64 {
+    if x.is_nan() {
+        return x;
+    }
+    if x.is_infinite() {
+        return copysign_soft(1.0, x);
+    }
+    if x < 0.0 {
+        return -erf_f(-x);
+    }
+    if x < 1.5 {
+        erf_series(x)
+    } else {
+        1.0 - erfc_cf(x)
+    }
+}
+
+fn erfc_f(x: f64) -> f64 {
+    if x.is_nan() {
+        return x;
+    }
+    if x.is_infinite() {
+        return if x > 0.0 { 0.0 } else { 2.0 };
+    }
+    if x < 0.0 {
+        return 2.0 - erfc_f(-x);
+    }
+    if x < 1.5 {
+        return 1.0 - erf_series(x);
+    }
+    erfc_cf(x)
+}
+
+extern "win64" fn erf_soft(x: f64) -> f64 {
+    erf_f(x)
+}
+
+extern "win64" fn erff_soft(x: f32) -> f32 {
+    erf_f(x as f64) as f32
+}
+
+extern "win64" fn erfc_soft(x: f64) -> f64 {
+    erfc_f(x)
+}
+
+extern "win64" fn erfcf_soft(x: f32) -> f32 {
+    erfc_f(x as f64) as f32
+}
+
+fn tgamma_f(x: f64) -> f64 {
+    if x.is_nan() {
+        return x;
+    }
+    if x == f64::INFINITY {
+        return x;
+    }
+    if x == f64::NEG_INFINITY {
+        return error(DOMAIN, b"tgamma\0", x, 0.0, IND);
+    }
+    if x == 0.0 {
+        let r = if x.is_sign_negative() { f64::NEG_INFINITY } else { f64::INFINITY };
+        return error(SING, b"tgamma\0", x, 0.0, r);
+    }
+    if x < 0.0 && is_int(x) {
+        return error(DOMAIN, b"tgamma\0", x, 0.0, IND);
+    }
+    let (logabs, sign) = if x > 0.0 {
+        (lgamma_pos(x), 1.0)
+    } else {
+        let (ln2, _, _) = consts();
+        let s = sinpi(x);
+        let pi = Dd { hi: core::f64::consts::PI, lo: 1.224_646_799_147_353_2e-16 };
+        let l = sub(ln_dd(pi, ln2), ln_dd(dd(fabs_soft(s)), ln2));
+        let r = sub(l, dd(lgamma_pos(1.0 - x)));
+        (r.hi + r.lo, if s < 0.0 { -1.0 } else { 1.0 })
+    };
+    let mag = exp_dd(dd(logabs), consts().0);
+    let r = sign * mag;
+    if r.is_infinite() {
+        return error(OVERFLOW, b"tgamma\0", x, 0.0, r);
+    }
+    if r == 0.0 {
+        return error(UNDERFLOW, b"tgamma\0", x, 0.0, r);
+    }
+    r
+}
+
+extern "win64" fn tgamma_soft(x: f64) -> f64 {
+    tgamma_f(x)
+}
+
+extern "win64" fn tgammaf_soft(x: f32) -> f32 {
+    let r = tgamma_f(x as f64);
+    let f = r as f32;
+    if f.is_infinite() && r.is_finite() {
+        return error(OVERFLOW, b"tgammaf\0", x as f64, 0.0, f as f64) as f32;
+    }
+    f
+}
+
+// ---- classification helpers ----------------------------------------------------------
+
+extern "win64" fn finite_soft(x: f64) -> i32 {
+    x.is_finite() as i32
+}
+
+extern "win64" fn finitef_soft(x: f32) -> i32 {
+    x.is_finite() as i32
+}
+
+extern "win64" fn isnan_soft(x: f64) -> i32 {
+    x.is_nan() as i32
+}
+
+extern "win64" fn isnanf_soft(x: f32) -> i32 {
+    x.is_nan() as i32
+}
+
+fn fpclassify_f64(x: f64) -> i32 {
+    const SNAN: i32 = 0x0001;
+    const QNAN: i32 = 0x0002;
+    const NINF: i32 = 0x0004;
+    const NNORMAL: i32 = 0x0008;
+    const NDENORM: i32 = 0x0010;
+    const NZERO: i32 = 0x0020;
+    const PZERO: i32 = 0x0040;
+    const PDENORM: i32 = 0x0080;
+    const PNORMAL: i32 = 0x0100;
+    const PINF: i32 = 0x0200;
+    let bits = x.to_bits();
+    let neg = bits >> 63 != 0;
+    if (bits & 0x7ff0_0000_0000_0000) == 0x7ff0_0000_0000_0000 {
+        if bits & 0x000f_ffff_ffff_ffff == 0 {
+            return if neg { NINF } else { PINF };
+        }
+        return if bits & (1u64 << 51) == 0 { SNAN } else { QNAN };
+    }
+    if (bits & 0x7fff_ffff_ffff_ffff) == 0 {
+        return if neg { NZERO } else { PZERO };
+    }
+    if (bits & 0x7ff0_0000_0000_0000) == 0 {
+        return if neg { NDENORM } else { PDENORM };
+    }
+    if neg {
+        NNORMAL
+    } else {
+        PNORMAL
+    }
+}
+
+extern "win64" fn fpclass_soft(x: f64) -> i32 {
+    fpclassify_f64(x)
+}
+
+extern "win64" fn fpclassf_soft(x: f32) -> i32 {
+    fpclassify_f64(x as f64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn erf_erfc_and_gamma() {
+        let pi = core::f64::consts::PI;
+        assert!((erf_f(1.0) - 0.842_700_792_949_714_9).abs() < 1e-14);
+        assert!((erfc_f(2.0) - 0.004_677_734_981_047_266).abs() < 1e-16);
+        assert_eq!(erf_f(-1.0), -erf_f(1.0));
+        assert_eq!(erf_f(f64::INFINITY), 1.0);
+        assert_eq!(erfc_f(f64::INFINITY), 0.0);
+        assert!((tgamma_f(5.0) - 24.0).abs() < 1e-12);
+        assert!((tgamma_f(0.5) - pi.sqrt()).abs() < 1e-14);
+        assert!((tgamma_f(-0.5) + 2.0 * pi.sqrt()).abs() < 1e-13);
+        assert!(tgamma_f(0.0).is_infinite());
+        assert!(tgamma_f(-1.0).is_nan());
+    }
+
+    #[test]
+    fn fpclass_helpers() {
+        assert_eq!(fpclassify_f64(1.0), 0x0100);
+        assert_eq!(fpclassify_f64(-1.0), 0x0008);
+        assert_eq!(fpclassify_f64(0.0), 0x0040);
+        assert_eq!(fpclassify_f64(-0.0), 0x0020);
+        assert_eq!(fpclassify_f64(f64::INFINITY), 0x0200);
+        assert_eq!(fpclassify_f64(f64::NEG_INFINITY), 0x0004);
+        assert_eq!(fpclassify_f64(f64::NAN), 0x0002);
+        assert_eq!(fpclassify_f64(f64::from_bits(0x7FF4_0000_0000_0000)), 0x0001);
+        assert_eq!(fpclassify_f64(f64::from_bits(1)), 0x0080);
+        assert_eq!(fpclassify_f64(-f64::from_bits(1)), 0x0010);
+        assert_eq!(finite_soft(1.0), 1);
+        assert_eq!(finite_soft(f64::NAN), 0);
+        assert_eq!(isnan_soft(f64::INFINITY), 0);
+        assert_eq!(isnan_soft(f64::NAN), 1);
+    }
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     let mut v = export_table![
         __setusermatherr,
@@ -781,8 +1010,31 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         lgammaf,
         nan,
         nanf,
+        erf,
+        erff,
+        erfc,
+        erfcf,
+        tgamma,
+        tgammaf,
+        _finite,
+        _finitef,
+        _isnan,
+        _isnanf,
+        _fpclass,
+        _fpclassf,
     ];
-    v.extend([("lgammal", lgamma as *const () as u64), ("_copysign", copysign as *const () as u64)]);
+    v.extend([
+        ("lgammal", lgamma as *const () as u64),
+        ("_copysign", copysign as *const () as u64),
+        ("_copysignf", copysignf as *const () as u64),
+        ("nanl", nan as *const () as u64),
+        ("erfl", erf as *const () as u64),
+        ("erfcl", erfc as *const () as u64),
+        ("tgammal", tgamma as *const () as u64),
+        ("roundl", round as *const () as u64),
+        ("truncl", trunc as *const () as u64),
+        ("copysignl", copysign as *const () as u64),
+    ]);
     v
 }
 
@@ -816,4 +1068,16 @@ xmm_abi! {
     lgammaf => lgammaf_soft ["movd ecx, xmm0"] "movd xmm0, eax";
     nan => nan_soft [] "movq xmm0, rax";
     nanf => nanf_soft [] "movd xmm0, eax";
+    erf => erf_soft ["movq rcx, xmm0"] "movq xmm0, rax";
+    erff => erff_soft ["movd ecx, xmm0"] "movd xmm0, eax";
+    erfc => erfc_soft ["movq rcx, xmm0"] "movq xmm0, rax";
+    erfcf => erfcf_soft ["movd ecx, xmm0"] "movd xmm0, eax";
+    tgamma => tgamma_soft ["movq rcx, xmm0"] "movq xmm0, rax";
+    tgammaf => tgammaf_soft ["movd ecx, xmm0"] "movd xmm0, eax";
+    _finite => finite_soft ["movq rcx, xmm0"] "";
+    _finitef => finitef_soft ["movd ecx, xmm0"] "";
+    _isnan => isnan_soft ["movq rcx, xmm0"] "";
+    _isnanf => isnanf_soft ["movd ecx, xmm0"] "";
+    _fpclass => fpclass_soft ["movq rcx, xmm0"] "";
+    _fpclassf => fpclassf_soft ["movd ecx, xmm0"] "";
 }

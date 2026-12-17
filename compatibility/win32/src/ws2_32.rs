@@ -46,6 +46,7 @@ pub(crate) fn associate_socket(s: u64, port: u64, key: u64) -> Result<(), u32> {
     overlapped::associate(s, port, key)
 }
 pub(crate) mod mswsock;
+pub(crate) use mswsock::WSARecvMsg;
 
 const INVALID_SOCKET: u64 = u64::MAX;
 const SOCKET_ERROR: i32 = -1;
@@ -58,37 +59,67 @@ const AI_V4MAPPED: i32 = 0x800;
 const SOCK_STREAM: i32 = 1;
 const SOCK_DGRAM: i32 = 2;
 const SOL_SOCKET: i32 = 0xFFFF;
+const SO_DEBUG: i32 = 0x1;
+const SO_ACCEPTCONN: i32 = 0x2;
 const SO_REUSEADDR: i32 = 0x4;
 const SO_KEEPALIVE: i32 = 0x8;
-const SO_LINGER: i32 = 0x80;
+const SO_DONTROUTE: i32 = 0x10;
 const SO_BROADCAST: i32 = 0x20;
+const SO_LINGER: i32 = 0x80;
+const SO_OOBINLINE: i32 = 0x100;
+const SO_EXCLUSIVEADDRUSE: i32 = -5; // (int)~SO_REUSEADDR
 const SO_SNDTIMEO: i32 = 0x1005;
 const SO_RCVTIMEO: i32 = 0x1006;
 const SO_ERROR: i32 = 0x1007;
 const SO_TYPE: i32 = 0x1008;
 const SO_SNDBUF: i32 = 0x1001;
 const SO_RCVBUF: i32 = 0x1002;
+const SO_PROTOCOL_INFOA: i32 = 0x2004;
+const SO_PROTOCOL_INFOW: i32 = 0x2005;
 /// mswsock: the socket AcceptEx accepted on takes the listening socket's
 /// properties; ConnectEx's socket becomes an ordinary connected one.
 const SO_UPDATE_ACCEPT_CONTEXT: i32 = 0x700B;
+const SO_CONNECT_TIME: i32 = 0x700C;
 const SO_UPDATE_CONNECT_CONTEXT: i32 = 0x7010;
+const IPPROTO_IP: i32 = 0;
 const IPPROTO_TCP: i32 = 6;
 const IPPROTO_UDP: i32 = 17;
 const IPPROTO_IPV6: i32 = 41;
+const IP_TOS: i32 = 3;
+const IP_TTL: i32 = 4;
+const IP_MULTICAST_IF: i32 = 9;
+const IP_MULTICAST_TTL: i32 = 10;
+const IP_MULTICAST_LOOP: i32 = 11;
+const IP_ADD_MEMBERSHIP: i32 = 12;
+const IP_DROP_MEMBERSHIP: i32 = 13;
 const IPV6_V6ONLY: i32 = 27;
+const IPV6_UNICAST_HOPS: i32 = 16;
 const TCP_NODELAY: i32 = 1;
+const TCP_KEEPIDLE: i32 = 3;
+const TCP_KEEPINTVL: i32 = 4;
+const TCP_KEEPCNT: i32 = 5;
 /// Hands out AcceptEx, ConnectEx and the other extension functions.
 const SIO_GET_EXTENSION_FUNCTION_POINTER: u32 = 0xC800_0006;
 const FIONBIO: u32 = 0x8004_667E;
 const SIO_KEEPALIVE_VALS: u32 = 0x9800_0004;
 const SIO_LOOPBACK_FAST_PATH: u32 = 0x9800_0010;
 const SIO_IDEAL_SEND_BACKLOG_QUERY: u32 = 0x4004_747B;
+const SIO_UDP_CONNRESET: u32 = 0x9800_000C;
+const SIO_UDP_NETRESET: u32 = 0x9800_000F;
+const SIO_BASE_HANDLE: u32 = 0x4800_0022;
+const SIO_BSP_HANDLE: u32 = 0x4800_001B;
+const SIO_BSP_HANDLE_SELECT: u32 = 0x4800_001C;
+const SIO_BSP_HANDLE_POLL: u32 = 0x4800_001D;
+const SIO_ADDRESS_LIST_QUERY: u32 = 0x4800_0016;
+const SIO_ROUTING_INTERFACE_QUERY: u32 = 0xC800_0014;
 /// The stack's per-connection send buffer (network/net/src/tcp.rs).
 const SEND_BACKLOG: u32 = 64 * 1024;
 /// The stack's per-connection receive buffer (network/net/src/tcp.rs).
 const RECV_BUFFER_SIZE: u32 = 256 * 1024;
 const MSG_PEEK: i32 = 2;
+const MSG_DONTROUTE: i32 = 4;
 const MSG_WAITALL: i32 = 8;
+const MSG_PARTIAL: i32 = 0x8000;
 
 const WSAEINTR: u32 = 10004;
 const WSAEACCES: u32 = 10013;
@@ -105,6 +136,7 @@ const WSAEAFNOSUPPORT: u32 = 10047;
 const WSAEADDRINUSE: u32 = 10048;
 const WSAEADDRNOTAVAIL: u32 = 10049;
 const WSAENETUNREACH: u32 = 10051;
+const WSAECONNABORTED: u32 = 10053;
 const WSAECONNRESET: u32 = 10054;
 const WSAENOBUFS: u32 = 10055;
 const WSAEISCONN: u32 = 10056;
@@ -200,6 +232,9 @@ struct Sock {
     /// SO_REUSEADDR/SO_KEEPALIVE, accepted as no-ops but reported back.
     reuseaddr: bool,
     keepalive: bool,
+    broadcast: bool,
+    nodelay: bool,
+    exclusive_addr: bool,
     /// SO_RCVBUF/SO_SNDBUF as set (None: never set; zero is a valid
     /// setting). The stack's buffers have fixed sizes; the values are kept
     /// so getsockopt reports them back.
@@ -442,6 +477,9 @@ extern "win64" fn socket(af: i32, kind: i32, proto: i32) -> u64 {
                     send_timeout: 0,
                     reuseaddr: false,
                     keepalive: false,
+                    broadcast: false,
+                    nodelay: false,
+                    exclusive_addr: false,
                     rcvbuf: None,
                     sndbuf: None,
                     read_shutdown: false,
@@ -496,32 +534,312 @@ extern "win64" fn bind(s: u64, addr: *const u8, len: i32) -> i32 {
     })())
 }
 
-extern "win64" fn connect(s: u64, addr: *const u8, len: i32) -> i32 {
-    result((|| {
-        let (fd, _) = fd(s)?;
-        let a = read_addr(addr, len, s)?;
-        let _blocked = crate::stall::waiting("connect", s, 0);
-        let r = os_sys::sock_connect(fd, &a).map_err(wsa);
-        // A non-blocking connect never completes in the call on Windows: it
-        // fails with WSAEWOULDBLOCK and reports the connection through
-        // FD_CONNECT and select's writability (Chromium relies on it). The
-        // stack connects loopback at once; that is reported the same way.
-        // A connection that fails at once is reported the same way: the
-        // call says WSAEWOULDBLOCK and SO_ERROR (FD_CONNECT, select) the
-        // failure.
-        let nonblocking = socket_state(s).is_ok_and(|k| k.nonblocking);
-        let r = match r {
-            Ok(()) if nonblocking => Err(WSAEWOULDBLOCK),
-            Err(WSAETIMEDOUT | WSAECONNREFUSED | WSAEHOSTUNREACH | WSAENETUNREACH | WSAECONNRESET) if nonblocking => {
-                Err(WSAEWOULDBLOCK)
-            }
-            r => r,
-        };
-        if traced() {
-            os_std::eprintln!("winrun: connect {s:#x} to {:?}:{}: {r:?}", a.addr, a.port);
+fn connect_impl(s: u64, addr: *const u8, len: i32) -> Result<(), u32> {
+    let (fd, _) = fd(s)?;
+    let a = read_addr(addr, len, s)?;
+    let _blocked = crate::stall::waiting("connect", s, 0);
+    let r = os_sys::sock_connect(fd, &a).map_err(wsa);
+    // A non-blocking connect never completes in the call on Windows: it
+    // fails with WSAEWOULDBLOCK and reports the connection through
+    // FD_CONNECT and select's writability (Chromium relies on it). The
+    // stack connects loopback at once; that is reported the same way.
+    // A connection that fails at once is reported the same way: the
+    // call says WSAEWOULDBLOCK and SO_ERROR (FD_CONNECT, select) the
+    // failure.
+    let nonblocking = socket_state(s).is_ok_and(|k| k.nonblocking);
+    let r = match r {
+        Ok(()) if nonblocking => Err(WSAEWOULDBLOCK),
+        Err(WSAETIMEDOUT | WSAECONNREFUSED | WSAEHOSTUNREACH | WSAENETUNREACH | WSAECONNRESET) if nonblocking => {
+            Err(WSAEWOULDBLOCK)
         }
-        r
-    })())
+        r => r,
+    };
+    if traced() {
+        os_std::eprintln!("winrun: connect {s:#x} to {:?}:{}: {r:?}", a.addr, a.port);
+    }
+    r
+}
+
+extern "win64" fn connect(s: u64, addr: *const u8, len: i32) -> i32 {
+    result(connect_impl(s, addr, len))
+}
+
+/// WSAConnect: like connect; QoS and connect data are accepted and ignored.
+extern "win64" fn WSAConnect(
+    s: u64,
+    addr: *const u8,
+    len: i32,
+    caller: *const u8,
+    callee: *mut u8,
+    _sqos: *const u8,
+    _gqos: *const u8,
+) -> i32 {
+    // A caller-data WSABUF is sent before the handshake on some protocols;
+    // FerNT's TCP has no connect data, so only the buffers are validated.
+    if !caller.is_null() {
+        let p = caller as u64;
+        // SAFETY: the caller's WSABUF.
+        let (n, buf): (u32, u64) = unsafe { (teb::get(p, 0), teb::get(p, 8)) };
+        if n > 0 && buf == 0 {
+            return err(WSAEFAULT, SOCKET_ERROR);
+        }
+    }
+    if !callee.is_null() {
+        let p = callee as u64;
+        // SAFETY: the caller's WSABUF.
+        unsafe { teb::put(p, 0, 0u32) };
+    }
+    result(connect_impl(s, addr, len))
+}
+
+/// The timeout in milliseconds of a Winsock timeval, or None for NULL and
+/// infinite. Errors are WSAEINVAL.
+fn timeval_ms(tv: *const i32) -> Result<Option<u64>, u32> {
+    if tv.is_null() {
+        return Ok(None);
+    }
+    // SAFETY: the caller's timeval { sec, usec }.
+    let (sec, usec) = unsafe { (*tv, *tv.add(1)) };
+    if sec < 0 || usec < 0 || usec >= 1_000_000 {
+        return Err(WSAEINVAL);
+    }
+    if sec == 0 && usec == 0 {
+        return Ok(Some(0));
+    }
+    Ok(Some((sec as u64 * 1_000_000 + usec as u64 * 1000 + 999) / 1000))
+}
+
+/// One blocking connect attempt with a timeout on an otherwise blocking
+/// socket, restoring non-blocking state afterwards.
+fn connect_once(s: u64, addr: *const u8, len: i32, timeout_ms: Option<u64>) -> Result<(), u32> {
+    let st = socket_state(s)?;
+    let restore = st.nonblocking;
+    if restore {
+        os_sys::sock_ctl(st.fd, net::ctl::NONBLOCK, 0).map_err(wsa)?;
+        let mut socks = SOCKETS.lock().unwrap();
+        set_nonblocking(&mut socks, st.fd, false);
+    }
+    if let Some(ms) = timeout_ms {
+        os_sys::sock_ctl(st.fd, net::ctl::CONNECT_TIMEOUT, ms.saturating_mul(1_000_000)).map_err(wsa)?;
+    }
+    let r = connect_impl(s, addr, len);
+    if timeout_ms.is_some() {
+        let _ = os_sys::sock_ctl(st.fd, net::ctl::CONNECT_TIMEOUT, 0);
+    }
+    if restore {
+        let _ = os_sys::sock_ctl(st.fd, net::ctl::NONBLOCK, 1);
+        let mut socks = SOCKETS.lock().unwrap();
+        set_nonblocking(&mut socks, st.fd, true);
+    }
+    r
+}
+
+/// Fills LocalAddress/RemoteAddress out parameters of WSAConnectByName/List
+/// (address buffers and DWORD lengths).
+fn fill_connect_addrs(
+    s: u64,
+    local: *mut u8,
+    local_len: *mut u32,
+    remote: *mut u8,
+    remote_len: *mut u32,
+) -> Result<(), u32> {
+    let (fd, _) = fd(s)?;
+    let size = addr_size(s);
+    if !local.is_null() && !local_len.is_null() {
+        // SAFETY: the caller's address buffer of *local_len bytes.
+        let cap = unsafe { *local_len as i32 };
+        if cap < size {
+            return Err(WSAEFAULT);
+        }
+        let mut a = SockAddr::default();
+        os_sys::sock_ctl(fd, net::ctl::LOCAL_ADDR, &mut a as *mut SockAddr as u64).map_err(wsa)?;
+        let mut l = cap;
+        write_addr(&a, local, &mut l, s);
+        // SAFETY: the caller's length out pointer.
+        unsafe { *local_len = l as u32 };
+    }
+    if !remote.is_null() && !remote_len.is_null() {
+        // SAFETY: the caller's address buffer of *remote_len bytes.
+        let cap = unsafe { *remote_len as i32 };
+        if cap < size {
+            return Err(WSAEFAULT);
+        }
+        let mut a = SockAddr::default();
+        os_sys::sock_ctl(fd, net::ctl::PEER_ADDR, &mut a as *mut SockAddr as u64).map_err(wsa)?;
+        let mut l = cap;
+        write_addr(&a, remote, &mut l, s);
+        // SAFETY: the caller's length out pointer.
+        unsafe { *remote_len = l as u32 };
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn connect_by_name(
+    s: u64,
+    node: Option<&str>,
+    service: Option<&str>,
+    local: *mut u8,
+    local_len: *mut u32,
+    remote: *mut u8,
+    remote_len: *mut u32,
+    timeout: *const i32,
+) -> i32 {
+    let fail = |e: u32| -> i32 {
+        teb::set_last_error(e);
+        0
+    };
+    let st = match socket_state(s) {
+        Ok(st) => st,
+        Err(e) => return fail(e),
+    };
+    let timeout_ms = match timeval_ms(timeout) {
+        Ok(t) => t,
+        Err(e) => return fail(e),
+    };
+    let family = if st.v6 { AF_INET6 } else { AF_INET as i32 };
+    let socktype = if st.stream { SOCK_STREAM } else { SOCK_DGRAM };
+    let proto = if st.stream { IPPROTO_TCP } else { IPPROTO_UDP };
+    let Some(node) = node.filter(|n| !n.is_empty()) else { return fail(WSAEINVAL) };
+    let mut res = 0u64;
+    let r = addrinfo_core(
+        Some(String::from(node)),
+        service.filter(|s| !s.is_empty()).map(String::from),
+        0,
+        family,
+        socktype,
+        proto,
+        &mut res,
+        AddrInfoKind::Wide,
+    );
+    if r != 0 {
+        teb::set_last_error(r as u32);
+        return 0;
+    }
+    let mut last = WSAEINVAL;
+    let mut p = res;
+    while p != 0 {
+        // SAFETY: an ADDRINFO block from addrinfo_core.
+        let (addr, next): (u64, u64) = unsafe { (teb::get(p, 32), teb::get(p, 40)) };
+        let len = addr_size(s);
+        if addr != 0 {
+            match connect_once(s, addr as *const u8, len, timeout_ms) {
+                Ok(()) => {
+                    crate::kernel32::heap_free(p);
+                    freeaddrinfo(next);
+                    return match fill_connect_addrs(s, local, local_len, remote, remote_len) {
+                        Ok(()) => 1,
+                        Err(e) => fail(e),
+                    };
+                }
+                Err(e) => last = e,
+            }
+        }
+        crate::kernel32::heap_free(p);
+        p = next;
+    }
+    fail(last)
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn WSAConnectByNameW(
+    s: u64,
+    node: *const u16,
+    service: *const u16,
+    local_len: *mut u32,
+    local: *mut u8,
+    remote_len: *mut u32,
+    remote: *mut u8,
+    timeout: *const i32,
+    reserved: *mut u8,
+) -> i32 {
+    if !reserved.is_null() {
+        teb::set_last_error(WSAEINVAL);
+        return 0;
+    }
+    // SAFETY: NULL or NUL-terminated wide strings.
+    let (n, svc) = unsafe { (crate::path::wide_to_string(node), crate::path::wide_to_string(service)) };
+    connect_by_name(s, n.as_deref(), svc.as_deref(), local, local_len, remote, remote_len, timeout)
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn WSAConnectByNameA(
+    s: u64,
+    node: *const u8,
+    service: *const u8,
+    local_len: *mut u32,
+    local: *mut u8,
+    remote_len: *mut u32,
+    remote: *mut u8,
+    timeout: *const i32,
+    reserved: *mut u8,
+) -> i32 {
+    if !reserved.is_null() {
+        teb::set_last_error(WSAEINVAL);
+        return 0;
+    }
+    // SAFETY: NULL or NUL-terminated strings.
+    let (n, svc) = unsafe { (crate::path::ansi_to_string(node), crate::path::ansi_to_string(service)) };
+    connect_by_name(s, n.as_deref(), svc.as_deref(), local, local_len, remote, remote_len, timeout)
+}
+
+/// WSAConnectByList: tries each address in a SOCKET_ADDRESS_LIST.
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn WSAConnectByList(
+    s: u64,
+    list: *const u8,
+    local_len: *mut u32,
+    local: *mut u8,
+    remote_len: *mut u32,
+    remote: *mut u8,
+    timeout: *const i32,
+    reserved: *mut u8,
+) -> i32 {
+    let fail = |e: u32| -> i32 {
+        teb::set_last_error(e);
+        0
+    };
+    if list.is_null() || !reserved.is_null() {
+        return fail(WSAEINVAL);
+    }
+    let timeout_ms = match timeval_ms(timeout) {
+        Ok(t) => t,
+        Err(e) => return fail(e),
+    };
+    let x86 = crate::wow64::is_active();
+    let head = if x86 { 4usize } else { 8usize };
+    let ent = if x86 { 8usize } else { 16usize };
+    let p = list as u64;
+    // SAFETY: the caller's SOCKET_ADDRESS_LIST.
+    let count = unsafe { teb::get::<u32>(p, 0) } as usize;
+    if count == 0 || count > 64 {
+        return fail(WSAEINVAL);
+    }
+    let mut last = WSAEINVAL;
+    for k in 0..count {
+        let e = p + (head + k * ent) as u64;
+        // SAFETY: an entry of the caller's list.
+        let (sa, len): (u64, i32) = unsafe {
+            if x86 {
+                (teb::get::<u32>(e, 0) as u64, teb::get(e, 4))
+            } else {
+                (teb::get(e, 0), teb::get(e, 8))
+            }
+        };
+        if sa == 0 {
+            continue;
+        }
+        match connect_once(s, sa as *const u8, len, timeout_ms) {
+            Ok(()) => {
+                return match fill_connect_addrs(s, local, local_len, remote, remote_len) {
+                    Ok(()) => 1,
+                    Err(e) => fail(e),
+                };
+            }
+            Err(e) => last = e,
+        }
+    }
+    fail(last)
 }
 
 extern "win64" fn listen(s: u64, backlog: i32) -> i32 {
@@ -581,6 +899,9 @@ extern "win64" fn accept(s: u64, addr: *mut u8, len: *mut i32) -> u64 {
                 send_timeout: 0,
                 reuseaddr: false,
                 keepalive: false,
+                broadcast: false,
+                nodelay: listener.nodelay,
+                exclusive_addr: false,
                 // An accepted socket inherits the listener's buffer sizes.
                 rcvbuf: listener.rcvbuf,
                 sndbuf: listener.sndbuf,
@@ -596,7 +917,7 @@ extern "win64" fn accept(s: u64, addr: *mut u8, len: *mut i32) -> u64 {
 }
 
 fn flags(f: i32) -> Result<u64, u32> {
-    if f & !(MSG_PEEK | MSG_WAITALL) != 0 {
+    if f & !(MSG_PEEK | MSG_WAITALL | MSG_PARTIAL) != 0 {
         return Err(WSAEOPNOTSUPP);
     }
     let mut fl = 0;
@@ -614,12 +935,15 @@ extern "win64" fn send(s: u64, buf: *const u8, len: i32, f: i32) -> i32 {
     let r = (|| {
         let (fd, _) = fd(s)?;
         check_shutdown(s, false)?;
-        if f != 0 {
+        if f & !(MSG_DONTROUTE | MSG_PARTIAL) != 0 {
             return Err(WSAEOPNOTSUPP);
+        }
+        if len < 0 {
+            return Err(WSAEINVAL);
         }
         // SAFETY: the caller's buffer of `len` bytes; a zero-length send may
         // pass a NULL pointer, which never becomes a real slice.
-        let (n, p) = (len.max(0) as usize, if len > 0 { buf } else { core::ptr::NonNull::dangling().as_ptr() });
+        let (n, p) = (len as usize, if len > 0 { buf } else { core::ptr::NonNull::dangling().as_ptr() });
         let data = unsafe { core::slice::from_raw_parts(p, n) };
         let r = os_sys::sock_send(fd, data, None, 0).map_err(wsa);
         if let Ok(n) = r {
@@ -635,13 +959,16 @@ extern "win64" fn sendto(s: u64, buf: *const u8, len: i32, f: i32, to: *const u8
     let r = (|| {
         let (fd, _) = fd(s)?;
         check_shutdown(s, false)?;
-        if f != 0 {
+        if f & !(MSG_DONTROUTE | MSG_PARTIAL) != 0 {
             return Err(WSAEOPNOTSUPP);
+        }
+        if len < 0 {
+            return Err(WSAEINVAL);
         }
         let a = if to.is_null() { None } else { Some(read_addr(to, tolen, s)?) };
         // SAFETY: the caller's buffer of `len` bytes; a zero-length send may
         // pass a NULL pointer, which never becomes a real slice.
-        let (n, p) = (len.max(0) as usize, if len > 0 { buf } else { core::ptr::NonNull::dangling().as_ptr() });
+        let (n, p) = (len as usize, if len > 0 { buf } else { core::ptr::NonNull::dangling().as_ptr() });
         let data = unsafe { core::slice::from_raw_parts(p, n) };
         os_sys::sock_send(fd, data, a.as_ref(), 0).map_err(wsa)
     })();
@@ -663,9 +990,12 @@ extern "win64" fn recvfrom(s: u64, buf: *mut u8, len: i32, f: i32, from: *mut u8
             return Err(WSAEFAULT);
         }
         let fl = flags(f)?;
+        if len < 0 {
+            return Err(WSAEINVAL);
+        }
         // SAFETY: the caller's buffer of `len` bytes; a zero-length receive
         // may pass a NULL pointer, which never becomes a real slice.
-        let (n, p) = (len.max(0) as usize, if len > 0 { buf } else { core::ptr::NonNull::dangling().as_ptr() });
+        let (n, p) = (len as usize, if len > 0 { buf } else { core::ptr::NonNull::dangling().as_ptr() });
         let data = unsafe { core::slice::from_raw_parts_mut(p, n) };
         let _blocked = crate::stall::waiting("recv", s, 0);
         let (n, peer) = os_sys::sock_recv(fd, data, fl).map_err(wsa)?;
@@ -733,13 +1063,31 @@ extern "win64" fn setsockopt(s: u64, level: i32, name: i32, val: *const u8, len:
                 Ok(())
             }
             (SOL_SOCKET, SO_BROADCAST) => {
-                os_sys::sock_ctl(fd, net::ctl::BROADCAST, (int()? != 0) as u64).map(|_| ()).map_err(wsa)
+                let on = int()? != 0;
+                os_sys::sock_ctl(fd, net::ctl::BROADCAST, on as u64).map_err(wsa)?;
+                if let Some(sock) = SOCKETS.lock().unwrap().get_mut(&s) {
+                    sock.broadcast = on;
+                }
+                Ok(())
             }
             (SOL_SOCKET, SO_REUSEADDR) => {
                 let on = int()? != 0;
                 if let Some(sock) = SOCKETS.lock().unwrap().get_mut(&s) {
                     sock.reuseaddr = on;
+                    if on {
+                        sock.exclusive_addr = false;
+                    }
                 }
+                Ok(())
+            }
+            (SOL_SOCKET, SO_EXCLUSIVEADDRUSE) => {
+                let on = int()? != 0;
+                let mut sockets = SOCKETS.lock().unwrap();
+                let sock = sockets.get_mut(&s).ok_or(WSAENOTSOCK)?;
+                if on && sock.reuseaddr {
+                    return Err(WSAEINVAL);
+                }
+                sock.exclusive_addr = on;
                 Ok(())
             }
             (SOL_SOCKET, SO_KEEPALIVE) => {
@@ -749,7 +1097,37 @@ extern "win64" fn setsockopt(s: u64, level: i32, name: i32, val: *const u8, len:
                 }
                 Ok(())
             }
-            (IPPROTO_TCP, TCP_NODELAY) => int().map(|_| ()),
+            (IPPROTO_TCP, TCP_NODELAY) => {
+                let on = int()? != 0;
+                if let Some(sock) = SOCKETS.lock().unwrap().get_mut(&s) {
+                    sock.nodelay = on;
+                }
+                Ok(())
+            }
+            // Common options the IPv4 stack has no knob for: accepted as
+            // no-ops so programs that set them start (keepalive intervals,
+            // TOS/TTL, multicast and OOB flags).
+            (IPPROTO_TCP, TCP_KEEPIDLE | TCP_KEEPINTVL | TCP_KEEPCNT) => int().map(|_| ()),
+            (SOL_SOCKET, SO_DEBUG | SO_DONTROUTE | SO_OOBINLINE) => int().map(|_| ()),
+            (IPPROTO_IP, IP_TOS | IP_TTL | IP_MULTICAST_IF | IP_MULTICAST_TTL | IP_MULTICAST_LOOP) => {
+                if val.is_null() || len <= 0 {
+                    return Err(WSAEFAULT);
+                }
+                Ok(())
+            }
+            (IPPROTO_IP, IP_ADD_MEMBERSHIP | IP_DROP_MEMBERSHIP) => {
+                if val.is_null() || len < 8 {
+                    return Err(WSAEFAULT);
+                }
+                Ok(())
+            }
+            (IPPROTO_IPV6, IPV6_UNICAST_HOPS) => int().map(|_| ()),
+            (IPPROTO_IPV6, 9..=11 | 20 | 21) => {
+                if val.is_null() || len <= 0 {
+                    return Err(WSAEFAULT);
+                }
+                Ok(())
+            }
             // The value is the listening SOCKET. The accepted socket takes
             // its buffer sizes, as accept gives them; the kernel endpoint is
             // complete already, so getsockname and getpeername work on it.
@@ -842,6 +1220,33 @@ extern "win64" fn getsockopt(s: u64, level: i32, name: i32, val: *mut u8, len: *
             }
             return Ok(());
         }
+        if matches!((level, name), (SOL_SOCKET, SO_PROTOCOL_INFOW) | (SOL_SOCKET, SO_PROTOCOL_INFOA)) {
+            let wide = name == SO_PROTOCOL_INFOW;
+            let need = if wide { PROTOCOL_INFO_SIZE } else { 372 };
+            // SAFETY: the caller's value buffer of `*len` bytes.
+            unsafe {
+                if val.is_null() || len.is_null() {
+                    return Err(WSAEFAULT);
+                }
+                if (*len as usize) < need {
+                    *len = need as i32;
+                    return Err(WSAEFAULT);
+                }
+                let (kind, proto) = if stream { (SOCK_STREAM, IPPROTO_TCP) } else { (SOCK_DGRAM, IPPROTO_UDP) };
+                if wide {
+                    protocol_info(val as u64, kind, proto);
+                } else {
+                    let mut tmp = [0u8; PROTOCOL_INFO_SIZE];
+                    protocol_info(tmp.as_mut_ptr() as u64, kind, proto);
+                    core::ptr::copy_nonoverlapping(tmp.as_ptr(), val, 116);
+                    let name = b"FerNT TCP/IP";
+                    core::ptr::copy_nonoverlapping(name.as_ptr(), val.add(116), name.len());
+                    *val.add(116 + name.len()) = 0;
+                }
+                *len = need as i32;
+            }
+            return Ok(());
+        }
         let v: u32 = match (level, name) {
             (SOL_SOCKET, SO_TYPE) => {
                 if stream {
@@ -856,15 +1261,40 @@ extern "win64" fn getsockopt(s: u64, level: i32, name: i32, val: *mut u8, len: *
                 let code = os_sys::sock_ctl(st.fd, net::ctl::ERROR, 0).unwrap_or(0);
                 Errno::from_raw(code).map_or(0, wsa)
             }
+            (SOL_SOCKET, SO_ACCEPTCONN) => (os_sys::sock_ctl(st.fd, net::ctl::STATE, 0) == Ok(1)) as u32,
             (SOL_SOCKET, SO_REUSEADDR) => st.reuseaddr as u32,
+            (SOL_SOCKET, SO_EXCLUSIVEADDRUSE) => st.exclusive_addr as u32,
             (SOL_SOCKET, SO_KEEPALIVE) => st.keepalive as u32,
+            (SOL_SOCKET, SO_BROADCAST) => st.broadcast as u32,
             (SOL_SOCKET, SO_RCVTIMEO) => st.recv_timeout,
             (SOL_SOCKET, SO_SNDTIMEO) => st.send_timeout,
             // The stack's buffer sizes unless the program set its own.
             (SOL_SOCKET, SO_RCVBUF) => st.rcvbuf.unwrap_or(RECV_BUFFER_SIZE),
             (SOL_SOCKET, SO_SNDBUF) => st.sndbuf.unwrap_or(SEND_BACKLOG),
-            (IPPROTO_TCP, TCP_NODELAY) if stream => 1,
+            (SOL_SOCKET, SO_CONNECT_TIME) => {
+                let connected = if stream {
+                    matches!(os_sys::sock_ctl(st.fd, net::ctl::STATE, 0), Ok(s) if (4..=10).contains(&s))
+                } else {
+                    let mut peer = SockAddr::default();
+                    os_sys::sock_ctl(st.fd, net::ctl::PEER_ADDR, &mut peer as *mut SockAddr as u64).is_ok()
+                };
+                if connected {
+                    0
+                } else {
+                    u32::MAX
+                }
+            }
+            (SOL_SOCKET, SO_DEBUG | SO_DONTROUTE | SO_OOBINLINE) => 0,
+            (IPPROTO_TCP, TCP_NODELAY) if stream => st.nodelay as u32,
+            (IPPROTO_TCP, TCP_KEEPIDLE) if stream => 7200,
+            (IPPROTO_TCP, TCP_KEEPINTVL) if stream => 1,
+            (IPPROTO_TCP, TCP_KEEPCNT) if stream => 10,
+            (IPPROTO_IP, IP_TOS) => 0,
+            (IPPROTO_IP, IP_TTL) => 128,
+            (IPPROTO_IP, IP_MULTICAST_TTL) => 1,
+            (IPPROTO_IP, IP_MULTICAST_LOOP) => 1,
             (IPPROTO_IPV6, IPV6_V6ONLY) if st.v6 => st.v6only as u32,
+            (IPPROTO_IPV6, IPV6_UNICAST_HOPS) if st.v6 => 128,
             _ => return Err(WSAENOPROTOOPT),
         };
         // SAFETY: the caller's value buffer of `*len` bytes.
@@ -900,6 +1330,11 @@ extern "win64" fn ioctlsocket(s: u64, cmd: u32, arg: *mut u32) -> i32 {
                 let n = os_sys::sock_ctl(fd, net::ctl::AVAILABLE, 0).map_err(wsa)?;
                 // SAFETY: the caller's 4-byte out argument.
                 unsafe { core::ptr::write_unaligned(arg, n as u32) };
+            }
+            // SIOCATMARK: no out-of-band data is ever queued.
+            0x4004_7307 => {
+                // SAFETY: the caller's 4-byte out argument.
+                unsafe { core::ptr::write_unaligned(arg, 0u32) };
             }
             _ => {
                 if traced() {
@@ -949,6 +1384,40 @@ extern "win64" fn ntohl(v: u32) -> u32 {
     u32::from_be(v)
 }
 
+fn socket_conv(s: u64, value: u32, out: *mut u8, size: usize) -> i32 {
+    if let Err(e) = fd(s) {
+        return err(e, SOCKET_ERROR);
+    }
+    if out.is_null() {
+        return err(WSAEFAULT, SOCKET_ERROR);
+    }
+    // SAFETY: the caller's out value (u32 or u16).
+    unsafe {
+        if size == 4 {
+            core::ptr::write_unaligned(out as *mut u32, value.to_be());
+        } else {
+            core::ptr::write_unaligned(out as *mut u16, (value as u16).to_be());
+        }
+    }
+    0
+}
+
+extern "win64" fn WSAHtonl(s: u64, v: u32, out: *mut u8) -> i32 {
+    socket_conv(s, v, out, 4)
+}
+
+extern "win64" fn WSAHtons(s: u64, v: u16, out: *mut u8) -> i32 {
+    socket_conv(s, v as u32, out, 2)
+}
+
+extern "win64" fn WSANtohl(s: u64, v: u32, out: *mut u8) -> i32 {
+    socket_conv(s, v, out, 4)
+}
+
+extern "win64" fn WSANtohs(s: u64, v: u16, out: *mut u8) -> i32 {
+    socket_conv(s, v as u32, out, 2)
+}
+
 fn parse_ipv4(s: &str) -> Option<[u8; 4]> {
     let mut out = [0u8; 4];
     let mut parts = s.split('.');
@@ -990,7 +1459,13 @@ fn resolve(name: &str) -> Result<Vec<[u8; 4]>, u32> {
     }
     let mut out = [[0u8; 4]; 8];
     let _blocked = crate::stall::waiting("resolve", name.len() as u64, 0);
-    let n = os_sys::resolve(name, &mut out).map_err(wsa)?;
+    let n = os_sys::resolve(name, &mut out).map_err(|e| {
+        if e == Errno::InvalidArgument {
+            WSAHOST_NOT_FOUND
+        } else {
+            wsa(e)
+        }
+    })?;
     Ok(out[..n].to_vec())
 }
 
@@ -1068,23 +1543,109 @@ extern "win64" fn gethostbyaddr(addr: *const u8, len: i32, kind: i32) -> u64 {
 const PROTOCOLS: [(&str, i16); 4] = [("ip", 0), ("icmp", 1), ("tcp", 6), ("udp", 17)];
 
 /// Common named services of Windows' default etc\services.
-const SERVICES: [(&str, u16); 9] = [
+const SERVICES: [(&str, u16); 45] = [
+    ("echo", 7),
+    ("discard", 9),
+    ("daytime", 13),
+    ("chargen", 19),
+    ("ftp-data", 20),
     ("ftp", 21),
     ("ssh", 22),
+    ("telnet", 23),
     ("smtp", 25),
+    ("time", 37),
+    ("nameserver", 42),
     ("domain", 53),
+    ("bootps", 67),
+    ("bootpc", 68),
+    ("tftp", 69),
+    ("gopher", 70),
+    ("finger", 79),
     ("http", 80),
+    ("www", 80),
+    ("kerberos", 88),
+    ("pop2", 109),
     ("pop3", 110),
+    ("sunrpc", 111),
+    ("auth", 113),
+    ("nntp", 119),
     ("ntp", 123),
+    ("netbios-ns", 137),
+    ("netbios-dgm", 138),
+    ("netbios-ssn", 139),
     ("imap", 143),
+    ("snmp", 161),
+    ("ldap", 389),
     ("https", 443),
+    ("microsoft-ds", 445),
+    ("kpasswd", 464),
+    ("isakmp", 500),
+    ("syslog", 514),
+    ("ldaps", 636),
+    ("imaps", 993),
+    ("pop3s", 995),
+    ("socks", 1080),
+    ("ms-sql-s", 1433),
+    ("ms-wbt-server", 3389),
+    ("mysql", 3306),
+    ("postgresql", 5432),
 ];
 
 /// The port a decimal string or a known service name stands for.
 fn service_port(service: &str) -> Option<u16> {
+    let service = service.trim();
     match service.parse() {
         Ok(p) => Some(p),
         Err(_) => SERVICES.iter().find(|(n, _)| n.eq_ignore_ascii_case(service)).map(|&(_, p)| p),
+    }
+}
+
+/// servent (x64): s_name, s_aliases, s_port (network order i16), s_proto.
+fn servent(name: &str, port: u16, proto: &str) -> u64 {
+    let buf = thread_buffer(3, 160);
+    // SAFETY: 160 bytes: servent (32), aliases terminator (8), name and
+    // protocol strings (<= 64 each).
+    unsafe {
+        let aliases = buf + 32;
+        let name_p = aliases + 8;
+        let proto_p = name_p + 64;
+        teb::put(aliases, 0, 0u64);
+        core::ptr::write_bytes(name_p as *mut u8, 0, 64);
+        core::ptr::write_bytes(proto_p as *mut u8, 0, 64);
+        let n = name.as_bytes();
+        core::ptr::copy_nonoverlapping(n.as_ptr(), name_p as *mut u8, n.len().min(63));
+        let p = proto.as_bytes();
+        core::ptr::copy_nonoverlapping(p.as_ptr(), proto_p as *mut u8, p.len().min(63));
+        teb::put(buf, 0, name_p);
+        teb::put(buf, 8, aliases);
+        teb::put(buf, 16, port.to_be() as i16);
+        teb::put(buf, 24, proto_p);
+    }
+    buf
+}
+
+extern "win64" fn getservbyname(name: *const u8, proto: *const u8) -> u64 {
+    if !started() {
+        return err(WSANOTINITIALISED, 0);
+    }
+    // SAFETY: NUL-terminated strings.
+    let Some(n) = (unsafe { crate::path::ansi_to_string(name) }) else { return err(WSAEFAULT, 0) };
+    let p = unsafe { crate::path::ansi_to_string(proto) };
+    let Some(&(n2, port)) = SERVICES.iter().find(|(n2, _)| n2.eq_ignore_ascii_case(&n)) else {
+        return err(WSANO_DATA, 0);
+    };
+    servent(n2, port, p.as_deref().filter(|s| !s.is_empty()).unwrap_or("tcp"))
+}
+
+extern "win64" fn getservbyport(port: i32, proto: *const u8) -> u64 {
+    if !started() {
+        return err(WSANOTINITIALISED, 0);
+    }
+    let p = unsafe { crate::path::ansi_to_string(proto) };
+    let wanted = u16::from_be(port as u16);
+    match SERVICES.iter().find(|(_, p2)| *p2 == wanted) {
+        Some(&(n, port)) => servent(n, port, p.as_deref().filter(|s| !s.is_empty()).unwrap_or("tcp")),
+        None => err(WSANO_DATA, 0),
     }
 }
 
@@ -1143,32 +1704,84 @@ extern "win64" fn gethostname(buf: *mut u8, len: i32) -> i32 {
     0
 }
 
-/// ADDRINFOA (48 bytes) + sockaddr_in (sockaddr_in6) per address, one heap
-/// block each; freed by freeaddrinfo. AF_INET6 gives this host's IPv6
-/// addresses (loopback and wildcard), numeric IPv6 addresses, and IPv4
-/// addresses mapped when AI_V4MAPPED asks; FerNT resolves no IPv6 names.
-pub(crate) extern "win64" fn getaddrinfo(node: *const u8, service: *const u8, hints: *const u8, res: *mut u64) -> i32 {
-    if !started() {
-        return WSANOTINITIALISED as i32;
+/// GetHostNameW: this machine's host name as UTF-16 (length in WCHARs,
+/// including the terminator).
+extern "win64" fn GetHostNameW(name: *mut u16, namelen: i32) -> i32 {
+    let host = host_name();
+    let units: Vec<u16> = host.encode_utf16().collect();
+    if name.is_null() || namelen <= 0 || (namelen as usize) < units.len() + 1 {
+        return err(WSAEFAULT, SOCKET_ERROR);
     }
-    if res.is_null() {
-        return WSAEFAULT as i32;
+    // SAFETY: the caller's buffer of namelen WCHARs.
+    unsafe {
+        core::ptr::copy_nonoverlapping(units.as_ptr(), name, units.len());
+        *name.add(units.len()) = 0;
     }
-    // SAFETY: NULL or NUL-terminated strings.
-    let (n, svc) = unsafe { (crate::path::ansi_to_string(node), crate::path::ansi_to_string(service)) };
+    0
+}
+
+/// The addrinfo layouts: ADDRINFOA/W (48 bytes) and ADDRINFOEXW/A (72).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AddrInfoKind {
+    Ansi,
+    Wide,
+    ExWide,
+    ExAnsi,
+}
+
+impl AddrInfoKind {
+    fn head_size(self) -> usize {
+        match self {
+            AddrInfoKind::Ansi | AddrInfoKind::Wide => 48,
+            AddrInfoKind::ExWide | AddrInfoKind::ExAnsi => 72,
+        }
+    }
+    fn next_offset(self) -> usize {
+        match self {
+            AddrInfoKind::Ansi | AddrInfoKind::Wide => 40,
+            AddrInfoKind::ExWide | AddrInfoKind::ExAnsi => 64,
+        }
+    }
+}
+
+fn addrinfo_hints(hints: *const u8) -> Result<(i32, i32, i32, i32), i32> {
     let (mut flags, mut family, mut socktype, mut proto) = (0i32, 0i32, 0i32, 0i32);
     if !hints.is_null() {
-        // SAFETY: the caller's ADDRINFOA hints.
+        // SAFETY: the caller's hints (the first four fields are the same in
+        // ADDRINFOA, ADDRINFOW and ADDRINFOEXA/W).
         unsafe {
             flags = teb::get(hints as u64, 0);
             family = teb::get(hints as u64, 4);
-            if family != 0 && family != AF_INET as i32 && family != AF_INET6 {
-                return WSAEAFNOSUPPORT as i32;
-            }
             socktype = teb::get(hints as u64, 8);
             proto = teb::get(hints as u64, 12);
         }
     }
+    if family != 0 && family != AF_INET as i32 && family != AF_INET6 {
+        return Err(WSAEAFNOSUPPORT as i32);
+    }
+    if socktype != 0 && socktype != SOCK_STREAM && socktype != SOCK_DGRAM {
+        return Err(WSATYPE_NOT_FOUND as i32);
+    }
+    if proto != 0 && proto != IPPROTO_TCP && proto != IPPROTO_UDP {
+        return Err(WSAEPROTONOSUPPORT as i32);
+    }
+    Ok((flags, family, socktype, proto))
+}
+
+fn addrinfo_core(
+    n: Option<String>,
+    svc: Option<String>,
+    flags: i32,
+    family: i32,
+    mut socktype: i32,
+    mut proto: i32,
+    res: *mut u64,
+    kind: AddrInfoKind,
+) -> i32 {
+    if res.is_null() {
+        return WSAEFAULT as i32;
+    }
+    let svc = svc.filter(|s| !s.is_empty());
     if flags & AI_NUMERICSERV != 0 && svc.as_deref().is_some_and(|s| s.parse::<u16>().is_err()) {
         // EAI_NONAME: the service had to be a number.
         return WSAHOST_NOT_FOUND as i32;
@@ -1222,13 +1835,13 @@ pub(crate) extern "win64" fn getaddrinfo(node: *const u8, service: *const u8, hi
             return WSANO_DATA as i32;
         }
     } else {
-        let v4 = match n {
+        let v4 = match n.as_deref() {
             // AI_NUMERICHOST: never fall back to a name lookup.
-            Some(n) if flags & AI_NUMERICHOST != 0 => match parse_ipv4(&n) {
+            Some(n) if flags & AI_NUMERICHOST != 0 => match parse_ipv4(n) {
                 Some(a) => alloc::vec![a],
                 None => return WSAHOST_NOT_FOUND as i32,
             },
-            Some(n) => match resolve(&n) {
+            Some(n) => match resolve(n) {
                 Ok(a) => a,
                 Err(e) => return e as i32,
             },
@@ -1238,13 +1851,45 @@ pub(crate) extern "win64" fn getaddrinfo(node: *const u8, service: *const u8, hi
         };
         addrs.extend(v4.into_iter().map(|a| (a, None)));
     }
+    let head_size = kind.head_size() as u64;
+    let next_off = kind.next_offset();
+    let canon: Option<(Vec<u8>, bool)> = if flags & 0x2 != 0 {
+        // AI_CANONNAME
+        n.as_deref().map(|name| match kind {
+            AddrInfoKind::Wide | AddrInfoKind::ExWide => {
+                let u: Vec<u16> = name.encode_utf16().chain(core::iter::once(0)).collect();
+                let mut b = Vec::with_capacity(u.len() * 2);
+                for x in u {
+                    b.extend_from_slice(&x.to_le_bytes());
+                }
+                (b, true)
+            }
+            _ => {
+                let mut b = name.as_bytes().to_vec();
+                b.push(0);
+                (b, false)
+            }
+        })
+    } else {
+        None
+    };
     let mut head = 0u64;
     for (a, six) in addrs.iter().rev() {
         let size: u64 = if six.is_some() { 28 } else { 16 };
-        let Some(block) = crate::kernel32::heap_alloc(48 + size as usize, true) else { return WSAENOBUFS as i32 };
-        let sa = block + 48;
+        let canon_off = (head_size + size + 7) & !7;
+        let extra = canon.as_ref().map_or(0, |(b, _)| b.len() as u64);
+        let Some(block) = crate::kernel32::heap_alloc((canon_off + extra) as usize, true) else {
+            return WSAENOBUFS as i32;
+        };
+        let sa = block + head_size;
+        if let Some((b, _)) = &canon {
+            // SAFETY: the block has room for the canonical name after the address.
+            unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), (block + canon_off) as *mut u8, b.len()) };
+            // SAFETY: the fresh block's ai_canonname field.
+            unsafe { teb::put(block, 24, block + canon_off) };
+        }
         match six {
-            // SAFETY: the block's 28 zeroed bytes after the ADDRINFOA.
+            // SAFETY: the block's 28 zeroed bytes after the header.
             Some(b) => unsafe {
                 teb::put(sa, 0, AF_INET6 as u16);
                 teb::put(sa, 2, port.to_be());
@@ -1252,14 +1897,14 @@ pub(crate) extern "win64" fn getaddrinfo(node: *const u8, service: *const u8, hi
             },
             None => put_addr(&SockAddr::new(*a, port), sa as *mut u8, core::ptr::null_mut(), false),
         }
-        // SAFETY: a fresh zeroed block of 48 + `size` bytes.
+        // SAFETY: a fresh zeroed block of head_size + `size` bytes.
         unsafe {
             teb::put(block, 4, if six.is_some() { AF_INET6 } else { AF_INET as i32 });
             teb::put(block, 8, socktype);
             teb::put(block, 12, proto);
             teb::put(block, 16, size);
             teb::put(block, 32, sa);
-            teb::put(block, 40, head);
+            teb::put(block, next_off, head);
         }
         head = block;
     }
@@ -1269,6 +1914,148 @@ pub(crate) extern "win64" fn getaddrinfo(node: *const u8, service: *const u8, hi
     // SAFETY: the caller's out pointer.
     unsafe { *res = head };
     0
+}
+
+/// ADDRINFOA (48 bytes) + sockaddr_in (sockaddr_in6) per address, one heap
+/// block each; freed by freeaddrinfo. AF_INET6 gives this host's IPv6
+/// addresses (loopback and wildcard), numeric IPv6 addresses, and IPv4
+/// addresses mapped when AI_V4MAPPED asks; FerNT resolves no IPv6 names.
+pub(crate) extern "win64" fn getaddrinfo(node: *const u8, service: *const u8, hints: *const u8, res: *mut u64) -> i32 {
+    if !started() {
+        return WSANOTINITIALISED as i32;
+    }
+    // SAFETY: NULL or NUL-terminated strings.
+    let (n, svc) = unsafe { (crate::path::ansi_to_string(node), crate::path::ansi_to_string(service)) };
+    let (flags, family, socktype, proto) = match addrinfo_hints(hints) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    addrinfo_core(n, svc, flags, family, socktype, proto, res, AddrInfoKind::Ansi)
+}
+
+extern "win64" fn GetAddrInfoW(node: *const u16, service: *const u16, hints: *const u8, res: *mut u64) -> i32 {
+    if !started() {
+        return WSANOTINITIALISED as i32;
+    }
+    // SAFETY: NULL or NUL-terminated wide strings.
+    let (n, svc) = unsafe { (crate::path::wide_to_string(node), crate::path::wide_to_string(service)) };
+    let (flags, family, socktype, proto) = match addrinfo_hints(hints) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    addrinfo_core(n, svc, flags, family, socktype, proto, res, AddrInfoKind::Wide)
+}
+
+extern "win64" fn FreeAddrInfoW(p: u64) {
+    freeaddrinfo(p);
+}
+
+const NS_ALL: u32 = 0;
+const NS_DNS: u32 = 12;
+
+/// GetAddrInfoExW: synchronous resolution in ADDRINFOEXW layout; an
+/// OVERLAPPED (if given) completes in the call with status 0.
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn GetAddrInfoExW(
+    node: *const u16,
+    service: *const u16,
+    namespace: u32,
+    nsp: *const u8,
+    hints: *const u8,
+    res: *mut u64,
+    _timeout: *const u8,
+    overlapped: *mut u8,
+    _completion: u64,
+    handle: *mut u64,
+) -> i32 {
+    if !started() {
+        return WSANOTINITIALISED as i32;
+    }
+    if namespace != NS_ALL && namespace != NS_DNS || !nsp.is_null() {
+        return WSANO_DATA as i32;
+    }
+    // SAFETY: NULL or NUL-terminated wide strings.
+    let (n, svc) = unsafe { (crate::path::wide_to_string(node), crate::path::wide_to_string(service)) };
+    let (flags, family, socktype, proto) = match addrinfo_hints(hints) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let r = addrinfo_core(n, svc, flags, family, socktype, proto, res, AddrInfoKind::ExWide);
+    if !handle.is_null() {
+        // SAFETY: the caller's handle out pointer.
+        unsafe { *handle = 0 };
+    }
+    if !overlapped.is_null() {
+        // SAFETY: the caller's OVERLAPPED.
+        unsafe {
+            crate::kernel32::overlapped::set_bytes(overlapped as u64, 0);
+            crate::kernel32::overlapped::set_status(overlapped as u64, if r == 0 { 0 } else { 0xC000_0001 });
+            let event = crate::kernel32::overlapped::event(overlapped as u64) & !1;
+            if event != 0 {
+                crate::kernel32::SetEvent(event);
+            }
+        }
+    }
+    r
+}
+
+extern "win64" fn FreeAddrInfoExW(mut p: u64) {
+    while p != 0 {
+        // SAFETY: a block made by GetAddrInfoExW (ai_next at offset 64).
+        let next: u64 = unsafe { teb::get(p, 64) };
+        crate::kernel32::heap_free(p);
+        p = next;
+    }
+}
+
+extern "win64" fn FreeAddrInfoExA(p: u64) {
+    FreeAddrInfoExW(p);
+}
+
+/// GetAddrInfoExA: the ANSI form of GetAddrInfoExW.
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn GetAddrInfoExA(
+    node: *const u8,
+    service: *const u8,
+    namespace: u32,
+    nsp: *const u8,
+    hints: *const u8,
+    res: *mut u64,
+    timeout: *const u8,
+    overlapped: *mut u8,
+    completion: u64,
+    handle: *mut u64,
+) -> i32 {
+    if !started() {
+        return WSANOTINITIALISED as i32;
+    }
+    if namespace != NS_ALL && namespace != NS_DNS || !nsp.is_null() {
+        return WSANO_DATA as i32;
+    }
+    // SAFETY: NULL or NUL-terminated strings.
+    let (n, svc) = unsafe { (crate::path::ansi_to_string(node), crate::path::ansi_to_string(service)) };
+    let (flags, family, socktype, proto) = match addrinfo_hints(hints) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let r = addrinfo_core(n, svc, flags, family, socktype, proto, res, AddrInfoKind::ExAnsi);
+    if !handle.is_null() {
+        // SAFETY: the caller's handle out pointer.
+        unsafe { *handle = 0 };
+    }
+    if !overlapped.is_null() {
+        // SAFETY: the caller's OVERLAPPED.
+        unsafe {
+            crate::kernel32::overlapped::set_bytes(overlapped as u64, 0);
+            crate::kernel32::overlapped::set_status(overlapped as u64, if r == 0 { 0 } else { 0xC000_0001 });
+            let event = crate::kernel32::overlapped::event(overlapped as u64) & !1;
+            if event != 0 {
+                crate::kernel32::SetEvent(event);
+            }
+        }
+    }
+    let _ = (timeout, completion);
+    r
 }
 
 const NI_NUMERICHOST: i32 = 2;
@@ -1396,6 +2183,32 @@ pub(crate) extern "win64" fn freeaddrinfo(mut p: u64) {
     }
 }
 
+/// WSASocketA: the ANSI form of WSASocketW. A WSAPROTOCOL_INFOA (372
+/// bytes) is widened so provider catalog entries and cross-process
+/// duplicates work identically.
+extern "win64" fn WSASocketA(af: i32, kind: i32, proto: i32, info: *const u8, group: u32, flags: u32) -> u64 {
+    if info.is_null() {
+        return WSASocketW(af, kind, proto, info, group, flags);
+    }
+    if !started() {
+        return err(WSANOTINITIALISED, INVALID_SOCKET);
+    }
+    let mut wide = [0u8; PROTOCOL_INFO_SIZE];
+    // SAFETY: the caller's 372-byte WSAPROTOCOL_INFOA.
+    unsafe {
+        core::ptr::copy_nonoverlapping(info, wide.as_mut_ptr(), 116);
+        let name = core::slice::from_raw_parts(info.add(116), 256);
+        let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+        let text = String::from_utf8_lossy(&name[..end]);
+        for (i, unit) in text.encode_utf16().take(255).enumerate() {
+            let b = unit.to_le_bytes();
+            wide[116 + i * 2] = b[0];
+            wide[117 + i * 2] = b[1];
+        }
+    }
+    WSASocketW(af, kind, proto, wide.as_ptr(), group, flags)
+}
+
 /// WSASocketW: a plain socket. Overlapped I/O is not offered (calls block
 /// or fail with WSAEWOULDBLOCK), so WSA_FLAG_OVERLAPPED changes nothing;
 /// a specific provider (WSAPROTOCOL_INFOW) is not supported.
@@ -1424,9 +2237,75 @@ pub(crate) extern "win64" fn WSASocketW(
 
 const FIONREAD: u32 = 0x4004_667F;
 
-/// WSAIoctl: FIONBIO, FIONREAD and the extension functions
-/// (SIO_GET_EXTENSION_FUNCTION_POINTER: AcceptEx, ConnectEx, ...), which
-/// complete synchronously (mswsock.rs).
+const WSAID_WSARECVMSG: [u8; 16] =
+    [0xc8, 0xd7, 0x89, 0xf6, 0x1f, 0x6f, 0x6b, 0x43, 0x8a, 0x53, 0xe5, 0x4f, 0xe3, 0x51, 0xc3, 0x22];
+const WSAID_WSASENDMSG: [u8; 16] =
+    [0x12, 0xe7, 0x41, 0xa4, 0x4f, 0x75, 0xca, 0x43, 0x84, 0xa7, 0x0d, 0xee, 0x44, 0xcf, 0x60, 0x6d];
+const WSAID_WSAPOLL: [u8; 16] =
+    [0x85, 0x6f, 0xc7, 0x18, 0x66, 0xdc, 0x64, 0x49, 0x97, 0x2e, 0x23, 0xc2, 0x72, 0x38, 0x31, 0x2b];
+
+fn extra_extension(guid: &[u8; 16]) -> Option<(&'static str, u64)> {
+    let f = |p: *const ()| p as u64;
+    if *guid == WSAID_WSARECVMSG {
+        Some(("WSARecvMsg", f(mswsock::WSARecvMsg as *const ())))
+    } else if *guid == WSAID_WSASENDMSG {
+        Some(("WSASendMsg", f(WSASendMsg as *const ())))
+    } else if *guid == WSAID_WSAPOLL {
+        Some(("WSAPoll", f(WSAPoll as *const ())))
+    } else {
+        None
+    }
+}
+
+/// The local IPv4 addresses as a SOCKET_ADDRESS_LIST.
+fn address_list(output: *mut u8, out_len: u32, returned: *mut u32) -> Result<u32, u32> {
+    let mut addrs: Vec<[u8; 4]> = Vec::new();
+    if let Ok(ifs) = os_std::net::interfaces() {
+        for i in ifs {
+            if i.addr != [0; 4] && !addrs.contains(&i.addr) {
+                addrs.push(i.addr);
+            }
+        }
+    }
+    if addrs.is_empty() {
+        addrs.push([127, 0, 0, 1]);
+    }
+    let x86 = crate::wow64::is_active();
+    let ent_size = if x86 { 8usize } else { 16usize };
+    let head = if x86 { 4usize } else { 8usize };
+    let need = head + addrs.len() * ent_size + addrs.len() * 16;
+    if output.is_null() || (out_len as usize) < need {
+        if !returned.is_null() {
+            // SAFETY: the caller's out count.
+            unsafe { *returned = need as u32 };
+        }
+        return Err(WSAEFAULT);
+    }
+    // SAFETY: the caller's output buffer of out_len bytes.
+    unsafe {
+        core::ptr::write_bytes(output, 0, need);
+        let p = output as u64;
+        teb::put(p, 0, addrs.len() as u32);
+        for (k, a) in addrs.iter().enumerate() {
+            let sa = p + (head + addrs.len() * ent_size + k * 16) as u64;
+            put_addr(&SockAddr::new(*a, 0), sa as *mut u8, core::ptr::null_mut(), false);
+            let ent = p + (head + k * ent_size) as u64;
+            if x86 {
+                teb::put(ent, 0, sa as u32);
+                teb::put(ent, 4, 16u32);
+            } else {
+                teb::put(ent, 0, sa);
+                teb::put(ent, 8, 16u32);
+            }
+        }
+    }
+    Ok(need as u32)
+}
+
+/// WSAIoctl: FIONBIO, FIONREAD, address/route queries, base-handle
+/// queries and the extension functions (SIO_GET_EXTENSION_FUNCTION_POINTER:
+/// AcceptEx, ConnectEx, WSARecvMsg, ...), which complete synchronously
+/// (mswsock.rs).
 #[allow(clippy::too_many_arguments)]
 extern "win64" fn WSAIoctl(
     s: u64,
@@ -1471,7 +2350,8 @@ extern "win64" fn WSAIoctl(
                 }
                 // SAFETY: the caller's 16-byte GUID.
                 let guid: [u8; 16] = unsafe { core::ptr::read_unaligned(input as *const [u8; 16]) };
-                let (name, host) = crate::apiextra::extension_function(&guid).ok_or(WSAEINVAL)?;
+                let (name, host) =
+                    crate::apiextra::extension_function(&guid).or_else(|| extra_extension(&guid)).ok_or(WSAEINVAL)?;
                 // A 32-bit caller gets a 4-byte pointer to a bridge stub.
                 if crate::wow64::is_active() {
                     let stub = crate::wow64::import_active(name, host).ok_or(WSAEINVAL)?;
@@ -1510,6 +2390,59 @@ extern "win64" fn WSAIoctl(
                 }
                 0
             }
+            // The socket is its own base provider handle (no LSP is
+            // layered over it).
+            SIO_BASE_HANDLE | SIO_BSP_HANDLE | SIO_BSP_HANDLE_SELECT | SIO_BSP_HANDLE_POLL => {
+                if output.is_null() {
+                    return Err(WSAEFAULT);
+                }
+                if crate::wow64::is_active() {
+                    if out_len < 4 {
+                        return Err(WSAEFAULT);
+                    }
+                    // SAFETY: the caller's 4-byte SOCKET output.
+                    unsafe { core::ptr::write_unaligned(output as *mut u32, s as u32) };
+                    4
+                } else {
+                    if out_len < 8 {
+                        return Err(WSAEFAULT);
+                    }
+                    // SAFETY: the caller's 8-byte SOCKET output.
+                    unsafe { core::ptr::write_unaligned(output as *mut u64, s) };
+                    8
+                }
+            }
+            SIO_ADDRESS_LIST_QUERY => address_list(output, out_len, returned)?,
+            SIO_ROUTING_INTERFACE_QUERY => {
+                if input.is_null() || in_len < 16 || output.is_null() || out_len < 16 {
+                    return Err(WSAEFAULT);
+                }
+                // SAFETY: the caller's destination sockaddr and output sockaddr.
+                let family = unsafe { core::ptr::read_unaligned(input as *const u16) };
+                if family != AF_INET {
+                    return Err(WSAEAFNOSUPPORT);
+                }
+                let target: [u8; 4] = unsafe { [*input.add(4), *input.add(5), *input.add(6), *input.add(7)] };
+                let ifs = os_std::net::interfaces().map_err(|_| WSAENETUNREACH)?;
+                let maskv = |prefix: u8| -> [u8; 4] {
+                    (u32::MAX.checked_shl(32 - prefix.min(32) as u32).unwrap_or(0)).to_be_bytes()
+                };
+                let chosen = ifs
+                    .iter()
+                    .find(|i| i.addr == target || (target[0] == 127 && i.flags & os_std::net::IFF_LOOPBACK != 0))
+                    .or_else(|| {
+                        ifs.iter().find(|i| {
+                            let m = maskv(i.prefix);
+                            i.addr != [0; 4] && (0..4).all(|k| (i.addr[k] & m[k]) == (target[k] & m[k]))
+                        })
+                    })
+                    .or_else(|| ifs.iter().find(|i| i.gateway != [0; 4]))
+                    .or_else(|| ifs.iter().find(|i| i.addr != [0; 4]))
+                    .ok_or(WSAENETUNREACH)?;
+                put_addr(&SockAddr::new(chosen.addr, 0), output, core::ptr::null_mut(), false);
+                16
+            }
+            SIO_UDP_CONNRESET | SIO_UDP_NETRESET => 0,
             // How much to keep queued for sending: the stack's send buffer.
             // Only a connected stream socket has a send backlog.
             SIO_IDEAL_SEND_BACKLOG_QUERY => {
@@ -1832,6 +2765,169 @@ extern "win64" fn WSASendMsg(
     }
 }
 
+/// (address bytes, IPv6 form, port) of an address string: "a.b.c.d[:port]",
+/// "[v6]:port" or "v6". Family 0 infers IPv6 from a colon/bracket.
+fn parse_sockaddr_text(text: &str, family: i32) -> Result<(Option<[u8; 4]>, Option<[u8; 16]>, u16), u32> {
+    let text = text.trim();
+    let v6 = text.starts_with('[') || family == AF_INET6 || (family == 0 && text.matches(':').count() > 1);
+    if v6 {
+        let (host, port) = if let Some(rest) = text.strip_prefix('[') {
+            let Some((h, tail)) = rest.split_once(']') else { return Err(WSAEINVAL) };
+            let p = if tail.is_empty() {
+                0
+            } else if let Some(p) = tail.strip_prefix(':') {
+                p.parse::<u16>().map_err(|_| WSAEINVAL)?
+            } else {
+                return Err(WSAEINVAL);
+            };
+            (h, p)
+        } else {
+            (text, 0)
+        };
+        let a = host.parse::<core::net::Ipv6Addr>().map_err(|_| WSAEINVAL)?;
+        Ok((None, Some(a.octets()), port))
+    } else {
+        let (host, port) = match text.rsplit_once(':') {
+            Some((h, p)) => (h, p.parse::<u16>().map_err(|_| WSAEINVAL)?),
+            None => (text, 0),
+        };
+        let a = parse_ipv4(host).ok_or(WSAEINVAL)?;
+        Ok((Some(a), None, port))
+    }
+}
+
+fn string_to_address(text: &str, family: i32, out: *mut u8, len: *mut i32) -> i32 {
+    if out.is_null() || len.is_null() {
+        return err(WSAEFAULT, SOCKET_ERROR);
+    }
+    if family != 0 && family != AF_INET as i32 && family != AF_INET6 {
+        return err(WSAEAFNOSUPPORT, SOCKET_ERROR);
+    }
+    let (v4, v6, port) = match parse_sockaddr_text(text, family) {
+        Ok(v) => v,
+        Err(e) => return err(e, SOCKET_ERROR),
+    };
+    let size = if v6.is_some() { 28 } else { 16 };
+    // SAFETY: the caller's in/out length and address buffer.
+    let cap = unsafe { *len };
+    if cap < size || cap < 0 {
+        unsafe { *len = size };
+        return err(WSAEFAULT, SOCKET_ERROR);
+    }
+    // SAFETY: the caller's buffer of at least `size` bytes.
+    unsafe {
+        core::ptr::write_bytes(out, 0, size as usize);
+        if let Some(a) = v6 {
+            teb::put(out as u64, 0, AF_INET6 as u16);
+            teb::put(out as u64, 2, port.to_be());
+            core::ptr::copy_nonoverlapping(a.as_ptr(), out.add(8), 16);
+        } else if let Some(a) = v4 {
+            teb::put(out as u64, 0, AF_INET as u16);
+            teb::put(out as u64, 2, port.to_be());
+            core::ptr::copy_nonoverlapping(a.as_ptr(), out.add(4), 4);
+        }
+        *len = size;
+    }
+    0
+}
+
+extern "win64" fn WSAStringToAddressW(
+    text: *const u16,
+    family: i32,
+    _protocol_info: *const u8,
+    out: *mut u8,
+    len: *mut i32,
+) -> i32 {
+    // SAFETY: a NUL-terminated wide string.
+    let Some(t) = (unsafe { crate::path::wide_to_string(text) }) else { return err(WSAEFAULT, SOCKET_ERROR) };
+    string_to_address(&t, family, out, len)
+}
+
+extern "win64" fn WSAStringToAddressA(
+    text: *const u8,
+    family: i32,
+    _protocol_info: *const u8,
+    out: *mut u8,
+    len: *mut i32,
+) -> i32 {
+    // SAFETY: a NUL-terminated string.
+    let Some(t) = (unsafe { crate::path::ansi_to_string(text) }) else { return err(WSAEFAULT, SOCKET_ERROR) };
+    string_to_address(&t, family, out, len)
+}
+
+/// The text "a.b.c.d:port" or "[v6]:port" of a sockaddr, and whether it is
+/// wide. NULL buffer queries the needed length.
+fn address_to_string(sa: *const u8, salen: u32, out: *mut u8, len: *mut u32, wide: bool) -> i32 {
+    if sa.is_null() || len.is_null() || salen < 16 {
+        return err(WSAEFAULT, SOCKET_ERROR);
+    }
+    // SAFETY: the caller's sockaddr.
+    let (family, port) = unsafe {
+        (core::ptr::read_unaligned(sa as *const u16), u16::from_be(core::ptr::read_unaligned(sa.add(2) as *const u16)))
+    };
+    let text = if family == AF_INET6 as u16 {
+        if salen < 28 {
+            return err(WSAEFAULT, SOCKET_ERROR);
+        }
+        let mut b = [0u8; 16];
+        // SAFETY: 28 bytes.
+        unsafe { core::ptr::copy_nonoverlapping(sa.add(8), b.as_mut_ptr(), 16) };
+        alloc::format!("[{}]:{}", core::net::Ipv6Addr::from(b), port)
+    } else if family == AF_INET {
+        // SAFETY: 16 bytes.
+        let b = unsafe { core::slice::from_raw_parts(sa.add(4), 4) };
+        alloc::format!("{}.{}.{}.{}:{}", b[0], b[1], b[2], b[3], port)
+    } else {
+        return err(WSAEAFNOSUPPORT, SOCKET_ERROR);
+    };
+    // SAFETY: the caller's in/out length and buffer.
+    unsafe {
+        if wide {
+            let units: Vec<u16> = text.encode_utf16().collect();
+            let need = units.len() + 1;
+            if out.is_null() || (*len as usize) < need {
+                *len = need as u32;
+                return err(WSAEFAULT, SOCKET_ERROR);
+            }
+            core::ptr::copy_nonoverlapping(units.as_ptr(), out as *mut u16, units.len());
+            *(out as *mut u16).add(units.len()) = 0;
+            *len = units.len() as u32;
+        } else {
+            let need = text.len() + 1;
+            if out.is_null() || (*len as usize) < need {
+                *len = need as u32;
+                return err(WSAEFAULT, SOCKET_ERROR);
+            }
+            core::ptr::copy_nonoverlapping(text.as_ptr(), out, text.len());
+            *out.add(text.len()) = 0;
+            *len = text.len() as u32;
+        }
+    }
+    0
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn WSAAddressToStringW(
+    sa: *const u8,
+    salen: u32,
+    _protocol_info: *const u8,
+    out: *mut u16,
+    len: *mut u32,
+) -> i32 {
+    address_to_string(sa, salen, out as *mut u8, len, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn WSAAddressToStringA(
+    sa: *const u8,
+    salen: u32,
+    _protocol_info: *const u8,
+    out: *mut u8,
+    len: *mut u32,
+) -> i32 {
+    address_to_string(sa, salen, out, len, false)
+}
+
 /// inet_pton: dotted-decimal IPv4 or textual IPv6 into network order.
 extern "win64" fn inet_pton(af: i32, src: *const u8, dst: *mut u8) -> i32 {
     if src.is_null() || dst.is_null() {
@@ -1887,6 +2983,63 @@ extern "win64" fn inet_ntop(af: i32, src: *const u8, dst: *mut u8, size: usize) 
     dst as u64
 }
 
+/// InetPtonW: the wide form of inet_pton. Unlike the ANSI function, the
+/// wide variant reports WSAEINVAL on malformed text, as on Windows.
+extern "win64" fn InetPtonW(af: i32, src: *const u16, dst: *mut u8) -> i32 {
+    if src.is_null() || dst.is_null() {
+        return err(WSAEFAULT, -1);
+    }
+    // SAFETY: a NUL-terminated wide string.
+    let Some(text) = (unsafe { crate::path::wide_to_string(src) }) else { return err(WSAEFAULT, -1) };
+    let bytes: Vec<u8> = match af {
+        a if a == AF_INET as i32 => match text.parse::<core::net::Ipv4Addr>() {
+            Ok(a) => a.octets().to_vec(),
+            Err(_) => return err(WSAEINVAL, 0),
+        },
+        AF_INET6 => match text.parse::<core::net::Ipv6Addr>() {
+            Ok(a) => a.octets().to_vec(),
+            Err(_) => return err(WSAEINVAL, 0),
+        },
+        _ => return err(WSAEAFNOSUPPORT, -1),
+    };
+    // SAFETY: the caller's in_addr / in6_addr.
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len()) };
+    1
+}
+
+/// InetNtopW: the wide form of inet_ntop; size is in WCHARs.
+extern "win64" fn InetNtopW(af: i32, src: *const u8, dst: *mut u16, size: usize) -> u64 {
+    if src.is_null() || dst.is_null() {
+        return err(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: the caller's in_addr (4 bytes) / in6_addr (16 bytes).
+    let text = unsafe {
+        match af {
+            a if a == AF_INET as i32 => {
+                let mut b = [0u8; 4];
+                core::ptr::copy_nonoverlapping(src, b.as_mut_ptr(), 4);
+                alloc::format!("{}", core::net::Ipv4Addr::from(b))
+            }
+            AF_INET6 => {
+                let mut b = [0u8; 16];
+                core::ptr::copy_nonoverlapping(src, b.as_mut_ptr(), 16);
+                alloc::format!("{}", core::net::Ipv6Addr::from(b))
+            }
+            _ => return err(WSAEAFNOSUPPORT, 0),
+        }
+    };
+    let units: Vec<u16> = text.encode_utf16().collect();
+    if size < units.len() + 1 {
+        return err(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: the caller's buffer of size WCHARs.
+    unsafe {
+        core::ptr::copy_nonoverlapping(units.as_ptr(), dst, units.len());
+        *dst.add(units.len()) = 0;
+    }
+    dst as u64
+}
+
 /// The catalog: one base provider each for TCP and UDP over IPv4, both
 /// served by FerNT's own stack. No layered (LSP) providers exist.
 const PROVIDER_ID: [u8; 16] = *b"FerNT-Winsock2\0\0";
@@ -1920,6 +3073,77 @@ fn protocol_info(p: u64, kind: i32, proto: i32) {
             teb::put(p, 116 + i * 2, c);
         }
     }
+}
+
+/// WSAEnumProtocolsW: the visible catalog entries (TCP and UDP over IPv4).
+extern "win64" fn WSAEnumProtocolsW(filter: *const i32, buf: *mut u8, len: *mut u32) -> i32 {
+    if len.is_null() {
+        return err(WSAEFAULT, SOCKET_ERROR);
+    }
+    let wanted = |proto: i32| -> bool {
+        if filter.is_null() {
+            return true;
+        }
+        // SAFETY: the caller's zero-terminated protocol list.
+        unsafe { (0..).map(|i| *filter.add(i)).take_while(|&v| v != 0).any(|v| v == proto) }
+    };
+    let entries: Vec<(i32, i32)> =
+        [(SOCK_STREAM, IPPROTO_TCP), (SOCK_DGRAM, 17)].into_iter().filter(|&(_, p)| wanted(p)).collect();
+    let need = (entries.len() * PROTOCOL_INFO_SIZE) as u32;
+    // SAFETY: the caller's buffer length.
+    unsafe {
+        if buf.is_null() || *len < need {
+            *len = need;
+            return err(WSAENOBUFS, SOCKET_ERROR);
+        }
+    }
+    for (i, &(kind, proto)) in entries.iter().enumerate() {
+        protocol_info(buf as u64 + (i * PROTOCOL_INFO_SIZE) as u64, kind, proto);
+    }
+    entries.len() as i32
+}
+
+/// WSAPROTOCOL_INFOA (372 bytes) of catalog entry (kind, protocol):
+/// the common fields plus an ANSI protocol name.
+fn protocol_info_ansi(p: u64, kind: i32, proto: i32) {
+    let mut wide = [0u8; PROTOCOL_INFO_SIZE];
+    protocol_info(wide.as_mut_ptr() as u64, kind, proto);
+    // SAFETY: the caller's 372-byte WSAPROTOCOL_INFOA.
+    unsafe {
+        core::ptr::write_bytes(p as *mut u8, 0, 372);
+        core::ptr::copy_nonoverlapping(wide.as_ptr(), p as *mut u8, 116);
+        let name = if kind == SOCK_STREAM { "FerNT TCP/IP [TCP/IP]" } else { "FerNT TCP/IP [UDP/IP]" };
+        core::ptr::copy_nonoverlapping(name.as_ptr(), (p + 116) as *mut u8, name.len());
+    }
+}
+
+/// WSAEnumProtocolsA: the ANSI catalog of the TCP and UDP over IPv4
+/// providers FerNT implements.
+extern "win64" fn WSAEnumProtocolsA(filter: *const i32, buf: *mut u8, len: *mut u32) -> i32 {
+    if len.is_null() {
+        return err(WSAEFAULT, SOCKET_ERROR);
+    }
+    let wanted = |proto: i32| -> bool {
+        if filter.is_null() {
+            return true;
+        }
+        // SAFETY: the caller's zero-terminated protocol list.
+        unsafe { (0..).map(|i| *filter.add(i)).take_while(|&v| v != 0).any(|v| v == proto) }
+    };
+    let entries: Vec<(i32, i32)> =
+        [(SOCK_STREAM, IPPROTO_TCP), (SOCK_DGRAM, 17)].into_iter().filter(|&(_, p)| wanted(p)).collect();
+    let need = (entries.len() * 372) as u32;
+    // SAFETY: the caller's buffer length.
+    unsafe {
+        if buf.is_null() || *len < need {
+            *len = need;
+            return err(WSAENOBUFS, SOCKET_ERROR);
+        }
+    }
+    for (i, &(kind, proto)) in entries.iter().enumerate() {
+        protocol_info_ansi(buf as u64 + (i * 372) as u64, kind, proto);
+    }
+    entries.len() as i32
 }
 
 extern "win64" fn WSCEnumProtocols(filter: *const i32, buf: *mut u8, len: *mut u32, errno: *mut i32) -> i32 {
@@ -2019,8 +3243,9 @@ pub(crate) extern "win64" fn __WSAFDIsSet(s: u64, set: *const u8) -> i32 {
     }
 }
 
-/// select over fd_set { u32 count; SOCKET array[64] } for reading and
-/// writing (the exception set is reported empty); timeval {sec, usec}.
+/// select over fd_set { u32 count; SOCKET array[64] } for reading,
+/// writing and exceptional conditions (a failed non-blocking connect is an
+/// exception as well as writable); timeval {sec, usec}.
 pub(crate) extern "win64" fn select(_nfds: i32, rd: *mut u8, wr: *mut u8, ex: *mut u8, timeout: *const i32) -> i32 {
     trace_io(format_args!("select begin"));
     if rd.is_null() && wr.is_null() && ex.is_null() {
@@ -2036,28 +3261,41 @@ pub(crate) extern "win64" fn select(_nfds: i32, rd: *mut u8, wr: *mut u8, ex: *m
             (0..n.min(64) as usize).map(|i| teb::get::<u64>(p as u64, 8 + i * 8)).collect()
         }
     };
-    let (r, w) = (read_set(rd), read_set(wr));
-    // The exception set is always reported empty (FerNT has no OOB data), but
-    // an invalid handle in it is still an error, as on Windows.
-    let ex_set = read_set(ex);
-    for &s in &ex_set {
-        if let Err(e) = fd(s) {
-            return err(e, SOCKET_ERROR);
-        }
-    }
+    let (r, w, ex_set) = (read_set(rd), read_set(wr), read_set(ex));
     // Nothing to watch at all is an invalid call on Windows (WSAEINVAL),
     // not a sleep.
     if r.is_empty() && w.is_empty() && ex_set.is_empty() {
         return err(WSAEINVAL, SOCKET_ERROR);
     }
-    let mut items = Vec::new();
-    for (&s, ev) in
-        r.iter().map(|s| (s, fernt_abi::ipc::WAIT_READABLE)).chain(w.iter().map(|s| (s, fernt_abi::ipc::WAIT_WRITABLE)))
-    {
-        match fd(s) {
-            Ok((f, _)) => items.push((s, os_sys::ipc::WaitItem { handle: f, events: ev, revents: 0 })),
-            Err(e) => return err(e, SOCKET_ERROR),
+    for &s in r.iter().chain(&w).chain(&ex_set) {
+        if let Err(e) = fd(s) {
+            return err(e, SOCKET_ERROR);
         }
+    }
+    // (socket, kind: 1 read 2 write 3 exception, wait item).
+    let mut items: Vec<(u64, u8, os_sys::ipc::WaitItem)> = Vec::new();
+    for &s in &r {
+        let (f, _) = match fd(s) {
+            Ok(v) => v,
+            Err(e) => return err(e, SOCKET_ERROR),
+        };
+        items.push((s, 1, os_sys::ipc::WaitItem { handle: f, events: fernt_abi::ipc::WAIT_READABLE, revents: 0 }));
+    }
+    for &s in &w {
+        let (f, _) = match fd(s) {
+            Ok(v) => v,
+            Err(e) => return err(e, SOCKET_ERROR),
+        };
+        items.push((s, 2, os_sys::ipc::WaitItem { handle: f, events: fernt_abi::ipc::WAIT_WRITABLE, revents: 0 }));
+    }
+    // Exception sockets wake only on a hang-up (failed connect/reset):
+    // events 0 means the kernel reports only WAIT_HANGUP for them.
+    for &s in &ex_set {
+        let (f, _) = match fd(s) {
+            Ok(v) => v,
+            Err(e) => return err(e, SOCKET_ERROR),
+        };
+        items.push((s, 3, os_sys::ipc::WaitItem { handle: f, events: 0, revents: 0 }));
     }
     let ns = if timeout.is_null() {
         u64::MAX
@@ -2071,7 +3309,7 @@ pub(crate) extern "win64" fn select(_nfds: i32, rd: *mut u8, wr: *mut u8, ex: *m
             sec as u64 * 1_000_000_000 + usec as u64 * 1000
         }
     };
-    let mut raw: Vec<os_sys::ipc::WaitItem> = items.iter().map(|(_, i)| *i).collect();
+    let mut raw: Vec<os_sys::ipc::WaitItem> = items.iter().map(|(_, _, i)| *i).collect();
     let blocked = crate::stall::waiting("select", raw.len() as u64, 0);
     let waited = os_sys::wait_handles(&mut raw, ns);
     drop(blocked);
@@ -2081,7 +3319,35 @@ pub(crate) extern "win64" fn select(_nfds: i32, rd: *mut u8, wr: *mut u8, ex: *m
         }
     }
     trace_io(format_args!("select woke: {raw:?}"));
-    let mut count = 0;
+    let mut rr: Vec<u64> = Vec::new();
+    let mut ww: Vec<u64> = Vec::new();
+    let mut xx: Vec<u64> = Vec::new();
+    for (it, r) in items.iter().zip(raw.iter()) {
+        let (s, kind, _) = it;
+        let rev = r.revents;
+        if rev == 0 {
+            continue;
+        }
+        let hangup = rev & fernt_abi::ipc::WAIT_HANGUP != 0;
+        match *kind {
+            1 if rev & fernt_abi::ipc::WAIT_READABLE != 0 || hangup => {
+                if !rr.contains(s) {
+                    rr.push(*s);
+                }
+            }
+            2 if rev & fernt_abi::ipc::WAIT_WRITABLE != 0 || hangup => {
+                if !ww.contains(s) {
+                    ww.push(*s);
+                }
+            }
+            3 if hangup => {
+                if !xx.contains(s) {
+                    xx.push(*s);
+                }
+            }
+            _ => {}
+        }
+    }
     let write_set = |p: *mut u8, list: &[u64]| {
         if p.is_null() {
             return;
@@ -2094,35 +3360,113 @@ pub(crate) extern "win64" fn select(_nfds: i32, rd: *mut u8, wr: *mut u8, ex: *m
             }
         }
     };
-    if r.is_empty() && w.is_empty() {
-        // No descriptor can become ready: Windows simply waits out the
-        // timeout (forever when there is none). The kernel's wait rejects an
-        // empty handle list, so sleep here instead.
-        if timeout.is_null() {
-            loop {
-                os_sys::sleep(1_000_000_000);
-            }
+    write_set(rd, &rr);
+    write_set(wr, &ww);
+    write_set(ex, &xx);
+    (rr.len() + ww.len() + xx.len()) as i32
+}
+
+const POLLERR: i16 = 0x0001;
+const POLLHUP: i16 = 0x0002;
+const POLLNVAL: i16 = 0x0004;
+const POLLWRNORM: i16 = 0x0010;
+const POLLWRBAND: i16 = 0x0020;
+const POLLRDNORM: i16 = 0x0100;
+const POLLRDBAND: i16 = 0x0200;
+const POLLPRI: i16 = 0x0400;
+
+/// WSAPoll over WSAPOLLFD { SOCKET fd; SHORT events; SHORT revents }.
+extern "win64" fn WSAPoll(fds: *mut u8, nfds: u32, timeout: i32) -> i32 {
+    if nfds > 0 && fds.is_null() {
+        return err(WSAEINVAL, SOCKET_ERROR);
+    }
+    if nfds == 0 {
+        if timeout > 0 {
+            os_sys::sleep(timeout as u64 * 1_000_000);
         }
-        os_sys::sleep(ns);
-        write_set(rd, &[]);
-        write_set(wr, &[]);
-        write_set(ex, &[]);
         return 0;
     }
-    let ready = |ev: u32| -> Vec<u64> {
-        items
-            .iter()
-            .zip(&raw)
-            .filter(|((_, i), r)| i.events == ev && r.revents & (ev | fernt_abi::ipc::WAIT_HANGUP) != 0)
-            .map(|((s, _), _)| *s)
-            .collect()
-    };
-    let (rr, wr2) = (ready(fernt_abi::ipc::WAIT_READABLE), ready(fernt_abi::ipc::WAIT_WRITABLE));
-    count += rr.len() + wr2.len();
-    write_set(rd, &rr);
-    write_set(wr, &wr2);
-    write_set(ex, &[]);
-    count as i32
+    let x86 = crate::wow64::is_active();
+    let stride = if x86 { 12usize } else { 16usize };
+    let p = fds as u64;
+    let mut entries: Vec<(usize, u64, i16)> = Vec::new();
+    let mut ready = 0i32;
+    // SAFETY: the caller's WSAPOLLFD array of nfds entries.
+    unsafe {
+        for i in 0..nfds as usize {
+            let e = p + (i * stride) as u64;
+            let s: u64 = if x86 { teb::get::<u32>(e, 0) as u64 } else { teb::get::<u64>(e, 0) };
+            let ev: i16 = teb::get(e, if x86 { 4 } else { 8 });
+            let rev_at = if x86 { 6 } else { 10 };
+            teb::put(e, rev_at, 0i16);
+            if fd(s).is_err() {
+                teb::put(e, rev_at, POLLNVAL);
+                ready += 1;
+                continue;
+            }
+            entries.push((i, s, ev));
+        }
+    }
+    let ms = if timeout < 0 { u64::MAX } else { timeout as u64 * 1_000_000 };
+    let mut items: Vec<(usize, i16, os_sys::ipc::WaitItem)> = Vec::new();
+    for (idx, (_, s, ev)) in entries.iter().enumerate() {
+        let Ok((f, _)) = fd(*s) else { continue };
+        let mut want = 0u32;
+        if ev & (POLLRDNORM | POLLRDBAND | POLLPRI) != 0 {
+            want |= fernt_abi::ipc::WAIT_READABLE;
+        }
+        if ev & (POLLWRNORM | POLLWRBAND) != 0 {
+            want |= fernt_abi::ipc::WAIT_WRITABLE;
+        }
+        items.push((idx, *ev, os_sys::ipc::WaitItem { handle: f, events: want, revents: 0 }));
+    }
+    if !items.is_empty() {
+        let mut raw: Vec<os_sys::ipc::WaitItem> = items.iter().map(|(_, _, i)| *i).collect();
+        let blocked = crate::stall::waiting("poll", raw.len() as u64, 0);
+        let waited = os_sys::wait_handles(&mut raw, ms);
+        drop(blocked);
+        if let Err(e) = waited {
+            if e != Errno::TimedOut {
+                return err(wsa(e), SOCKET_ERROR);
+            }
+        }
+        // SAFETY: the caller's WSAPOLLFD array.
+        unsafe {
+            for ((idx, ev, _), r) in items.iter().zip(raw.iter()) {
+                let i = entries[*idx].0;
+                let e = p + (i * stride) as u64;
+                let rev_at = if x86 { 6 } else { 10 };
+                let mut rev: i16 = 0;
+                let hangup = r.revents & fernt_abi::ipc::WAIT_HANGUP != 0;
+                if hangup {
+                    rev |= POLLHUP | POLLERR;
+                }
+                if *ev & (POLLRDNORM | POLLRDBAND | POLLPRI) != 0
+                    && (r.revents & fernt_abi::ipc::WAIT_READABLE != 0 || hangup)
+                {
+                    rev |= POLLRDNORM;
+                    if *ev & POLLPRI != 0 {
+                        rev |= POLLPRI;
+                    }
+                }
+                if *ev & (POLLWRNORM | POLLWRBAND) != 0 && (r.revents & fernt_abi::ipc::WAIT_WRITABLE != 0 || hangup) {
+                    rev |= POLLWRNORM;
+                }
+                if r.revents & fernt_abi::ipc::WAIT_WRITABLE != 0 && *ev & (POLLWRNORM | POLLWRBAND) == 0 {
+                    // A failed connect is an error even if only read events
+                    // were requested.
+                    if hangup {
+                        rev |= POLLERR;
+                    }
+                }
+                teb::put(e, rev_at, rev);
+                if rev != 0 {
+                    ready += 1;
+                }
+            }
+        }
+    }
+    ready
 }
 
 pub fn exports() -> Vec<(&'static str, u64)> {
@@ -2153,28 +3497,56 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         ntohs,
         htonl,
         ntohl,
+        WSAHtonl,
+        WSAHtons,
+        WSANtohl,
+        WSANtohs,
         inet_addr,
         inet_ntoa,
         gethostbyname,
         gethostbyaddr,
+        getservbyname,
+        getservbyport,
         getprotobyname,
         getprotobynumber,
         gethostname,
+        GetHostNameW,
         getaddrinfo,
         freeaddrinfo,
+        GetAddrInfoW,
+        FreeAddrInfoW,
+        GetAddrInfoExW,
+        GetAddrInfoExA,
+        FreeAddrInfoExW,
+        FreeAddrInfoExA,
         getnameinfo,
         GetNameInfoW,
         select,
+        WSAPoll,
         __WSAFDIsSet,
+        WSAConnect,
+        WSAConnectByNameW,
+        WSAConnectByNameA,
+        WSAConnectByList,
+        WSAStringToAddressW,
+        WSAStringToAddressA,
+        WSAAddressToStringW,
+        WSAAddressToStringA,
         WSASocketW,
+        WSASocketA,
         WSAIoctl,
         WSASend,
         WSASendTo,
         WSARecv,
         WSARecvFrom,
         WSASendMsg,
+        WSARecvMsg,
         inet_pton,
         inet_ntop,
+        InetPtonW,
+        InetNtopW,
+        WSAEnumProtocolsW,
+        WSAEnumProtocolsA,
         WSCEnumProtocols,
         WSCGetProviderInfo,
         WSCGetProviderPath,

@@ -29,20 +29,23 @@ pub trait Read {
         let mut chunk = 8 * 1024;
         loop {
             let len = buf.len();
-            buf.reserve(chunk);
-            // SAFETY: `reserve` provides `chunk` bytes; publish only what `read` initialized.
-            let dst = unsafe { core::slice::from_raw_parts_mut(buf.as_mut_ptr().add(len), chunk) };
-            match self.read(dst) {
-                Ok(0) => return Ok(len - start),
+            buf.resize(len + chunk, 0);
+            match self.read(&mut buf[len..]) {
                 Ok(n) => {
+                    // Restore the logical length before rejecting an invalid count.
+                    buf.truncate(len + if n <= chunk { n } else { 0 });
                     assert!(n <= chunk, "Read::read returned more bytes than the buffer");
-                    // SAFETY: `n <= chunk` and the reader initialized the returned prefix.
-                    unsafe { buf.set_len(len + n) };
+                    if n == 0 {
+                        return Ok(len - start);
+                    }
                     if n == chunk && chunk < 1024 * 1024 {
                         chunk *= 2;
                     }
                 }
-                Err(e) => return Err(e),
+                Err(e) => {
+                    buf.truncate(len);
+                    return Err(e);
+                }
             }
         }
     }
@@ -429,6 +432,89 @@ mod tests {
         assert_eq!(s, ">zażółć");
         let mut bad = &[0xFFu8, 0xFE][..];
         assert_eq!(bad.read_to_string(&mut s).unwrap_err().kind(), ErrorKind::InvalidData);
+    }
+
+    struct InspectingReader<'a> {
+        data: &'a [u8],
+        max_read: usize,
+        terminal: Result<usize>,
+        chunks: Vec<usize>,
+    }
+
+    impl Read for InspectingReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+            assert!(buf.iter().all(|&byte| byte == 0), "read buffer must be initialized to zero");
+            self.chunks.push(buf.len());
+            // Dirty the whole buffer, including bytes not counted as read.
+            buf.fill(0xA5);
+            if self.data.is_empty() {
+                return self.terminal;
+            }
+            let n = buf.len().min(self.data.len()).min(self.max_read);
+            buf[..n].copy_from_slice(&self.data[..n]);
+            self.data = &self.data[n..];
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn read_to_end_initializes_buffers_and_grows_on_full_reads() {
+        let data: Vec<u8> = (0..20_000u32).map(|i| i as u8).collect();
+        let mut reader = InspectingReader { data: &data, max_read: usize::MAX, terminal: Ok(0), chunks: Vec::new() };
+        // Leave nonzero bytes in spare capacity to catch uninitialized reads.
+        let mut buf = alloc::vec![0xA5; 32 * 1024];
+        buf.truncate(3);
+        buf.copy_from_slice(b"pre");
+        assert_eq!(reader.read_to_end(&mut buf).unwrap(), data.len());
+        assert_eq!(&buf[..3], b"pre");
+        assert_eq!(&buf[3..], &data);
+        assert_eq!(reader.chunks, [8 * 1024, 16 * 1024, 16 * 1024]);
+    }
+
+    #[test]
+    fn read_to_end_appends_partial_reads_without_growing_chunks() {
+        let mut reader = InspectingReader { data: b"abcde", max_read: 2, terminal: Ok(0), chunks: Vec::new() };
+        let mut buf = b"prefix:".to_vec();
+        assert_eq!(reader.read_to_end(&mut buf).unwrap(), 5);
+        assert_eq!(buf, b"prefix:abcde");
+        assert_eq!(reader.chunks, [8 * 1024; 4]);
+        reader.data = b"fg";
+        assert_eq!(reader.read_to_end(&mut buf).unwrap(), 2);
+        assert_eq!(buf, b"prefix:abcdefg");
+    }
+
+    #[test]
+    fn read_to_end_eof_preserves_existing_bytes() {
+        for prefix in [&b""[..], &b"prefix"[..]] {
+            let mut reader = InspectingReader { data: b"", max_read: 1, terminal: Ok(0), chunks: Vec::new() };
+            let mut buf = prefix.to_vec();
+            assert_eq!(reader.read_to_end(&mut buf).unwrap(), 0);
+            assert_eq!(buf, prefix);
+            assert_eq!(reader.chunks, [8 * 1024]);
+        }
+    }
+
+    #[test]
+    fn read_to_end_error_preserves_prefix_and_previously_read_bytes() {
+        let error = Error::new(ErrorKind::Other, "reader failed");
+        for data in [&b""[..], &b"abcde"[..]] {
+            let mut reader = InspectingReader { data, max_read: 2, terminal: Err(error), chunks: Vec::new() };
+            let mut buf = b"prefix:".to_vec();
+            assert_eq!(reader.read_to_end(&mut buf).unwrap_err(), error);
+            assert_eq!(&buf[..7], b"prefix:");
+            assert_eq!(&buf[7..], data);
+        }
+    }
+
+    #[test]
+    fn read_to_end_oversized_count_preserves_previously_read_bytes() {
+        for count in [8 * 1024 + 1, usize::MAX] {
+            let mut reader = InspectingReader { data: b"ab", max_read: 1, terminal: Ok(count), chunks: Vec::new() };
+            let mut buf = b"prefix:".to_vec();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| reader.read_to_end(&mut buf)));
+            assert!(result.is_err());
+            assert_eq!(buf, b"prefix:ab");
+        }
     }
 
     /// A source that returns at most `1` bytes per read, to force refills.

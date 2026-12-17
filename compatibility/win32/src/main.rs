@@ -27,6 +27,8 @@ macro_rules! export_table {
 }
 
 mod accounts;
+mod actctx;
+mod amsi;
 mod apc;
 mod apiextra;
 mod atlthunk;
@@ -39,9 +41,11 @@ mod commdlg;
 mod credman;
 mod crypt32;
 mod cryptbase;
+mod cxxrt;
 mod dbghelp;
 mod dwmapi;
 mod dwrite;
+mod dxgi;
 mod elevation;
 mod error;
 mod etw;
@@ -64,9 +68,11 @@ mod locale;
 mod mapping;
 mod mem;
 mod minordlls;
+mod mpr;
 mod msi;
 mod namespace;
 mod ncrypt;
+mod ndr;
 mod netapi32;
 mod newlibs;
 mod nls;
@@ -85,6 +91,7 @@ mod propsys;
 mod psapi;
 mod registry;
 mod rtl;
+mod safer;
 mod scm;
 mod security;
 mod seh;
@@ -96,6 +103,7 @@ mod shlwapi;
 mod sspi;
 mod stall;
 mod synch;
+mod sysdrv;
 mod sysext;
 mod teb;
 mod threadpool;
@@ -113,6 +121,7 @@ mod wevtapi;
 mod winhttp;
 mod winmm;
 mod winsta;
+mod wldp;
 mod wow64;
 mod ws2_32;
 mod xinput;
@@ -230,7 +239,12 @@ fn main() -> i32 {
     }
     // CreateProcessW's working directory for a Windows child.
     let mut env: Vec<(String, String)> = os_std::env::vars().collect();
-    inherit::start_service();
+    let direct_child = env.iter().any(|(k, v)| k == inherit::ENV && v == inherit::DIRECT_CHANNEL);
+    // A restricted child has no named IPC namespace: it serves its handle
+    // table only over the broker channel the parent granted it.
+    if !direct_child {
+        inherit::start_service();
+    }
     let mut direct_channel = false;
     // Inherited handles come first, at their own values (see inherit.rs).
     if let Some(i) = env.iter().position(|(k, _)| k == inherit::ENV) {
@@ -265,7 +279,10 @@ fn main() -> i32 {
     }
     // The profile variables every Windows process has, matching shell32's
     // known folders (the profile is $HOME).
-    let home = os_std::env::var("HOME").unwrap_or_else(|_| String::from("/Users/user"));
+    let home = os_std::env::var("HOME")
+        .ok()
+        .filter(|h| !h.is_empty() && h != "/")
+        .unwrap_or_else(|| String::from("/Users/user"));
     let home = home.trim_end_matches('/');
     let profile = path::to_windows(if home.is_empty() { "/" } else { home });
     let base = profile.trim_end_matches('\\');

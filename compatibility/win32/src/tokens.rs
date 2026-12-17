@@ -29,6 +29,7 @@ const ERROR_INVALID_PRIMARY_GROUP: u32 = 1308;
 const ERROR_PRIVILEGE_NOT_HELD: u32 = 1314;
 pub const ERROR_BAD_IMPERSONATION_LEVEL: u32 = 1346;
 const ERROR_BAD_TOKEN_TYPE: u32 = 1349;
+const ERROR_CANNOT_IMPERSONATE: u32 = 1368;
 const ERROR_INVALID_SID: u32 = 1337;
 const ERROR_INVALID_ACL: u32 = 1336;
 
@@ -304,13 +305,39 @@ fn token_info(t: &Token, d: &TokenData, class: u32, base: u64, ptr: usize) -> Re
                 data.extend_from_slice(acl);
             }
         }
+        // TokenStatistics: id, authentication id, expiry, type/level, counts, modified id.
+        10 => {
+            let pid = crate::kernel32::pid() as u32;
+            let mut v = alloc::vec![0u8; 56];
+            v[0..4].copy_from_slice(&pid.to_le_bytes());
+            v[8..12].copy_from_slice(&t.uid.to_le_bytes());
+            v[12..16].copy_from_slice(&t.gid.to_le_bytes());
+            v[24..28].copy_from_slice(&(if d.impersonation.is_some() { 2u32 } else { 1u32 }).to_le_bytes());
+            v[28..32].copy_from_slice(&d.impersonation.unwrap_or(0).to_le_bytes());
+            v[40..44].copy_from_slice(&(groups(t.uid, t.gid, d).len() as u32).to_le_bytes());
+            v[44..48].copy_from_slice(&(d.privileges.len() as u32).to_le_bytes());
+            v[48..52].copy_from_slice(&(pid.wrapping_add(1)).to_le_bytes());
+            data = v;
+        }
         8 => data = u32b(if d.impersonation.is_some() { 2 } else { 1 }),
         9 => data = u32b(d.impersonation.ok_or(ERROR_INVALID_PARAMETER)?),
         11 => data = sid_groups(&d.restricting.iter().map(|s| (s.clone(), GROUP_ON)).collect::<Vec<_>>(), base, ptr),
         12 => data = u32b(1), // FerNT has one interactive session
+        15 => data = u32b(u32::from(d.sandbox_inert)),
         // TokenElevationType: FerNT has no split (filtered) admin tokens.
+        // TokenOrigin: the logon session that created the token.
+        17 => {
+            let mut v = alloc::vec![0u8; 16];
+            v[0..4].copy_from_slice(&t.uid.to_le_bytes());
+            v[4..8].copy_from_slice(&t.gid.to_le_bytes());
+            v[8..12].copy_from_slice(&t.uid.to_le_bytes());
+            v[12..16].copy_from_slice(&t.gid.to_le_bytes());
+            data = v;
+        }
         18 => data = u32b(1),
         20 => data = u32b(u32::from(t.uid == 0)),
+        21 => data = u32b(u32::from(!d.restricting.is_empty())),
+        23 | 24 | 26 => data = u32b(0),
         25 => {
             data = alloc::vec![0; 2 * ptr];
             data[ptr..ptr + 4].copy_from_slice(&(SE_GROUP_INTEGRITY | SE_GROUP_INTEGRITY_ENABLED).to_le_bytes());
@@ -339,7 +366,7 @@ pub(crate) extern "win64" fn GetTokenInformation32(
 }
 
 /// The NTSTATUS form of a token call that already set the last error.
-fn last_error_status() -> NtStatus {
+pub(crate) fn last_error_status() -> NtStatus {
     match crate::teb::last_error() {
         ERROR_INVALID_HANDLE => STATUS_INVALID_HANDLE,
         ERROR_INVALID_PARAMETER => STATUS_INVALID_PARAMETER,
@@ -347,6 +374,18 @@ fn last_error_status() -> NtStatus {
         ERROR_INSUFFICIENT_BUFFER => 0xC000_0023, // STATUS_BUFFER_TOO_SMALL
         ERROR_NOT_SUPPORTED => STATUS_NOT_SUPPORTED,
         ERROR_NO_TOKEN => 0xC000_0073, // STATUS_NO_TOKEN
+        ERROR_INVALID_ACL => 0xC000_0078,
+        ERROR_INVALID_SID => 0xC000_007A,
+        1338 => 0xC000_0079, // ERROR_INVALID_SECURITY_DESCR
+        1306 => 0xC000_0059, // ERROR_REVISION_MISMATCH -> STATUS_REVISION_MISMATCH
+        1305 => 0xC000_0058, // ERROR_UNKNOWN_REVISION -> STATUS_UNKNOWN_REVISION
+        1344 => 0xC000_0023, // ERROR_ALLOTTED_SPACE_EXCEEDED -> STATUS_BUFFER_TOO_SMALL
+        1314 => 0xC000_0061, // ERROR_PRIVILEGE_NOT_HELD -> STATUS_PRIVILEGE_NOT_HELD
+        1307 => 0xC000_005A, // ERROR_INVALID_OWNER -> STATUS_INVALID_OWNER
+        1308 => 0xC000_005B, // ERROR_INVALID_PRIMARY_GROUP -> STATUS_INVALID_PRIMARY_GROUP
+        1309 => 0xC000_005C, // ERROR_NO_IMPERSONATION_TOKEN -> STATUS_NO_IMPERSONATION_TOKEN
+        1313 => 0xC000_0060, // ERROR_NO_SUCH_PRIVILEGE -> STATUS_NO_SUCH_PRIVILEGE
+        ERROR_NOT_ENOUGH_MEMORY => STATUS_NO_MEMORY,
         _ => STATUS_UNSUCCESSFUL,
     }
 }
@@ -379,7 +418,8 @@ pub(crate) extern "win64" fn NtQueryInformationToken(
     size: u32,
     needed: *mut u32,
 ) -> NtStatus {
-    if token_information(h, class, out, size, needed, 8) != 0 {
+    let ptr = if crate::wow64::is_active() { 4 } else { 8 };
+    if token_information(h, class, out, size, needed, ptr) != 0 {
         STATUS_SUCCESS
     } else {
         last_error_status()
@@ -529,15 +569,17 @@ const DISABLE_MAX_PRIVILEGE: u32 = 0x1;
 const SANDBOX_INERT: u32 = 0x2;
 const WRITE_RESTRICTED: u32 = 0x8;
 
-/// `count` SID_AND_ATTRIBUTES entries (16 bytes each) â†’ SIDs.
+/// `count` SID_AND_ATTRIBUTES entries (16 bytes each on x64, 8 on x86)
+/// to SIDs.
 fn sid_list(p: *const u8, count: u32) -> Result<Vec<Vec<u8>>, u32> {
     if count != 0 && p.is_null() {
         return Err(ERROR_INVALID_PARAMETER);
     }
+    let narrow = crate::wow64::is_active();
     (0..count as usize)
         .map(|i| {
-            // SAFETY: the caller's array of `count` entries.
-            let s = unsafe { rd::<u64>(p, i * 16) } as *const u8;
+            // SAFETY: the caller's array of `count` entries in its layout.
+            let s = unsafe { security::guest_ptr(p, i * if narrow { 8 } else { 16 }) } as *const u8;
             let n = unsafe { sid_len(s) }.ok_or(ERROR_INVALID_SID)?;
             // SAFETY: a valid SID of n bytes.
             Ok(unsafe { core::slice::from_raw_parts(s, n) }.to_vec())
@@ -760,8 +802,20 @@ extern "win64" fn AdjustTokenPrivileges(
 // ---- impersonation ---------------------------------------------------------------------------
 
 extern "win64" fn SetThreadToken(thread: *const u64, h: u64) -> i32 {
-    // SAFETY: NULL (the calling thread) or the caller's thread handle.
-    let tid = match if thread.is_null() { Ok(os_sys::gettid()) } else { thread_id(unsafe { *thread }) } {
+    // SAFETY: NULL (the calling thread) or the caller's thread handle in the
+    // caller's pointer width.
+    let tid = match if thread.is_null() {
+        Ok(os_sys::gettid())
+    } else {
+        let th = unsafe {
+            if crate::wow64::is_active() {
+                rd::<u32>(thread as *const u8, 0) as i32 as i64 as u64
+            } else {
+                *thread
+            }
+        };
+        thread_id(th)
+    } {
         Ok(t) => t,
         Err(e) => return fail(e, 0),
     };
@@ -787,6 +841,152 @@ extern "win64" fn SetThreadToken(thread: *const u64, h: u64) -> i32 {
 extern "win64" fn RevertToSelf() -> i32 {
     IMPERSONATING.lock().unwrap().remove(&os_sys::gettid());
     1
+}
+
+/// Makes `t` (with token data `d`) the calling thread's impersonation
+/// token. FerNT only runs with tokens equivalent to the process token.
+fn impersonate(t: &Token, d: &TokenData) -> Result<(), u32> {
+    if d.impersonation.is_none() {
+        return Err(ERROR_BAD_TOKEN_TYPE);
+    }
+    if !runnable(t, d) {
+        return Err(ERROR_NOT_SUPPORTED);
+    }
+    let state = Arc::new(TokenState { data: Mutex::new(d.clone()), remote: false });
+    let token = Token { uid: t.uid, gid: t.gid, access: TOKEN_ALL, state };
+    IMPERSONATING.lock().unwrap().insert(os_sys::gettid(), token);
+    Ok(())
+}
+
+/// ImpersonateLoggedOnUser: adopts a logon token on the calling thread. A
+/// primary token is used as an impersonation token at
+/// SecurityImpersonation, as on Windows; a token whose identity or
+/// restrictions FerNT cannot honour is ERROR_NOT_SUPPORTED.
+extern "win64" fn ImpersonateLoggedOnUser(h: u64) -> i32 {
+    let t = match token(h) {
+        Ok(t) => t,
+        Err(e) => return fail(e, 0),
+    };
+    let mut d = t.state.data.lock().unwrap().clone();
+    if let Err(e) = need(&t, TOKEN_IMPERSONATE) {
+        return fail(e, 0);
+    }
+    if d.impersonation.is_none() {
+        if let Err(e) = need(&t, TOKEN_DUPLICATE) {
+            return fail(e, 0);
+        }
+        d.impersonation = Some(2); // SecurityImpersonation
+    }
+    match impersonate(&t, &d) {
+        Ok(()) => 1,
+        Err(e) => fail(e, 0),
+    }
+}
+
+/// ImpersonateSelf: impersonates the process's own token at `level`
+/// (SecurityAnonymous .. SecurityDelegation).
+extern "win64" fn ImpersonateSelf(level: u32) -> i32 {
+    if level > 3 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let (uid, gid) = os_sys::getuid();
+    let t = Token { uid, gid, access: TOKEN_ALL, state: process_state() };
+    let mut d = t.state.data.lock().unwrap().clone();
+    d.impersonation = Some(level);
+    match impersonate(&t, &d) {
+        Ok(()) => 1,
+        Err(e) => fail(e, 0),
+    }
+}
+
+/// ImpersonateNamedPipeClient: FerNT named-pipe clients run with the same
+/// FerNT identity as their server, so a valid pipe handle adopts that
+/// identity as a SecurityImpersonation token on the calling thread.
+extern "win64" fn ImpersonateNamedPipeClient(h: u64) -> i32 {
+    if !matches!(objects::get(h), Some(Object::Pipe(_))) {
+        return fail(ERROR_INVALID_HANDLE, 0);
+    }
+    let (uid, gid) = os_sys::getuid();
+    let t = Token { uid, gid, access: TOKEN_ALL, state: process_state() };
+    let mut d = t.state.data.lock().unwrap().clone();
+    d.impersonation = Some(2); // SecurityImpersonation
+    match impersonate(&t, &d) {
+        Ok(()) => 1,
+        Err(_) => fail(ERROR_CANNOT_IMPERSONATE, 0),
+    }
+}
+
+extern "win64" fn IsTokenRestricted(h: u64) -> i32 {
+    match token(h).and_then(|t| need(&t, TOKEN_QUERY).map(|()| t)) {
+        Ok(t) => (!t.state.data.lock().unwrap().restricting.is_empty()) as i32,
+        Err(e) => fail(e, 0),
+    }
+}
+
+extern "win64" fn IsTokenUntrusted(h: u64) -> i32 {
+    match token(h).and_then(|t| need(&t, TOKEN_QUERY).map(|()| t)) {
+        Ok(_) => 0, // FerNT has no untrusted (SAFER) tokens
+        Err(e) => fail(e, 0),
+    }
+}
+
+/// PrivilegeCheck: whether every privilege in the caller's PRIVILEGE_SET is
+/// enabled in the token. The return value says the call succeeded; the
+/// result is in `result`.
+extern "win64" fn PrivilegeCheck(h: u64, required: *mut u8, result: *mut i32) -> i32 {
+    if required.is_null() || result.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let t = match token(h).and_then(|t| need(&t, TOKEN_QUERY).map(|()| t)) {
+        Ok(t) => t,
+        Err(e) => return fail(e, 0),
+    };
+    let d = t.state.data.lock().unwrap().clone();
+    // SAFETY: the caller's PRIVILEGE_SET: count, control, LUID_AND_ATTRIBUTES[count].
+    let count = unsafe { rd::<u32>(required, 0) };
+    if count > 64 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let mut all = true;
+    for i in 0..count as usize {
+        // SAFETY: within the caller's PRIVILEGE_SET.
+        let (luid, high, attrs) = unsafe {
+            (rd::<u32>(required, 8 + i * 12), rd::<u32>(required, 12 + i * 12), rd::<u32>(required, 16 + i * 12))
+        };
+        let ok = high == 0
+            && d.privileges.iter().any(|&(l, a)| l == luid && a & SE_PRIVILEGE_ENABLED != 0)
+            && attrs & SE_PRIVILEGE_ENABLED != 0;
+        all &= ok;
+    }
+    // SAFETY: the caller's out pointer.
+    unsafe { *result = all as i32 };
+    1
+}
+
+/// RtlAdjustPrivilege: enables or disables privilege `luid` in the calling
+/// thread's effective token, returning its previous state in `enabled`.
+extern "win64" fn RtlAdjustPrivilege(luid: u32, enable: u8, _current_thread: u8, enabled: *mut u8) -> NtStatus {
+    if enabled.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let t = effective();
+    let (uid, gid) = os_sys::getuid();
+    if t.uid != uid || t.gid != gid {
+        return STATUS_NOT_SUPPORTED;
+    }
+    let mut d = t.state.data.lock().unwrap();
+    let Some(slot) = d.privileges.iter_mut().find(|p| p.0 == luid) else {
+        return 0x0000_0106; // STATUS_NOT_ALL_ASSIGNED
+    };
+    let was = slot.1 & SE_PRIVILEGE_ENABLED != 0;
+    // SAFETY: the caller's out pointer.
+    unsafe { *enabled = was as u8 };
+    if enable != 0 {
+        slot.1 |= SE_PRIVILEGE_ENABLED;
+    } else {
+        slot.1 &= !SE_PRIVILEGE_ENABLED;
+    }
+    STATUS_SUCCESS
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -819,6 +1019,37 @@ pub(crate) extern "win64" fn CreateProcessAsUserW(
         return fail(ERROR_NOT_SUPPORTED, 0);
     }
     crate::process::CreateProcessW(app, cmd, psa, tsa, inherit, flags, env, cwd, startup, info)
+}
+
+/// CreateProcessWithTokenW: starts a process with a logon token (same
+/// FerNT credentials as the caller; restricted tokens are refused). The
+/// caller must hold SeImpersonatePrivilege, as on Windows.
+#[allow(non_snake_case, clippy::too_many_arguments)]
+pub(crate) extern "win64" fn CreateProcessWithTokenW(
+    token: u64,
+    logon_flags: u32,
+    app: *const u16,
+    cmd: *mut u16,
+    flags: u32,
+    env: u64,
+    cwd: *const u16,
+    startup: *const u8,
+    info: *mut u64,
+) -> i32 {
+    const LOGON_WITH_PROFILE: u32 = 1;
+    const LOGON_NETCREDENTIALS_ONLY: u32 = 2;
+    if token == 0 || logon_flags & !(LOGON_WITH_PROFILE | LOGON_NETCREDENTIALS_ONLY) != 0 || info.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if logon_flags & LOGON_NETCREDENTIALS_ONLY != 0 {
+        return fail(ERROR_NOT_SUPPORTED, 0);
+    }
+    let d = effective_data();
+    let imp = d.privileges.iter().any(|&(l, a)| l == 29 && a & SE_PRIVILEGE_ENABLED != 0);
+    if !imp {
+        return fail(ERROR_PRIVILEGE_NOT_HELD, 0);
+    }
+    CreateProcessAsUserW(token, app, cmd, 0, 0, 0, flags, env, cwd, startup, info)
 }
 
 // ---- privilege names -----------------------------------------------------------------------
@@ -892,18 +1123,31 @@ extern "win64" fn LookupPrivilegeValueA(system: *const u8, name: *const u8, luid
     unsafe { lookup_value(crate::path::ansi_to_string(system), crate::path::ansi_to_string(name), luid) }
 }
 
+fn privilege_at(luid: *const u32) -> Result<usize, u32> {
+    if luid.is_null() {
+        return Err(ERROR_INVALID_PARAMETER);
+    }
+    // SAFETY: the caller's LUID (LowPart, HighPart).
+    let (low, high) = unsafe { (*luid, *luid.add(1)) };
+    (high == 0)
+        .then(|| low.checked_sub(2).and_then(|i| ((i as usize) < PRIVILEGES.len()).then_some(i as usize)))
+        .flatten()
+        .ok_or(ERROR_NO_SUCH_PRIVILEGE)
+}
+
 extern "win64" fn LookupPrivilegeNameW(system: *const u16, luid: *const u32, out: *mut u16, len: *mut u32) -> i32 {
     // SAFETY: NULL or a NUL-terminated string; the caller's LUID and length.
     if unsafe { crate::path::wide_to_string(system) }.is_some_and(|s| !s.is_empty()) {
         return fail(ERROR_NOT_SUPPORTED, 0);
     }
-    if luid.is_null() || len.is_null() {
+    if len.is_null() {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
-    let (low, high) = unsafe { (*luid, *luid.add(1)) };
-    let Some(name) = (high == 0).then(|| low.checked_sub(2).and_then(|i| PRIVILEGES.get(i as usize))).flatten() else {
-        return fail(ERROR_NO_SUCH_PRIVILEGE, 0);
+    let i = match privilege_at(luid) {
+        Ok(i) => i,
+        Err(e) => return fail(e, 0),
     };
+    let name = PRIVILEGES[i];
     let w: Vec<u16> = name.encode_utf16().collect();
     // SAFETY: the caller's buffer of *len characters.
     unsafe {
@@ -918,11 +1162,295 @@ extern "win64" fn LookupPrivilegeNameW(system: *const u16, luid: *const u32, out
     1
 }
 
+extern "win64" fn LookupPrivilegeNameA(system: *const u8, luid: *const u32, out: *mut u8, len: *mut u32) -> i32 {
+    // SAFETY: NULL or a NUL-terminated string; the caller's LUID and length.
+    if unsafe { crate::path::ansi_to_string(system) }.is_some_and(|s| !s.is_empty()) {
+        return fail(ERROR_NOT_SUPPORTED, 0);
+    }
+    if len.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let i = match privilege_at(luid) {
+        Ok(i) => i,
+        Err(e) => return fail(e, 0),
+    };
+    let b = PRIVILEGES[i].as_bytes();
+    // SAFETY: the caller's buffer of *len bytes.
+    unsafe {
+        if out.is_null() || (*len as usize) <= b.len() {
+            *len = b.len() as u32 + 1;
+            return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+        }
+        core::ptr::copy_nonoverlapping(b.as_ptr(), out, b.len());
+        *out.add(b.len()) = 0;
+        *len = b.len() as u32;
+    }
+    1
+}
+
+/// Display names of the privileges (English, as Windows names them),
+/// falling back to the privilege name.
+fn privilege_display(i: usize) -> &'static str {
+    const DISPLAY: &[(&str, &str)] = &[
+        ("SeAssignPrimaryTokenPrivilege", "Replace a process level token"),
+        ("SeBackupPrivilege", "Back up files and directories"),
+        ("SeChangeNotifyPrivilege", "Bypass traverse checking"),
+        ("SeCreateGlobalPrivilege", "Create global objects"),
+        ("SeCreateSymbolicLinkPrivilege", "Create symbolic links"),
+        ("SeDebugPrivilege", "Debug programs"),
+        ("SeImpersonatePrivilege", "Impersonate a client after authentication"),
+        ("SeIncreaseQuotaPrivilege", "Adjust memory quotas for a process"),
+        ("SeIncreaseWorkingSetPrivilege", "Increase a process working set"),
+        ("SeLoadDriverPrivilege", "Load and unload device drivers"),
+        ("SeRestorePrivilege", "Restore files and directories"),
+        ("SeSecurityPrivilege", "Manage auditing and security log"),
+        ("SeShutdownPrivilege", "Shut down the system"),
+        ("SeSystemtimePrivilege", "Change the system time"),
+        ("SeTakeOwnershipPrivilege", "Take ownership of files or other objects"),
+        ("SeTcbPrivilege", "Act as part of the operating system"),
+        ("SeTimeZonePrivilege", "Change the time zone"),
+        ("SeUndockPrivilege", "Remove computer from docking station"),
+    ];
+    let name = PRIVILEGES[i];
+    DISPLAY.iter().find(|(n, _)| *n == name).map_or(name, |(_, d)| *d)
+}
+
+fn privilege_display_by_name(
+    system: &Option<alloc::string::String>,
+    name: &Option<alloc::string::String>,
+) -> Result<&'static str, u32> {
+    if system.as_ref().is_some_and(|s| !s.is_empty()) {
+        return Err(ERROR_NOT_SUPPORTED);
+    }
+    let name = name.as_ref().ok_or(ERROR_INVALID_PARAMETER)?;
+    let Some(i) = PRIVILEGES.iter().position(|p| p.eq_ignore_ascii_case(name)) else {
+        return Err(ERROR_NO_SUCH_PRIVILEGE);
+    };
+    Ok(privilege_display(i))
+}
+
+extern "win64" fn LookupPrivilegeDisplayNameW(
+    system: *const u16,
+    name: *const u16,
+    out: *mut u16,
+    len: *mut u32,
+) -> i32 {
+    // SAFETY: NULL or NUL-terminated strings; the caller's length.
+    let (sys, nm) = unsafe { (crate::path::wide_to_string(system), crate::path::wide_to_string(name)) };
+    let display = match privilege_display_by_name(&sys, &nm) {
+        Ok(d) => d,
+        Err(e) => return fail(e, 0),
+    };
+    if len.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let w: Vec<u16> = display.encode_utf16().collect();
+    // SAFETY: the caller's buffer of *len characters.
+    unsafe {
+        if out.is_null() || (*len as usize) <= w.len() {
+            *len = w.len() as u32 + 1;
+            return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+        }
+        core::ptr::copy_nonoverlapping(w.as_ptr(), out, w.len());
+        *out.add(w.len()) = 0;
+        *len = w.len() as u32;
+    }
+    1
+}
+
+extern "win64" fn LookupPrivilegeDisplayNameA(system: *const u8, name: *const u8, out: *mut u8, len: *mut u32) -> i32 {
+    // SAFETY: NULL or NUL-terminated strings; the caller's length.
+    let (sys, nm) = unsafe { (crate::path::ansi_to_string(system), crate::path::ansi_to_string(name)) };
+    let display = match privilege_display_by_name(&sys, &nm) {
+        Ok(d) => d,
+        Err(e) => return fail(e, 0),
+    };
+    if len.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let b = display.as_bytes();
+    // SAFETY: the caller's buffer of *len bytes.
+    unsafe {
+        if out.is_null() || (*len as usize) <= b.len() {
+            *len = b.len() as u32 + 1;
+            return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+        }
+        core::ptr::copy_nonoverlapping(b.as_ptr(), out, b.len());
+        *out.add(b.len()) = 0;
+        *len = b.len() as u32;
+    }
+    1
+}
+
+// ---- extra NT token entry points -------------------------------------------------------------
+
+const OBJ_INHERIT: u32 = 0x2;
+const STATUS_BAD_IMPERSONATION_LEVEL: NtStatus = 0xC000_00A6;
+
+pub(crate) extern "win64" fn NtOpenProcessTokenEx(
+    process: u64,
+    access: u32,
+    attributes: u32,
+    out: *mut u64,
+) -> NtStatus {
+    if out.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let mut h = 0u64;
+    if OpenProcessToken(process, access, &mut h) == 0 {
+        return last_error_status();
+    }
+    if attributes & OBJ_INHERIT != 0 {
+        objects::set_inheritable(h, true);
+    }
+    // SAFETY: the caller's out pointer (a 64-bit temporary via the bridge).
+    unsafe { *out = h };
+    STATUS_SUCCESS
+}
+
+pub(crate) extern "win64" fn NtOpenThreadTokenEx(
+    thread: u64,
+    access: u32,
+    open_as_self: u8,
+    attributes: u32,
+    out: *mut u64,
+) -> NtStatus {
+    if out.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let mut h = 0u64;
+    if OpenThreadToken(thread, access, open_as_self as i32, &mut h) == 0 {
+        return last_error_status();
+    }
+    if attributes & OBJ_INHERIT != 0 {
+        objects::set_inheritable(h, true);
+    }
+    // SAFETY: as above.
+    unsafe { *out = h };
+    STATUS_SUCCESS
+}
+
+pub(crate) extern "win64" fn NtSetInformationToken(h: u64, class: u32, info: *const u8, len: u32) -> NtStatus {
+    if SetTokenInformation(h, class, info, len) != 0 {
+        STATUS_SUCCESS
+    } else {
+        last_error_status()
+    }
+}
+
+pub(crate) extern "win64" fn NtAdjustPrivilegesToken(
+    h: u64,
+    disable_all: u8,
+    new: *const u8,
+    len: u32,
+    prev: *mut u8,
+    ret: *mut u32,
+) -> NtStatus {
+    if AdjustTokenPrivileges(h, disable_all as i32, new, len, prev, ret) == 0 {
+        return last_error_status();
+    }
+    if crate::teb::last_error() == ERROR_NOT_ALL_ASSIGNED {
+        0x0000_0106 // STATUS_NOT_ALL_ASSIGNED
+    } else {
+        STATUS_SUCCESS
+    }
+}
+
+pub(crate) extern "win64" fn NtDuplicateToken(
+    existing: u64,
+    access: u32,
+    _attributes: *const u8,
+    _effective_only: u8,
+    kind: u32,
+    out: *mut u64,
+) -> NtStatus {
+    if out.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let t = match token(existing) {
+        Ok(t) => t,
+        Err(e) => return if e == ERROR_INVALID_HANDLE { STATUS_INVALID_HANDLE } else { last_error_status() },
+    };
+    if !(1..=2).contains(&kind) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let level = t.state.data.lock().unwrap().impersonation.unwrap_or(2);
+    let mut h = 0u64;
+    if DuplicateTokenEx(existing, access, 0, level, kind, &mut h) == 0 {
+        return if crate::teb::last_error() == ERROR_BAD_IMPERSONATION_LEVEL {
+            STATUS_BAD_IMPERSONATION_LEVEL
+        } else {
+            last_error_status()
+        };
+    }
+    // SAFETY: as above.
+    unsafe { *out = h };
+    STATUS_SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_token(uid: u32, gid: u32) -> Token {
+        Token {
+            uid,
+            gid,
+            access: TOKEN_ALL,
+            state: Arc::new(TokenState { data: Mutex::new(initial(uid, gid)), remote: false }),
+        }
+    }
+
+    #[test]
+    fn token_user_info_layout_for_64_and_32_bit_callers() {
+        let t = test_token(1000, 1000);
+        let d = t.state.data.lock().unwrap().clone();
+        let wide = token_info(&t, &d, 1, 0x1000_0000, 8).unwrap();
+        assert_eq!(wide.len(), 8 + user_sid(1000).len());
+        assert_eq!(u64::from_le_bytes(wide[0..8].try_into().unwrap()), 0x1000_0000 + 8);
+        assert_eq!(&wide[8..], &user_sid(1000)[..]);
+        let narrow = token_info(&t, &d, 1, 0x1000_0000, 4).unwrap();
+        assert_eq!(narrow.len(), 8 + user_sid(1000).len());
+        assert_eq!(u32::from_le_bytes(narrow[0..4].try_into().unwrap()), 0x1000_0000 + 8);
+        assert_eq!(&narrow[8..], &user_sid(1000)[..]);
+    }
+
+    #[test]
+    fn token_type_and_restriction_classes() {
+        let t = test_token(1000, 1000);
+        let mut d = t.state.data.lock().unwrap().clone();
+        assert_eq!(token_info(&t, &d, 8, 0, 8).unwrap(), 1u32.to_le_bytes().to_vec());
+        d.impersonation = Some(2);
+        assert_eq!(token_info(&t, &d, 9, 0, 8).unwrap(), 2u32.to_le_bytes().to_vec());
+        assert_eq!(token_info(&t, &d, 21, 0, 8).unwrap(), 0u32.to_le_bytes().to_vec());
+        d.restricting.push(sid(1, &[0]));
+        assert_eq!(token_info(&t, &d, 21, 0, 8).unwrap(), 1u32.to_le_bytes().to_vec());
+    }
+
+    #[test]
+    fn groups_and_access_sids_include_real_identity() {
+        let t = test_token(1000, 1000);
+        let d = t.state.data.lock().unwrap().clone();
+        let (allow, deny) = access_sids(t.uid, t.gid, &d);
+        assert!(allow.contains(&user_sid(1000)));
+        assert!(deny.contains(&group_sid(1000)));
+        assert!(groups(t.uid, t.gid, &d).iter().any(|(s, _)| *s == sid(1, &[0])));
+        let mut restricted = d.clone();
+        restricted.deny_only.push(user_sid(1000));
+        let (allow, deny) = access_sids(t.uid, t.gid, &restricted);
+        assert!(!allow.contains(&user_sid(1000)));
+        assert!(deny.contains(&user_sid(1000)));
+    }
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         LookupPrivilegeValueW,
         LookupPrivilegeValueA,
         LookupPrivilegeNameW,
+        LookupPrivilegeNameA,
+        LookupPrivilegeDisplayNameW,
+        LookupPrivilegeDisplayNameA,
         OpenProcessToken,
         OpenThreadToken,
         GetTokenInformation,
@@ -933,11 +1461,48 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         AdjustTokenPrivileges,
         SetThreadToken,
         RevertToSelf,
+        ImpersonateLoggedOnUser,
+        ImpersonateSelf,
+        ImpersonateNamedPipeClient,
+        IsTokenRestricted,
+        IsTokenUntrusted,
+        PrivilegeCheck,
         CreateProcessAsUserW,
+        CreateProcessWithTokenW,
+    ]
+}
+
+/// The thread token calls also exported by kernel32.dll.
+pub fn kernel32_exports() -> Vec<(&'static str, u64)> {
+    alloc::vec![
+        ("OpenThreadToken", OpenThreadToken as *const () as u64),
+        ("SetThreadToken", SetThreadToken as *const () as u64),
     ]
 }
 
 /// The NT names of the token calls above, for ntdll's export table.
 pub fn ntdll_exports() -> Vec<(&'static str, u64)> {
-    export_table![NtOpenProcessToken, NtOpenThreadToken, NtQueryInformationToken]
+    export_table![
+        NtOpenProcessToken,
+        NtOpenThreadToken,
+        NtOpenProcessTokenEx,
+        NtOpenThreadTokenEx,
+        NtQueryInformationToken,
+        NtSetInformationToken,
+        NtAdjustPrivilegesToken,
+        NtDuplicateToken,
+        RtlAdjustPrivilege
+    ]
+    .into_iter()
+    .chain([
+        ("ZwOpenProcessToken", NtOpenProcessToken as *const () as u64),
+        ("ZwOpenThreadToken", NtOpenThreadToken as *const () as u64),
+        ("ZwOpenProcessTokenEx", NtOpenProcessTokenEx as *const () as u64),
+        ("ZwOpenThreadTokenEx", NtOpenThreadTokenEx as *const () as u64),
+        ("ZwQueryInformationToken", NtQueryInformationToken as *const () as u64),
+        ("ZwSetInformationToken", NtSetInformationToken as *const () as u64),
+        ("ZwAdjustPrivilegesToken", NtAdjustPrivilegesToken as *const () as u64),
+        ("ZwDuplicateToken", NtDuplicateToken as *const () as u64),
+    ])
+    .collect()
 }
