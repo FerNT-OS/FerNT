@@ -66,6 +66,7 @@ pub fn run(boot: &BootData) -> Summary {
         ("FPU/SSE state per thread", &fpu_state),
         ("FS base per thread", &fs_base),
         ("32-bit compatibility segments", &compat_segments),
+        ("native Windows synchronization objects", &|| crate::win::selftest()),
         ("PCI enumeration", &pci_scan),
         ("block device I/O", &block_io),
         ("VFS on tmpfs: files and directories", &crate::selftest_fs::tmpfs_files),

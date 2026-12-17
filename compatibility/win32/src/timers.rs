@@ -1,17 +1,17 @@
-//! Waitable timers participate in the same object waits as events/threads.
-//! Deadlines use real FerNT clocks/futex timeouts; no background polling
-//! thread or success stub. Timers can be named and inherited; the high
-//! resolution and wake-context hints are accepted because every timer here
-//! already has the kernel tick's resolution and the system never suspends.
-//! APC callbacks are not supported and fail explicitly.
+//! Waitable timers are native kernel waitable timer objects and participate
+//! in the same object waits as events/threads.
+//! Deadlines and periods are native kernel timer objects: a waiter sleeps
+//! on the object's kernel wait queue until its deadline, with no user-space
+//! polling loop. Timers can be named and inherited; APC callbacks are not
+//! supported and fail explicitly.
 #![allow(non_snake_case)]
 use crate::{
     error::*,
     kernel32::fail,
-    objects::{self, Object, TimerObj, TimerState},
+    objects::{self, Object, TimerObj},
     path, teb,
 };
-use alloc::{string::String, sync::Arc, vec::Vec};
+use alloc::{string::String, vec::Vec};
 use os_std::{
     sync::Mutex,
     time::{Duration, Instant},
@@ -72,6 +72,7 @@ fn watch_apc(handle: u64, due: Instant, period: u32, callback: u64, arg: u64) {
         }
     });
 }
+
 /// CREATE_WAITABLE_TIMER_MANUAL_RESET (1) and _HIGH_RESOLUTION (2): every
 /// timer here has the kernel tick's resolution.
 fn create(name: Option<String>, flags: u32) -> u64 {
@@ -87,11 +88,7 @@ fn create(name: Option<String>, flags: u32) -> u64 {
         };
     }
     teb::set_last_error(ERROR_SUCCESS);
-    objects::insert(Object::Timer(Arc::new(TimerObj {
-        manual: flags & 1 != 0,
-        name,
-        state: Mutex::new(TimerState { due: None, period: Duration::ZERO, signaled: false }),
-    })))
+    objects::insert(Object::Timer(TimerObj::new(flags & 1 != 0, name)))
 }
 fn create_ex(security: u64, name: Option<String>, flags: u32) -> u64 {
     let inherit = match crate::security::validate_inheritable(security) {
@@ -142,24 +139,20 @@ pub(crate) fn nt_create(name: Option<String>, manual: bool) -> Result<(u64, bool
         }
         return Err(ERROR_INVALID_HANDLE);
     }
-    let h = objects::insert(Object::Timer(Arc::new(TimerObj {
-        manual,
-        name,
-        state: Mutex::new(TimerState { due: None, period: Duration::ZERO, signaled: false }),
-    })));
+    let h = objects::insert(Object::Timer(TimerObj::new(manual, name)));
     Ok((h, false))
 }
 
-fn due_deadline(value: i64) -> Option<Instant> {
-    let units = if value < 0 {
-        value.unsigned_abs()
+/// A LARGE_INTEGER due time as a relative delay in nanoseconds: negative
+/// values are relative 100ns units, non-negative are an absolute FILETIME.
+fn due_delta_ns(value: i64) -> Option<u64> {
+    if value < 0 {
+        value.unsigned_abs().checked_mul(100)
     } else {
-        let now_ns = os_sys::clock(fernt_abi::CLOCK_REALTIME).ok()?;
-        let now = now_ns / 100 + 116_444_736_000_000_000;
-        (value as u64).saturating_sub(now)
-    };
-    let ns = units.checked_mul(100)?;
-    Instant::now().checked_add(Duration::from_nanos(ns))
+        let now_rt = os_sys::clock(fernt_abi::CLOCK_REALTIME).ok()?;
+        let now_units = now_rt / 100 + 116_444_736_000_000_000u64;
+        (value as u64).saturating_sub(now_units).checked_mul(100)
+    }
 }
 
 /// Arms a timer and reports whether it was signaled before.
@@ -167,13 +160,8 @@ pub(crate) fn nt_set(timer: &TimerObj, value: i64, period_ms: i32) -> Result<boo
     if period_ms < 0 {
         return Err(ERROR_INVALID_PARAMETER);
     }
-    let Some(deadline) = due_deadline(value) else { return Err(ERROR_INVALID_PARAMETER) };
-    let mut state = timer.state.lock().unwrap();
-    let previous = state.signaled;
-    state.due = Some(deadline);
-    state.period = Duration::from_millis(period_ms as u64);
-    state.signaled = false;
-    drop(state);
+    let Some(delta) = due_delta_ns(value) else { return Err(ERROR_INVALID_PARAMETER) };
+    let previous = timer.arm(delta, period_ms as u32)?;
     let _ = bump_generation(timer as *const TimerObj as u64);
     objects::signal_all();
     Ok(previous)
@@ -181,8 +169,7 @@ pub(crate) fn nt_set(timer: &TimerObj, value: i64, period_ms: i32) -> Result<boo
 
 /// Cancels a pending timer and reports whether it was signaled before.
 pub(crate) fn nt_cancel(timer: &TimerObj) -> bool {
-    let previous = timer.ready(false);
-    timer.state.lock().unwrap().due = None;
+    let previous = timer.cancel();
     let _ = bump_generation(timer as *const TimerObj as u64);
     objects::signal_all();
     previous
@@ -190,17 +177,8 @@ pub(crate) fn nt_cancel(timer: &TimerObj) -> bool {
 
 /// TIMER_BASIC_INFORMATION pieces: positive remaining 100ns units, signaled.
 pub(crate) fn nt_query(timer: &TimerObj) -> (i64, bool) {
-    let signaled = timer.ready(false);
-    let now = Instant::now();
-    let state = timer.state.lock().unwrap();
-    let remaining = match state.due {
-        Some(due) if due > now => {
-            let ns = (due - now).as_nanos();
-            (ns / 100).min(i64::MAX as u128) as i64
-        }
-        _ => 0,
-    };
-    (remaining, signaled)
+    let (remaining_ns, signaled) = timer.query();
+    ((remaining_ns / 100).min(i64::MAX as u64) as i64, signaled)
 }
 
 extern "win64" fn SetWaitableTimerEx(
@@ -218,7 +196,7 @@ extern "win64" fn SetWaitableTimerEx(
     let _ = wake_context;
     let Some(Object::Timer(timer)) = objects::get(handle) else { return fail(ERROR_INVALID_HANDLE, 0) };
     let value = unsafe { core::ptr::read_unaligned(due) };
-    let Some(deadline) = due_deadline(value) else {
+    let Some(delta_ns) = due_delta_ns(value) else {
         return fail(ERROR_INVALID_PARAMETER, 0);
     };
     if callback != 0 && crate::loader::image_containing(callback).is_none() {
@@ -226,14 +204,11 @@ extern "win64" fn SetWaitableTimerEx(
         // as timer APC routines were historically.
         return fail(ERROR_NOT_SUPPORTED, 0);
     }
-    {
-        let mut state = timer.state.lock().unwrap();
-        state.due = Some(deadline);
-        state.period = Duration::from_millis(period as u64);
-        state.signaled = false;
+    if timer.arm(delta_ns, period as u32).is_err() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
     }
     if callback != 0 {
-        watch_apc(handle, deadline, period as u32, callback, arg);
+        watch_apc(handle, Instant::now() + Duration::from_nanos(delta_ns), period as u32, callback, arg);
     } else {
         let _ = bump_generation(handle);
     }
@@ -255,8 +230,7 @@ extern "win64" fn SetWaitableTimer(
 extern "win64" fn CancelWaitableTimer(handle: u64) -> i32 {
     let Some(Object::Timer(timer)) = objects::get(handle) else { return fail(ERROR_INVALID_HANDLE, 0) };
     // Cancellation preserves a signal whose deadline has already elapsed.
-    timer.ready(false);
-    timer.state.lock().unwrap().due = None;
+    let _ = timer.cancel();
     let _ = bump_generation(handle);
     objects::signal_all();
     1

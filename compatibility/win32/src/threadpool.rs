@@ -175,10 +175,7 @@ fn run(job: Job) {
             }
             ReturnAction::ReleaseSemaphore(h, count) => {
                 if let Some(Object::Semaphore(s)) = objects::get(h) {
-                    let mut c = s.count.lock().unwrap();
-                    if count > 0 && *c + count as i32 <= s.max {
-                        *c += count as i32;
-                        drop(c);
+                    if s.release(count as i32).is_ok() {
                         objects::signal_all();
                     }
                 }

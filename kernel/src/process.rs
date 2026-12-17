@@ -1190,6 +1190,7 @@ pub fn finish_current_thread(code: i32) -> ! {
     cpu::disable_interrupts();
     let pid = sched::current_pid();
     let me = sched::current_tid();
+    crate::win::thread_exited(me);
     crate::user_fault::clear_thread(pid, me);
     let last = {
         let mut t = TABLE.lock();

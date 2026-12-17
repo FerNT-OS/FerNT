@@ -25,12 +25,13 @@ pub enum Object {
     Shm(Arc<SharedMemory>),
     FileMap(Arc<crate::filemap::Section>),
     Socket(Arc<SocketObj>),
+    WinSync(Arc<crate::win::WinSyncObject>),
 }
 
 impl Object {
     /// Objects that may travel in channel messages.
     pub fn transferable(&self) -> bool {
-        matches!(self, Object::Pipe(_) | Object::Shm(_) | Object::FileMap(_))
+        matches!(self, Object::Pipe(_) | Object::Shm(_) | Object::FileMap(_) | Object::WinSync(_))
     }
 
     pub fn shm(&self) -> Result<&Arc<SharedMemory>, Errno> {
@@ -53,6 +54,7 @@ impl Object {
             Object::Listener(l) => Waitable::Listener(l.clone()),
             Object::Shm(_) | Object::FileMap(_) => Waitable::Always,
             Object::Socket(s) => Waitable::Socket(s.clone()),
+            Object::WinSync(w) => Waitable::WinSync(w.clone()),
         }
     }
 }
@@ -66,6 +68,7 @@ pub enum Waitable {
     Channel(Arc<Endpoint>),
     Listener(Arc<Listener>),
     Socket(Arc<SocketObj>),
+    WinSync(Arc<crate::win::WinSyncObject>),
 }
 
 impl Waitable {
@@ -77,6 +80,13 @@ impl Waitable {
             Waitable::Channel(c) => c.poll(),
             Waitable::Listener(l) => l.poll(),
             Waitable::Socket(s) => s.poll(),
+            Waitable::WinSync(w) => {
+                if w.poll_ready() {
+                    fernt_abi::ipc::WAIT_READABLE
+                } else {
+                    0
+                }
+            }
         }
     }
 
@@ -88,6 +98,7 @@ impl Waitable {
             Waitable::Channel(c) => Some(c.queue()),
             Waitable::Listener(l) => Some(l.queue()),
             Waitable::Socket(_) => Some(crate::net::socket_queue()),
+            Waitable::WinSync(w) => Some(w.queue()),
         }
     }
 }
