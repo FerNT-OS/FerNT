@@ -445,7 +445,9 @@ extern "win64" fn SHGetPropertyStoreForWindow(hwnd: u64, riid: *const [u8; 16], 
 // ---- SHGetFileInfo ---------------------------------------------------------
 
 const SHGFI_PIDL: u32 = 0x0000_0008;
+const SHGFI_SMALLICON: u32 = 0x0000_0001;
 const SHGFI_USEFILEATTRIBUTES: u32 = 0x0000_0010;
+const SHGFI_ICON: u32 = 0x0000_0100;
 const SHGFI_DISPLAYNAME: u32 = 0x0000_0200;
 const SHGFI_TYPENAME: u32 = 0x0000_0400;
 const SHGFI_ATTRIBUTES: u32 = 0x0000_0800;
@@ -511,6 +513,7 @@ fn file_kind(is_dir: bool, name: &str) -> &'static str {
             "Compressed Archive"
         }
         e if e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm") => "HTML Document",
+        e if e.eq_ignore_ascii_case("lnk") => "Shortcut",
         e if e.eq_ignore_ascii_case("png")
             || e.eq_ignore_ascii_case("jpg")
             || e.eq_ignore_ascii_case("jpeg")
@@ -554,24 +557,92 @@ fn exetype(name: &str) -> u64 {
     }
 }
 
-/// No icons: hIcon stays NULL and the caller uses its generic icon (Firefox
-/// renders a fallback for a NULL icon). PIDLs belong to the shell namespace,
-/// which exists only for the file dialogs' own PIDLs; return 0 for those.
+/// Splits an icon location string ("C:\\path\\app.exe" or
+/// "C:\\path\\app.exe,3") and keeps the link header's index when the
+/// string has no embedded index.
+fn split_icon_location(text: &str, header_index: i32) -> (String, i32) {
+    let text = text.trim();
+    if let Some((file, index)) = text.rsplit_once(',') {
+        let file = file.trim().trim_matches('"');
+        if !file.is_empty() {
+            if let Ok(index) = index.trim().parse::<i32>() {
+                return (String::from(file), index);
+            }
+        }
+    }
+    (String::from(text.trim_matches('"')), header_index)
+}
+
+/// The icon location a .lnk names, or its target's default icon location.
+fn resolve_link_icon(win: &str, depth: u32) -> Option<(String, i32)> {
+    if depth > 4 {
+        return None;
+    }
+    let link = crate::shelllink::read_file(win)?;
+    if let Some((text, header_index)) = link.icon {
+        let (source, index) = split_icon_location(&text, header_index);
+        let source = crate::registry::expand_env(&source);
+        if !source.is_empty() {
+            if extension(&source).eq_ignore_ascii_case("lnk") {
+                if let Some(found) = resolve_link_icon(&source, depth + 1) {
+                    return Some(found);
+                }
+            }
+            return Some((source, index));
+        }
+    }
+    if !link.target.is_empty() {
+        let target = crate::registry::expand_env(&link.target);
+        if extension(&target).eq_ignore_ascii_case("lnk") {
+            if let Some(found) = resolve_link_icon(&target, depth + 1) {
+                return Some(found);
+            }
+        }
+        return Some((target, link.icon_index));
+    }
+    None
+}
+
+fn stock_kind(is_dir: bool, name: &str) -> u32 {
+    if is_dir {
+        return 1; // folder
+    }
+    match extension(name) {
+        e if e.eq_ignore_ascii_case("exe")
+            || e.eq_ignore_ascii_case("com")
+            || e.eq_ignore_ascii_case("bat")
+            || e.eq_ignore_ascii_case("cmd") =>
+        {
+            4 // application
+        }
+        e if e.eq_ignore_ascii_case("lnk") => 5, // shortcut
+        _ => 2,                                  // document
+    }
+}
+
+/// Returns icons and icon locations for .ico files, PE files, .lnk targets
+/// and shell stock icons. PIDLs made by the file dialogs resolve to their
+/// file path.
 fn sh_get_file_info(path: *const u16, input: u32, info: *mut u8, cb: u32, flags: u32) -> u64 {
-    if flags & SHGFI_PIDL != 0 || path.is_null() || (flags != SHGFI_EXETYPE && (info.is_null() || cb < SHFILEINFO_SIZE))
-    {
+    if path.is_null() || (flags != SHGFI_EXETYPE && (info.is_null() || cb < SHFILEINFO_SIZE)) {
         return 0;
     }
     if !info.is_null() && cb >= SHFILEINFO_SIZE {
         // SAFETY: the caller's struct; its size was checked above.
         unsafe { core::ptr::write_bytes(info, 0, SHFILEINFO_SIZE as usize) };
     }
-    // SAFETY: NUL-terminated path from the caller.
-    let Some(win) = (unsafe { path::wide_to_string(path) }) else { return 0 };
+    let win = if flags & SHGFI_PIDL != 0 {
+        crate::commdlg::pidl_file_path(path as u64).map(|p| path::to_windows(&p))
+    } else {
+        // SAFETY: NUL-terminated path from the caller.
+        unsafe { path::wide_to_string(path) }
+    };
+    let Some(win) = win else { return 0 };
     if win.is_empty() {
         return 0;
     }
-    let (attributes, is_dir) = if flags & SHGFI_USEFILEATTRIBUTES != 0 {
+    let use_attributes = flags & SHGFI_USEFILEATTRIBUTES != 0;
+    let (attributes, is_dir) = if use_attributes {
         (input, input & kernel32::FILE_ATTRIBUTE_DIRECTORY != 0)
     } else {
         match kernel32::locate(&win) {
@@ -582,9 +653,34 @@ fn sh_get_file_info(path: *const u16, input: u32, info: *mut u8, cb: u32, flags:
             _ => return 0,
         }
     };
-    let name = win.rsplit(['\\', '/']).next().unwrap_or(&win);
+    let name = win.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or(&win);
     if flags & SHGFI_EXETYPE != 0 {
         return if is_dir { 0 } else { exetype(name) };
+    }
+    let wants_icon = flags & SHGFI_ICON != 0;
+    let wants_location = flags & SHGFI_ICONLOCATION != 0;
+    let mut icon_path = win.clone();
+    let mut icon_index = 0i32;
+    let mut target_is_dir = is_dir;
+    if (wants_icon || wants_location) && !use_attributes && !is_dir && extension(name).eq_ignore_ascii_case("lnk") {
+        if let Some((source, index)) = resolve_link_icon(&win, 0) {
+            if let Ok((p, true)) = kernel32::locate(&source) {
+                target_is_dir = os_sys::stat(&p).is_ok_and(|s| s.kind == fernt_abi::KIND_DIR);
+            }
+            icon_path = source;
+            icon_index = index;
+        }
+    }
+    let mut icon_handle = 0u64;
+    if wants_icon {
+        let size = if flags & SHGFI_SMALLICON != 0 { 16 } else { 32 };
+        if !use_attributes && !is_dir {
+            icon_handle = crate::user32::icon_from_file(&icon_path, icon_index, size);
+        }
+        if icon_handle == 0 {
+            let kind = if target_is_dir { 1 } else { stock_kind(is_dir, name) };
+            icon_handle = crate::user32::stock_icon(kind, size);
+        }
     }
     // SAFETY: the caller's struct, zeroed above and at least SHFILEINFO_SIZE.
     let sfi = info as *mut ShFileInfoW;
@@ -598,8 +694,10 @@ fn sh_get_file_info(path: *const u16, input: u32, info: *mut u8, cb: u32, flags:
         } else {
             attributes
         };
-        if flags & SHGFI_ICONLOCATION != 0 {
-            put_units(&mut (*sfi).display, &win);
+        (*sfi).icon = icon_handle;
+        (*sfi).index = icon_index;
+        if wants_location {
+            put_units(&mut (*sfi).display, &icon_path);
         } else if flags & SHGFI_DISPLAYNAME != 0 {
             put_units(&mut (*sfi).display, name);
         }
@@ -780,6 +878,40 @@ extern "win64" fn SHGetFileInfoA(p: *const u8, input: u32, info: *mut u8, cb: u3
     // SAFETY: NUL-terminated ANSI path; the wide copy lives for this call.
     let Some(wide) = (unsafe { path::ansi_to_wide(p) }) else { return 0 };
     sh_get_file_info(wide.as_ptr(), input, info, cb, flags)
+}
+
+/// ExtractIconW/A: an HICON from a .ico file or a PE file's icon groups.
+/// -1 returns the number of icons in the file; any other negative index names
+/// the icon resource id. As documented for ExtractIcon, a non-executable file
+/// returns 1 and a missing file or an executable without icons returns 0.
+fn extract_icon(file: Option<String>, index: i32) -> u64 {
+    let Some(win) = file.filter(|f| !f.is_empty()) else { return 0 };
+    if index == -1 {
+        return crate::user32::icon_count_file(&win) as u64;
+    }
+    let hicon = crate::user32::icon_from_file(&win, index, 32);
+    if hicon != 0 {
+        return hicon;
+    }
+    let Ok((fernt, true)) = kernel32::locate(&win) else { return 0 };
+    let Ok(data) = os_std::fs::read(&fernt) else { return 0 };
+    if crate::user32::ico_count(&data) > 0 || (data.len() >= 2 && &data[..2] == b"MZ") {
+        0
+    } else {
+        1
+    }
+}
+
+extern "win64" fn ExtractIconW(_inst: u64, file: *const u16, index: i32) -> u64 {
+    // SAFETY: NULL or a NUL-terminated path.
+    let win = unsafe { path::wide_to_string(file) };
+    extract_icon(win, index)
+}
+
+extern "win64" fn ExtractIconA(_inst: u64, file: *const u8, index: i32) -> u64 {
+    // SAFETY: NULL or a NUL-terminated path.
+    let win = unsafe { path::ansi_to_string(file) };
+    extract_icon(win, index)
 }
 
 extern "win64" fn SHGetSpecialFolderPathA(_hwnd: u64, out: *mut u8, csidl: u32, create: i32) -> i32 {
@@ -1126,42 +1258,43 @@ fn recent_dir() -> Option<String> {
     path::to_fernt(&win, "C:\\").ok()
 }
 
-/// A minimal Shell Link (MS-SHLLINK): header, then a LinkInfo block with the
-/// local base path of the target, which is all Windows needs to resolve it.
-fn shell_link(target: &str, directory: bool) -> Vec<u8> {
-    let mut path = target.as_bytes().to_vec();
-    path.push(0);
-    let volume_id: [u8; 17] = {
-        let mut v = [0u8; 17];
-        v[0..4].copy_from_slice(&17u32.to_le_bytes()); // VolumeIDSize
-        v[4..8].copy_from_slice(&3u32.to_le_bytes()); // DRIVE_FIXED
-        v[12..16].copy_from_slice(&16u32.to_le_bytes()); // VolumeLabelOffset: an empty label
-        v
+/// The parent directory of a Windows path, with a drive root as "C:\\".
+fn windows_parent(win: &str) -> String {
+    let trimmed = win.trim_end_matches(['\\', '/']);
+    let Some(at) = trimmed.rfind(['\\', '/']) else { return String::new() };
+    if at == 2 && trimmed.as_bytes().get(1) == Some(&b':') {
+        format!("{}\\", &trimmed[..2])
+    } else if at == 0 {
+        String::from("\\")
+    } else {
+        String::from(&trimmed[..at])
+    }
+}
+
+/// A full MS-SHLLINK shortcut for the Recent folder: LinkInfo with ANSI and
+/// Unicode paths, name, working directory and icon location when the target
+/// has an icon of its own.
+fn recent_link(target: &str, directory: bool) -> Vec<u8> {
+    let trimmed = target.trim_end_matches(['\\', '/']);
+    let name = trimmed.rsplit(['\\', '/']).next().unwrap_or("");
+    let (icon, icon_index) = if directory {
+        (String::new(), 0)
+    } else if extension(name).eq_ignore_ascii_case("exe") || extension(name).eq_ignore_ascii_case("ico") {
+        (String::from(target), 0)
+    } else if extension(name).eq_ignore_ascii_case("lnk") {
+        crate::shelllink::read_file(target).and_then(|l| l.icon).unwrap_or_default()
+    } else {
+        (String::new(), 0)
     };
-    let info_size = 0x1C + volume_id.len() + path.len() + 1;
-    let mut l = Vec::new();
-    l.extend_from_slice(&0x4Cu32.to_le_bytes());
-    l.extend_from_slice(&[
-        0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46,
-    ]);
-    l.extend_from_slice(&(0x2u32 | 0x80 | 0x10_0000).to_le_bytes()); // HasLinkInfo, IsUnicode, ForceNoLinkTrack
-    l.extend_from_slice(&(if directory { 0x10u32 } else { 0x20 }).to_le_bytes());
-    l.extend_from_slice(&[0u8; 24]); // creation, access and write times
-    l.extend_from_slice(&0u32.to_le_bytes()); // file size
-    l.extend_from_slice(&0u32.to_le_bytes()); // icon index
-    l.extend_from_slice(&1u32.to_le_bytes()); // SW_SHOWNORMAL
-    l.extend_from_slice(&[0u8; 10]); // hot key and reserved fields
-    l.extend_from_slice(&(info_size as u32).to_le_bytes());
-    l.extend_from_slice(&0x1Cu32.to_le_bytes()); // LinkInfoHeaderSize
-    l.extend_from_slice(&1u32.to_le_bytes()); // VolumeIDAndLocalBasePath
-    l.extend_from_slice(&0x1Cu32.to_le_bytes()); // VolumeIDOffset
-    l.extend_from_slice(&((0x1C + volume_id.len()) as u32).to_le_bytes()); // LocalBasePathOffset
-    l.extend_from_slice(&0u32.to_le_bytes()); // CommonNetworkRelativeLinkOffset
-    l.extend_from_slice(&((0x1C + volume_id.len() + path.len()) as u32).to_le_bytes()); // CommonPathSuffixOffset
-    l.extend_from_slice(&volume_id);
-    l.extend_from_slice(&path);
-    l.push(0); // empty CommonPathSuffix
-    l
+    crate::shelllink::encode_shortcut_with_attributes(
+        name,
+        target,
+        "",
+        &windows_parent(target),
+        &icon,
+        icon_index,
+        if directory { 0x10 } else { 0x20 },
+    )
 }
 
 /// SHARD_PIDL (1), SHARD_PATHA (2) and SHARD_PATHW (3) put a shortcut to the
@@ -1196,7 +1329,7 @@ extern "win64" fn SHAddToRecentDocs(flags: u32, item: u64) {
     if name.is_empty() || os_std::fs::create_dir_all(&dir).is_err() {
         return;
     }
-    let _ = os_std::fs::write(format!("{dir}/{name}.lnk"), shell_link(&target, directory));
+    let _ = os_std::fs::write(format!("{dir}/{name}.lnk"), recent_link(&target, directory));
 }
 
 extern "win64" fn SHChangeNotify(_event: i32, _flags: u32, _a: u64, _b: u64) {}
@@ -1419,6 +1552,16 @@ fn se_error(win32: u32) -> u64 {
 /// browser. Anything else has no registered handler, which callers like
 /// Firefox already report to the user.
 fn shell_launch(verb: &str, file: &str, params: Option<&str>, dir: Option<&str>) -> Result<u64, (u64, u32)> {
+    shell_launch_depth(verb, file, params, dir, 0)
+}
+
+fn shell_launch_depth(
+    verb: &str,
+    file: &str,
+    params: Option<&str>,
+    dir: Option<&str>,
+    depth: u32,
+) -> Result<u64, (u64, u32)> {
     let file = file.trim();
     if file.is_empty() {
         return Err((SE_ERR_FNF, ERROR_FILE_NOT_FOUND));
@@ -1444,6 +1587,20 @@ fn shell_launch(verb: &str, file: &str, params: Option<&str>, dir: Option<&str>)
             .map_err(|e| (se_error(e), e));
     }
     let lower = fernt.to_ascii_lowercase();
+    if lower.ends_with(".lnk") {
+        if depth >= 8 {
+            return Err((SE_ERR_FNF, ERROR_FILE_NOT_FOUND));
+        }
+        let Some(link) = crate::shelllink::read_file(file) else {
+            return Err((SE_ERR_FNF, ERROR_FILE_NOT_FOUND));
+        };
+        if link.target.is_empty() {
+            return Err((SE_ERR_FNF, ERROR_FILE_NOT_FOUND));
+        }
+        let effective_params = if link.arguments.is_empty() { params } else { Some(link.arguments.as_str()) };
+        let work = if link.working_dir.is_empty() { dir } else { Some(link.working_dir.as_str()) };
+        return shell_launch_depth(verb, &link.target, effective_params, work, depth + 1);
+    }
     if verb == "runas" && lower.ends_with(".exe") {
         let mut line = quote_win_arg(&fernt);
         if let Some(p) = params.map(str::trim).filter(|p| !p.is_empty()) {
@@ -2094,6 +2251,8 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         SHGetFileInfoW,
         SHFileOperationW,
         SHGetFileInfoA,
+        ExtractIconW,
+        ExtractIconA,
         SHGetStockIconInfo,
         SHQueryUserNotificationState,
         SHAddToRecentDocs,

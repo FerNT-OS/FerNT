@@ -147,14 +147,15 @@ fn aligned_offset_malloc(size: usize, align: usize, offset: usize) -> *mut u8 {
     }
     let start = raw as usize + gap + PTR + offset;
     let user = ((start + align - 1) & !(align - 1)) - offset;
-    // SAFETY: `user - PTR` lies inside the block, after `raw`.
-    unsafe { *((user - PTR) as *mut usize) = raw as usize };
+    // SAFETY: user - PTR lies inside the block, after raw. The offset
+    // version may leave the slot unaligned, so write it unaligned.
+    unsafe { core::ptr::write_unaligned((user - PTR) as *mut usize, raw as usize) };
     user as *mut u8
 }
 
 fn aligned_raw(p: *mut u8) -> *mut u8 {
-    // SAFETY: `p` came from `aligned_offset_malloc` (UCRT contract).
-    unsafe { *((p as usize - PTR) as *const usize) as *mut u8 }
+    // SAFETY: p came from aligned_offset_malloc (UCRT contract).
+    unsafe { core::ptr::read_unaligned((p as usize - PTR) as *const usize) as *mut u8 }
 }
 
 extern "win64" fn _aligned_malloc(size: usize, align: usize) -> *mut u8 {
@@ -195,6 +196,78 @@ extern "win64" fn _aligned_realloc(p: *mut u8, size: usize, align: usize) -> *mu
         _aligned_free(p);
     }
     n
+}
+
+extern "win64" fn _aligned_offset_realloc(p: *mut u8, size: usize, align: usize, offset: usize) -> *mut u8 {
+    if p.is_null() {
+        return aligned_offset_malloc(size, align, offset);
+    }
+    if size == 0 {
+        _aligned_free(p);
+        return core::ptr::null_mut();
+    }
+    if !align.is_power_of_two() || (offset != 0 && offset >= size) {
+        return invalid(EINVAL, core::ptr::null_mut());
+    }
+    let old = _aligned_msize(p, align, offset);
+    let n = aligned_offset_malloc(size, align, offset);
+    if !n.is_null() {
+        // SAFETY: both blocks hold min(old, size) accessible bytes.
+        unsafe { core::ptr::copy_nonoverlapping(p, n, old.min(size)) };
+        _aligned_free(p);
+    }
+    n
+}
+
+extern "win64" fn _aligned_offset_recalloc(
+    p: *mut u8,
+    count: usize,
+    size: usize,
+    align: usize,
+    offset: usize,
+) -> *mut u8 {
+    if count != 0 && HEAP_MAXREQ / count < size {
+        set_errno(ENOMEM);
+        return core::ptr::null_mut();
+    }
+    let total = count * size;
+    if p.is_null() {
+        let n = aligned_offset_malloc(total, align, offset);
+        if !n.is_null() {
+            // SAFETY: fresh block of total bytes.
+            unsafe { core::ptr::write_bytes(n, 0, total) };
+        }
+        return n;
+    }
+    if total == 0 {
+        _aligned_free(p);
+        return core::ptr::null_mut();
+    }
+    if !align.is_power_of_two() || (offset != 0 && offset >= total) {
+        return invalid(EINVAL, core::ptr::null_mut());
+    }
+    let old = _aligned_msize(p, align, offset);
+    let n = aligned_offset_malloc(total, align, offset);
+    if !n.is_null() {
+        // SAFETY: copy the old bytes and zero the grown tail.
+        unsafe {
+            let keep = old.min(total);
+            core::ptr::copy_nonoverlapping(p, n, keep);
+            if total > old {
+                core::ptr::write_bytes(n.add(old), 0, total - old);
+            }
+        }
+        _aligned_free(p);
+    }
+    n
+}
+
+extern "win64" fn _aligned_recalloc(p: *mut u8, count: usize, size: usize, align: usize) -> *mut u8 {
+    _aligned_offset_recalloc(p, count, size, align, 0)
+}
+
+extern "win64" fn _aligned_offset_msize(p: *mut u8, align: usize, _offset: usize) -> usize {
+    _aligned_msize(p, align, _offset)
 }
 
 extern "win64" fn _set_new_mode(mode: i32) -> i32 {
@@ -239,7 +312,11 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         _aligned_offset_malloc,
         _aligned_free,
         _aligned_msize,
+        _aligned_offset_msize,
         _aligned_realloc,
+        _aligned_offset_realloc,
+        _aligned_recalloc,
+        _aligned_offset_recalloc,
         _set_new_mode,
         _query_new_mode,
         _callnewh,

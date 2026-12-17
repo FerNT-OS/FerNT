@@ -77,6 +77,7 @@ const TEB_SELF: u32 = 0x18;
 const TEB_PROCESS_ID: u32 = 0x20;
 const TEB_THREAD_ID: u32 = 0x24;
 const TEB_PEB: u32 = 0x30;
+const TEB_LAST_ERROR: u32 = 0x34;
 
 const BRIDGE_STACK_SIZE: usize = 64 * 1024;
 /// 64-bit stack of each additional 32-bit thread's gate and host code.
@@ -442,6 +443,7 @@ impl Bridge {
             poke32(TEB32 + TEB_PROCESS_ID, pid);
             poke32(TEB32 + TEB_THREAD_ID, tid);
             poke32(TEB32 + TEB_PEB, PEB32);
+            poke32(TEB32 + TEB_LAST_ERROR, 0);
         }
 
         // The callback return stub: jmp far USER_CS:fernt_wow64_callback_return.
@@ -691,7 +693,9 @@ extern "win64" fn bridge_dispatch(index: u32, args: *const u32) -> u64 {
     // Rust (os_std) uses FS for TLS: restore the 64-bit base before any
     // implementation or allocator code runs.
     let _ = os_sys::set_fs32_base(0);
+    last_error_from_guest(teb as u32);
     let (low, high, cleanup) = dispatch(bridge, index, args);
+    last_error_to_guest(teb as u32);
     // Back to the mode the 32-bit caller is in (and to its stack, via the
     // IRETQ frame the gate builds).
     let _ = os_sys::set_fs32_base(teb as usize);
@@ -699,6 +703,28 @@ extern "win64" fn bridge_dispatch(index: u32, args: *const u32) -> u64 {
     ctx.cleanup = cleanup;
     ctx.result_high = high;
     low
+}
+
+/// Copies TEB32.LastErrorValue (fs:[0x34]) into the host TEB's last error.
+fn last_error_from_guest(teb32: u32) {
+    let teb64 = crate::teb::current();
+    if teb64 == 0 || teb32 == 0 {
+        return;
+    }
+    // SAFETY: both are this thread's TEBs; offset 0x34 is LastErrorValue.
+    let err = unsafe { core::ptr::read_unaligned((teb32 as u64 + TEB_LAST_ERROR as u64) as *const u32) };
+    unsafe { crate::teb::put(teb64, crate::teb::TEB_LAST_ERROR, err) };
+}
+
+/// Copies the host TEB's last error into TEB32.LastErrorValue.
+fn last_error_to_guest(teb32: u32) {
+    let teb64 = crate::teb::current();
+    if teb64 == 0 || teb32 == 0 {
+        return;
+    }
+    // SAFETY: as above.
+    let err = unsafe { crate::teb::get::<u32>(teb64, crate::teb::TEB_LAST_ERROR) };
+    unsafe { core::ptr::write_unaligned((teb32 as u64 + TEB_LAST_ERROR as u64) as *mut u32, err) };
 }
 
 /// Gives the calling thread (which has a TEB64) a [`Ctx`]: 32-bit code
@@ -726,11 +752,13 @@ pub(crate) fn call32(target: u32, args: &[u32]) -> u32 {
     // SAFETY: this thread's Ctx; FS32 is restored before the host resumes.
     unsafe {
         let teb = (*c).teb32;
+        last_error_to_guest(teb as u32);
         if os_sys::set_fs32_base(teb as usize).is_err() {
             os_std::process::exit(0xC000_0005u32 as i32);
         }
         let r = fernt_wow64_call32(target, args.as_ptr(), args.len() as u32, c);
         let _ = os_sys::set_fs32_base(0);
+        last_error_from_guest(teb as u32);
         r
     }
 }
@@ -863,6 +891,7 @@ fn setup_thread32() -> Option<u32> {
         poke32(teb + TEB_PROCESS_ID, os_std::process::id().unwrap_or(0) as u32);
         poke32(teb + TEB_THREAD_ID, os_sys::gettid() as u32);
         poke32(teb + TEB_PEB, PEB32);
+        poke32(teb + TEB_LAST_ERROR, 0);
     }
     install_ctx(top as u64, host + THREAD_HOST_STACK as u64, teb as u64);
     THREAD_TEBS32.lock().unwrap().push(teb);
@@ -1074,6 +1103,44 @@ extern "win64" fn CreateProcessAsUserW32(
     r
 }
 
+/// CreateProcessWithTokenW for 32-bit callers: 68-byte STARTUPINFO and
+/// 16-byte PROCESS_INFORMATION.
+#[allow(non_snake_case, clippy::too_many_arguments)]
+extern "win64" fn CreateProcessWithTokenW32(
+    token: u64,
+    logon_flags: u32,
+    app: *const u16,
+    cmd: *mut u16,
+    flags: u32,
+    env: u64,
+    cwd: *const u16,
+    startup: *const u8,
+    info: *mut u32,
+) -> i32 {
+    if startup.is_null() || info.is_null() {
+        return crate::kernel32::fail(crate::error::ERROR_INVALID_PARAMETER, 0);
+    }
+    let Some(si) = startupinfo_to64(startup) else {
+        return crate::kernel32::fail(crate::error::ERROR_INVALID_PARAMETER, 0);
+    };
+    let mut pi = [0u64; 3];
+    let r = crate::tokens::CreateProcessWithTokenW(
+        token,
+        logon_flags,
+        app,
+        cmd,
+        flags,
+        env,
+        cwd,
+        si.as_ptr(),
+        pi.as_mut_ptr(),
+    );
+    if r != 0 {
+        process_information32(&pi, info);
+    }
+    r
+}
+
 /// Writes the x86 PROCESS_INFORMATION (16 bytes: hProcess, hThread,
 /// dwProcessId, dwThreadId) from the host's 24-byte one.
 fn process_information32(pi: &[u64; 3], info: *mut u32) {
@@ -1139,6 +1206,7 @@ fn host_override(symbol: &str) -> Option<u64> {
         "CreateProcessW" => Some(CreateProcessW32 as *const () as u64),
         "CreateProcessA" => Some(CreateProcessA32 as *const () as u64),
         "CreateProcessAsUserW" => Some(CreateProcessAsUserW32 as *const () as u64),
+        "CreateProcessWithTokenW" => Some(CreateProcessWithTokenW32 as *const () as u64),
         "VirtualQueryEx" => Some(layouts::VirtualQueryEx32 as *const () as u64),
         "AddVectoredExceptionHandler" => Some(layouts::AddVectoredExceptionHandler32 as *const () as u64),
         "RemoveVectoredExceptionHandler" => Some(layouts::RemoveVectoredExceptionHandler32 as *const () as u64),
@@ -1155,6 +1223,7 @@ fn host_override(symbol: &str) -> Option<u64> {
         "GetTokenInformation" => Some(crate::tokens::GetTokenInformation32 as *const () as u64),
         // The DATE argument arrives as two 32-bit stack slots, not in XMM0.
         "VariantTimeToSystemTime" => Some(crate::oleaut32::VariantTimeToSystemTime32 as *const () as u64),
+        "DestroyPrivateObjectSecurity" => Some(layouts::DestroyPrivateObjectSecurity32 as *const () as u64),
         "EncodePointer" => Some(layouts::EncodePointer32 as *const () as u64),
         "DecodePointer" => Some(layouts::DecodePointer32 as *const () as u64),
         "InitializeSListHead" => Some(layouts::InitializeSListHead32 as *const () as u64),

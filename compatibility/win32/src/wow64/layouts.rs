@@ -31,6 +31,22 @@ fn cookie32() -> u32 {
     }
 }
 
+/// DestroyPrivateObjectSecurity for a 32-bit caller: the pointer variable
+/// is 4 bytes, so the host's 64-bit read/write would miss it.
+pub(super) extern "win64" fn DestroyPrivateObjectSecurity32(sd: *mut u32) -> i32 {
+    if sd.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: the caller's pointer variable.
+    let p = unsafe { core::ptr::read_unaligned(sd) } as u64;
+    if p != 0 {
+        let _ = crate::kernel32::heap_free(p);
+        // SAFETY: as above.
+        unsafe { core::ptr::write_unaligned(sd, 0) };
+    }
+    1
+}
+
 pub(super) extern "win64" fn EncodePointer32(p: u64) -> u64 {
     let c = cookie32();
     ((p as u32 ^ c).rotate_right(c & 31)) as u64

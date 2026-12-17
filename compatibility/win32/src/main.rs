@@ -97,6 +97,7 @@ mod shlwapi;
 mod sspi;
 mod stall;
 mod synch;
+mod sysdrv;
 mod sysext;
 mod teb;
 mod threadpool;
@@ -231,7 +232,12 @@ fn main() -> i32 {
     }
     // CreateProcessW's working directory for a Windows child.
     let mut env: Vec<(String, String)> = os_std::env::vars().collect();
-    inherit::start_service();
+    let direct_child = env.iter().any(|(k, v)| k == inherit::ENV && v == inherit::DIRECT_CHANNEL);
+    // A restricted child has no named IPC namespace: it serves its handle
+    // table only over the broker channel the parent granted it.
+    if !direct_child {
+        inherit::start_service();
+    }
     let mut direct_channel = false;
     // Inherited handles come first, at their own values (see inherit.rs).
     if let Some(i) = env.iter().position(|(k, _)| k == inherit::ENV) {

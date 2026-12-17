@@ -1,7 +1,8 @@
-//! Fiber local storage, kept per thread: right for code that never
-//! switches fibers, and every fiber of a thread (fibers.rs) sees the
-//! thread's values. Callbacks run when a thread ends (before DLL_THREAD_DETACH), for the exiting thread at
-//! ExitProcess, and for every thread's value when the index is freed.
+//! Fiber local storage, kept per fiber (and per thread for threads that
+//! are not fibers): each fiber of a thread has its own values. Callbacks
+//! run when a fiber is deleted and its thread exits, when a thread ends
+//! (before DLL_THREAD_DETACH), for the exiting thread at ExitProcess, and
+//! for every fiber and thread value when the index is freed.
 #![allow(non_snake_case)]
 use crate::{error::*, kernel32::fail};
 use alloc::{collections::BTreeMap, vec::Vec};
@@ -14,11 +15,15 @@ const FLS_OUT_OF_INDEXES: u32 = u32::MAX;
 struct Fls {
     /// Per index: allocated, and its callback (0: none).
     slots: Vec<Option<u64>>,
-    /// Per thread id: values by index.
-    values: BTreeMap<u64, Vec<u64>>,
+    /// Per fiber (1, address) or thread (0, tid): values by index.
+    values: BTreeMap<(u8, u64), Vec<u64>>,
 }
 
 static FLS: Mutex<Fls> = Mutex::new(Fls { slots: Vec::new(), values: BTreeMap::new() });
+
+fn current_key() -> (u8, u64) {
+    crate::fibers::current_fls_key()
+}
 
 type Callback = extern "win64" fn(u64);
 
@@ -33,7 +38,7 @@ extern "win64" fn FlsAlloc(callback: u64) -> u32 {
         None => return fail(ERROR_NO_MORE_ITEMS, FLS_OUT_OF_INDEXES),
     };
     f.slots[index] = Some(callback);
-    // A reused index starts out NULL in every thread.
+    // A reused index starts out NULL in every fiber and thread.
     for v in f.values.values_mut() {
         if let Some(x) = v.get_mut(index) {
             *x = 0;
@@ -58,7 +63,7 @@ extern "win64" fn FlsGetValue(index: u32) -> u64 {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
     crate::teb::set_last_error(ERROR_SUCCESS);
-    f.values.get(&crate::teb::current_tid()).and_then(|v| v.get(index as usize)).copied().unwrap_or(0)
+    f.values.get(&current_key()).and_then(|v| v.get(index as usize)).copied().unwrap_or(0)
 }
 
 extern "win64" fn FlsSetValue(index: u32, value: u64) -> i32 {
@@ -66,7 +71,8 @@ extern "win64" fn FlsSetValue(index: u32, value: u64) -> i32 {
     if !in_range(index) {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
-    let v = f.values.entry(crate::teb::current_tid()).or_default();
+    let key = current_key();
+    let v = f.values.entry(key).or_default();
     if v.len() <= index as usize {
         v.resize(index as usize + 1, 0);
     }
@@ -100,6 +106,49 @@ extern "win64" fn FlsFree(index: u32) -> i32 {
     1
 }
 
+/// Moves the values of one context key to another (thread <-> fiber).
+pub(crate) fn move_key(from: (u8, u64), to: (u8, u64)) {
+    if from == to {
+        return;
+    }
+    let mut f = FLS.lock().unwrap();
+    if let Some(v) = f.values.remove(&from) {
+        match f.values.get_mut(&to) {
+            Some(existing) => {
+                if existing.len() < v.len() {
+                    existing.resize(v.len(), 0);
+                }
+                for (i, x) in v.into_iter().enumerate() {
+                    if x != 0 {
+                        existing[i] = x;
+                    }
+                }
+            }
+            None => {
+                f.values.insert(to, v);
+            }
+        }
+    }
+}
+
+/// Runs the callbacks for a fiber being deleted.
+pub(crate) fn fiber_exit(fiber: u64) {
+    let key = (1, fiber);
+    let work: Vec<(u64, u64)> = {
+        let mut f = FLS.lock().unwrap();
+        let Some(values) = f.values.remove(&key) else { return };
+        values
+            .iter()
+            .enumerate()
+            .filter(|&(_, &v)| v != 0)
+            .filter_map(|(i, &v)| f.slots.get(i).copied().flatten().filter(|&c| c != 0).map(|c| (c, v)))
+            .collect()
+    };
+    for (callback, value) in work {
+        run(callback, value);
+    }
+}
+
 /// Calls a PFLS_CALLBACK_FUNCTION registered with FlsAlloc: 32-bit code
 /// in a 32-bit program.
 fn run(callback: u64, value: u64) {
@@ -112,11 +161,12 @@ fn run(callback: u64, value: u64) {
     f(value);
 }
 
-/// Runs the calling thread's callbacks and forgets its values.
+/// Runs the calling context's callbacks and forgets its values.
 pub fn thread_exit() {
+    let key = current_key();
     let work: Vec<(u64, u64)> = {
         let mut f = FLS.lock().unwrap();
-        let Some(values) = f.values.remove(&crate::teb::current_tid()) else { return };
+        let Some(values) = f.values.remove(&key) else { return };
         values
             .iter()
             .enumerate()

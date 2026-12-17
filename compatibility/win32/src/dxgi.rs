@@ -8,7 +8,7 @@
 //! IDXGIFactory1, the adapter IDXGIAdapter and IDXGIAdapter1. Methods a
 //! caller cannot use on this stack fail with the matching DXGI error code
 //! instead of pretending success.
-#![allow(non_snake_case)]
+#![allow(non_snake_case, non_upper_case_globals)]
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -44,10 +44,13 @@ const IID_IUNKNOWN: Guid = guid(0, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
 const IID_IDXGIObject: Guid = guid(0xaec22fb8, 0x76f3, 0x4639, [0x9b, 0xe0, 0x28, 0xeb, 0x43, 0xa6, 0x7a, 0x2e]);
 const IID_IDXGIFactory: Guid = guid(0x7b7166ec, 0x21c7, 0x44ae, [0xb2, 0x1a, 0xc9, 0xae, 0x32, 0x1a, 0xe3, 0x69]);
 const IID_IDXGIFactory1: Guid = guid(0x770aae78, 0xf26f, 0x4dba, [0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87]);
+const IID_IDXGIFactory2: Guid = guid(0x50c83a1c, 0xe072, 0x4c48, [0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0]);
 const IID_IDXGIAdapter: Guid = guid(0x2411e7e1, 0x12ac, 0x4ccf, [0xbd, 0x14, 0x97, 0x98, 0xe8, 0x53, 0x4d, 0xc0]);
 const IID_IDXGIAdapter1: Guid = guid(0x29038f61, 0x3839, 0x4626, [0x91, 0xfd, 0x08, 0x68, 0x79, 0x01, 0x1a, 0x05]);
 const IID_IDXGIOutput: Guid = guid(0xae02eedb, 0xc735, 0x4690, [0x8d, 0x52, 0x5a, 0x8d, 0xc2, 0x02, 0x13, 0xaa]);
 const IID_IDXGISwapChain: Guid = guid(0x310d36a0, 0xd2e7, 0x4c0a, [0xaa, 0x04, 0x6a, 0x9d, 0x23, 0xb8, 0x88, 0x6a]);
+const IID_IDXGISwapChain1: Guid = guid(0x790a45f7, 0x0d42, 0x4876, [0x98, 0x3a, 0x0a, 0x55, 0xcf, 0xe6, 0xf4, 0xaa]);
+const IID_IDXGISurface: Guid = guid(0xcafcb56c, 0x6ac3, 0x4889, [0xbf, 0x47, 0x9e, 0x23, 0xbb, 0xd2, 0x60, 0xec]);
 
 /// The adapter this stack reports to programs: a software rasterizer using
 /// Microsoft's Basic Render Driver ids, so applications take their software
@@ -239,7 +242,7 @@ struct Factory {
     associated_window: AtomicU64,
 }
 
-const FACTORY_IIDS: &[Guid] = &[IID_IDXGIObject, IID_IDXGIFactory, IID_IDXGIFactory1];
+const FACTORY_IIDS: &[Guid] = &[IID_IDXGIObject, IID_IDXGIFactory, IID_IDXGIFactory1, IID_IDXGIFactory2];
 
 extern "win64" fn factory_enum_adapters(this: u64, index: u32, out: *mut u64) -> u32 {
     if out.is_null() {
@@ -269,9 +272,124 @@ extern "win64" fn factory_get_window_association(this: u64, out: *mut u64) -> u3
     S_OK
 }
 
-extern "win64" fn factory_create_swap_chain(_this: u64, _device: u64, desc: *const u8, out: *mut u64) -> u32 {
-    create_swap_chain_from_desc(desc, out)
+extern "win64" fn factory_create_swap_chain(_this: u64, device: u64, desc: *const u8, out: *mut u64) -> u32 {
+    create_swap_chain_from_desc_device(device, desc, out)
 }
+
+extern "win64" fn factory_is_windowed_stereo_enabled(_this: u64) -> u32 {
+    0
+}
+
+/// IDXGIFactory2::CreateSwapChainForHwnd.
+extern "win64" fn factory_create_swap_chain_for_hwnd(
+    _this: u64,
+    device: u64,
+    hwnd: u64,
+    desc: *const u8,
+    fullscreen: *const u8,
+    _restrict: u64,
+    out: *mut u64,
+) -> u32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    put(out, 0);
+    if desc.is_null() {
+        return DXGI_ERROR_INVALID_CALL;
+    }
+    if hwnd == 0 || !crate::user32::is_window(hwnd) {
+        return DXGI_ERROR_INVALID_CALL;
+    }
+    // DXGI_SWAP_CHAIN_DESC1 (48 bytes): Width@0 Height@4 Format@8 Stereo@12
+    // SampleDesc@16 BufferUsage@24 BufferCount@28 Scaling@32 SwapEffect@36
+    // AlphaMode@40 Flags@44.
+    let (w, h, format, usage, count, scaling, effect, alpha, flags) = unsafe {
+        (
+            read_u32(desc, 0),
+            read_u32(desc, 4),
+            read_u32(desc, 8),
+            read_u32(desc, 24),
+            read_u32(desc, 28),
+            read_u32(desc, 32),
+            read_u32(desc, 36),
+            read_u32(desc, 40),
+            read_u32(desc, 44),
+        )
+    };
+    let windowed = if fullscreen.is_null() {
+        true
+    } else {
+        // DXGI_SWAP_CHAIN_FULLSCREEN_DESC.Windowed at offset 16.
+        unsafe { read_u32(fullscreen, 16) != 0 }
+    };
+    let sc = build_swap_chain_full(device, hwnd, w, h, format, usage, count, windowed, effect, flags, scaling, alpha);
+    put(out, sc);
+    S_OK
+}
+
+extern "win64" fn factory_create_swap_chain_for_core_window(
+    _this: u64,
+    _device: u64,
+    _window: u64,
+    _desc: *const u8,
+    _restrict: u64,
+    out: *mut u64,
+) -> u32 {
+    if !out.is_null() {
+        put(out, 0);
+    }
+    DXGI_ERROR_UNSUPPORTED
+}
+
+extern "win64" fn factory_create_swap_chain_for_composition(
+    _this: u64,
+    device: u64,
+    desc: *const u8,
+    _restrict: u64,
+    out: *mut u64,
+) -> u32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    put(out, 0);
+    if desc.is_null() {
+        return DXGI_ERROR_INVALID_CALL;
+    }
+    let (w, h, format, usage, count, scaling, effect, alpha, flags) = unsafe {
+        (
+            read_u32(desc, 0),
+            read_u32(desc, 4),
+            read_u32(desc, 8),
+            read_u32(desc, 24),
+            read_u32(desc, 28),
+            read_u32(desc, 32),
+            read_u32(desc, 36),
+            read_u32(desc, 40),
+            read_u32(desc, 44),
+        )
+    };
+    let sc = build_swap_chain_full(device, 0, w, h, format, usage, count, true, effect, flags, scaling, alpha);
+    put(out, sc);
+    S_OK
+}
+
+extern "win64" fn factory_get_shared_resource_adapter_luid(_this: u64, _resource: u64, luid: *mut u8) -> u32 {
+    if !luid.is_null() {
+        // SAFETY: the caller's LUID (8 bytes).
+        unsafe { core::ptr::write_bytes(luid, 0, 8) };
+    }
+    DXGI_ERROR_UNSUPPORTED
+}
+
+extern "win64" fn factory_register_unsupported(_this: u64, _a: u64, _b: u32, _cookie: *mut u32) -> u32 {
+    DXGI_ERROR_UNSUPPORTED
+}
+
+extern "win64" fn factory_register_unsupported2(_this: u64, _a: u64, _cookie: *mut u32) -> u32 {
+    DXGI_ERROR_UNSUPPORTED
+}
+
+extern "win64" fn factory_unregister_stereo(_this: u64, _cookie: u32) {}
 
 extern "win64" fn factory_create_software_adapter(this: u64, _module: u64, out: *mut u64) -> u32 {
     if out.is_null() {
@@ -285,7 +403,7 @@ extern "win64" fn factory_is_current(_this: u64) -> u32 {
     1
 }
 
-static DXGI_FACTORY_VT: Slots<14> = Slots([
+static DXGI_FACTORY_VT: Slots<25> = Slots([
     qi as *const (),
     add_ref as *const (),
     release::<Factory> as *const (),
@@ -300,6 +418,17 @@ static DXGI_FACTORY_VT: Slots<14> = Slots([
     factory_create_software_adapter as *const (),
     factory_enum_adapters as *const (),
     factory_is_current as *const (),
+    factory_is_windowed_stereo_enabled as *const (),
+    factory_create_swap_chain_for_hwnd as *const (),
+    factory_create_swap_chain_for_core_window as *const (),
+    factory_get_shared_resource_adapter_luid as *const (),
+    factory_register_unsupported as *const (),
+    factory_register_unsupported2 as *const (),
+    factory_unregister_stereo as *const (),
+    factory_register_unsupported as *const (),
+    factory_register_unsupported2 as *const (),
+    factory_unregister_stereo as *const (),
+    factory_create_swap_chain_for_composition as *const (),
 ]);
 
 // ---- IDXGIAdapter / IDXGIAdapter1 ---------------------------------------------------------
@@ -529,7 +658,7 @@ static DXGI_OUTPUT_VT: Slots<19> = Slots([
 
 // ---- IDXGISwapChain -----------------------------------------------------------------------
 
-const SWAPCHAIN_IIDS: &[Guid] = &[IID_IDXGIObject, IID_IDXGISwapChain];
+const SWAPCHAIN_IIDS: &[Guid] = &[IID_IDXGIObject, IID_IDXGISwapChain, IID_IDXGISwapChain1];
 
 static NEXT_SWAPCHAIN: AtomicU64 = AtomicU64::new(0x1_0000_0000);
 
@@ -542,6 +671,10 @@ struct SwapState {
     windowed: bool,
     swap_effect: u32,
     flags: u32,
+    scaling: u32,
+    alpha_mode: u32,
+    rotation: u32,
+    background: [f32; 4],
     fullscreen: bool,
     present_count: u32,
 }
@@ -549,16 +682,35 @@ struct SwapState {
 struct SwapChainData {
     fb: u64,
     hwnd: u64,
+    device: u64,
     state: Mutex<SwapState>,
+    surfaces: Mutex<Vec<u64>>,
+}
+
+fn release_com(obj: u64) {
+    if obj != 0 {
+        // SAFETY: a COM object; slot 2 is Release.
+        unsafe {
+            let f: extern "win64" fn(u64) -> u32 = core::mem::transmute(*header(obj).vtbl.add(2));
+            f(obj);
+        }
+    }
 }
 
 impl Drop for SwapChainData {
     fn drop(&mut self) {
+        if let Ok(mut s) = self.surfaces.lock() {
+            for obj in s.drain(..) {
+                release_com(obj);
+            }
+        }
         crate::fernt_dx::dxgi_detach_framebuffer(self.fb);
     }
 }
 
-fn build_swap_chain(
+#[allow(clippy::too_many_arguments)]
+fn build_swap_chain_full(
+    device: u64,
     hwnd: u64,
     width: u32,
     height: u32,
@@ -568,6 +720,8 @@ fn build_swap_chain(
     windowed: bool,
     swap_effect: u32,
     flags: u32,
+    scaling: u32,
+    alpha_mode: u32,
 ) -> u64 {
     let (sw, sh) = display_pixels();
     let w = if width == 0 { sw } else { width.clamp(1, 4096) };
@@ -583,15 +737,29 @@ fn build_swap_chain(
         windowed,
         swap_effect,
         flags,
+        scaling,
+        alpha_mode,
+        rotation: DXGI_MODE_ROTATION_IDENTITY,
+        background: [0.0, 0.0, 0.0, 1.0],
         fullscreen: false,
         present_count: 0,
     };
-    new(&DXGI_SWAPCHAIN_VT, "swapchain", SWAPCHAIN_IIDS, 0, SwapChainData { fb, hwnd, state: Mutex::new(state) })
+    new(
+        &DXGI_SWAPCHAIN_VT,
+        "swapchain",
+        SWAPCHAIN_IIDS,
+        0,
+        SwapChainData { fb, hwnd, device, state: Mutex::new(state), surfaces: Mutex::new(Vec::new()) },
+    )
 }
 
 /// Creates a swap chain from a DXGI_SWAP_CHAIN_DESC. Used by
 /// IDXGIFactory::CreateSwapChain and D3D11CreateDeviceAndSwapChain.
 pub fn create_swap_chain_from_desc(desc: *const u8, out: *mut u64) -> u32 {
+    create_swap_chain_from_desc_device(0, desc, out)
+}
+
+pub(crate) fn create_swap_chain_from_desc_device(device: u64, desc: *const u8, out: *mut u64) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -615,7 +783,77 @@ pub fn create_swap_chain_from_desc(desc: *const u8, out: *mut u64) -> u32 {
             read_u32(desc, 64),
         )
     };
-    put(out, build_swap_chain(hwnd, w, h, format, usage, count, windowed, effect, flags));
+    put(out, build_swap_chain_full(device, hwnd, w, h, format, usage, count, windowed, effect, flags, 0, 0));
+    S_OK
+}
+
+// ---- IDXGISurface (GetBuffer) ---------------------------------------------------------------
+
+struct SurfaceData {
+    width: u32,
+    height: u32,
+    format: u32,
+    fb: u64,
+    pixels: Mutex<Vec<u8>>,
+}
+
+static DXGI_SURFACE_IIDS: [Guid; 2] = [IID_IDXGIObject, IID_IDXGISurface];
+static DXGI_SURFACE_VT: Slots<11> = Slots([
+    qi as *const (),
+    add_ref as *const (),
+    release::<SurfaceData> as *const (),
+    set_private_data as *const (),
+    set_private_data_interface as *const (),
+    get_private_data as *const (),
+    get_parent as *const (),
+    surface_get_device as *const (),
+    surface_get_desc as *const (),
+    surface_map as *const (),
+    surface_unmap as *const (),
+]);
+
+extern "win64" fn surface_get_device(_this: u64, _riid: *const Guid, out: *mut u64) -> u32 {
+    put(out, 0);
+    E_NOINTERFACE
+}
+
+/// DXGI_SURFACE_DESC (20 bytes): width, height, format, sample (1/0).
+extern "win64" fn surface_get_desc(this: u64, out: *mut u8) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    let d = data::<SurfaceData>(this);
+    unsafe {
+        core::ptr::write_bytes(out, 0, 20);
+        core::ptr::write_unaligned(out as *mut u32, d.width);
+        core::ptr::write_unaligned(out.add(4) as *mut u32, d.height);
+        core::ptr::write_unaligned(out.add(8) as *mut u32, d.format);
+        core::ptr::write_unaligned(out.add(12) as *mut u32, 1);
+    }
+    S_OK
+}
+
+/// DXGI_MAPPED_RECT { BYTE *pBits; INT Pitch; }: mapping exposes the
+/// BGRA software pixels directly; Unmap commits them to the framebuffer.
+extern "win64" fn surface_map(this: u64, out: *mut u8) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    let d = data::<SurfaceData>(this);
+    let mut px = d.pixels.lock().unwrap();
+    let p = px.as_mut_ptr();
+    // SAFETY: the caller's DXGI_MAPPED_RECT.
+    unsafe {
+        core::ptr::write_unaligned(out as *mut *mut u8, p);
+        core::ptr::write_unaligned(out.add(8) as *mut i32, (d.width * 4) as i32);
+    }
+    S_OK
+}
+
+extern "win64" fn surface_unmap(this: u64) -> u32 {
+    let d = data::<SurfaceData>(this);
+    let px = d.pixels.lock().unwrap();
+    crate::fernt_dx::dxgi_commit_surface(d.fb, d.width, d.height, &px);
     S_OK
 }
 
@@ -630,12 +868,63 @@ extern "win64" fn sc_present(this: u64, _sync: u32, flags: u32) -> u32 {
     S_OK
 }
 
-extern "win64" fn sc_get_buffer(_this: u64, _index: u32, _riid: *const Guid, out: *mut u64) -> u32 {
+extern "win64" fn sc_get_device(this: u64, riid: *const Guid, out: *mut u64) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
+    let dev = data::<SwapChainData>(this).device;
+    if dev == 0 {
+        put(out, 0);
+        return E_NOINTERFACE;
+    }
+    // SAFETY: the device is a COM object; QueryInterface is slot 0.
+    unsafe {
+        let f: extern "win64" fn(u64, *const Guid, *mut u64) -> u32 = core::mem::transmute(*header(dev).vtbl.add(0));
+        f(dev, riid, out)
+    }
+}
+
+extern "win64" fn sc_get_buffer(this: u64, index: u32, riid: *const Guid, out: *mut u64) -> u32 {
+    if out.is_null() || riid.is_null() {
+        return E_POINTER;
+    }
     put(out, 0);
-    DXGI_ERROR_UNSUPPORTED
+    let d = data::<SwapChainData>(this);
+    let (w, h, format, count) = {
+        let Ok(st) = d.state.lock() else { return E_FAIL };
+        (st.width, st.height, st.format, st.buffer_count)
+    };
+    if index >= count {
+        return DXGI_ERROR_INVALID_CALL;
+    }
+    let supported = unsafe { *riid == IID_IUNKNOWN || *riid == IID_IDXGIObject || *riid == IID_IDXGISurface };
+    if !supported {
+        return E_NOINTERFACE;
+    }
+    let mut surfaces = d.surfaces.lock().unwrap();
+    let idx = index as usize;
+    if surfaces.len() <= idx {
+        surfaces.resize(idx + 1, 0);
+    }
+    if surfaces[idx] == 0 {
+        let obj = new(
+            &DXGI_SURFACE_VT,
+            "surface",
+            &DXGI_SURFACE_IIDS,
+            0,
+            SurfaceData {
+                width: w,
+                height: h,
+                format,
+                fb: d.fb,
+                pixels: Mutex::new(alloc::vec![0u8; (w * h * 4) as usize]),
+            },
+        );
+        surfaces[idx] = obj;
+    }
+    add_ref(surfaces[idx]);
+    put(out, surfaces[idx]);
+    S_OK
 }
 
 extern "win64" fn sc_set_fullscreen_state(this: u64, fullscreen: i32, _target: u64) -> u32 {
@@ -662,6 +951,7 @@ extern "win64" fn sc_get_desc(this: u64, desc: *mut u8) -> u32 {
     let Ok(st) = d.state.lock() else { return E_FAIL };
     let (w, h, format, usage, count, windowed, effect, flags) =
         (st.width, st.height, st.format, st.usage, st.buffer_count, st.windowed, st.swap_effect, st.flags);
+    let _ = (st.scaling, st.alpha_mode);
     drop(st);
     unsafe {
         core::ptr::write_bytes(desc, 0, 72);
@@ -703,6 +993,12 @@ extern "win64" fn sc_resize_buffers(
     }
     st.flags = flags;
     drop(st);
+    if let Ok(mut surfaces) = d.surfaces.lock() {
+        for obj in surfaces.drain(..) {
+            release_com(obj);
+        }
+        surfaces.clear();
+    }
     crate::fernt_dx::dxgi_resize_framebuffer(d.fb, w, h);
     S_OK
 }
@@ -757,7 +1053,128 @@ extern "win64" fn sc_get_last_present_count(this: u64, out: *mut u32) -> u32 {
     S_OK
 }
 
-static DXGI_SWAPCHAIN_VT: Slots<17> = Slots([
+/// DXGI_SWAP_CHAIN_DESC1 (48 bytes).
+extern "win64" fn sc_get_desc1(this: u64, out: *mut u8) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    let d = data::<SwapChainData>(this);
+    let Ok(st) = d.state.lock() else { return E_FAIL };
+    let (w, h, format, usage, count, scaling, effect, alpha, flags) = (
+        st.width,
+        st.height,
+        st.format,
+        st.usage,
+        st.buffer_count,
+        st.scaling,
+        st.swap_effect,
+        st.alpha_mode,
+        st.flags,
+    );
+    drop(st);
+    unsafe {
+        core::ptr::write_bytes(out, 0, 48);
+        core::ptr::write_unaligned(out as *mut u32, w);
+        core::ptr::write_unaligned(out.add(4) as *mut u32, h);
+        core::ptr::write_unaligned(out.add(8) as *mut u32, format);
+        core::ptr::write_unaligned(out.add(16) as *mut u32, 1); // SampleDesc.Count
+        core::ptr::write_unaligned(out.add(24) as *mut u32, usage);
+        core::ptr::write_unaligned(out.add(28) as *mut u32, count);
+        core::ptr::write_unaligned(out.add(32) as *mut u32, scaling);
+        core::ptr::write_unaligned(out.add(36) as *mut u32, effect);
+        core::ptr::write_unaligned(out.add(40) as *mut u32, alpha);
+        core::ptr::write_unaligned(out.add(44) as *mut u32, flags);
+    }
+    S_OK
+}
+
+/// DXGI_SWAP_CHAIN_FULLSCREEN_DESC (20 bytes): 60/1 Hz, progressive.
+extern "win64" fn sc_get_fullscreen_desc(this: u64, out: *mut u8) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    let windowed = data::<SwapChainData>(this).state.lock().map(|st| st.windowed).unwrap_or(true);
+    unsafe {
+        core::ptr::write_bytes(out, 0, 20);
+        core::ptr::write_unaligned(out as *mut u32, 60);
+        core::ptr::write_unaligned(out.add(4) as *mut u32, 1);
+        core::ptr::write_unaligned(out.add(8) as *mut u32, DXGI_MODE_SCANLINE_ORDER_PROGRESSIVE);
+        core::ptr::write_unaligned(out.add(12) as *mut u32, 0);
+        core::ptr::write_unaligned(out.add(16) as *mut u32, u32::from(windowed));
+    }
+    S_OK
+}
+
+extern "win64" fn sc_get_hwnd(this: u64, out: *mut u64) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    put(out, data::<SwapChainData>(this).hwnd);
+    S_OK
+}
+
+extern "win64" fn sc_get_core_window(_this: u64, _riid: *const Guid, out: *mut u64) -> u32 {
+    put(out, 0);
+    E_NOINTERFACE
+}
+
+extern "win64" fn sc_present1(this: u64, sync: u32, flags: u32, _params: *const u8) -> u32 {
+    sc_present(this, sync, flags)
+}
+
+extern "win64" fn sc_is_temp_mono(_this: u64) -> u32 {
+    0
+}
+
+extern "win64" fn sc_get_restrict(_this: u64, out: *mut u64) -> u32 {
+    put(out, 0);
+    E_NOINTERFACE
+}
+
+extern "win64" fn sc_set_background(this: u64, color: *const f32) -> u32 {
+    if color.is_null() {
+        return E_INVALIDARG;
+    }
+    let c = unsafe { [*color, *color.add(1), *color.add(2), *color.add(3)] };
+    if let Ok(mut st) = data::<SwapChainData>(this).state.lock() {
+        st.background = c;
+    }
+    S_OK
+}
+
+extern "win64" fn sc_get_background(this: u64, out: *mut f32) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    let c = data::<SwapChainData>(this).state.lock().map(|st| st.background).unwrap_or([0.0; 4]);
+    // SAFETY: the caller's DXGI_RGBA.
+    unsafe {
+        for (i, v) in c.iter().enumerate() {
+            *out.add(i) = *v;
+        }
+    }
+    S_OK
+}
+
+extern "win64" fn sc_set_rotation(this: u64, rotation: u32) -> u32 {
+    if rotation > 4 {
+        return E_INVALIDARG;
+    }
+    if let Ok(mut st) = data::<SwapChainData>(this).state.lock() {
+        st.rotation = rotation;
+    }
+    S_OK
+}
+
+extern "win64" fn sc_get_rotation(this: u64, out: *mut u32) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    put(out, data::<SwapChainData>(this).state.lock().map(|st| st.rotation).unwrap_or(DXGI_MODE_ROTATION_IDENTITY));
+    S_OK
+}
+
+static DXGI_SWAPCHAIN_VT: Slots<29> = Slots([
     qi as *const (),
     add_ref as *const (),
     release::<SwapChainData> as *const (),
@@ -765,6 +1182,7 @@ static DXGI_SWAPCHAIN_VT: Slots<17> = Slots([
     set_private_data_interface as *const (),
     get_private_data as *const (),
     get_parent as *const (),
+    sc_get_device as *const (),
     sc_present as *const (),
     sc_get_buffer as *const (),
     sc_set_fullscreen_state as *const (),
@@ -775,6 +1193,17 @@ static DXGI_SWAPCHAIN_VT: Slots<17> = Slots([
     sc_get_containing_output as *const (),
     sc_get_frame_statistics as *const (),
     sc_get_last_present_count as *const (),
+    sc_get_desc1 as *const (),
+    sc_get_fullscreen_desc as *const (),
+    sc_get_hwnd as *const (),
+    sc_get_core_window as *const (),
+    sc_present1 as *const (),
+    sc_is_temp_mono as *const (),
+    sc_get_restrict as *const (),
+    sc_set_background as *const (),
+    sc_get_background as *const (),
+    sc_set_rotation as *const (),
+    sc_get_rotation as *const (),
 ]);
 
 // ---- factory creation ---------------------------------------------------------------------
@@ -787,7 +1216,7 @@ pub fn create_factory1(riid: *const Guid, out: *mut u64) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
-    let wanted = [IID_IUNKNOWN, IID_IDXGIObject, IID_IDXGIFactory, IID_IDXGIFactory1];
+    let wanted = [IID_IUNKNOWN, IID_IDXGIObject, IID_IDXGIFactory, IID_IDXGIFactory1, IID_IDXGIFactory2];
     let supported = !riid.is_null() && wanted.contains(unsafe { &*riid });
     if !supported {
         put(out, 0);
@@ -797,6 +1226,78 @@ pub fn create_factory1(riid: *const Guid, out: *mut u64) -> u32 {
     S_OK
 }
 
-pub fn create_factory2(_flags: u32, riid: *const Guid, out: *mut u64) -> u32 {
+pub fn create_factory2(flags: u32, riid: *const Guid, out: *mut u64) -> u32 {
+    // DXGI_CREATE_FACTORY_DEBUG is the only defined flag.
+    if flags & !1 != 0 {
+        put(out, 0);
+        return E_INVALIDARG;
+    }
     create_factory1(riid, out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn factory2_creates_swapchain_and_surface() {
+        let mut f = 0u64;
+        assert_eq!(create_factory2(0, &IID_IDXGIFactory2, &mut f), S_OK);
+        assert_ne!(f, 0);
+        let mut bad = 0u64;
+        assert_eq!(create_factory2(2, &IID_IDXGIFactory2, &mut bad), E_INVALIDARG);
+        assert_eq!(bad, 0);
+
+        let mut desc = [0u8; 48];
+        desc[0..4].copy_from_slice(&64u32.to_le_bytes()); // Width
+        desc[4..8].copy_from_slice(&32u32.to_le_bytes()); // Height
+        desc[8..12].copy_from_slice(&DXGI_FORMAT_B8G8R8A8_UNORM.to_le_bytes());
+        desc[24..28].copy_from_slice(&DXGI_USAGE_RENDER_TARGET_OUTPUT.to_le_bytes());
+        desc[28..32].copy_from_slice(&2u32.to_le_bytes());
+        let mut sc = 0u64;
+        assert_eq!(factory_create_swap_chain_for_hwnd(f, 0, 77, desc.as_ptr(), core::ptr::null(), 0, &mut sc), S_OK);
+        assert_ne!(sc, 0);
+        let mut hwnd = 0u64;
+        assert_eq!(sc_get_hwnd(sc, &mut hwnd), S_OK);
+        assert_eq!(hwnd, 77);
+
+        let mut d1 = [0u8; 48];
+        assert_eq!(sc_get_desc1(sc, d1.as_mut_ptr()), S_OK);
+        assert_eq!(u32::from_le_bytes(d1[0..4].try_into().unwrap()), 64);
+        assert_eq!(u32::from_le_bytes(d1[4..8].try_into().unwrap()), 32);
+        assert_eq!(u32::from_le_bytes(d1[8..12].try_into().unwrap()), DXGI_FORMAT_B8G8R8A8_UNORM);
+        assert_eq!(u32::from_le_bytes(d1[28..32].try_into().unwrap()), 2);
+
+        let mut fs = [0u8; 20];
+        assert_eq!(sc_get_fullscreen_desc(sc, fs.as_mut_ptr()), S_OK);
+        assert_eq!(u32::from_le_bytes(fs[16..20].try_into().unwrap()), 1); // windowed
+        let mut rot = 0u32;
+        assert_eq!(sc_get_rotation(sc, &mut rot), S_OK);
+        assert_eq!(rot, DXGI_MODE_ROTATION_IDENTITY);
+        assert_eq!(sc_set_rotation(sc, 2), S_OK);
+        assert_eq!(sc_get_rotation(sc, &mut rot), S_OK);
+        assert_eq!(rot, 2);
+        let bg = [0.25f32, 0.5, 0.75, 1.0];
+        assert_eq!(sc_set_background(sc, bg.as_ptr()), S_OK);
+        let mut out_bg = [0f32; 4];
+        assert_eq!(sc_get_background(sc, out_bg.as_mut_ptr()), S_OK);
+        assert_eq!(out_bg, bg);
+
+        let mut surf = 0u64;
+        assert_eq!(sc_get_buffer(sc, 0, &IID_IDXGISurface, &mut surf), S_OK);
+        assert_ne!(surf, 0);
+        let mut bad_surf = 1u64;
+        assert_eq!(sc_get_buffer(sc, 2, &IID_IDXGISurface, &mut bad_surf), DXGI_ERROR_INVALID_CALL);
+        assert_eq!(bad_surf, 0);
+        let mut sd = [0u8; 20];
+        assert_eq!(surface_get_desc(surf, sd.as_mut_ptr()), S_OK);
+        assert_eq!(u32::from_le_bytes(sd[0..4].try_into().unwrap()), 64);
+        assert_eq!(u32::from_le_bytes(sd[4..8].try_into().unwrap()), 32);
+        let mut mapped = [0u8; 16];
+        assert_eq!(surface_map(surf, mapped.as_mut_ptr()), S_OK);
+        assert_eq!(surface_unmap(surf), S_OK);
+        release_com(surf);
+        release_com(sc);
+        release_com(f);
+    }
 }

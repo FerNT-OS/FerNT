@@ -22,6 +22,14 @@ struct Input<C: Ch> {
 }
 
 impl<C: Ch> Input<C> {
+    fn unget_source(f: *mut File, c: u32) {
+        if C::WIDE {
+            stdio::ungetwc(c as u16, f);
+        } else {
+            stdio::ungetc(c as i32, f);
+        }
+    }
+
     fn peek(&mut self) -> Option<u32> {
         if !self.loaded {
             self.look = match self.source {
@@ -65,11 +73,7 @@ impl<C: Ch> Drop for Input<C> {
         if let Source::Stream(f) = self.source {
             if self.loaded {
                 if let Some(c) = self.look {
-                    if C::WIDE {
-                        stdio::ungetwc(c as u16, f);
-                    } else {
-                        stdio::ungetc(c as i32, f);
-                    }
+                    Self::unget_source(f, c);
                 }
             }
         }
@@ -653,6 +657,82 @@ extern "win64" fn swscanf() {
 /// The same for a 32-bit caller: arguments in four-byte slots.
 pub(crate) fn legacy_swscanf32(s: u32, f: u32, a: *const u32) -> i32 {
     text32(LEGACY_WIDE, s as *const u16, usize::MAX, f as *const u16, a)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vsscanf(input: &[u8], fmt: &[u8], args: &[u64]) -> i32 {
+        __stdio_common_vsscanf(0, input.as_ptr(), usize::MAX, fmt.as_ptr(), 0, args.as_ptr())
+    }
+
+    fn vsscanf_s(input: &[u8], fmt: &[u8], args: &[u64]) -> i32 {
+        __stdio_common_vsscanf(1, input.as_ptr(), usize::MAX, fmt.as_ptr(), 0, args.as_ptr())
+    }
+
+    #[test]
+    fn integer_and_float_scan() {
+        let mut i = 0i32;
+        let mut j = 0i32;
+        let mut u = 0u32;
+        let mut n = 0i32;
+        let args = [
+            &mut i as *mut i32 as u64,
+            &mut j as *mut i32 as u64,
+            &mut u as *mut u32 as u64,
+            &mut n as *mut i32 as u64,
+        ];
+        let r = vsscanf(b" -42 0x2a 075 rest\0", b"%d %i %o%n\0", &args);
+        assert_eq!((r, i, j, u, n), (3, -42, 42, 61, 13));
+
+        let mut d = 99.0f64;
+        let args = [&mut d as *mut f64 as u64];
+        let r = vsscanf(b"1e+\0", b"%lf\0", &args);
+        assert_eq!((r, d), (-1, 99.0));
+        let r = vsscanf(b"1e+!\0", b"%lf\0", &args);
+        assert_eq!((r, d), (0, 99.0));
+        let r = vsscanf(b"-0x1.8p+2\0", b"%lf\0", &args);
+        assert_eq!((r, d), (1, -6.0));
+    }
+
+    #[test]
+    fn secure_strings_and_scansets() {
+        let mut s = [b'X'; 8];
+        let mut i = 0i32;
+        let cap: u64 = 4;
+        let args = [s.as_mut_ptr() as u64, cap, &mut i as *mut i32 as u64];
+        let r = vsscanf_s(b"hello 7\0", b"%s%d\0", &args);
+        assert_eq!(r, 0);
+        assert_eq!(s[0], 0);
+        let mut s2 = [b'X'; 8];
+        let cap2: u64 = 6;
+        let args = [s2.as_mut_ptr() as u64, cap2, &mut i as *mut i32 as u64];
+        let r = vsscanf_s(b"hello 7\0", b"%5s%d\0", &args);
+        assert_eq!(r, 2);
+        assert_eq!(&s2[..6], b"hello\0");
+        assert_eq!(i, 7);
+
+        let mut out = [0u8; 8];
+        let cap_out: u64 = 8;
+        let args = [out.as_mut_ptr() as u64, cap_out];
+        let r = vsscanf_s(b"]aa,rest\0", b"%[]a]%*c\0", &args);
+        assert_eq!(r, 1);
+        assert_eq!(&out[..4], b"]aa\0");
+    }
+
+    #[test]
+    fn utf8_wide_scan() {
+        let p = ptd();
+        p.own_locale = true;
+        p.locale = locale::Locale::C_UTF8;
+        let mut w = [0u16; 4];
+        let mut n = 0i32;
+        let args = [w.as_mut_ptr() as u64, &mut n as *mut i32 as u64];
+        let r = vsscanf(b"\xc5\xbc!\0", b"%1ls%n\0", &args);
+        assert_eq!((r, w[0], w[1], n), (1, 0x017C, 0, 2));
+        p.locale = locale::Locale::C;
+    }
 }
 
 pub fn exports() -> Vec<(&'static str, u64)> {

@@ -1,7 +1,8 @@
 //! Vectored hardware exception callbacks over real resumable FerNT faults.
-//! CONTEXT carries actual integer/control/x87/SSE state. Frame-based SEH,
-//! debugger dispatch, nested hardware exceptions and AVX state are not yet
-//! implemented; unhandled faults terminate rather than reporting success.
+//! CONTEXT carries actual integer/control/x87/SSE state; frame-based SEH
+//! dispatch and unwinding live in seh.rs. Debugger dispatch, nested hardware
+//! exceptions and AVX state are not yet implemented; unhandled faults
+//! terminate rather than reporting success.
 #![allow(non_snake_case)]
 use crate::{error::*, kernel32::fail};
 use alloc::{collections::BTreeMap, vec::Vec};
@@ -756,11 +757,16 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         RemoveVectoredContinueHandler
     ]
 }
+extern "win64" fn RtlSetUnhandledExceptionFilter(filter: u64) -> u64 {
+    set_filter(filter)
+}
+
 pub fn native_exports() -> Vec<(&'static str, u64)> {
     alloc::vec![
         ("RtlAddVectoredExceptionHandler", AddVectoredExceptionHandler as *const () as u64),
         ("RtlRemoveVectoredExceptionHandler", RemoveVectoredExceptionHandler as *const () as u64),
         ("RtlAddVectoredContinueHandler", AddVectoredContinueHandler as *const () as u64),
-        ("RtlRemoveVectoredContinueHandler", RemoveVectoredContinueHandler as *const () as u64)
+        ("RtlRemoveVectoredContinueHandler", RemoveVectoredContinueHandler as *const () as u64),
+        ("RtlSetUnhandledExceptionFilter", RtlSetUnhandledExceptionFilter as *const () as u64)
     ]
 }

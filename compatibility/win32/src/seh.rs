@@ -394,6 +394,48 @@ fernt_RtlUnwindEx:
     mov [rsp+32], rax
     call fernt_unwind_ex
     ud2
+
+.global fernt_RtlUnwind
+fernt_RtlUnwind:
+    sub rsp, 1288
+    mov [rsp+48+0x90], rbx
+    mov [rsp+48+0xa0], rbp
+    mov [rsp+48+0xa8], rsi
+    mov [rsp+48+0xb0], rdi
+    mov [rsp+48+0xd8], r12
+    mov [rsp+48+0xe0], r13
+    mov [rsp+48+0xe8], r14
+    mov [rsp+48+0xf0], r15
+    fxsave64 [rsp+48+0x100]
+    stmxcsr [rsp+48+0x34]
+    pushfq
+    pop rax
+    mov [rsp+48+0x44], eax
+    mov dword ptr [rsp+48+0x30], 0x10000b
+    lea rax, [rsp+1296]
+    mov [rsp+48+0x98], rax
+    mov rax, [rsp+1288]
+    mov [rsp+48+0xf8], rax
+    lea rax, [rsp+48]
+    mov [rsp+32], rax
+    call fernt_unwind_ex
+    ud2
+
+.global fernt_RtlRaiseException
+fernt_RtlRaiseException:
+    mov r10, rcx
+    mov ecx, [r10]
+    mov edx, [r10+4]
+    mov r8d, [r10+24]
+    lea r9, [r10+32]
+    jmp fernt_windows_raise_entry
+
+.global fernt_RtlRaiseStatus
+fernt_RtlRaiseStatus:
+    xor edx, edx
+    xor r8d, r8d
+    xor r9d, r9d
+    jmp fernt_windows_raise_entry
 "#
 );
 
@@ -407,6 +449,12 @@ extern "win64" {
     fn fernt_restore_context(ctx: *const Context) -> !;
     #[link_name = "fernt_RtlUnwindEx"]
     fn RtlUnwindEx(frame: u64, ip: u64, record: *mut Record, retval: u64, original: u64, history: u64);
+    #[link_name = "fernt_RtlUnwind"]
+    fn RtlUnwind(frame: u64, ip: u64, record: *mut Record, retval: u64);
+    #[link_name = "fernt_RtlRaiseException"]
+    fn RtlRaiseException(record: *mut Record) -> !;
+    #[link_name = "fernt_RtlRaiseStatus"]
+    fn RtlRaiseStatus(status: u32) -> !;
 }
 
 static REGISTERED: Mutex<bool> = Mutex::new(false);
@@ -481,6 +529,15 @@ extern "win64" fn fernt_unwind_ex(
     unwind_to(target_frame, target_ip, record, retval, start)
 }
 
+pub(crate) extern "win64" fn NtContinue(ctx: *const Context, _alert: u8) -> u32 {
+    if ctx.is_null() {
+        return 0xC000_000D; // STATUS_INVALID_PARAMETER
+    }
+    // SAFETY: the caller's CONTEXT.
+    let c = unsafe { *ctx };
+    restore_raw(c)
+}
+
 pub(crate) extern "win64" fn RtlRestoreContext(ctx: *const Context, record: *const Record) -> ! {
     // SAFETY: the caller's CONTEXT and optional EXCEPTION_RECORD.
     let c = unsafe { *ctx };
@@ -543,13 +600,19 @@ extern "win64" fn __C_specific_handler(rec: *mut Record, frame: u64, ctx: *mut C
 pub fn ntdll_exports() -> alloc::vec::Vec<(&'static str, u64)> {
     let mut e = exports();
     e.push(("__C_specific_handler", __C_specific_handler as *const () as u64));
+    e.push(("NtContinue", NtContinue as *const () as u64));
+    e.push(("ZwContinue", NtContinue as *const () as u64));
+    e.push(("NtRaiseException", RtlRaiseException as *const () as u64));
+    e.push(("ZwRaiseException", RtlRaiseException as *const () as u64));
     e
 }
 
 pub fn exports() -> alloc::vec::Vec<(&'static str, u64)> {
     alloc::vec![
         ("RtlUnwindEx", RtlUnwindEx as *const () as u64),
-        ("RtlUnwind", RtlUnwindEx as *const () as u64),
+        ("RtlUnwind", RtlUnwind as *const () as u64),
+        ("RtlRaiseException", RtlRaiseException as *const () as u64),
+        ("RtlRaiseStatus", RtlRaiseStatus as *const () as u64),
         ("RtlRestoreContext", RtlRestoreContext as *const () as u64),
     ]
 }

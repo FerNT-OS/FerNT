@@ -12,7 +12,7 @@
 use crate::{
     error::*,
     kernel32::{self, fail},
-    path,
+    path, teb,
 };
 use alloc::{collections::BTreeMap, string::String, sync::Arc, vec::Vec};
 use os_std::sync::Mutex;
@@ -36,6 +36,7 @@ const ERROR_MORE_DATA: u32 = 234;
 const CRYPT_E_ASN1_BADTAG: u32 = 0x8009_310b;
 const CRYPT_E_MSG_ERROR: u32 = 0x8009_1001;
 const CRYPT_E_NO_MATCH: u32 = 0x8009_2009;
+const CRYPT_E_EXISTS: u32 = 0x8009_2005;
 const CRYPT_E_NOT_FOUND: u32 = 0x8009_2004;
 const CRYPT_E_INVALID_MSG_TYPE: u32 = 0x8009_1004;
 const CRYPT_E_STREAM_MSG_NOT_READY: u32 = 0x8009_1010;
@@ -274,6 +275,24 @@ fn directory_string(t: Tlv<'_>) -> String {
     }
 }
 
+/// A userPrincipalName otherName (1.3.6.1.4.1.311.20.2.3) in SAN.
+fn upn_name(c: &Cert) -> Option<String> {
+    let ext = c.extensions.iter().find(|e| e.0 == OID_SAN)?;
+    let (seq, _) = tlv(&ext.2).ok()?;
+    for item in items(seq.body).ok()? {
+        if item.tag != 0xa0 {
+            continue;
+        }
+        let f = items(item.body).ok()?;
+        if f.len() < 2 || f[0].tag != OID || oid_string(f[0].body) != "1.3.6.1.4.1.311.20.2.3" {
+            continue;
+        }
+        let (s, _) = tlv(f[1].body).ok()?;
+        return Some(directory_string(s));
+    }
+    None
+}
+
 const OID_CN: &str = "2.5.4.3";
 const OID_O: &str = "2.5.4.10";
 const OID_OU: &str = "2.5.4.11";
@@ -322,6 +341,8 @@ struct Signer {
     version: u32,
     issuer: Vec<u8>,
     serial: Vec<u8>,
+    /// SubjectKeyIdentifier form of the signer identifier, when used.
+    subject_key_id: Option<Vec<u8>>,
     digest: Alg,
     encryption: Alg,
     signature: Vec<u8>,
@@ -389,11 +410,19 @@ fn parse_signed(der: &[u8]) -> Result<Signed, u32> {
     for si in items(signer_set.ok_or(ASN1)?.body)? {
         let f = items(expect(si, SEQ)?.body)?;
         let version = expect(*f.first().ok_or(ASN1)?, INT)?.body.last().copied().unwrap_or(0) as u32;
-        // Signers named by subjectKeyIdentifier ([0]) are not supported.
-        let sid = expect(*f.get(1).ok_or(ASN1)?, SEQ).map_err(|_| ERROR_NOT_SUPPORTED)?;
-        let ias = items(sid.body)?;
-        let issuer = expect(*ias.first().ok_or(ASN1)?, SEQ)?.raw.to_vec();
-        let serial = expect(*ias.get(1).ok_or(ASN1)?, INT)?.body.to_vec();
+        let sid = *f.get(1).ok_or(ASN1)?;
+        let (issuer, serial, subject_key_id) = if sid.tag == SEQ {
+            let ias = items(sid.body)?;
+            (
+                expect(*ias.first().ok_or(ASN1)?, SEQ)?.raw.to_vec(),
+                expect(*ias.get(1).ok_or(ASN1)?, INT)?.body.to_vec(),
+                None,
+            )
+        } else if sid.tag == 0x80 {
+            (Vec::new(), Vec::new(), Some(sid.body.to_vec()))
+        } else {
+            return bad();
+        };
         let digest = alg(*f.get(2).ok_or(ASN1)?)?;
         let mut k = 3;
         let mut auth = Vec::new();
@@ -407,7 +436,7 @@ fn parse_signed(der: &[u8]) -> Result<Signed, u32> {
             Some(t) if t.tag == 0xa1 => attributes(*t)?,
             _ => Vec::new(),
         };
-        signers.push(Signer { version, issuer, serial, digest, encryption, signature, auth, unauth });
+        signers.push(Signer { version, issuer, serial, subject_key_id, digest, encryption, signature, auth, unauth });
     }
     Ok(Signed { content_type, content, certs, signers })
 }
@@ -641,6 +670,13 @@ fn context_der(ctx: u64) -> Option<Vec<u8>> {
 
 // ---- the API ---------------------------------------------------------------------------------
 
+const CERT_STORE_ADD_NEW: u32 = 1;
+const CERT_STORE_ADD_USE_EXISTING: u32 = 2;
+const CERT_STORE_ADD_REPLACE_EXISTING: u32 = 3;
+const CERT_STORE_ADD_REPLACE_EXISTING_INHERIT_PROPERTIES: u32 = 5;
+const CERT_STORE_ADD_NEWER: u32 = 6;
+const CERT_STORE_ADD_NEWER_INHERIT_PROPERTIES: u32 = 7;
+
 const CERT_QUERY_OBJECT_FILE: u32 = 1;
 const CERT_QUERY_OBJECT_BLOB: u32 = 2;
 const CERT_QUERY_CONTENT_CERT: u32 = 1;
@@ -690,23 +726,44 @@ extern "win64" fn CryptQueryObject(
         }
         _ => return fail(ERROR_NOT_SUPPORTED, 0),
     };
-    if format_flags & (1 << CERT_QUERY_FORMAT_BINARY) == 0 {
-        return fail(CRYPT_E_NO_MATCH, 0); // Base64 forms are not supported
+    // Candidate encodings: the bytes themselves, or the text encoding the
+    // caller allows decoded from ASCII.
+    let mut candidates: Vec<(Vec<u8>, u32)> = Vec::new();
+    if format_flags & 2 != 0 {
+        candidates.push((data.clone(), CERT_QUERY_FORMAT_BINARY));
     }
-    // (content type, the PKCS#7 bytes or a certificate)
-    let mut found: Option<(u32, Vec<u8>)> = None;
-    if content_flags & (1 << CERT_QUERY_CONTENT_PKCS7_SIGNED_EMBED) != 0 {
-        if let Ok(sig) = embedded_signature(&data) {
-            found = Some((CERT_QUERY_CONTENT_PKCS7_SIGNED_EMBED, sig));
+    if format_flags & 4 != 0 {
+        if let Some(d) = encode::decode_ascii_encoded(&data, 2) {
+            candidates.push((d, 2));
         }
     }
-    if found.is_none() && content_flags & (1 << CERT_QUERY_CONTENT_PKCS7_SIGNED) != 0 && parse_signed(&data).is_ok() {
-        found = Some((CERT_QUERY_CONTENT_PKCS7_SIGNED, data.clone()));
+    if format_flags & 8 != 0 {
+        if let Some(d) = encode::decode_ascii_encoded(&data, 3) {
+            candidates.push((d, 3));
+        }
     }
-    if found.is_none() && content_flags & (1 << CERT_QUERY_CONTENT_CERT) != 0 && parse_cert(&data).is_ok() {
-        found = Some((CERT_QUERY_CONTENT_CERT, data.clone()));
+    if candidates.is_empty() {
+        return fail(CRYPT_E_NO_MATCH, 0);
     }
-    let Some((ctype, bytes)) = found else { return fail(CRYPT_E_NO_MATCH, 0) };
+    // (content type, the PKCS#7 bytes or a certificate, the format found)
+    let mut found: Option<(u32, Vec<u8>, u32)> = None;
+    'outer: for (candidate, fmt) in &candidates {
+        if content_flags & (1 << CERT_QUERY_CONTENT_PKCS7_SIGNED_EMBED) != 0 {
+            if let Ok(sig) = embedded_signature(candidate) {
+                found = Some((CERT_QUERY_CONTENT_PKCS7_SIGNED_EMBED, sig, *fmt));
+                break 'outer;
+            }
+        }
+        if content_flags & (1 << CERT_QUERY_CONTENT_PKCS7_SIGNED) != 0 && parse_signed(candidate).is_ok() {
+            found = Some((CERT_QUERY_CONTENT_PKCS7_SIGNED, candidate.clone(), *fmt));
+            break 'outer;
+        }
+        if content_flags & (1 << CERT_QUERY_CONTENT_CERT) != 0 && parse_cert(candidate).is_ok() {
+            found = Some((CERT_QUERY_CONTENT_CERT, candidate.clone(), *fmt));
+            break 'outer;
+        }
+    }
+    let Some((ctype, bytes, found_format)) = found else { return fail(CRYPT_E_NO_MATCH, 0) };
     // SAFETY: the caller's optional out pointers.
     unsafe {
         if !encoding.is_null() {
@@ -716,7 +773,7 @@ extern "win64" fn CryptQueryObject(
             *content_type = ctype;
         }
         if !format.is_null() {
-            *format = CERT_QUERY_FORMAT_BINARY;
+            *format = found_format;
         }
         if ctype == CERT_QUERY_CONTENT_CERT {
             let s = new_store(alloc::vec![bytes.clone()]);
@@ -899,12 +956,26 @@ extern "win64" fn CryptMsgGetParam(msg: u64, param: u32, index: u32, out: *mut u
                 Ok(v) => v,
                 Err(e) => return fail(e, 0),
             };
-            // A CERT_INFO with only the issuer and serial number set.
-            let mut b = Block::new(208);
+            // A CERT_INFO with only the issuer and serial number set. A
+            // subjectKeyIdentifier signer is resolved through the message's
+            // certificates.
             let mut serial = si.serial.clone();
+            let mut issuer = si.issuer.clone();
+            if issuer.is_empty() {
+                if let Some(ski) = &si.subject_key_id {
+                    if let Some(der) = s.certs.iter().find(|d| encode::computed_prop(d, 20).is_some_and(|k| &k == ski))
+                    {
+                        if let Ok(c) = parse_cert(der) {
+                            serial = c.serial;
+                            issuer = c.issuer;
+                        }
+                    }
+                }
+            }
+            let mut b = Block::new(208);
             serial.reverse();
             b.blob(8, &serial);
-            b.blob(48, &si.issuer);
+            b.blob(48, &issuer);
             b
         }
         _ => return fail(CRYPT_E_INVALID_MSG_TYPE, 0),
@@ -1003,10 +1074,18 @@ extern "win64" fn CertDuplicateCertificateContext(ctx: u64) -> u64 {
 }
 
 const CERT_FIND_ANY: u32 = 0;
+const CERT_FIND_HASH: u32 = 0x1_0000;
 const CERT_FIND_ISSUER_NAME: u32 = 0x2_0004;
 const CERT_FIND_SUBJECT_NAME: u32 = 0x2_0007;
+const CERT_FIND_MD5_HASH: u32 = 0x4_0000;
+const CERT_FIND_PUBLIC_KEY: u32 = 0x6_0000;
+const CERT_FIND_ISSUER_STR_A: u32 = 0x7_0004;
+const CERT_FIND_SUBJECT_STR_A: u32 = 0x7_0007;
+const CERT_FIND_ISSUER_STR_W: u32 = 0x8_0004;
+const CERT_FIND_SUBJECT_STR_W: u32 = 0x8_0007;
 const CERT_FIND_SUBJECT_CERT: u32 = 0xb_0000;
 const CERT_FIND_EXISTING: u32 = 0xd_0000;
+const CERT_FIND_KEY_IDENTIFIER: u32 = 0xf_0000;
 
 extern "win64" fn CertFindCertificateInStore(
     store: u64,
@@ -1057,6 +1136,47 @@ extern "win64" fn CertFindCertificateInStore(
                 strip_zeros(&serial) == strip_zeros(&c.serial) && issuer == c.issuer
             }
             CERT_FIND_EXISTING => context_der(para as u64).is_some_and(|d| d == *der),
+            CERT_FIND_HASH | CERT_FIND_MD5_HASH => {
+                if para.is_null() {
+                    return fail(ERROR_INVALID_PARAMETER, 0);
+                }
+                let want = blob(para);
+                let alg = if kind == CERT_FIND_MD5_HASH { "MD5" } else { "SHA1" };
+                crate::bcrypt::hash_named(alg, der).is_some_and(|h| h == want)
+            }
+            CERT_FIND_KEY_IDENTIFIER => {
+                if para.is_null() {
+                    return fail(ERROR_INVALID_PARAMETER, 0);
+                }
+                let want = blob(para);
+                encode::computed_prop(der, 20).is_some_and(|h| h == want)
+            }
+            CERT_FIND_PUBLIC_KEY => {
+                if para.is_null() {
+                    return fail(ERROR_INVALID_PARAMETER, 0);
+                }
+                // CERT_PUBLIC_KEY_INFO: Algorithm{pszObjId, Parameters}, PublicKey.
+                let oid = c_string(unsafe { teb::get::<u64>(para as u64, 0) });
+                let params = blob(para.wrapping_add(8));
+                let key = blob(para.wrapping_add(24));
+                oid == c.key_alg.oid && params == c.key_alg.params && key == c.key.0
+            }
+            CERT_FIND_SUBJECT_STR_A | CERT_FIND_ISSUER_STR_A => {
+                // SAFETY: the caller's NUL-terminated ANSI string.
+                let want = unsafe { path::ansi_to_string(para) }.unwrap_or_default().to_lowercase();
+                let issuer = matches!(kind, CERT_FIND_ISSUER_STR_A);
+                let display =
+                    cert_name(&c, CERT_NAME_SIMPLE_DISPLAY_TYPE, if issuer { 1 } else { 0 }, core::ptr::null());
+                display.to_lowercase() == want
+            }
+            CERT_FIND_SUBJECT_STR_W | CERT_FIND_ISSUER_STR_W => {
+                // SAFETY: the caller's NUL-terminated wide string.
+                let want = unsafe { path::wide_to_string(para as *const u16) }.unwrap_or_default().to_lowercase();
+                let issuer = matches!(kind, CERT_FIND_ISSUER_STR_W);
+                let display =
+                    cert_name(&c, CERT_NAME_SIMPLE_DISPLAY_TYPE, if issuer { 1 } else { 0 }, core::ptr::null());
+                display.to_lowercase() == want
+            }
             _ => return fail(ERROR_NOT_SUPPORTED, 0),
         };
         if hit {
@@ -1108,7 +1228,7 @@ fn cert_name(c: &Cert, kind: u32, flags: u32, para: *const u8) -> String {
             .or_else(|| first(OID_CN))
             .unwrap_or_default(),
         CERT_NAME_URL_TYPE => (if issuer { None } else { alt_names(c, 6).into_iter().next() }).unwrap_or_default(),
-        CERT_NAME_UPN_TYPE => String::new(), // otherName UPNs are not decoded
+        CERT_NAME_UPN_TYPE => (if issuer { None } else { upn_name(c) }).unwrap_or_default(),
         _ => String::new(),
     }
 }
@@ -1128,7 +1248,7 @@ extern "win64" fn CertGetNameStringW(ctx: u64, kind: u32, flags: u32, para: *con
         core::ptr::copy_nonoverlapping(w.as_ptr(), out, n);
         *out.add(n) = 0;
     }
-    n as u32 + 1
+    w.len() as u32 + 1
 }
 
 // ---- binary to string -----------------------------------------------------------------------
@@ -1284,7 +1404,54 @@ extern "win64" fn CertNameToStrA(_encoding: u32, name_blob: *const u8, str_type:
         core::ptr::copy_nonoverlapping(bytes.as_ptr(), psz, n);
         *psz.add(n) = 0;
     }
-    n as u32 + 1
+    bytes.len() as u32 + 1
+}
+
+extern "win64" fn CertNameToStrW(_encoding: u32, name_blob: *const u8, str_type: u32, psz: *mut u16, csz: u32) -> u32 {
+    if name_blob.is_null() {
+        return 0;
+    }
+    let der = unsafe {
+        let n = *(name_blob as *const u32) as usize;
+        let p = *(name_blob.add(8) as *const u64) as *const u8;
+        if p.is_null() || n == 0 {
+            &[][..]
+        } else {
+            core::slice::from_raw_parts(p, n)
+        }
+    };
+    let mut attrs = name_attrs(der);
+    if str_type & 0x0200_0000 != 0 {
+        attrs.reverse();
+    }
+    let sep = if str_type & 0x4000_0000 != 0 {
+        "; "
+    } else if str_type & 0x0800_0000 != 0 {
+        "
+"
+    } else {
+        ", "
+    };
+    let kind = str_type & 0xffff;
+    let text = attrs
+        .into_iter()
+        .map(|(o, v)| match kind {
+            2 => alloc::format!("{o}={v}"),
+            3 => alloc::format!("{}={v}", attr_label(&o)),
+            _ => v,
+        })
+        .collect::<Vec<_>>()
+        .join(sep);
+    let w: Vec<u16> = text.encode_utf16().collect();
+    if psz.is_null() || csz == 0 {
+        return w.len() as u32 + 1;
+    }
+    let n = w.len().min(csz as usize - 1);
+    unsafe {
+        core::ptr::copy_nonoverlapping(w.as_ptr(), psz, n);
+        *psz.add(n) = 0;
+    }
+    w.len() as u32 + 1
 }
 
 extern "win64" fn CertGetEnhancedKeyUsage(ctx: u64, flags: u32, usage: *mut u8, pcb_usage: *mut u32) -> i32 {
@@ -1366,21 +1533,121 @@ extern "win64" fn CertCreateCertificateContext(_encoding: u32, data: *const u8, 
 
 /// CertAddCertificateContextToStore: the store gets a copy of the
 /// certificate (every disposition adds it, duplicates included).
-extern "win64" fn CertAddCertificateContextToStore(store: u64, ctx: u64, _disposition: u32, out: *mut u64) -> i32 {
+extern "win64" fn CertAddCertificateContextToStore(store: u64, ctx: u64, disposition: u32, out: *mut u64) -> i32 {
     let Some(der) = context_der(ctx) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    if !(CERT_STORE_ADD_NEW..=CERT_STORE_ADD_NEWER_INHERIT_PROPERTIES).contains(&disposition) {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
     let Some(s) = HANDLES.lock().unwrap().stores.get(&store).cloned() else { return fail(ERROR_INVALID_HANDLE, 0) };
     let index = {
         let mut certs = s.certs.lock().unwrap();
-        certs.push(der.clone());
-        certs.len() - 1
+        let existing = certs.iter().position(|c| *c == der);
+        match (disposition, existing) {
+            (CERT_STORE_ADD_NEW | CERT_STORE_ADD_NEWER | CERT_STORE_ADD_NEWER_INHERIT_PROPERTIES, Some(_)) => {
+                return fail(CRYPT_E_EXISTS, 0)
+            }
+            (
+                CERT_STORE_ADD_USE_EXISTING
+                | CERT_STORE_ADD_REPLACE_EXISTING
+                | CERT_STORE_ADD_REPLACE_EXISTING_INHERIT_PROPERTIES,
+                Some(i),
+            ) => i,
+            _ => {
+                certs.push(der.clone());
+                certs.len() - 1
+            }
+        }
     };
     encode::copy_props(ctx, store, index);
-    if !out.is_null() {
-        let c = make_context(store, index, &der).unwrap_or(0);
-        // SAFETY: the caller's out pointer.
-        unsafe { *out = c };
+    match make_context(store, index, &der) {
+        Ok(c) => {
+            if out.is_null() {
+                CertFreeCertificateContext(c);
+            } else {
+                // SAFETY: the caller's out pointer.
+                unsafe { *out = c };
+            }
+            1
+        }
+        Err(e) => fail(e, 0),
     }
-    1
+}
+
+/// CertEnumCertificatesInStore: the previous context is freed, as Windows does.
+extern "win64" fn CertEnumCertificatesInStore(store: u64, prev: u64) -> u64 {
+    let s = {
+        let h = HANDLES.lock().unwrap();
+        match h.stores.get(&store) {
+            Some(s) => s.clone(),
+            None => return fail(ERROR_INVALID_HANDLE, 0),
+        }
+    };
+    let start = if prev == 0 {
+        0
+    } else {
+        let i = {
+            let h = HANDLES.lock().unwrap();
+            h.contexts.get(&prev).filter(|c| c.store == store).map(|c| c.index + 1)
+        };
+        CertFreeCertificateContext(prev);
+        match i {
+            Some(i) => i,
+            None => return fail(ERROR_INVALID_PARAMETER, 0),
+        }
+    };
+    let certs = all_certs(&s);
+    for (i, der) in certs.iter().enumerate().skip(start) {
+        if let Ok(ctx) = make_context(store, i, der) {
+            return ctx;
+        }
+    }
+    fail(CRYPT_E_NOT_FOUND, 0)
+}
+
+/// CertDeleteCertificateFromStore: removes the certificate and always frees
+/// the context, whether or not the store held it.
+extern "win64" fn CertDeleteCertificateFromStore(ctx: u64) -> i32 {
+    let Some(der) = context_der(ctx) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    let info = HANDLES.lock().unwrap().contexts.get(&ctx).map(|c| (c.store, c.index));
+    let Some((store, index)) = info else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    let mut removed = false;
+    if store != 0 {
+        if let Some(s) = HANDLES.lock().unwrap().stores.get(&store).cloned() {
+            let mut certs = s.certs.lock().unwrap();
+            if let Some(pos) = certs.iter().position(|c| *c == der) {
+                certs.remove(pos);
+                removed = true;
+            }
+        }
+    }
+    if removed {
+        encode::forget_store_cert(store, index as u64);
+    } else {
+        encode::forget_context(ctx);
+    }
+    {
+        let mut h = HANDLES.lock().unwrap();
+        h.contexts.remove(&ctx);
+        if removed {
+            for c in h.contexts.values_mut() {
+                if c.store == store && c.index > index {
+                    c.index -= 1;
+                }
+            }
+        }
+    }
+    kernel32::heap_free(ctx);
+    if removed {
+        1
+    } else {
+        fail(CRYPT_E_NOT_FOUND, 0)
+    }
+}
+
+/// CertGetSubjectCertificateFromStore: the certificate with the subject and
+/// serial number in the CERT_INFO.
+extern "win64" fn CertGetSubjectCertificateFromStore(store: u64, encoding: u32, info: *const u8) -> u64 {
+    CertFindCertificateInStore(store, encoding, 0, CERT_FIND_SUBJECT_CERT, info, 0)
 }
 
 // ---- certificate chains ----------------------------------------------------------------------
@@ -1397,7 +1664,7 @@ const CERT_TRUST_INVALID_NAME_CONSTRAINTS: u32 = 0x800;
 const CERT_TRUST_IS_PARTIAL_CHAIN: u32 = 0x1_0000;
 const CERT_TRUST_IS_OFFLINE_REVOCATION: u32 = 0x100_0000;
 // CERT_TRUST_STATUS.dwInfoStatus bits.
-const CERT_TRUST_HAS_NAME_MATCH_ISSUER: u32 = 0x2;
+const CERT_TRUST_HAS_NAME_MATCH_ISSUER: u32 = 0x4;
 const CERT_TRUST_IS_SELF_SIGNED: u32 = 0x8;
 /// CERT_CHAIN_REVOCATION_CHECK_END_CERT, _CHAIN and _CHAIN_EXCLUDE_ROOT.
 const REVOCATION_CHECKS: u32 = 0x7000_0000;
@@ -1540,16 +1807,39 @@ fn same_name(full: &[u8], other: &[u8]) -> bool {
 /// and keys rather than certificates), the error bits for each, and the
 /// path error.
 fn build_chain(end: &[u8], extra: &[Vec<u8>], time: u64, usage: &Usage) -> (Vec<Vec<u8>>, u32) {
-    use rustls_pki_types::{CertificateDer, UnixTime};
+    use rustls_pki_types::{CertificateDer, TrustAnchor, UnixTime};
     let der = CertificateDer::from(end);
     let Ok(ee) = webpki::EndEntityCert::try_from(&der) else {
         return (alloc::vec![end.to_vec()], CERT_TRUST_INVALID_EXTENSION);
     };
+    // The caller's additional store plus the process's system stores: ROOT
+    // and TrustedPeople hold trust anchors, CA holds intermediates.
+    let mut pool = extra.to_vec();
+    for name in ["ROOT", "CA", "TRUSTEDPEOPLE"] {
+        for c in extra::system_certs(name) {
+            if !pool.iter().any(|x| x == &c) {
+                pool.push(c);
+            }
+        }
+    }
+    let extra = &pool;
     let intermediates: Vec<CertificateDer<'_>> =
         extra.iter().filter(|c| c.as_slice() != end).map(|c| CertificateDer::from(c.as_slice())).collect();
+    // Self-signed certificates in the stores are trust anchors, in addition
+    // to the Mozilla roots (Windows trusts what its ROOT/collection store
+    // holds).
+    let store_roots: Vec<CertificateDer<'_>> = extra
+        .iter()
+        .filter(|c| parse_cert(c).is_ok_and(|p| p.subject == p.issuer))
+        .map(|c| CertificateDer::from(c.as_slice()))
+        .collect();
+    let own_anchors: Vec<TrustAnchor<'_>> =
+        store_roots.iter().filter_map(|d| webpki::anchor_from_trusted_cert(d).ok()).collect();
+    let mut anchors: Vec<TrustAnchor<'_>> = webpki_roots::TLS_SERVER_ROOTS.to_vec();
+    anchors.extend(own_anchors);
     let algs = rustls_rustcrypto::provider().signature_verification_algorithms.all;
     let at = UnixTime::since_unix_epoch(core::time::Duration::from_secs(time));
-    match ee.verify_for_usage(algs, webpki_roots::TLS_SERVER_ROOTS, &intermediates, at, usage, None, None) {
+    match ee.verify_for_usage(algs, &anchors, &intermediates, at, usage, None, None) {
         Ok(path) => {
             let mut certs = alloc::vec![end.to_vec()];
             certs.extend(path.intermediate_certificates().map(|c| c.der().as_ref().to_vec()));
@@ -1568,9 +1858,34 @@ fn build_chain(end: &[u8], extra: &[Vec<u8>], time: u64, usage: &Usage) -> (Vec<
             let self_signed = core::iter::once(end)
                 .chain(extra.iter().map(Vec::as_slice))
                 .any(|c| parse_cert(c).is_ok_and(|p| p.subject == p.issuer));
-            (alloc::vec![end.to_vec()], trust_error(&e, self_signed))
+            (partial_chain(end, extra), trust_error(&e, self_signed))
         }
     }
+}
+
+/// The chain of certificates that can be joined by name from `end` through
+/// `extra`, end first, when full path validation failed.
+fn partial_chain(end: &[u8], extra: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let mut chain = alloc::vec![end.to_vec()];
+    let mut current = end.to_vec();
+    for _ in 0..8 {
+        let Ok(cert) = parse_cert(&current) else { break };
+        if cert.issuer == cert.subject {
+            break;
+        }
+        let next = extra.iter().find(|c| parse_cert(c).is_ok_and(|p| same_name(&p.subject, &cert.issuer))).cloned();
+        let Some(next) = next else { break };
+        if chain.iter().any(|c| *c == next) {
+            break;
+        }
+        let next_self = parse_cert(&next).is_ok_and(|p| p.subject == p.issuer);
+        current = next.clone();
+        chain.push(next);
+        if next_self {
+            break;
+        }
+    }
+    chain
 }
 
 /// CertGetCertificateChain: builds the chain of `ctx` through the
@@ -1701,6 +2016,10 @@ pub fn exports() -> Vec<(&'static str, u64)> {
     e.extend(export_table![
         CertCreateCertificateContext,
         CertAddCertificateContextToStore,
+        CertEnumCertificatesInStore,
+        CertDeleteCertificateFromStore,
+        CertGetSubjectCertificateFromStore,
+        CertNameToStrW,
         CertGetCertificateChain,
         CertFreeCertificateChain,
         CryptQueryObject,

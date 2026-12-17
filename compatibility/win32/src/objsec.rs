@@ -487,6 +487,14 @@ fn set_file(
     Ok(())
 }
 
+/// The self-relative descriptor of a file (GetFileSecurityW).
+pub(crate) fn file_security_bytes(name: *const u16, info: u32) -> Result<Vec<u8>, u32> {
+    check_get_info(info)?;
+    let name = unsafe { path::wide_to_string(name) }.ok_or(ERROR_INVALID_PARAMETER)?;
+    let p = file_path(&name)?;
+    Ok(to_relative(&get_file(&p)?, info))
+}
+
 /// Apply the requested parts of a file descriptor using the same native
 /// permission mapping as SetNamedSecurityInfoW.
 pub(crate) fn set_file_security(name: *const u16, info: u32, sd: *const u8) -> Result<(), u32> {
@@ -819,7 +827,7 @@ extern "win64" fn GetSecurityInfo(
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn GetNamedSecurityInfoW(
+pub(crate) extern "win64" fn GetNamedSecurityInfoW(
     name: *const u16,
     kind: u32,
     info: u32,
@@ -855,7 +863,7 @@ extern "win64" fn SetSecurityInfo(
     }
 }
 
-extern "win64" fn SetNamedSecurityInfoW(
+pub(crate) extern "win64" fn SetNamedSecurityInfoW(
     name: *mut u16,
     kind: u32,
     info: u32,
@@ -881,7 +889,7 @@ extern "win64" fn SetNamedSecurityInfoW(
     }
 }
 
-extern "win64" fn SetKernelObjectSecurity(h: u64, info: u32, sd: *const u8) -> i32 {
+pub(crate) extern "win64" fn SetKernelObjectSecurity(h: u64, info: u32, sd: *const u8) -> i32 {
     // SAFETY: the caller's descriptor, validated by parse_sd.
     let parsed = match unsafe { parse_sd(sd) } {
         Ok(p) => p,
@@ -900,7 +908,13 @@ extern "win64" fn SetKernelObjectSecurity(h: u64, info: u32, sd: *const u8) -> i
     }
 }
 
-extern "win64" fn GetKernelObjectSecurity(h: u64, info: u32, out: *mut u8, size: u32, needed: *mut u32) -> i32 {
+pub(crate) extern "win64" fn GetKernelObjectSecurity(
+    h: u64,
+    info: u32,
+    out: *mut u8,
+    size: u32,
+    needed: *mut u32,
+) -> i32 {
     if needed.is_null() {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
@@ -934,10 +948,16 @@ const TRUSTEE_IS_NAME: u32 = 1;
 const TRUSTEE_IS_OBJECTS_AND_SID: u32 = 3;
 const TRUSTEE_IS_OBJECTS_AND_NAME: u32 = 4;
 
-/// The SID a TRUSTEE_W names.
-fn trustee_sid(t: *const u8) -> Result<Vec<u8>, u32> {
-    // SAFETY: the caller's TRUSTEE_W (32 bytes).
-    let (multiple, op, form, name) = unsafe { (rd::<u64>(t, 0), rd::<u32>(t, 8), rd::<u32>(t, 12), rd::<u64>(t, 24)) };
+/// The SID a TRUSTEE_W (or TRUSTEE_A when `wide` is false) names.
+fn trustee_sid(t: *const u8, wide: bool) -> Result<Vec<u8>, u32> {
+    // SAFETY: the caller's TRUSTEE_W in its pointer width.
+    let (multiple, op, form, name) = unsafe {
+        if crate::wow64::is_active() {
+            (rd::<u32>(t, 0) as u64, rd::<u32>(t, 4), rd::<u32>(t, 8), rd::<u32>(t, 16) as u64)
+        } else {
+            (rd::<u64>(t, 0), rd::<u32>(t, 8), rd::<u32>(t, 12), rd::<u64>(t, 24))
+        }
+    };
     if multiple != 0 || op != 0 {
         return Err(ERROR_NOT_SUPPORTED); // impersonation trustees
     }
@@ -945,8 +965,15 @@ fn trustee_sid(t: *const u8) -> Result<Vec<u8>, u32> {
         // SAFETY: the trustee's SID.
         TRUSTEE_IS_SID => unsafe { sid_bytes(name as *const u8) },
         TRUSTEE_IS_NAME => {
-            // SAFETY: the trustee's NUL-terminated name.
-            let n = unsafe { path::wide_to_string(name as *const u16) }.ok_or(ERROR_INVALID_PARAMETER)?;
+            // SAFETY: the trustee's NUL-terminated name, in the caller's character set.
+            let n = unsafe {
+                if wide {
+                    path::wide_to_string(name as *const u16)
+                } else {
+                    path::ansi_to_string(name as *const u8)
+                }
+            }
+            .ok_or(ERROR_INVALID_PARAMETER)?;
             if n.eq_ignore_ascii_case("CURRENT_USER") {
                 Ok(tokens::user_sid(tokens::effective().uid))
             } else {
@@ -963,13 +990,21 @@ extern "win64" fn BuildTrusteeWithSidW(t: *mut u8, s: *const u8) {
     if t.is_null() {
         return;
     }
-    // SAFETY: the caller's TRUSTEE_W.
+    // SAFETY: the caller's TRUSTEE_W in its pointer width.
     unsafe {
-        wr(t, 0, 0u64);
-        wr(t, 8, 0u32); // NO_MULTIPLE_TRUSTEE
-        wr(t, 12, TRUSTEE_IS_SID);
-        wr(t, 16, 0u32); // TRUSTEE_IS_UNKNOWN
-        wr(t, 24, s as u64);
+        if crate::wow64::is_active() {
+            wr(t, 0, 0u32);
+            wr(t, 4, 0u32); // NO_MULTIPLE_TRUSTEE
+            wr(t, 8, TRUSTEE_IS_SID);
+            wr(t, 12, 0u32); // TRUSTEE_IS_UNKNOWN
+            wr(t, 16, s as usize as u32);
+        } else {
+            wr(t, 0, 0u64);
+            wr(t, 8, 0u32); // NO_MULTIPLE_TRUSTEE
+            wr(t, 12, TRUSTEE_IS_SID);
+            wr(t, 16, 0u32); // TRUSTEE_IS_UNKNOWN
+            wr(t, 24, s as u64);
+        }
     }
 }
 
@@ -1022,18 +1057,27 @@ fn entries_in_acl(entries: &[(u32, u32, u32, Vec<u8>)], old: Vec<Ace>) -> Result
 }
 
 extern "win64" fn SetEntriesInAclW(count: u32, list: *const u8, old: *const u8, out: *mut u64) -> u32 {
+    set_entries_in_acl(count, list, old, out, true)
+}
+
+extern "win64" fn SetEntriesInAclA(count: u32, list: *const u8, old: *const u8, out: *mut u64) -> u32 {
+    set_entries_in_acl(count, list, old, out, false)
+}
+
+fn set_entries_in_acl(count: u32, list: *const u8, old: *const u8, out: *mut u64, wide: bool) -> u32 {
     if out.is_null() || (count != 0 && list.is_null()) {
         return ERROR_INVALID_PARAMETER;
     }
     let mut entries = Vec::new();
+    let (entry_size, trustee_at) = if crate::wow64::is_active() { (32usize, 12usize) } else { (48usize, 16usize) };
     for i in 0..count as usize {
-        // SAFETY: the caller's EXPLICIT_ACCESS_W array (48 bytes each).
-        let e = unsafe { list.add(i * 48) };
+        // SAFETY: the caller's EXPLICIT_ACCESS_W/A array in its pointer width.
+        let e = unsafe { list.add(i * entry_size) };
         let (mask, mode, inherit) = unsafe { (rd::<u32>(e, 0), rd::<u32>(e, 4), rd::<u32>(e, 8)) };
         if mode == 0 {
             continue; // NOT_USED_ACCESS
         }
-        match trustee_sid(unsafe { e.add(16) }) {
+        match trustee_sid(unsafe { e.add(trustee_at) }, wide) {
             Ok(s) => entries.push((mask, mode, inherit, s)),
             Err(e) => return e,
         }
@@ -1064,6 +1108,70 @@ extern "win64" fn SetEntriesInAclW(count: u32, list: *const u8, old: *const u8, 
         *out = p;
     }
     ERROR_SUCCESS
+}
+
+fn build_trustee(t: *mut u8, name: u64, form: u32) {
+    if t.is_null() {
+        return;
+    }
+    // SAFETY: the caller's TRUSTEE_W/A in its pointer width.
+    unsafe {
+        if crate::wow64::is_active() {
+            wr(t, 0, 0u32);
+            wr(t, 4, 0u32);
+            wr(t, 8, form);
+            wr(t, 12, 0u32);
+            wr(t, 16, name as u32);
+        } else {
+            wr(t, 0, 0u64);
+            wr(t, 8, 0u32);
+            wr(t, 12, form);
+            wr(t, 16, 0u32);
+            wr(t, 24, name);
+        }
+    }
+}
+
+extern "win64" fn BuildTrusteeWithSidA(t: *mut u8, sid: *const u8) {
+    build_trustee(t, sid as u64, TRUSTEE_IS_SID);
+}
+
+extern "win64" fn BuildTrusteeWithNameW(t: *mut u8, name: *const u16) {
+    build_trustee(t, name as u64, TRUSTEE_IS_NAME);
+}
+
+extern "win64" fn BuildTrusteeWithNameA(t: *mut u8, name: *const u8) {
+    build_trustee(t, name as u64, TRUSTEE_IS_NAME);
+}
+
+extern "win64" fn BuildExplicitAccessWithNameW(access: *mut u8, name: *const u16, mask: u32, mode: u32, inherit: u32) {
+    if access.is_null() {
+        return;
+    }
+    // SAFETY: the caller's EXPLICIT_ACCESS_W in its pointer width.
+    unsafe {
+        wr(access, 0, mask);
+        wr(access, 4, mode);
+        wr(access, 8, inherit);
+    }
+    let at = if crate::wow64::is_active() { 12 } else { 16 };
+    // SAFETY: the embedded TRUSTEE_W lies in the caller's structure.
+    build_trustee(unsafe { access.add(at) }, name as u64, TRUSTEE_IS_NAME);
+}
+
+extern "win64" fn BuildExplicitAccessWithNameA(access: *mut u8, name: *const u8, mask: u32, mode: u32, inherit: u32) {
+    if access.is_null() {
+        return;
+    }
+    // SAFETY: the caller's EXPLICIT_ACCESS_A in its pointer width.
+    unsafe {
+        wr(access, 0, mask);
+        wr(access, 4, mode);
+        wr(access, 8, inherit);
+    }
+    let at = if crate::wow64::is_active() { 12 } else { 16 };
+    // SAFETY: the embedded TRUSTEE_A lies in the caller's structure.
+    build_trustee(unsafe { access.add(at) }, name as u64, TRUSTEE_IS_NAME);
 }
 
 extern "win64" fn AddMandatoryAce(acl: *mut u8, revision: u32, flags: u32, policy: u32, label: *const u8) -> i32 {
@@ -1417,7 +1525,7 @@ fn heap_copy(bytes: &[u8]) -> Option<u64> {
     Some(p)
 }
 
-extern "win64" fn ConvertStringSidToSidW(s: *const u16, out: *mut u64) -> i32 {
+pub(crate) extern "win64" fn ConvertStringSidToSidW(s: *const u16, out: *mut u64) -> i32 {
     if s.is_null() || out.is_null() {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
@@ -1661,6 +1769,267 @@ extern "win64" fn AccessCheck(
     1
 }
 
+// ---- descriptor conversion and access helpers ---------------------------------------
+
+extern "win64" fn AreAllAccessesGranted(granted: u32, desired: u32) -> i32 {
+    ((granted & desired) == desired) as i32
+}
+
+extern "win64" fn AreAnyAccessesGranted(granted: u32, desired: u32) -> i32 {
+    ((granted & desired) != 0) as i32
+}
+
+/// MakeSelfRelativeSD: converts an absolute descriptor into a self-relative
+/// one (its components follow the 20-byte header).
+extern "win64" fn MakeSelfRelativeSD(sd: *const u8, out: *mut u8, len: *mut u32) -> i32 {
+    if sd.is_null() || len.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: the caller's descriptor, validated by parse_sd.
+    let (owner, group, dacl, sacl, control) = match unsafe { parse_sd(sd) } {
+        Ok(p) => p,
+        Err(e) => return fail(e, 0),
+    };
+    let mut v = alloc::vec![0u8; 20];
+    v[0] = 1;
+    let mut c = (control & !SE_SELF_RELATIVE) | SE_SELF_RELATIVE;
+    let put = |v: &mut Vec<u8>, field: usize, data: &[u8]| {
+        let at = v.len() as u32;
+        v[4 + field * 4..8 + field * 4].copy_from_slice(&at.to_le_bytes());
+        v.extend_from_slice(data);
+    };
+    if let Some(o) = &owner {
+        put(&mut v, 0, o);
+    }
+    if let Some(g) = &group {
+        put(&mut v, 1, g);
+    }
+    if control & SE_SACL_PRESENT != 0 {
+        let aces = sacl.unwrap_or_default();
+        put(&mut v, 2, &build_acl(&aces));
+        c |= SE_SACL_PRESENT;
+    }
+    if control & SE_DACL_PRESENT != 0 {
+        if let Some(Some(aces)) = &dacl {
+            put(&mut v, 3, &build_acl(aces));
+        }
+        c |= SE_DACL_PRESENT;
+    }
+    v[2..4].copy_from_slice(&c.to_le_bytes());
+    // SAFETY: the caller's in/out length and buffer.
+    unsafe {
+        let cap = *len;
+        *len = v.len() as u32;
+        if out.is_null() || (cap as usize) < v.len() {
+            return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+        }
+        copy_nonoverlapping(v.as_ptr(), out, v.len());
+    }
+    1
+}
+
+/// MakeAbsoluteSD: the reverse of MakeSelfRelativeSD; each part goes into
+/// its own caller buffer.
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn MakeAbsoluteSD(
+    selfrel: *const u8,
+    abs: *mut u8,
+    abs_len: *mut u32,
+    dacl_out: *mut u8,
+    dacl_len: *mut u32,
+    sacl_out: *mut u8,
+    sacl_len: *mut u32,
+    owner_out: *mut u8,
+    owner_len: *mut u32,
+    group_out: *mut u8,
+    group_len: *mut u32,
+) -> i32 {
+    if selfrel.is_null()
+        || abs_len.is_null()
+        || dacl_len.is_null()
+        || sacl_len.is_null()
+        || owner_len.is_null()
+        || group_len.is_null()
+    {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: the caller's descriptor.
+    let (owner, group, dacl, sacl, control) = match unsafe { parse_sd(selfrel) } {
+        Ok(p) => p,
+        Err(e) => return fail(e, 0),
+    };
+    let header = if crate::wow64::is_active() { 20usize } else { 40 };
+    let dacl_bytes = match &dacl {
+        Some(Some(aces)) => Some(build_acl(aces)),
+        Some(None) | None => None,
+    };
+    let sacl_bytes = if control & SE_SACL_PRESENT != 0 { Some(build_acl(&sacl.unwrap_or_default())) } else { None };
+    let req = [
+        header,
+        dacl_bytes.as_ref().map_or(0, |v| v.len()),
+        sacl_bytes.as_ref().map_or(0, |v| v.len()),
+        owner.as_ref().map_or(0, |v| v.len()),
+        group.as_ref().map_or(0, |v| v.len()),
+    ];
+    // SAFETY: the caller's in/out sizes.
+    let caps = unsafe { (*abs_len, *dacl_len, *sacl_len, *owner_len, *group_len) };
+    unsafe {
+        *abs_len = req[0] as u32;
+        *dacl_len = req[1] as u32;
+        *sacl_len = req[2] as u32;
+        *owner_len = req[3] as u32;
+        *group_len = req[4] as u32;
+    }
+    let short = abs.is_null()
+        || (caps.0 as usize) < req[0]
+        || (req[1] > 0 && (dacl_out.is_null() || (caps.1 as usize) < req[1]))
+        || (req[2] > 0 && (sacl_out.is_null() || (caps.2 as usize) < req[2]))
+        || (req[3] > 0 && (owner_out.is_null() || (caps.3 as usize) < req[3]))
+        || (req[4] > 0 && (group_out.is_null() || (caps.4 as usize) < req[4]));
+    if short {
+        return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+    }
+    // SAFETY: all buffers were checked to hold their parts.
+    unsafe {
+        core::ptr::write_bytes(abs, 0, header);
+        *abs = 1;
+        let narrow = crate::wow64::is_active();
+        wr(abs, 2, control & !SE_SELF_RELATIVE);
+        let put_ptr = |field: usize, ptr: u64| {
+            if narrow {
+                wr(abs, 4 + field * 4, ptr as u32);
+            } else {
+                wr(abs, 8 + field * 8, ptr);
+            }
+        };
+        if let Some(o) = &owner {
+            copy_nonoverlapping(o.as_ptr(), owner_out, o.len());
+            put_ptr(0, owner_out as u64);
+        }
+        if let Some(g) = &group {
+            copy_nonoverlapping(g.as_ptr(), group_out, g.len());
+            put_ptr(1, group_out as u64);
+        }
+        if let Some(s) = &sacl_bytes {
+            copy_nonoverlapping(s.as_ptr(), sacl_out, s.len());
+            put_ptr(2, sacl_out as u64);
+        }
+        if let Some(d) = &dacl_bytes {
+            copy_nonoverlapping(d.as_ptr(), dacl_out, d.len());
+            put_ptr(3, dacl_out as u64);
+        }
+    }
+    1
+}
+
+fn err_status(e: u32) -> NtStatus {
+    let _ = fail(e, 0);
+    crate::tokens::last_error_status()
+}
+
+/// NtQuerySecurityObject: GetKernelObjectSecurity with an NTSTATUS result.
+pub(crate) extern "win64" fn NtQuerySecurityObject(
+    h: u64,
+    info: u32,
+    out: *mut u8,
+    len: u32,
+    needed: *mut u32,
+) -> NtStatus {
+    if needed.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let bytes = match check_get_info(info).and_then(|()| {
+        if let Some(Object::File(f)) = objects::get(h) {
+            get_file(&f.path).map(Some)
+        } else {
+            target(h).map(|t| t.secured.then(|| stored(&t)))
+        }
+    }) {
+        Ok(Some(sd)) => to_relative(&sd, info),
+        Ok(None) => EMPTY.to_vec(),
+        Err(e) => return err_status(e),
+    };
+    // SAFETY: the caller's out pointers.
+    unsafe {
+        *needed = bytes.len() as u32;
+        if out.is_null() || (len as usize) < bytes.len() {
+            return 0xC000_0023; // STATUS_BUFFER_TOO_SMALL
+        }
+        copy_nonoverlapping(bytes.as_ptr(), out, bytes.len());
+    }
+    STATUS_SUCCESS
+}
+
+/// NtSetSecurityObject: SetKernelObjectSecurity with an NTSTATUS result.
+pub(crate) extern "win64" fn NtSetSecurityObject(h: u64, info: u32, sd: *const u8) -> NtStatus {
+    // SAFETY: the caller's descriptor.
+    let parsed = match unsafe { parse_sd(sd) } {
+        Ok(p) => p,
+        Err(e) => return err_status(e),
+    };
+    let (owner, group, dacl, sacl, _) = parsed;
+    let parts: Parts = (
+        owner.filter(|_| info & OWNER != 0),
+        group.filter(|_| info & GROUP != 0),
+        if info & DACL != 0 { Some(dacl.unwrap_or(None)) } else { None },
+        if info & (SACL | LABEL) != 0 { Some(sacl.unwrap_or_default()) } else { None },
+    );
+    match set_object(h, None, info, parts) {
+        Ok(()) => STATUS_SUCCESS,
+        Err(e) => err_status(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sddl_sid_alias_and_string_round_trip() {
+        let admins = sid(5, &[32, 544]);
+        assert_eq!(string_sid("BA").unwrap(), admins);
+        assert_eq!(string_sid("S-1-5-32-544").unwrap(), admins);
+        assert_eq!(sid_string(&admins), "S-1-5-32-544");
+        assert_eq!(string_sid(&sid_string(&sid(1, &[0]))).unwrap(), sid(1, &[0]));
+        assert!(string_sid("S-2-5-1").is_none());
+        assert!(string_sid("S-1-5-x").is_none());
+    }
+
+    #[test]
+    fn generic_mapping_and_access_modes() {
+        let m = map_generic(0x8000_0000 | DELETE, &EVENT);
+        assert_eq!(m, EVENT[0] | DELETE);
+        let m = map_generic(0x1000_0000 | 0x2, &SECTION);
+        assert_eq!(m, SECTION[3] | 0x2);
+        let world = sid(1, &[0]);
+        let users = sid(5, &[32, 545]);
+        let entries =
+            alloc::vec![(0x1000_0000, GRANT_ACCESS, 0, world.clone()), (0x4000_0000, DENY_ACCESS, 0, users.clone()),];
+        let aces = entries_in_acl(&entries, Vec::new()).unwrap();
+        assert_eq!(aces[0].0, ACCESS_DENIED);
+        assert_eq!(aces[1].0, ACCESS_ALLOWED);
+        assert_eq!(aces[0].3, users);
+        assert_eq!(aces[1].3, world);
+    }
+
+    #[test]
+    fn relative_descriptor_round_trip() {
+        let sd = Sd {
+            owner: sid(22, &[1, 1000]),
+            group: sid(22, &[2, 1000]),
+            dacl: Some(alloc::vec![(ACCESS_ALLOWED, 0, 0x1000_0000, sid(1, &[0]))]),
+            sacl: Vec::new(),
+            control: SE_DACL_PROTECTED,
+        };
+        let rel = to_relative(&sd, OWNER | GROUP | DACL);
+        let (owner, group, dacl, _, control) = unsafe { parse_sd(rel.as_ptr()) }.unwrap();
+        assert_eq!(owner.unwrap(), sd.owner);
+        assert_eq!(group.unwrap(), sd.group);
+        assert_eq!(dacl.unwrap().unwrap(), sd.dacl.unwrap());
+        assert!(control & SE_SELF_RELATIVE != 0 && control & SE_DACL_PRESENT != 0 && control & SE_DACL_PROTECTED != 0);
+    }
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         GetSecurityInfo,
@@ -1670,7 +2039,13 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         SetKernelObjectSecurity,
         GetKernelObjectSecurity,
         BuildTrusteeWithSidW,
+        BuildTrusteeWithSidA,
+        BuildTrusteeWithNameW,
+        BuildTrusteeWithNameA,
+        BuildExplicitAccessWithNameW,
+        BuildExplicitAccessWithNameA,
         SetEntriesInAclW,
+        SetEntriesInAclA,
         AddMandatoryAce,
         MapGenericMask,
         ConvertStringSidToSidW,
@@ -1680,5 +2055,9 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         AllocateAndInitializeSid,
         FreeSid,
         AccessCheck,
+        AreAllAccessesGranted,
+        AreAnyAccessesGranted,
+        MakeSelfRelativeSD,
+        MakeAbsoluteSD,
     ]
 }

@@ -16,17 +16,30 @@ use crate::{
     objects::{self, Object},
     security,
 };
-use alloc::{string::String, sync::Arc, vec::Vec};
+use alloc::{
+    string::String,
+    sync::{Arc, Weak},
+    vec::Vec,
+};
 use core::sync::atomic::{AtomicU32, Ordering};
 use os_std::sync::Mutex;
 
 const ERROR_TRANSACTION_ALREADY_ABORTED: u32 = 6704;
 const ERROR_TRANSACTION_ALREADY_COMMITTED: u32 = 6705;
+const ERROR_TRANSACTION_NOT_FOUND: u32 = 6715;
 const TRANSACTION_DO_NOT_PROMOTE: u32 = 1;
 
 const ACTIVE: u32 = 0;
 const COMMITTED: u32 = 1;
 const ABORTED: u32 = 2;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Transaction,
+    TransactionManager,
+    ResourceManager,
+    Enlistment,
+}
 
 /// What a rollback undoes: a registry key this transaction created (hive
 /// index and lower-case path).
@@ -41,6 +54,9 @@ pub enum Undo {
 
 pub struct TransactionObj {
     id: [u8; 16],
+    kind: Kind,
+    description: Mutex<String>,
+    info: Mutex<(u32, u32, u32)>,
     state: AtomicU32,
     undo: Mutex<Vec<Undo>>,
 }
@@ -55,10 +71,48 @@ impl TransactionObj {
     }
 }
 
+/// Objects that Open* can find again by id or name.
+static TRACKED: Mutex<Vec<(Kind, [u8; 16], Weak<TransactionObj>)>> = Mutex::new(Vec::new());
+
+fn make_obj(id: [u8; 16], kind: Kind, description: String) -> Arc<TransactionObj> {
+    let obj = Arc::new(TransactionObj {
+        id,
+        kind,
+        description: Mutex::new(description),
+        info: Mutex::new((0, 0, 0)),
+        state: AtomicU32::new(ACTIVE),
+        undo: Mutex::new(Vec::new()),
+    });
+    TRACKED.lock().unwrap().push((kind, id, Arc::downgrade(&obj)));
+    obj
+}
+
+fn find_tracked(kind: Kind, id: &[u8; 16]) -> Option<Arc<TransactionObj>> {
+    let mut list = TRACKED.lock().unwrap();
+    list.retain(|(_, _, w)| w.strong_count() > 0);
+    list.iter().find(|(k, g, _)| *k == kind && g == id).and_then(|(_, _, w)| w.upgrade())
+}
+
+fn find_tracked_name(kind: Kind, name: &str) -> Option<Arc<TransactionObj>> {
+    let mut list = TRACKED.lock().unwrap();
+    list.retain(|(_, _, w)| w.strong_count() > 0);
+    list.iter()
+        .filter(|(k, _, _)| *k == kind)
+        .find_map(|(_, _, w)| w.upgrade())
+        .filter(|o| o.description.lock().unwrap().eq_ignore_ascii_case(name))
+}
+
+fn with_kind(h: u64, kind: Kind) -> Result<Arc<TransactionObj>, u32> {
+    match objects::get(h) {
+        Some(Object::Transaction(t)) if t.kind == kind => Ok(t),
+        _ => Err(ERROR_INVALID_HANDLE),
+    }
+}
+
 /// The active transaction behind a handle: ERROR_INVALID_HANDLE for anything
 /// else, and the error of its final state when it has ended.
 pub fn active(h: u64) -> Result<Arc<TransactionObj>, u32> {
-    let Some(Object::Transaction(t)) = objects::get(h) else { return Err(ERROR_INVALID_HANDLE) };
+    let t = with_kind(h, Kind::Transaction)?;
     match t.state.load(Ordering::SeqCst) {
         ACTIVE => Ok(t),
         COMMITTED => Err(ERROR_TRANSACTION_ALREADY_COMMITTED),
@@ -92,11 +146,330 @@ extern "win64" fn CreateTransaction(
     } else if !crate::ucrt::entropy(&mut id) {
         return fail(ERROR_GEN_FAILURE, u64::MAX);
     }
-    objects::insert(Object::Transaction(Arc::new(TransactionObj {
-        id,
-        state: AtomicU32::new(ACTIVE),
-        undo: Mutex::new(Vec::new()),
-    })))
+    let description = if _description.is_null() {
+        String::new()
+    } else {
+        // SAFETY: optional NUL-terminated description.
+        unsafe { crate::path::wide_to_string(_description) }.unwrap_or_default()
+    };
+    let obj = make_obj(id, Kind::Transaction, description);
+    *obj.info.lock().unwrap() = (_isolation, _flags, _timeout);
+    objects::insert(Object::Transaction(obj))
+}
+
+fn wide_text(p: *const u16) -> String {
+    if p.is_null() {
+        String::new()
+    } else {
+        // SAFETY: optional NUL-terminated string.
+        unsafe { crate::path::wide_to_string(p) }.unwrap_or_default()
+    }
+}
+
+extern "win64" fn CommitTransactionAsync(h: u64) -> i32 {
+    CommitTransaction(h)
+}
+
+extern "win64" fn RollbackTransactionAsync(h: u64) -> i32 {
+    RollbackTransaction(h)
+}
+
+extern "win64" fn OpenTransaction(_access: u32, id: *const u8) -> u64 {
+    if id.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, u64::MAX);
+    }
+    let mut g = [0u8; 16];
+    // SAFETY: caller's GUID.
+    unsafe { core::ptr::copy_nonoverlapping(id, g.as_mut_ptr(), 16) };
+    match find_tracked(Kind::Transaction, &g) {
+        Some(t) => objects::insert(Object::Transaction(t)),
+        None => fail(ERROR_TRANSACTION_NOT_FOUND, u64::MAX),
+    }
+}
+
+extern "win64" fn CreateTransactionManager(attributes: u64, logname: *const u16, _options: u32, _strength: u32) -> u64 {
+    if let Err(e) = security::validate_attributes(attributes) {
+        return fail(e, u64::MAX);
+    }
+    let mut id = [0u8; 16];
+    if !crate::ucrt::entropy(&mut id) {
+        return fail(ERROR_GEN_FAILURE, u64::MAX);
+    }
+    let obj = make_obj(id, Kind::TransactionManager, wide_text(logname));
+    objects::insert(Object::Transaction(obj))
+}
+
+extern "win64" fn OpenTransactionManager(logname: *const u16, _access: u32, _options: u32) -> u64 {
+    let name = wide_text(logname);
+    if name.is_empty() {
+        return fail(ERROR_INVALID_PARAMETER, u64::MAX);
+    }
+    match find_tracked_name(Kind::TransactionManager, &name) {
+        Some(t) => objects::insert(Object::Transaction(t)),
+        None => fail(ERROR_FILE_NOT_FOUND, u64::MAX),
+    }
+}
+
+extern "win64" fn OpenTransactionManagerById(id: *const u8, _access: u32, _options: u32) -> u64 {
+    if id.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, u64::MAX);
+    }
+    let mut g = [0u8; 16];
+    // SAFETY: caller's GUID.
+    unsafe { core::ptr::copy_nonoverlapping(id, g.as_mut_ptr(), 16) };
+    match find_tracked(Kind::TransactionManager, &g) {
+        Some(t) => objects::insert(Object::Transaction(t)),
+        None => fail(ERROR_TRANSACTION_NOT_FOUND, u64::MAX),
+    }
+}
+
+extern "win64" fn GetCurrentClockTransactionManager(h: u64, out: *mut i64) -> i32 {
+    if out.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if with_kind(h, Kind::TransactionManager).is_err() {
+        return fail(ERROR_INVALID_HANDLE, 0);
+    }
+    // SAFETY: caller's out pointer.
+    unsafe { *out = 0 };
+    1
+}
+
+extern "win64" fn GetTransactionManagerId(h: u64, id: *mut u8) -> i32 {
+    if id.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let Ok(t) = with_kind(h, Kind::TransactionManager) else { return fail(ERROR_INVALID_HANDLE, 0) };
+    // SAFETY: caller's GUID.
+    unsafe { core::ptr::copy_nonoverlapping(t.id.as_ptr(), id, 16) };
+    1
+}
+
+extern "win64" fn CreateResourceManager(
+    attributes: u64,
+    id: *const u8,
+    _options: u32,
+    tm: u64,
+    description: *const u16,
+) -> u64 {
+    if let Err(e) = security::validate_attributes(attributes) {
+        return fail(e, u64::MAX);
+    }
+    if tm != 0 && with_kind(tm, Kind::TransactionManager).is_err() {
+        return fail(ERROR_INVALID_HANDLE, u64::MAX);
+    }
+    let mut g = [0u8; 16];
+    if !id.is_null() {
+        // SAFETY: caller's GUID.
+        unsafe { core::ptr::copy_nonoverlapping(id, g.as_mut_ptr(), 16) };
+    } else if !crate::ucrt::entropy(&mut g) {
+        return fail(ERROR_GEN_FAILURE, u64::MAX);
+    }
+    let obj = make_obj(g, Kind::ResourceManager, wide_text(description));
+    objects::insert(Object::Transaction(obj))
+}
+
+extern "win64" fn OpenResourceManager(_access: u32, _tm: u64, id: *const u8) -> u64 {
+    if id.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, u64::MAX);
+    }
+    let mut g = [0u8; 16];
+    // SAFETY: caller's GUID.
+    unsafe { core::ptr::copy_nonoverlapping(id, g.as_mut_ptr(), 16) };
+    match find_tracked(Kind::ResourceManager, &g) {
+        Some(t) => objects::insert(Object::Transaction(t)),
+        None => fail(ERROR_TRANSACTION_NOT_FOUND, u64::MAX),
+    }
+}
+
+extern "win64" fn CreateEnlistment(attributes: u64, rm: u64, tx: u64, _mask: u32, _options: u32, _key: u64) -> u64 {
+    if let Err(e) = security::validate_attributes(attributes) {
+        return fail(e, u64::MAX);
+    }
+    if rm != 0 && with_kind(rm, Kind::ResourceManager).is_err() {
+        return fail(ERROR_INVALID_HANDLE, u64::MAX);
+    }
+    if let Err(e) = active(tx) {
+        return fail(e, u64::MAX);
+    }
+    let mut g = [0u8; 16];
+    if !crate::ucrt::entropy(&mut g) {
+        return fail(ERROR_GEN_FAILURE, u64::MAX);
+    }
+    let obj = make_obj(g, Kind::Enlistment, String::new());
+    objects::insert(Object::Transaction(obj))
+}
+
+extern "win64" fn OpenEnlistment(_access: u32, _rm: u64, id: *const u8) -> u64 {
+    if id.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, u64::MAX);
+    }
+    let mut g = [0u8; 16];
+    // SAFETY: caller's GUID.
+    unsafe { core::ptr::copy_nonoverlapping(id, g.as_mut_ptr(), 16) };
+    match find_tracked(Kind::Enlistment, &g) {
+        Some(t) => objects::insert(Object::Transaction(t)),
+        None => fail(ERROR_TRANSACTION_NOT_FOUND, u64::MAX),
+    }
+}
+
+extern "win64" fn GetEnlistmentId(h: u64, id: *mut u8) -> i32 {
+    if id.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let Ok(t) = with_kind(h, Kind::Enlistment) else { return fail(ERROR_INVALID_HANDLE, 0) };
+    // SAFETY: caller's GUID.
+    unsafe { core::ptr::copy_nonoverlapping(t.id.as_ptr(), id, 16) };
+    1
+}
+
+extern "win64" fn GetTransactionInformation(
+    h: u64,
+    outcome: *mut u32,
+    isolation: *mut u32,
+    flags: *mut u32,
+    timeout: *mut u32,
+    buffer_len: u32,
+    description: *mut u16,
+) -> i32 {
+    let Ok(t) = with_kind(h, Kind::Transaction) else { return fail(ERROR_INVALID_HANDLE, 0) };
+    let state = t.state.load(Ordering::SeqCst);
+    let outcome_v = match state {
+        COMMITTED => 2,
+        ABORTED => 3,
+        _ => 1,
+    };
+    let info = *t.info.lock().unwrap();
+    // SAFETY: all optional out pointers belong to the caller.
+    unsafe {
+        if !outcome.is_null() {
+            *outcome = outcome_v;
+        }
+        if !isolation.is_null() {
+            *isolation = info.0;
+        }
+        if !flags.is_null() {
+            *flags = info.1;
+        }
+        if !timeout.is_null() {
+            *timeout = info.2;
+        }
+    }
+    if !description.is_null() && buffer_len > 0 {
+        let text = t.description.lock().unwrap().clone();
+        let units: Vec<u16> = text.encode_utf16().take(buffer_len as usize - 1).collect();
+        // SAFETY: caller's buffer of buffer_len units.
+        unsafe {
+            core::ptr::copy_nonoverlapping(units.as_ptr(), description, units.len());
+            *description.add(units.len()) = 0;
+        }
+    }
+    1
+}
+
+extern "win64" fn SetTransactionInformation(
+    h: u64,
+    isolation: u32,
+    flags: u32,
+    timeout: u32,
+    description: *const u16,
+) -> i32 {
+    let t = match active(h) {
+        Ok(t) => t,
+        Err(e) => return fail(e, 0),
+    };
+    *t.info.lock().unwrap() = (isolation, flags, timeout);
+    if !description.is_null() {
+        *t.description.lock().unwrap() = wide_text(description);
+    }
+    1
+}
+
+fn enlistment_op(h: u64) -> i32 {
+    if with_kind(h, Kind::Enlistment).is_ok() {
+        1
+    } else {
+        fail(ERROR_INVALID_HANDLE, 0)
+    }
+}
+
+extern "win64" fn CommitEnlistment(h: u64, _clock: u64) -> i32 {
+    enlistment_op(h)
+}
+extern "win64" fn RollbackEnlistment(h: u64, _clock: u64) -> i32 {
+    enlistment_op(h)
+}
+extern "win64" fn PrepareEnlistment(h: u64, _clock: u64) -> i32 {
+    enlistment_op(h)
+}
+extern "win64" fn PrePrepareEnlistment(h: u64, _clock: u64) -> i32 {
+    enlistment_op(h)
+}
+extern "win64" fn CommitComplete(h: u64, _clock: u64) -> i32 {
+    enlistment_op(h)
+}
+extern "win64" fn RollbackComplete(h: u64, _clock: u64) -> i32 {
+    enlistment_op(h)
+}
+extern "win64" fn PrepareComplete(h: u64, _clock: u64) -> i32 {
+    enlistment_op(h)
+}
+extern "win64" fn PrePrepareComplete(h: u64, _clock: u64) -> i32 {
+    enlistment_op(h)
+}
+extern "win64" fn SinglePhaseReject(h: u64, _clock: u64) -> i32 {
+    enlistment_op(h)
+}
+extern "win64" fn ReadOnlyEnlistment(h: u64, _clock: u64) -> i32 {
+    enlistment_op(h)
+}
+extern "win64" fn RecoverEnlistment(h: u64, _clock: u64) -> i32 {
+    enlistment_op(h)
+}
+extern "win64" fn RecoverResourceManager(h: u64) -> i32 {
+    if with_kind(h, Kind::ResourceManager).is_ok() {
+        1
+    } else {
+        fail(ERROR_INVALID_HANDLE, 0)
+    }
+}
+extern "win64" fn RecoverTransactionManager(h: u64) -> i32 {
+    if with_kind(h, Kind::TransactionManager).is_ok() {
+        1
+    } else {
+        fail(ERROR_INVALID_HANDLE, 0)
+    }
+}
+extern "win64" fn RollforwardTransactionManager(h: u64, _clock: u64) -> i32 {
+    if with_kind(h, Kind::TransactionManager).is_ok() {
+        1
+    } else {
+        fail(ERROR_INVALID_HANDLE, 0)
+    }
+}
+extern "win64" fn RenameTransactionManager(_log: *const u16, _id: *const u8) -> i32 {
+    1
+}
+extern "win64" fn SetResourceManagerCompletionPort(_rm: u64, _port: u64, _key: u64) -> i32 {
+    1
+}
+extern "win64" fn GetNotificationResourceManager(
+    _rm: u64,
+    _notification: *mut u8,
+    _len: u32,
+    _ms: u32,
+    _ret: *mut u32,
+) -> i32 {
+    fail(ERROR_NOT_FOUND, 0)
+}
+extern "win64" fn GetNotificationResourceManagerAsync(
+    _rm: u64,
+    _notification: *mut u8,
+    _len: u32,
+    _ret: *mut u32,
+    _ov: *mut u8,
+) -> i32 {
+    fail(ERROR_NOT_FOUND, 0)
 }
 
 extern "win64" fn CommitTransaction(h: u64) -> i32 {
@@ -245,7 +618,45 @@ extern "win64" fn MoveFileTransactedW(
 }
 
 pub fn exports() -> Vec<(&'static str, u64)> {
-    export_table![CreateTransaction, CommitTransaction, RollbackTransaction, GetTransactionId]
+    export_table![
+        CreateTransaction,
+        CommitTransaction,
+        CommitTransactionAsync,
+        RollbackTransaction,
+        RollbackTransactionAsync,
+        OpenTransaction,
+        GetTransactionId,
+        GetTransactionInformation,
+        SetTransactionInformation,
+        CreateTransactionManager,
+        OpenTransactionManager,
+        OpenTransactionManagerById,
+        GetTransactionManagerId,
+        GetCurrentClockTransactionManager,
+        CreateResourceManager,
+        OpenResourceManager,
+        CreateEnlistment,
+        OpenEnlistment,
+        GetEnlistmentId,
+        CommitEnlistment,
+        RollbackEnlistment,
+        PrepareEnlistment,
+        PrePrepareEnlistment,
+        CommitComplete,
+        RollbackComplete,
+        PrepareComplete,
+        PrePrepareComplete,
+        SinglePhaseReject,
+        ReadOnlyEnlistment,
+        RecoverEnlistment,
+        RecoverResourceManager,
+        RecoverTransactionManager,
+        RollforwardTransactionManager,
+        RenameTransactionManager,
+        SetResourceManagerCompletionPort,
+        GetNotificationResourceManager,
+        GetNotificationResourceManagerAsync
+    ]
 }
 
 /// The kernel32 side of transactions.

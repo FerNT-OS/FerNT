@@ -32,9 +32,15 @@ fn node(out: &mut Vec<u8>, key: &str, value: &[u8], text: bool, children: impl F
     out[start..start + 2].copy_from_slice(&len.to_le_bytes());
 }
 
+fn version_text(out: &mut Vec<u8>, key: &str, text: &str) {
+    let value: Vec<u8> = text.encode_utf16().chain(core::iter::once(0)).flat_map(|u| u.to_le_bytes()).collect();
+    node(out, key, &value, true, |_| {});
+}
+
 /// The version resource of a built-in system DLL: VS_FIXEDFILEINFO with
-/// the reported Windows version, and an English/Unicode translation.
-fn builtin_version() -> Vec<u8> {
+/// the reported Windows version, an English/Unicode translation and the
+/// standard string table programs query.
+fn builtin_version(name: &str) -> Vec<u8> {
     let (major, minor, build) = crate::sysext::windows_version();
     let mut fixed = Vec::with_capacity(52);
     for v in [
@@ -54,23 +60,41 @@ fn builtin_version() -> Vec<u8> {
     ] {
         fixed.extend_from_slice(&v.to_le_bytes());
     }
+    let lower = name.replace('/', "\\").to_ascii_lowercase();
+    let file = lower.rsplit('\\').next().unwrap_or(lower.as_str());
+    let stem = file.strip_suffix(".dll").unwrap_or(file);
+    let version = alloc::format!("{major}.{minor}.{build}.0");
     let mut out = Vec::new();
     node(&mut out, "VS_VERSION_INFO", &fixed, false, |out| {
         node(out, "VarFileInfo", &[], true, |out| {
             node(out, "Translation", &0x04b0_0409u32.to_le_bytes(), false, |_| {});
         });
+        node(out, "StringFileInfo", &[], true, |out| {
+            node(out, "040904b0", &[], true, |out| {
+                version_text(out, "CompanyName", "FerNT");
+                version_text(out, "FileDescription", stem);
+                version_text(out, "FileVersion", &version);
+                version_text(out, "InternalName", stem);
+                version_text(out, "OriginalFilename", file);
+                version_text(out, "ProductName", "FerNT");
+                version_text(out, "ProductVersion", &version);
+            });
+        });
     });
     out
 }
 
-/// A built-in system DLL named by file name alone or in System32.
+/// A built-in system DLL named by file name alone or in System32/SysWOW64.
 fn builtin_named(name: &str) -> bool {
     let lower = name.replace('/', "\\").to_ascii_lowercase();
     let (dir, file) = match lower.rfind('\\') {
         Some(i) => (&lower[..i], &lower[i + 1..]),
         None => ("", lower.as_str()),
     };
-    let system = dir.is_empty() || dir.ends_with("\\windows\\system32") || dir.ends_with("\\windows\\syswow64");
+    let system = dir.is_empty()
+        || dir.ends_with("\\system32")
+        || dir.ends_with("\\syswow64")
+        || dir.ends_with("\\windows\\system32");
     system && crate::loader::is_builtin_dll(file)
 }
 
@@ -79,7 +103,7 @@ fn read_version(filename: *const u16) -> Result<Vec<u8>, u32> {
     let from_file = read_file_version(&name);
     match from_file {
         Err(ERROR_FILE_NOT_FOUND) | Err(ERROR_PATH_NOT_FOUND) | Err(1812) | Err(1813) if builtin_named(&name) => {
-            Ok(builtin_version())
+            Ok(builtin_version(&name))
         }
         r => r,
     }
@@ -163,6 +187,69 @@ pub(crate) extern "win64" fn VerQueryValueW(
         Err(_) => fail(1812, 0),
     }
 }
+extern "win64" fn GetFileVersionInfoSizeExW(flags: u32, filename: *const u16, handle: *mut u32) -> u32 {
+    if flags & !7 != 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    GetFileVersionInfoSizeW(filename, handle)
+}
+
+extern "win64" fn GetFileVersionInfoSizeExA(flags: u32, filename: *const u8, handle: *mut u32) -> u32 {
+    if flags & !7 != 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: NULL or a NUL-terminated name.
+    let Some(w) = (unsafe { path::ansi_to_wide(filename) }) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    GetFileVersionInfoSizeW(w.as_ptr(), handle)
+}
+
+extern "win64" fn GetFileVersionInfoExW(flags: u32, filename: *const u16, handle: u32, len: u32, out: *mut u8) -> i32 {
+    if flags & !7 != 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    GetFileVersionInfoW(filename, handle, len, out)
+}
+
+extern "win64" fn GetFileVersionInfoExA(flags: u32, filename: *const u8, handle: u32, len: u32, out: *mut u8) -> i32 {
+    if flags & !7 != 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: NULL or a NUL-terminated name.
+    let Some(w) = (unsafe { path::ansi_to_wide(filename) }) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    GetFileVersionInfoW(w.as_ptr(), handle, len, out)
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
-    export_table![GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW]
+    export_table![
+        GetFileVersionInfoSizeW,
+        GetFileVersionInfoW,
+        VerQueryValueW,
+        GetFileVersionInfoSizeExW,
+        GetFileVersionInfoSizeExA,
+        GetFileVersionInfoExW,
+        GetFileVersionInfoExA
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_nodes_are_aligned_and_bounded() {
+        let mut out = Vec::new();
+        node(&mut out, "VS_VERSION_INFO", &[], false, |out| {
+            node(out, "StringFileInfo", &[], true, |out| {
+                node(out, "040904b0", &[], true, |out| {
+                    version_text(out, "CompanyName", "FerNT");
+                });
+            });
+        });
+        assert_eq!(out.len() % 4, 0);
+        let len = u16::from_le_bytes([out[0], out[1]]) as usize;
+        assert_eq!(len, out.len());
+        let value = fernt_pe::version_value(&out, "\\StringFileInfo\\040904b0\\CompanyName").unwrap().unwrap();
+        assert!(value.text);
+        assert_eq!(value.length, 6);
+    }
 }

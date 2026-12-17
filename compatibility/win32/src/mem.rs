@@ -134,6 +134,9 @@ pub fn arena_alloc(size: usize, align: usize) -> u64 {
 
 struct Region {
     size: usize,
+    /// The protection given when the range was reserved (VirtualQuery's
+    /// AllocationProtect).
+    alloc_protect: u32,
     /// Per page: Windows protection (0 = reserved, not committed).
     pages: Pages,
 }
@@ -221,7 +224,7 @@ pub fn alloc_stack(size: usize) -> Option<u64> {
     }
     let mut pages = Pages::new(size / PAGE + 1, PAGE_READWRITE);
     pages.set(0, 1, PAGE_READONLY);
-    REGIONS.lock().unwrap().insert(reserve, Region { size: size + PAGE, pages });
+    REGIONS.lock().unwrap().insert(reserve, Region { size: size + PAGE, alloc_protect: PAGE_READWRITE, pages });
     Some(reserve + PAGE as u64)
 }
 
@@ -284,7 +287,7 @@ pub fn virtual_alloc(addr: u64, size: usize, kind: u32, protect: u32) -> Result<
         alloc_pages(size, prot).ok_or(STATUS_NO_MEMORY)?
     };
     let state = if kind & MEM_COMMIT != 0 { protect } else { 0 };
-    regions.insert(base, Region { size, pages: Pages::new(size / PAGE, state) });
+    regions.insert(base, Region { size, alloc_protect: protect, pages: Pages::new(size / PAGE, state) });
     Ok(base)
 }
 
@@ -494,7 +497,7 @@ pub fn virtual_query(addr: u64) -> Option<Info> {
             return Some(Info {
                 base: base + (i * PAGE) as u64,
                 allocation_base: base,
-                allocation_protect: r.pages.get(0).unwrap_or(0).max(PAGE_READWRITE),
+                allocation_protect: r.alloc_protect,
                 size: (run * PAGE) as u64,
                 state: if state == 0 { MEM_RESERVE } else { MEM_COMMIT },
                 protect: state,

@@ -12,7 +12,7 @@
 use crate::{
     error::*,
     kernel32::{self, fail},
-    path, teb,
+    path,
 };
 use alloc::{string::String, vec::Vec};
 use core::cmp::Ordering;
@@ -68,19 +68,150 @@ const NORM_IGNORECASE: u32 = 0x1;
 const LINGUISTIC_IGNORECASE: u32 = 0x10;
 const SORT_STRINGSORT: u32 = 0x1000;
 const NORM_LINGUISTIC_CASING: u32 = 0x0800_0000;
+const NORM_IGNORENONSPACE: u32 = 0x2;
+const NORM_IGNORESYMBOLS: u32 = 0x4;
+const SORT_DIGITSASNUMBERS: u32 = 0x8;
+const LINGUISTIC_IGNOREDIACRITIC: u32 = 0x20;
+const NORM_IGNOREKANATYPE: u32 = 0x10000;
+const NORM_IGNOREWIDTH: u32 = 0x20000;
 
-fn compare(a: &[char], b: &[char], ignore_case: bool) -> Ordering {
-    let primary = a.iter().map(|&c| fold(c)).cmp(b.iter().map(|&c| fold(c)));
+fn width_fold(c: char) -> char {
+    match c as u32 {
+        0x3000 => ' ',
+        v @ 0xFF01..=0xFF5E => char::from_u32(v - 0xFF01 + 0x21).unwrap_or(c),
+        _ => c,
+    }
+}
+
+fn width_expand(c: char) -> char {
+    match c as u32 {
+        0x20 => '\u{3000}',
+        v @ 0x21..=0x7E => char::from_u32(v + 0xFEE0).unwrap_or(c),
+        _ => c,
+    }
+}
+
+fn kana_fold(c: char) -> char {
+    let v = c as u32;
+    if (0x30A1..=0x30F6).contains(&v) {
+        char::from_u32(v - 0x60).unwrap_or(c)
+    } else {
+        c
+    }
+}
+
+fn kana_to(c: char, katakana: bool) -> char {
+    let v = c as u32;
+    if katakana && (0x3041..=0x3096).contains(&v) {
+        char::from_u32(v + 0x60).unwrap_or(c)
+    } else if !katakana && (0x30A1..=0x30F6).contains(&v) {
+        char::from_u32(v - 0x60).unwrap_or(c)
+    } else {
+        c
+    }
+}
+
+fn diacritic_base(c: char) -> Option<char> {
+    if (0x300..=0x36F).contains(&(c as u32)) {
+        return Some('\0');
+    }
+    crate::nls::decompose(c).map(|(base, _)| base)
+}
+
+/// Applies the CompareString/LCMapString flag transformations. With
+/// fold_case false the original case is kept for tie-breaking.
+fn transform(text: &[char], flags: u32, fold_case: bool) -> Vec<char> {
+    let ignore_nonspace = flags & (NORM_IGNORENONSPACE | LINGUISTIC_IGNOREDIACRITIC) != 0;
+    let ignore_symbols = flags & NORM_IGNORESYMBOLS != 0;
+    let ignore_width = flags & NORM_IGNOREWIDTH != 0;
+    let ignore_kana = flags & NORM_IGNOREKANATYPE != 0;
+    let mut out = Vec::with_capacity(text.len());
+    for &c in text {
+        let mut c = if ignore_width { width_fold(c) } else { c };
+        if ignore_kana {
+            c = kana_fold(c);
+        }
+        if ignore_nonspace {
+            match diacritic_base(c) {
+                Some('\0') => continue,
+                Some(b) => c = b,
+                None => {}
+            }
+        }
+        if ignore_symbols && !c.is_alphanumeric() && !c.is_whitespace() {
+            continue;
+        }
+        if fold_case {
+            c = fold(c);
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn compare_digits(a: &[char], b: &[char]) -> Ordering {
+    let (mut i, mut j) = (0usize, 0usize);
+    loop {
+        if i >= a.len() && j >= b.len() {
+            return Ordering::Equal;
+        }
+        if i >= a.len() {
+            return Ordering::Less;
+        }
+        if j >= b.len() {
+            return Ordering::Greater;
+        }
+        let da = a[i].is_ascii_digit();
+        let db = b[j].is_ascii_digit();
+        if da && db {
+            let si = i;
+            while i < a.len() && a[i].is_ascii_digit() {
+                i += 1;
+            }
+            let sj = j;
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1;
+            }
+            let sa: String = a[si..i].iter().collect();
+            let sb: String = b[sj..j].iter().collect();
+            let ta = sa.trim_start_matches('0');
+            let tb = sb.trim_start_matches('0');
+            let ord = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
+            if ord != Ordering::Equal {
+                return ord;
+            }
+        } else {
+            let ord = fold(a[i]).cmp(&fold(b[j]));
+            if ord != Ordering::Equal {
+                return ord;
+            }
+            i += 1;
+            j += 1;
+        }
+    }
+}
+
+fn compare_flags(a: &[char], b: &[char], flags: u32) -> Ordering {
+    let ignore_case = flags & (NORM_IGNORECASE | LINGUISTIC_IGNORECASE) != 0;
+    let pa = transform(a, flags, true);
+    let pb = transform(b, flags, true);
+    let primary = if flags & SORT_DIGITSASNUMBERS != 0 { compare_digits(&pa, &pb) } else { pa.cmp(&pb) };
     if primary != Ordering::Equal || ignore_case {
         return primary;
     }
-    // Same letters: lower case sorts first (as on Windows: "a" < "A").
-    for (x, y) in a.iter().zip(b) {
+    let ca = transform(a, flags, false);
+    let cb = transform(b, flags, false);
+    for (x, y) in ca.iter().zip(&cb) {
         if x != y {
-            return if x.is_lowercase() { Ordering::Less } else { Ordering::Greater };
+            return if fold(*x) == fold(*y) && x.is_lowercase() { Ordering::Less } else { x.cmp(y) };
         }
     }
     Ordering::Equal
+}
+
+fn compare(a: &[char], b: &[char], ignore_case: bool) -> Ordering {
+    let flags = if ignore_case { NORM_IGNORECASE } else { 0 };
+    compare_flags(a, b, flags)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -123,14 +254,24 @@ pub(crate) extern "win64" fn CompareStringEx(
     if reserved != 0 || param != 0 || version != 0 {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
-    if flags & !(NORM_IGNORECASE | LINGUISTIC_IGNORECASE | SORT_STRINGSORT | NORM_LINGUISTIC_CASING) != 0 {
+    let known = NORM_IGNORECASE
+        | NORM_IGNORENONSPACE
+        | NORM_IGNORESYMBOLS
+        | SORT_DIGITSASNUMBERS
+        | LINGUISTIC_IGNORECASE
+        | LINGUISTIC_IGNOREDIACRITIC
+        | SORT_STRINGSORT
+        | NORM_IGNOREKANATYPE
+        | NORM_IGNOREWIDTH
+        | NORM_LINGUISTIC_CASING;
+    if flags & !known != 0 {
         return fail(ERROR_NOT_SUPPORTED, 0);
     }
     if locale(name).is_none() {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
     let (Some(a), Some(b)) = (units(s1, n1), units(s2, n2)) else { return fail(ERROR_INVALID_PARAMETER, 0) };
-    match compare(&chars(&a), &chars(&b), flags & (NORM_IGNORECASE | LINGUISTIC_IGNORECASE) != 0) {
+    match compare_flags(&chars(&a), &chars(&b), flags) {
         Ordering::Less => 1,
         Ordering::Equal => 2,
         Ordering::Greater => 3,
@@ -139,23 +280,35 @@ pub(crate) extern "win64" fn CompareStringEx(
 
 const LCMAP_LOWERCASE: u32 = 0x100;
 const LCMAP_UPPERCASE: u32 = 0x200;
+const LCMAP_TITLECASE: u32 = 0x300;
 const LCMAP_SORTKEY: u32 = 0x400;
+const LCMAP_BYTEREV: u32 = 0x800;
+const LCMAP_HIRAGANA: u32 = 0x0010_0000;
+const LCMAP_KATAKANA: u32 = 0x0020_0000;
+const LCMAP_HALFWIDTH: u32 = 0x0040_0000;
+const LCMAP_FULLWIDTH: u32 = 0x0080_0000;
 const LCMAP_LINGUISTIC_CASING: u32 = 0x0100_0000;
 
 /// Sort key: case-folded scalars (3 bytes each, big endian), 0x01, one
 /// case byte per character (0 lower/other, 1 upper), 0x00. memcmp of two
-/// keys orders like `compare`.
-fn sort_key(s: &[char], ignore_case: bool) -> Vec<u8> {
-    let mut k = Vec::with_capacity(s.len() * 4 + 2);
-    for &c in s {
-        let f = fold(c) as u32 + 2; // above the separator bytes
+/// keys orders like compare.
+fn sort_key(s: &[char], flags: u32) -> Vec<u8> {
+    let ignore_case = flags & (NORM_IGNORECASE | LINGUISTIC_IGNORECASE) != 0;
+    let primary = transform(s, flags, true);
+    let mut k = Vec::with_capacity(primary.len() * 4 + 2);
+    for &c in &primary {
+        let f = c as u32 + 2; // above the separator bytes
         k.extend_from_slice(&[(f >> 16) as u8, (f >> 8) as u8, f as u8]);
     }
     k.push(1);
     if !ignore_case {
-        k.extend(s.iter().map(|c| u8::from(c.is_uppercase()) + 2));
+        let cased = transform(s, flags, false);
+        k.extend(cased.iter().map(|c| u8::from(c.is_uppercase()) + 2));
     }
     k.push(0);
+    if flags & LCMAP_BYTEREV != 0 {
+        k.reverse();
+    }
     k
 }
 
@@ -180,45 +333,71 @@ pub(crate) extern "win64" fn LCMapStringEx(
     let Some(input) = units(src, n) else { return fail(ERROR_INVALID_PARAMETER, 0) };
     let text = chars(&input);
     let case_flags = flags & (LCMAP_LOWERCASE | LCMAP_UPPERCASE);
+    let known_norm = NORM_IGNORECASE
+        | NORM_IGNORENONSPACE
+        | NORM_IGNORESYMBOLS
+        | SORT_DIGITSASNUMBERS
+        | LINGUISTIC_IGNORECASE
+        | LINGUISTIC_IGNOREDIACRITIC
+        | SORT_STRINGSORT
+        | NORM_IGNOREKANATYPE
+        | NORM_IGNOREWIDTH;
     if flags & LCMAP_SORTKEY != 0 {
-        if flags & !(LCMAP_SORTKEY | NORM_IGNORECASE | LINGUISTIC_IGNORECASE | SORT_STRINGSORT) != 0 {
+        if flags & !(LCMAP_SORTKEY | LCMAP_BYTEREV | known_norm | NORM_LINGUISTIC_CASING) != 0 {
             return fail(ERROR_INVALID_FLAGS, 0);
         }
-        let key = sort_key(&text, flags & (NORM_IGNORECASE | LINGUISTIC_IGNORECASE) != 0);
+        let key = sort_key(&text, flags);
         if cap == 0 {
             return key.len() as i32;
         }
         if (cap as usize) < key.len() {
             return fail(ERROR_INSUFFICIENT_BUFFER, 0);
         }
-        // SAFETY: for sort keys the destination is a byte buffer of `cap` bytes.
+        // SAFETY: for sort keys the destination is a byte buffer of cap bytes.
         unsafe { core::ptr::copy_nonoverlapping(key.as_ptr(), dst as *mut u8, key.len()) };
         return key.len() as i32;
     }
-    if case_flags == (LCMAP_LOWERCASE | LCMAP_UPPERCASE)
-        || flags & !(case_flags | LCMAP_LINGUISTIC_CASING) != 0
-        || case_flags == 0
-    {
-        return fail(
-            if flags & !(case_flags | LCMAP_LINGUISTIC_CASING) != 0 {
-                ERROR_NOT_SUPPORTED
-            } else {
-                ERROR_INVALID_FLAGS
-            },
-            0,
-        );
+    let map_flags = LCMAP_FULLWIDTH | LCMAP_HALFWIDTH | LCMAP_HIRAGANA | LCMAP_KATAKANA;
+    if flags & !(case_flags | map_flags | LCMAP_LINGUISTIC_CASING) != 0 {
+        return fail(ERROR_NOT_SUPPORTED, 0);
     }
-    // Simple (one-to-one) case mapping keeps the length, as Windows does.
+    if case_flags == 0 && flags & (map_flags | LCMAP_LINGUISTIC_CASING) == 0 {
+        return fail(ERROR_INVALID_FLAGS, 0);
+    }
+    // Simple mapping keeps the UTF-16 length, as Windows does.
     let mapped: String = text
         .iter()
-        .map(|&c| {
-            let mut m: Vec<char> =
-                if case_flags == LCMAP_LOWERCASE { c.to_lowercase().collect() } else { c.to_uppercase().collect() };
-            if m.len() == 1 && (m[0] as u32 > 0xffff) == (c as u32 > 0xffff) {
-                m.pop().unwrap()
-            } else {
-                c
+        .enumerate()
+        .map(|(i, &c)| {
+            let mut c = c;
+            if case_flags == LCMAP_LOWERCASE {
+                let mut m = c.to_lowercase();
+                if let (Some(x), None) = (m.next(), m.next()) {
+                    c = x;
+                }
+            } else if case_flags == LCMAP_UPPERCASE {
+                let mut m = c.to_uppercase();
+                if let (Some(x), None) = (m.next(), m.next()) {
+                    c = x;
+                }
+            } else if case_flags == LCMAP_TITLECASE {
+                let lower =
+                    if i == 0 { c.to_uppercase().next().unwrap_or(c) } else { c.to_lowercase().next().unwrap_or(c) };
+                c = lower;
             }
+            if flags & LCMAP_FULLWIDTH != 0 {
+                c = width_expand(c);
+            }
+            if flags & LCMAP_HALFWIDTH != 0 {
+                c = width_fold(c);
+            }
+            if flags & LCMAP_HIRAGANA != 0 {
+                c = kana_to(c, false);
+            }
+            if flags & LCMAP_KATAKANA != 0 {
+                c = kana_to(c, true);
+            }
+            c
         })
         .collect();
     // A NUL-terminated source (n < 0) maps its terminator too.
@@ -327,17 +506,18 @@ extern "win64" fn GetStringTypeW(kind: u32, src: *const u16, n: i32, out: *mut u
     1
 }
 
-/// CPINFO for UTF-8, the only code page: MaxCharSize 4, default '?'.
+/// CPINFO for the supported code pages (UTF-8, UTF-16, Latin-1, CP1252,
+/// CP437, CP850 and US-ASCII).
 extern "win64" fn GetCPInfo(cp: u32, out: *mut u8) -> i32 {
-    if !matches!(cp, 0 | 1 | 3 | 65001) || out.is_null() {
+    if out.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let mut info = [0u8; 20];
+    if crate::nls::cp_info(cp, &mut info).is_none() {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
     // SAFETY: the caller's 20-byte CPINFO.
-    unsafe {
-        core::ptr::write_bytes(out, 0, 20);
-        teb::put(out as u64, 0, 4u32);
-        teb::put(out as u64, 4, b'?');
-    }
+    unsafe { core::ptr::copy_nonoverlapping(info.as_ptr(), out, 20) };
     1
 }
 
@@ -497,6 +677,104 @@ fn locale_info(lctype: u32, en_us: bool) -> Option<String> {
                 ""
             }
         } // LOCALE_SPARENT
+        0x05 => {
+            if en_us {
+                "1"
+            } else {
+                "0"
+            }
+        } // LOCALE_ICOUNTRY
+        0x07 => {
+            if en_us {
+                "USA"
+            } else {
+                "IVL"
+            }
+        } // LOCALE_SABBREVCTRYNAME
+        0x09 => {
+            if en_us {
+                "0409"
+            } else {
+                "007f"
+            }
+        } // LOCALE_IDEFAULTLANGUAGE
+        0x0A => {
+            if en_us {
+                "1"
+            } else {
+                "0"
+            }
+        } // LOCALE_IDEFAULTCOUNTRY
+        0x0C => ",",
+        0x21..=0x27 => {
+            if lctype == 0x24 {
+                "1"
+            } else {
+                "0"
+            }
+        }
+        0x52 => "1",
+        0x53 => "1",
+        0x54 => "1",
+        0x55 => "0",
+        0x56 => "1",
+        0x57 => "0",
+        0x5B => "244",
+        0x1006 => {
+            if en_us {
+                "MMMM yyyy"
+            } else {
+                "yyyy MMMM"
+            }
+        }
+        0x1007 => {
+            if en_us {
+                "US Dollar"
+            } else {
+                "Special Drawing Rights"
+            }
+        }
+        0x1008 => {
+            if en_us {
+                "US Dollar"
+            } else {
+                "Special Drawing Rights"
+            }
+        }
+        0x100A => "1",
+        0x100B => "0",
+        0x100D => "0",
+        0x1011 => "10000",
+        0x1012 => "500",
+        0x1013 => "Windows Sort",
+        0x1014 => "1",
+        0x5D => "hh:mm:ss",
+        0x60..=0x66 => {
+            const SHORT: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+            SHORT[(lctype - 0x60) as usize]
+        }
+        0x67 => "ENG",
+        0x68 => "USA",
+        0x6C => "Latn",
+        0x6E => "UTF-8",
+        0x70 => "0",
+        0x71 => {
+            if en_us {
+                "0"
+            } else {
+                "1"
+            }
+        }
+        0x74 => "0",
+        0x75 => "0",
+        0x76 => "%",
+        0x77 => "\u{2030}",
+        0x78 => "MMMM d",
+        0x79 => "h:mm tt",
+        0x7A => "en-Latn-US",
+        0x7B => "en-US",
+        0x7E => "AM",
+        0x7F => "PM",
         _ => return None,
     };
     Some(String::from(s))
@@ -535,6 +813,26 @@ extern "win64" fn GetUserDefaultLangID() -> u16 {
 
 extern "win64" fn GetUserDefaultUILanguage() -> u16 {
     LCID_EN_US as u16
+}
+
+extern "win64" fn GetThreadUILanguage() -> u16 {
+    LCID_EN_US as u16
+}
+
+extern "win64" fn SetThreadUILanguage(lang: u16) -> u16 {
+    if lang == 0 || lang == LCID_EN_US as u16 {
+        LCID_EN_US as u16
+    } else {
+        fail(ERROR_INVALID_PARAMETER, 0) as u16
+    }
+}
+
+extern "win64" fn SetThreadLocale(lcid: u32) -> i32 {
+    if lcid == 0 || lcid == 0x0400 || lcid == 0x0800 || lcid == LCID_EN_US {
+        1
+    } else {
+        fail(ERROR_INVALID_PARAMETER, 0)
+    }
 }
 
 extern "win64" fn GetUserDefaultLCID() -> u32 {
@@ -576,6 +874,46 @@ extern "win64" fn GetSystemDefaultLCID() -> u32 {
     GetUserDefaultLCID()
 }
 
+extern "win64" fn GetSystemDefaultUILanguage() -> u16 {
+    LCID_EN_US as u16
+}
+
+extern "win64" fn GetSystemDefaultLocaleName(buf: *mut u16, size: i32) -> i32 {
+    GetUserDefaultLocaleName(buf, size)
+}
+
+/// GetStringTypeExW: GetStringTypeW with the LCID validated and ignored.
+extern "win64" fn GetStringTypeExW(_lcid: u32, kind: u32, src: *const u16, n: i32, out: *mut u16) -> i32 {
+    GetStringTypeW(kind, src, n, out)
+}
+
+extern "win64" fn GetStringTypeExA(_lcid: u32, kind: u32, src: *const u8, n: i32, out: *mut u16) -> i32 {
+    if src.is_null() || out.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: NULL or NUL-terminated ANSI string; convert Latin-1 units.
+    let mut units: Vec<u16> = unsafe {
+        if n < 0 {
+            let mut v = Vec::new();
+            let mut i = 0;
+            while *src.add(i) != 0 {
+                v.push(*src.add(i) as u16);
+                i += 1;
+            }
+            v.push(0);
+            v
+        } else {
+            core::slice::from_raw_parts(src, n as usize).iter().map(|&b| b as u16).collect()
+        }
+    };
+    let r = GetStringTypeW(kind, units.as_mut_ptr(), units.len() as i32, out);
+    r
+}
+
+extern "win64" fn GetStringTypeA(_lcid: u32, kind: u32, src: *const u8, n: i32, out: *mut u16) -> i32 {
+    GetStringTypeExA(_lcid, kind, src, n, out)
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         CompareStringEx,
@@ -585,9 +923,17 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         GetLocaleInfoEx,
         GetUserDefaultLangID,
         GetUserDefaultUILanguage,
+        GetThreadUILanguage,
+        SetThreadUILanguage,
+        SetThreadLocale,
         GetUserDefaultLCID,
         GetSystemDefaultLCID,
+        GetSystemDefaultUILanguage,
         GetUserDefaultLocaleName,
+        GetSystemDefaultLocaleName,
         EnumSystemLocalesEx,
+        GetStringTypeExW,
+        GetStringTypeExA,
+        GetStringTypeA,
     ]
 }

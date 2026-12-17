@@ -42,6 +42,7 @@ fn message(e: i32) -> &'static [u8] {
         40 => b"Function not implemented",
         ENOTEMPTY => b"Directory not empty",
         EILSEQ => b"Illegal byte sequence",
+        EOVERFLOW => b"Value too large for defined data type",
         _ => b"Unknown error",
     }
 }
@@ -79,15 +80,13 @@ extern "win64" fn _wcserror(e: i32) -> *mut u16 {
 extern "win64" fn _wcserror_s(buf: *mut u16, n: usize, e: i32) -> i32 {
     validate!(!buf.is_null() && n > 0, EINVAL, EINVAL);
     let s = message(e);
-    // SAFETY: validated writable buffer.
-    unsafe { *buf = 0 };
-    validate!(s.len() < n, ERANGE, ERANGE);
-    // SAFETY: s.len() + 1 <= n.
+    let count = s.len().min(n - 1);
+    // SAFETY: count + 1 <= n; truncation is not an error.
     unsafe {
-        for (i, &b) in s.iter().enumerate() {
+        for (i, &b) in s[..count].iter().enumerate() {
             *buf.add(i) = b as u16;
         }
-        *buf.add(s.len()) = 0;
+        *buf.add(count) = 0;
     }
     0
 }
@@ -145,6 +144,74 @@ extern "win64" fn _wassert(expr: *const u16, file: *const u16, line: u32) -> ! {
     runtime::abort()
 }
 
+extern "win64" fn _assert(expr: *const u8, file: *const u8, line: u32) {
+    let text = |p: *const u8| {
+        if p.is_null() {
+            alloc::string::String::from("(null)")
+        } else {
+            // SAFETY: NUL-terminated assertion arguments.
+            alloc::string::String::from_utf8_lossy(unsafe { cstr(p) }).into_owned()
+        }
+    };
+    stderr(alloc::format!("Assertion failed: {}, file {}, line {}\n", text(expr), text(file), line).as_bytes());
+    runtime::abort()
+}
+
+extern "win64" fn _strerror(prefix: *const u8) -> *mut u8 {
+    let saved = errno();
+    let buf = &mut ptd().error_text;
+    buf.clear();
+    if !prefix.is_null() {
+        // SAFETY: optional NUL-terminated prefix.
+        let p = unsafe { cstr(prefix) };
+        if !p.is_empty() {
+            buf.extend_from_slice(p);
+            buf.extend_from_slice(b": ");
+        }
+    }
+    buf.extend_from_slice(message(saved));
+    buf.push(0);
+    buf.as_mut_ptr()
+}
+
+extern "win64" fn _strerror_s(buf: *mut u8, n: usize, prefix: *const u8) -> i32 {
+    validate!(!buf.is_null() && n > 0, EINVAL, EINVAL);
+    // SAFETY: validated output buffer.
+    unsafe { *buf = 0 };
+    let saved = errno();
+    let mut text = Vec::new();
+    if !prefix.is_null() {
+        // SAFETY: optional NUL-terminated prefix.
+        let p = unsafe { cstr(prefix) };
+        if !p.is_empty() {
+            text.extend_from_slice(p);
+            text.extend_from_slice(b": ");
+        }
+    }
+    text.extend_from_slice(message(saved));
+    let count = text.len().min(n - 1);
+    // SAFETY: count + 1 <= n; truncation is not an error.
+    unsafe {
+        core::ptr::copy_nonoverlapping(text.as_ptr(), buf, count);
+        *buf.add(count) = 0;
+    }
+    0
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
-    export_table![strerror, strerror_s, _wcserror, _wcserror_s, perror, _wperror, _wassert]
+    let mut v = export_table![
+        strerror,
+        strerror_s,
+        _strerror,
+        _strerror_s,
+        _wcserror,
+        _wcserror_s,
+        perror,
+        _wperror,
+        _wassert,
+        _assert
+    ];
+    v.push(("__wcserror", _wcserror as *const () as u64));
+    v.push(("__wcserror_s", _wcserror_s as *const () as u64));
+    v
 }

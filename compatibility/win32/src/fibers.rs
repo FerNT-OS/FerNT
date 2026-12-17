@@ -299,6 +299,17 @@ fn is_fiber() -> bool {
     !matches!(fiber_data(), 0 | NOT_A_FIBER)
 }
 
+/// The key FLS values of the calling context are stored under: the current
+/// fiber when there is one, else the current thread.
+pub(crate) fn current_fls_key() -> (u8, u64) {
+    let f = fiber_data();
+    if matches!(f, 0 | NOT_A_FIBER) {
+        (0, crate::teb::current_tid())
+    } else {
+        (1, f)
+    }
+}
+
 /// One zeroed page for a fiber block. 32-bit code addresses it, so for a
 /// 32-bit program it must lie below 4 GiB (the process's low mappings, like
 /// its 32-bit stacks).
@@ -345,7 +356,9 @@ extern "win64" fn ConvertThreadToFiberEx(param: u64, _flags: u32) -> u64 {
             }
         }
     }
+    let old_key = current_fls_key();
     set_fiber_data(block);
+    crate::fls::move_key(old_key, (1, block));
     block
 }
 
@@ -355,7 +368,9 @@ extern "win64" fn ConvertFiberToThread() -> i32 {
         return fail(ERROR_ALREADY_THREAD, 0);
     }
     let block = fiber_data();
+    let old_key = current_fls_key();
     set_fiber_data(0);
+    crate::fls::move_key(old_key, current_fls_key());
     if !owns_stack(block) {
         mem::free_pages(block, mem::PAGE);
     }
@@ -462,7 +477,10 @@ extern "win64" fn DeleteFiber(fiber: u64) {
         }
     };
     if stack != 0 {
+        crate::fls::fiber_exit(fiber);
         mem::free_stack(stack, size as usize);
+    } else {
+        crate::fls::fiber_exit(fiber);
     }
     mem::free_pages(fiber, mem::PAGE);
 }

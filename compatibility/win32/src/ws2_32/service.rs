@@ -5,7 +5,17 @@
 use super::*;
 
 const NS_DNS: u32 = 12;
+const NS_NLA: u32 = 15;
 const NS_ALL: u32 = 0;
+/// NLA_NAMESPACE_GUID {6642243a-3ba8-4aa6-baa5-2e0bd71fdd83}.
+const NLA_NAMESPACE_ID: [u8; 16] =
+    [0x3a, 0x24, 0x42, 0x66, 0xa8, 0x3b, 0xa6, 0x4a, 0xba, 0xa5, 0x2e, 0x0b, 0xd7, 0x1f, 0xdd, 0x83];
+/// NLA_SERVICE_CLASS_GUID in its two seen byte orders
+/// ({37e51500-...} and the {0037e515-...} spelling of some headers).
+const NLA_SERVICE_IDS: [[u8; 16]; 2] = [
+    [0x00, 0x15, 0xe5, 0x37, 0xc9, 0xb5, 0x43, 0x4a, 0xba, 0xda, 0x8b, 0x48, 0xa8, 0x7a, 0xd2, 0x39],
+    [0x15, 0xe5, 0x37, 0x00, 0xc9, 0xb5, 0x43, 0x4a, 0xba, 0xda, 0x8b, 0x48, 0xa8, 0x7a, 0xd2, 0x39],
+];
 /// The Windows TCP/IP DNS provider's id, {22059D40-7E9E-11CF-AE5A-00AA00A7112B}.
 const DNS_PROVIDER_ID: [u8; 16] =
     [0x40, 0x9d, 0x05, 0x22, 0x9e, 0x7e, 0xcf, 0x11, 0xae, 0x5a, 0x00, 0xaa, 0x00, 0xa7, 0x11, 0x2b];
@@ -53,6 +63,8 @@ struct Lookup {
     addrs: Vec<[u8; 4]>,
     flags: u32,
     done: bool,
+    /// A Network Location Awareness (NS_NLA) query.
+    nla: bool,
 }
 
 static LOOKUPS: Mutex<BTreeMap<u64, Lookup>> = Mutex::new(BTreeMap::new());
@@ -74,19 +86,24 @@ extern "win64" fn WSALookupServiceBeginW(query: u64, flags: u32, out: *mut u64) 
         let class = if class_p == 0 { None } else { Some(teb::get::<[u8; 16]>(class_p, 0)) };
         (name, class, teb::get::<u32>(query, 40))
     };
-    if ns != NS_DNS && ns != NS_ALL {
+    let nla = ns == NS_NLA || class.is_some_and(|g| g == NLA_NAMESPACE_ID || NLA_SERVICE_IDS.iter().any(|id| *id == g));
+    if !nla && ns != NS_DNS && ns != NS_ALL {
         return err(WSASERVICE_NOT_FOUND, SOCKET_ERROR);
     }
-    let (name, addrs) = match (class, name) {
-        (Some(SVCID_HOSTNAME), None) => (host_name(), Vec::new()),
-        (Some(SVCID_HOSTNAME | SVCID_INET_HOSTADDRBYNAME), Some(n)) | (None, Some(n)) => match resolve(&n) {
-            Ok(a) => (n, a),
-            Err(e) => return err(e, SOCKET_ERROR),
-        },
-        _ => return err(WSAEINVAL, SOCKET_ERROR),
+    let (name, addrs, nla) = if nla {
+        (String::from("Network"), Vec::new(), true)
+    } else {
+        match (class, name) {
+            (Some(SVCID_HOSTNAME), None) => (host_name(), Vec::new(), false),
+            (Some(SVCID_HOSTNAME | SVCID_INET_HOSTADDRBYNAME), Some(n)) | (None, Some(n)) => match resolve(&n) {
+                Ok(a) => (n, a, false),
+                Err(e) => return err(e, SOCKET_ERROR),
+            },
+            _ => return err(WSAEINVAL, SOCKET_ERROR),
+        }
     };
     let h = NEXT_LOOKUP.fetch_add(4, Ordering::Relaxed) as u64;
-    LOOKUPS.lock().unwrap().insert(h, Lookup { name, addrs, flags, done: false });
+    LOOKUPS.lock().unwrap().insert(h, Lookup { name, addrs, flags, done: false, nla });
     // SAFETY: the caller's out handle.
     unsafe { *out = h };
     0
@@ -105,6 +122,45 @@ extern "win64" fn WSALookupServiceNextW(h: u64, flags: u32, len: *mut u32, out: 
         return err(WSA_E_NO_MORE, SOCKET_ERROR);
     }
     let want = if flags == 0 { l.flags } else { flags };
+    if l.nla {
+        let name: Vec<u16> = l.name.encode_utf16().chain([0]).collect();
+        let blob_at = 120usize;
+        let nla_at = blob_at + 16;
+        let name_at = nla_at + 24; // NLA_BLOB is 20 bytes, padded to 24 here
+        let guid_at = (name_at + name.len() * 2 + 7) & !7;
+        let need = guid_at + 16;
+        // SAFETY: the caller's in/out length and buffer.
+        unsafe {
+            if out.is_null() || (*len as usize) < need {
+                *len = need as u32;
+                if flags & LUP_FLUSHPREVIOUS != 0 {
+                    l.done = true;
+                }
+                return err(WSAEFAULT, SOCKET_ERROR);
+            }
+            core::ptr::write_bytes(out, 0, need);
+            let p = out as u64;
+            teb::put(p, 0, 120u32);
+            teb::put(p, 40, NS_NLA);
+            if want & LUP_RETURN_NAME != 0 || want == 0 {
+                core::ptr::copy_nonoverlapping(name.as_ptr(), out.add(name_at) as *mut u16, name.len());
+                teb::put(p, 8, p + name_at as u64);
+            }
+            core::ptr::copy_nonoverlapping(NLA_SERVICE_IDS[0].as_ptr(), out.add(guid_at), 16);
+            teb::put(p, 16, p + guid_at as u64);
+            teb::put(p, 112, p + blob_at as u64);
+            teb::put(p, blob_at, 20u32);
+            teb::put(p, blob_at + 8, p + nla_at as u64);
+            teb::put(p, nla_at, 3u32); // NLA_CONNECTIVITY
+            teb::put(p, nla_at + 4, 20u32);
+            teb::put(p, nla_at + 8, 0u32);
+            teb::put(p, nla_at + 12, 1u32); // NLA_NETWORK_MANAGED
+            teb::put(p, nla_at + 16, if crate::iphlpapi::has_connectivity() { 2u32 } else { 1u32 });
+            // YES/NO
+        }
+        l.done = true;
+        return 0;
+    }
     let name: Vec<u16> = l.name.encode_utf16().chain([0]).collect();
     let addrs: &[[u8; 4]] = if want & LUP_RETURN_ADDR != 0 { &l.addrs } else { &[] };
     let name_bytes = if want & LUP_RETURN_NAME != 0 { name.len() * 2 } else { 0 };
@@ -222,6 +278,33 @@ extern "win64" fn WSADuplicateSocketW(s: u64, pid: u32, info: u64) -> i32 {
     0
 }
 
+/// WSADuplicateSocketA: the ANSI WSAPROTOCOL_INFOA form (372 bytes) of
+/// WSADuplicateSocketW.
+extern "win64" fn WSADuplicateSocketA(s: u64, pid: u32, info: u64) -> i32 {
+    if info == 0 {
+        return err(WSAEFAULT, SOCKET_ERROR);
+    }
+    let mut wide = [0u8; 628];
+    let r = WSADuplicateSocketW(s, pid, wide.as_mut_ptr() as u64);
+    if r != 0 {
+        return r;
+    }
+    // SAFETY: the caller's 372-byte WSAPROTOCOL_INFOA.
+    unsafe {
+        core::ptr::write_bytes(info as *mut u8, 0, 372);
+        core::ptr::copy_nonoverlapping(wide.as_ptr(), info as *mut u8, 116);
+        let units: Vec<u16> = (0..256)
+            .map(|i| u16::from_le_bytes([wide[116 + i * 2], wide[117 + i * 2]]))
+            .take_while(|&c| c != 0)
+            .collect();
+        let text = String::from_utf16_lossy(&units);
+        let bytes = text.as_bytes();
+        let n = bytes.len().min(255);
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), (info as *mut u8).add(116), n);
+    }
+    0
+}
+
 /// WSASocketW with a WSAPROTOCOL_INFOW: a duplicate's new handle, or a
 /// new socket of the catalog entry the structure describes.
 pub(super) fn socket_from_info(info: *const u8) -> u64 {
@@ -289,6 +372,7 @@ pub(super) fn exports() -> Vec<(&'static str, u64)> {
         WSALookupServiceEnd,
         WSASetServiceW,
         WSADuplicateSocketW,
+        WSADuplicateSocketA,
         WSAGetOverlappedResult,
     ]
 }

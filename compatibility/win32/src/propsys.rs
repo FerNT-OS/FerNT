@@ -1,10 +1,12 @@
-//! propsys: PROPERTYKEY strings, PROPVARIANT helpers, an in-memory
+//! propsys: PROPERTYKEY strings, PROPVARIANT/VARIANT helpers, an in-memory
 //! IPropertyStore and the window property store. The propvariant helpers
 //! follow the Win32 and Wine behaviour for scalars, strings, GUIDs,
 //! vectors, blobs and safe arrays, in both 64-bit and 32-bit layouts.
 //! Window property stores (SHGetPropertyStoreForWindow) keep each window's
 //! values as text, the way Windows hands them back (VT_LPWSTR), shared by
-//! every store of that window and dropped with the window.
+//! every store of that window and dropped with the window. Property
+//! descriptions and the property system expose the known schema keys,
+//! formatting, list and coercion helpers.
 #![allow(non_snake_case)]
 use crate::ole32::{CoTaskMemAlloc, CoTaskMemFree};
 use crate::oleaut32 as oa;
@@ -390,6 +392,7 @@ fn clear_kind_known(t: u16) -> bool {
                 | VT_R4
                 | VT_R8
                 | VT_BOOL
+                | VT_FILETIME
         );
     }
     if flags != 0 {
@@ -883,6 +886,9 @@ extern "win64" fn PropVariantToUInt32WithDefault(v: *const u8, default: u32) -> 
         return default;
     }
     let pv = unsafe { load_pv(v) };
+    if pv.vt == VT_EMPTY || pv.vt == VT_NULL {
+        return default;
+    }
     match convert_number(&pv, 32, false) {
         Ok(n) => n as u32,
         Err(_) => default,
@@ -1794,7 +1800,7 @@ extern "win64" fn PropVariantCompareEx(a: *const u8, b: *const u8, _unit: u32, f
                 r
             }
         }
-        VT_VECTOR | VT_UI1 => {
+        t if t == (VT_VECTOR | VT_UI1) => {
             let n = p1.count.min(c.count) as usize;
             let mut r = 0;
             if n != 0 && p1.elems != 0 && c.elems != 0 {
@@ -2103,7 +2109,7 @@ extern "win64" fn PropVariantGetStringElem(propvar: *const u8, idx: u32, ret: *m
             }
             unsafe { vec_ptr(pv.elems, idx as usize) }
         }
-        VT_BSTR | VT_ARRAY => {
+        t if t == (VT_BSTR | VT_ARRAY) || t == (VT_LPWSTR | VT_ARRAY) => {
             if pv.value == 0 {
                 return E_INVALIDARG;
             }
@@ -2168,34 +2174,6 @@ extern "win64" fn PropVariantToFileTime(propvar: *const u8, _flags: u32, ts: *mu
         }
         _ => E_NOTIMPL,
     }
-}
-
-extern "win64" fn PropVariantToUInt32Vector(propvar: *const u8, buffer: *mut u32, size: u32, count: *mut u32) -> u32 {
-    if count.is_null() {
-        return E_POINTER;
-    }
-    unsafe { *count = 0 };
-    if propvar.is_null() {
-        return E_INVALIDARG;
-    }
-    let pv = unsafe { load_pv(propvar) };
-    if pv.vt == VT_EMPTY {
-        return E_INVALIDARG;
-    }
-    if pv.vt == (VT_VECTOR | VT_UI4) {
-        if pv.count > size || (pv.count != 0 && buffer.is_null()) {
-            return E_INVALIDARG;
-        }
-        for i in 0..pv.count as usize {
-            let val = if pv.elems == 0 { 0 } else { unsafe { *((pv.elems as *const u32).add(i)) } };
-            if !buffer.is_null() {
-                unsafe { *buffer.add(i) = val };
-            }
-        }
-        unsafe { *count = pv.count };
-        return S_OK;
-    }
-    E_NOTIMPL
 }
 
 extern "win64" fn PropVariantToBuffer(propvar: *const u8, ret: *mut u8, cb: u32) -> u32 {
@@ -2326,7 +2304,7 @@ extern "win64" fn InitPropVariantFromFileTime(ft: *const u64, out: *mut u8) -> u
     S_OK
 }
 
-extern "win64" fn ClearPropVariantArray(arr: *mut u8, count: u32) {
+pub(crate) extern "win64" fn ClearPropVariantArray(arr: *mut u8, count: u32) {
     if arr.is_null() {
         return;
     }
@@ -3223,6 +3201,11 @@ extern "win64" fn PSPropertyKeyFromString(s: *const u16, pkey: *mut u8) -> u32 {
         unsafe { *s.add(i) }
     };
     if at(0) != b'{' as u16 {
+        let text = unsafe { path::wide_to_string(s) }.unwrap_or_default();
+        if let Some(k) = find_key_name(text.trim()) {
+            write_property_key(pkey, &k.fmtid, k.pid);
+            return S_OK;
+        }
         return E_INVALIDARG;
     }
     let mut pos = 1usize;
@@ -3389,24 +3372,24 @@ struct DescVtbl {
     get_property_key: extern "win64" fn(u64, *mut u8) -> u32,
     get_canonical_name: extern "win64" fn(u64, *mut u64) -> u32,
     get_property_type: extern "win64" fn(u64, *mut u16) -> u32,
-    other0: extern "win64" fn() -> u32,
-    other1: extern "win64" fn() -> u32,
-    other2: extern "win64" fn() -> u32,
-    other3: extern "win64" fn() -> u32,
-    other4: extern "win64" fn() -> u32,
-    other5: extern "win64" fn() -> u32,
-    other6: extern "win64" fn() -> u32,
-    other7: extern "win64" fn() -> u32,
-    other8: extern "win64" fn() -> u32,
-    other9: extern "win64" fn() -> u32,
-    other10: extern "win64" fn() -> u32,
-    other11: extern "win64" fn() -> u32,
-    other12: extern "win64" fn() -> u32,
-    other13: extern "win64" fn() -> u32,
-    other14: extern "win64" fn() -> u32,
-    other15: extern "win64" fn() -> u32,
-    other16: extern "win64" fn() -> u32,
-    other17: extern "win64" fn() -> u32,
+    get_display_name: extern "win64" fn(u64, *mut u64) -> u32,
+    get_edit_invitation: extern "win64" fn(u64, *mut u64) -> u32,
+    get_type_flags: extern "win64" fn(u64, u32, *mut u32) -> u32,
+    get_view_flags: extern "win64" fn(u64, *mut u32) -> u32,
+    get_default_column_width: extern "win64" fn(u64, *mut u32) -> u32,
+    get_display_type: extern "win64" fn(u64, *mut u32) -> u32,
+    get_column_state: extern "win64" fn(u64, *mut u32) -> u32,
+    get_grouping_range: extern "win64" fn(u64, *mut u32) -> u32,
+    get_relative_description_type: extern "win64" fn(u64, *mut u32) -> u32,
+    get_relative_description: extern "win64" fn(u64, *const u8, *const u8, *mut u64, *mut u64) -> u32,
+    get_sort_description: extern "win64" fn(u64, *mut u32) -> u32,
+    get_sort_description_label: extern "win64" fn(u64, i32, *mut u64) -> u32,
+    get_aggregation_type: extern "win64" fn(u64, *mut u32) -> u32,
+    get_condition_type: extern "win64" fn(u64, *mut u32, *mut u32) -> u32,
+    get_enum_type_list: extern "win64" fn(u64, *const [u8; 16], *mut u64) -> u32,
+    coerce_to_canonical_value: extern "win64" fn(u64, *mut u8) -> u32,
+    format_for_display: extern "win64" fn(u64, *const u8, u32, *mut u64) -> u32,
+    is_value_canonical: extern "win64" fn(u64, *const u8) -> u32,
 }
 
 static DESC_VTBL: DescVtbl = DescVtbl {
@@ -3416,29 +3399,25 @@ static DESC_VTBL: DescVtbl = DescVtbl {
     get_property_key: DescGetPropertyKey,
     get_canonical_name: DescGetCanonicalName,
     get_property_type: DescGetPropertyType,
-    other0: desc_other,
-    other1: desc_other,
-    other2: desc_other,
-    other3: desc_other,
-    other4: desc_other,
-    other5: desc_other,
-    other6: desc_other,
-    other7: desc_other,
-    other8: desc_other,
-    other9: desc_other,
-    other10: desc_other,
-    other11: desc_other,
-    other12: desc_other,
-    other13: desc_other,
-    other14: desc_other,
-    other15: desc_other,
-    other16: desc_other,
-    other17: desc_other,
+    get_display_name: DescGetDisplayName,
+    get_edit_invitation: DescGetEditInvitation,
+    get_type_flags: DescGetTypeFlags,
+    get_view_flags: DescGetViewFlags,
+    get_default_column_width: DescGetDefaultColumnWidth,
+    get_display_type: DescGetDisplayType,
+    get_column_state: DescGetColumnState,
+    get_grouping_range: DescGetGroupingRange,
+    get_relative_description_type: DescGetRelativeDescriptionType,
+    get_relative_description: DescGetRelativeDescription,
+    get_sort_description: DescGetSortDescription,
+    get_sort_description_label: DescGetSortDescriptionLabel,
+    get_aggregation_type: DescGetAggregationType,
+    get_condition_type: DescGetConditionType,
+    get_enum_type_list: DescGetEnumTypeList,
+    coerce_to_canonical_value: DescCoerceToCanonicalValue,
+    format_for_display: DescFormatForDisplay,
+    is_value_canonical: DescIsValueCanonical,
 };
-
-extern "win64" fn desc_other() -> u32 {
-    E_NOTIMPL
-}
 
 #[repr(C)]
 struct PropDescObj {
@@ -3516,6 +3495,217 @@ extern "win64" fn DescGetPropertyType(this: u64, out: *mut u16) -> u32 {
     S_OK
 }
 
+fn desc_alloc_text(text: &str, out: *mut u64) -> u32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: caller's out pointer.
+    unsafe { *out = 0 };
+    let units: Vec<u16> = text.encode_utf16().collect();
+    match alloc_wide_string(&units) {
+        Ok(p) => {
+            // SAFETY: caller's out pointer.
+            unsafe { *out = p };
+            S_OK
+        }
+        Err(e) => e,
+    }
+}
+
+extern "win64" fn DescGetDisplayName(this: u64, out: *mut u64) -> u32 {
+    let name = desc(this).key.name;
+    let short = name.rsplit('.').next().unwrap_or(name);
+    desc_alloc_text(short, out)
+}
+
+extern "win64" fn DescGetEditInvitation(_this: u64, out: *mut u64) -> u32 {
+    desc_alloc_text("", out)
+}
+
+extern "win64" fn DescGetTypeFlags(this: u64, mask: u32, out: *mut u32) -> u32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    let k = desc(this).key;
+    let mut flags: u32 = 0x2; // PDTF_ISINNATE
+    if k.vtype & VT_VECTOR != 0 || k.vtype & VT_ARRAY != 0 {
+        flags |= 0x1; // PDTF_MULTIPLEVALUES
+    }
+    // SAFETY: caller's out pointer.
+    unsafe { *out = if mask != 0 { flags & mask } else { flags } };
+    S_OK
+}
+
+extern "win64" fn DescGetViewFlags(_this: u64, out: *mut u32) -> u32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: caller's out pointer.
+    unsafe { *out = 0 };
+    S_OK
+}
+
+extern "win64" fn DescGetDefaultColumnWidth(_this: u64, out: *mut u32) -> u32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: caller's out pointer.
+    unsafe { *out = 20 };
+    S_OK
+}
+
+extern "win64" fn DescGetDisplayType(this: u64, out: *mut u32) -> u32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    let vt = desc(this).key.vtype & VT_TYPEMASK;
+    let dt = match vt {
+        VT_BOOL => 2,               // PDDT_BOOLEAN
+        VT_FILETIME | VT_DATE => 3, // PDDT_DATETIME
+        VT_I1 | VT_I2 | VT_I4 | VT_I8 | VT_UI1 | VT_UI2 | VT_UI4 | VT_UI8 | VT_INT | VT_UINT | VT_R4 | VT_R8
+        | VT_CY => 1, // PDDT_NUMBER
+        _ => 0,                     // PDDT_STRING
+    };
+    // SAFETY: caller's out pointer.
+    unsafe { *out = dt };
+    S_OK
+}
+
+extern "win64" fn DescGetColumnState(_this: u64, out: *mut u32) -> u32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: caller's out pointer.
+    unsafe { *out = 0 };
+    S_OK
+}
+
+extern "win64" fn DescGetGroupingRange(_this: u64, out: *mut u32) -> u32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: caller's out pointer.
+    unsafe { *out = 0 };
+    S_OK
+}
+
+extern "win64" fn DescGetRelativeDescriptionType(_this: u64, out: *mut u32) -> u32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: caller's out pointer.
+    unsafe { *out = 0 };
+    S_OK
+}
+
+extern "win64" fn DescGetRelativeDescription(
+    _this: u64,
+    _v1: *const u8,
+    _v2: *const u8,
+    out1: *mut u64,
+    out2: *mut u64,
+) -> u32 {
+    if out1.is_null() || out2.is_null() {
+        return E_POINTER;
+    }
+    let a = desc_alloc_text("", out1);
+    if a != S_OK {
+        return a;
+    }
+    desc_alloc_text("", out2)
+}
+
+extern "win64" fn DescGetSortDescription(_this: u64, out: *mut u32) -> u32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: caller's out pointer.
+    unsafe { *out = 0 };
+    S_OK
+}
+
+extern "win64" fn DescGetSortDescriptionLabel(_this: u64, _descending: i32, out: *mut u64) -> u32 {
+    desc_alloc_text("", out)
+}
+
+extern "win64" fn DescGetAggregationType(_this: u64, out: *mut u32) -> u32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: caller's out pointer.
+    unsafe { *out = 0 };
+    S_OK
+}
+
+extern "win64" fn DescGetConditionType(_this: u64, cond: *mut u32, op: *mut u32) -> u32 {
+    if cond.is_null() || op.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: caller's out pointers.
+    unsafe {
+        *cond = 0;
+        *op = 0;
+    }
+    S_OK
+}
+
+extern "win64" fn DescGetEnumTypeList(_this: u64, _riid: *const [u8; 16], out: *mut u64) -> u32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: caller's out pointer.
+    unsafe { *out = 0 };
+    E_NOTIMPL
+}
+
+extern "win64" fn DescCoerceToCanonicalValue(this: u64, propvar: *mut u8) -> u32 {
+    if propvar.is_null() {
+        return E_INVALIDARG;
+    }
+    let k = desc(this).key;
+    let mut tmp = [0u8; 24];
+    // SAFETY: caller's PROPVARIANT; convert into a local copy first.
+    unsafe { core::ptr::copy_nonoverlapping(propvar, tmp.as_mut_ptr(), layout_size()) };
+    let hr = PropVariantChangeType(propvar, tmp.as_ptr(), 0, k.vtype);
+    if hr != S_OK {
+        // Clear the local copy on failure.
+        let pv = unsafe { load_pv(tmp.as_ptr()) };
+        if clear_kind_known(pv.vt) {
+            clear_pv_value(&pv);
+        }
+    } else {
+        let pv = unsafe { load_pv(tmp.as_ptr()) };
+        if clear_kind_known(pv.vt) {
+            clear_pv_value(&pv);
+        }
+    }
+    hr
+}
+
+extern "win64" fn DescFormatForDisplay(this: u64, propvar: *const u8, _flags: u32, out: *mut u64) -> u32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    let _ = this;
+    PropVariantToStringAlloc(propvar, out)
+}
+
+extern "win64" fn DescIsValueCanonical(this: u64, propvar: *const u8) -> u32 {
+    if propvar.is_null() {
+        return E_INVALIDARG;
+    }
+    let pv = unsafe { load_pv(propvar) };
+    let want = desc(this).key.vtype;
+    let base = want & VT_TYPEMASK;
+    if pv.vt == want
+        || (matches!(base, VT_LPWSTR | VT_BSTR | VT_LPSTR) && matches!(pv.vt, VT_LPWSTR | VT_BSTR | VT_LPSTR))
+    {
+        S_OK
+    } else {
+        S_FALSE
+    }
+}
+
 fn create_description(key: &'static KeyName, riid: *const [u8; 16], out: *mut u64) -> u32 {
     if out.is_null() {
         return E_POINTER;
@@ -3534,10 +3724,10 @@ struct SysVtbl {
     release: extern "win64" fn(u64) -> u32,
     get_property_description: extern "win64" fn(u64, *const u8, *const [u8; 16], *mut u64) -> u32,
     get_property_description_by_name: extern "win64" fn(u64, *const u16, *const [u8; 16], *mut u64) -> u32,
-    list_from_string: extern "win64" fn() -> u32,
-    enumerate: extern "win64" fn() -> u32,
-    format_for_display: extern "win64" fn() -> u32,
-    format_for_display_alloc: extern "win64" fn() -> u32,
+    list_from_string: extern "win64" fn(u64, *const u16, *const [u8; 16], *mut u64) -> u32,
+    enumerate: extern "win64" fn(u64, u32, *const [u8; 16], *mut u64) -> u32,
+    format_for_display: extern "win64" fn(u64, *const u8, *const u8, u32, *mut u16, u32) -> u32,
+    format_for_display_alloc: extern "win64" fn(u64, *const u8, *const u8, u32, *mut u64) -> u32,
     register_schema: extern "win64" fn(u64, *const u16) -> u32,
     unregister_schema: extern "win64" fn(u64, *const u16) -> u32,
     refresh_schema: extern "win64" fn(u64) -> u32,
@@ -3549,17 +3739,159 @@ static SYS_VTBL: SysVtbl = SysVtbl {
     release: SysRelease,
     get_property_description: SysGetPropertyDescription,
     get_property_description_by_name: SysGetPropertyDescriptionByName,
-    list_from_string: sys_other,
-    enumerate: sys_other,
-    format_for_display: sys_other,
-    format_for_display_alloc: sys_other,
+    list_from_string: SysGetPropertyDescriptionListFromString,
+    enumerate: SysEnumeratePropertyDescriptions,
+    format_for_display: SysFormatForDisplay,
+    format_for_display_alloc: SysFormatForDisplayAlloc,
     register_schema: SysRegisterPropertySchema,
     unregister_schema: SysUnregisterPropertySchema,
     refresh_schema: SysRefreshPropertySchema,
 };
 
-extern "win64" fn sys_other() -> u32 {
-    E_NOTIMPL
+const IID_IPROPERTYDESCLIST: [u8; 16] =
+    [0xD0, 0xC1, 0x9F, 0x1F, 0x9B, 0xC3, 0x26, 0x4B, 0x81, 0x7F, 0x01, 0x19, 0x67, 0xD3, 0x44, 0x0E];
+
+#[repr(C)]
+struct DescListVtbl {
+    query_interface: extern "win64" fn(u64, *const [u8; 16], *mut u64) -> u32,
+    add_ref: extern "win64" fn(u64) -> u32,
+    release: extern "win64" fn(u64) -> u32,
+    get_count: extern "win64" fn(u64, *mut u32) -> u32,
+    get_at: extern "win64" fn(u64, u32, *const [u8; 16], *mut u64) -> u32,
+}
+
+#[repr(C)]
+struct DescList {
+    vtbl: &'static DescListVtbl,
+    refs: AtomicU32,
+    keys: Vec<&'static KeyName>,
+}
+
+static DESC_LIST_VTBL: DescListVtbl = DescListVtbl {
+    query_interface: DescListQI,
+    add_ref: DescListAddRef,
+    release: DescListRelease,
+    get_count: DescListGetCount,
+    get_at: DescListGetAt,
+};
+
+fn desc_list<'a>(this: u64) -> &'a DescList {
+    unsafe { &*(this as *const DescList) }
+}
+
+extern "win64" fn DescListQI(this: u64, riid: *const [u8; 16], out: *mut u64) -> u32 {
+    if riid.is_null() || out.is_null() {
+        return E_POINTER;
+    }
+    unsafe {
+        if *riid == IID_IUNKNOWN || *riid == IID_IPROPERTYDESCLIST {
+            DescListAddRef(this);
+            *out = this;
+            return S_OK;
+        }
+        *out = 0;
+    }
+    E_NOINTERFACE
+}
+
+extern "win64" fn DescListAddRef(this: u64) -> u32 {
+    desc_list(this).refs.fetch_add(1, Ordering::AcqRel) + 1
+}
+
+extern "win64" fn DescListRelease(this: u64) -> u32 {
+    let left = desc_list(this).refs.fetch_sub(1, Ordering::AcqRel) - 1;
+    if left == 0 {
+        drop(unsafe { Box::from_raw(this as *mut DescList) });
+    }
+    left
+}
+
+extern "win64" fn DescListGetCount(this: u64, out: *mut u32) -> u32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    unsafe { *out = desc_list(this).keys.len() as u32 };
+    S_OK
+}
+
+extern "win64" fn DescListGetAt(this: u64, i: u32, riid: *const [u8; 16], out: *mut u64) -> u32 {
+    if out.is_null() || riid.is_null() {
+        return E_POINTER;
+    }
+    unsafe { *out = 0 };
+    let list = desc_list(this);
+    let Some(k) = list.keys.get(i as usize) else { return E_INVALIDARG };
+    create_description(k, riid, out)
+}
+
+fn make_desc_list(keys: Vec<&'static KeyName>, riid: *const [u8; 16], out: *mut u64) -> u32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    let obj = Box::into_raw(Box::new(DescList { vtbl: &DESC_LIST_VTBL, refs: AtomicU32::new(1), keys })) as u64;
+    let hr = DescListQI(obj, riid, out);
+    DescListRelease(obj);
+    hr
+}
+
+extern "win64" fn SysGetPropertyDescriptionListFromString(
+    _this: u64,
+    list: *const u16,
+    riid: *const [u8; 16],
+    out: *mut u64,
+) -> u32 {
+    if list.is_null() || riid.is_null() || out.is_null() {
+        return E_POINTER;
+    }
+    unsafe { *out = 0 };
+    let text = unsafe { path::wide_to_string(list) }.unwrap_or_default();
+    let mut keys = Vec::new();
+    for part in text.split(',') {
+        let name = part.trim();
+        if name.is_empty() {
+            continue;
+        }
+        match find_key_name(name) {
+            Some(k) => keys.push(k),
+            None => return TYPE_E_ELEMENTNOTFOUND,
+        }
+    }
+    make_desc_list(keys, riid, out)
+}
+
+extern "win64" fn SysEnumeratePropertyDescriptions(
+    _this: u64,
+    _filter: u32,
+    riid: *const [u8; 16],
+    out: *mut u64,
+) -> u32 {
+    if riid.is_null() || out.is_null() {
+        return E_POINTER;
+    }
+    unsafe { *out = 0 };
+    let keys: Vec<&'static KeyName> = KEY_NAMES.iter().collect();
+    make_desc_list(keys, riid, out)
+}
+
+extern "win64" fn SysFormatForDisplay(
+    _this: u64,
+    key: *const u8,
+    propvar: *const u8,
+    flags: u32,
+    text: *mut u16,
+    cch: u32,
+) -> u32 {
+    PSFormatForDisplay(key, propvar, flags, text, cch)
+}
+
+extern "win64" fn SysFormatForDisplayAlloc(
+    _this: u64,
+    key: *const u8,
+    propvar: *const u8,
+    flags: u32,
+    out: *mut u64,
+) -> u32 {
+    PSFormatForDisplayAlloc(key, propvar, flags, out)
 }
 
 #[repr(C)]
@@ -3695,6 +4027,968 @@ extern "win64" fn PSGetPropertyDescriptionByName(name: *const u16, riid: *const 
     }
 }
 
+// ---- additional PROPVARIANT / VARIANT helpers and property system methods -------------------
+
+fn pv_count(pv: &Pv) -> u32 {
+    if pv.vt & VT_VECTOR != 0 {
+        return pv.count;
+    }
+    if pv.vt & VT_ARRAY != 0 {
+        let sa = pv.value;
+        if sa == 0 || oa::safe_array_get_dim(sa) != 1 {
+            return 0;
+        }
+        let mut lo = 0i32;
+        let mut hi = -1i32;
+        if oa::safe_array_get_lbound(sa, 1, &mut lo) == S_OK && oa::safe_array_get_ubound(sa, 1, &mut hi) == S_OK {
+            return (hi - lo + 1).max(0) as u32;
+        }
+        return 0;
+    }
+    if pv.vt == VT_EMPTY || pv.vt == VT_NULL {
+        0
+    } else {
+        1
+    }
+}
+
+fn pv_elem_scalar(pv: &Pv, idx: u32) -> Result<Pv, u32> {
+    let n = pv_count(pv);
+    if idx >= n {
+        return Err(E_INVALIDARG);
+    }
+    if pv.vt & VT_VECTOR != 0 {
+        let base = pv.vt & VT_TYPEMASK;
+        if base == VT_VARIANT {
+            let stride = if crate::wow64::is_active() { 16usize } else { 24usize };
+            let p = pv.elems + (idx as usize * stride) as u64;
+            return Ok(unsafe { load_pv(p as *const u8) });
+        }
+        if base == VT_BSTR || base == VT_LPWSTR {
+            let p = unsafe { vec_ptr(pv.elems, idx as usize) };
+            return Ok(Pv { vt: base, value: p, count: 0, elems: 0 });
+        }
+        let sz = elem_size(base);
+        if sz == 0 {
+            return Err(E_INVALIDARG);
+        }
+        let addr = pv.elems + (idx as u64) * sz as u64;
+        let mut value = 0u64;
+        // SAFETY: addr points to one element of sz bytes.
+        unsafe { core::ptr::copy_nonoverlapping(addr as *const u8, &mut value as *mut u64 as *mut u8, sz) };
+        return Ok(Pv { vt: base, value: scalar_mask(base, value), count: 0, elems: 0 });
+    }
+    if pv.vt & VT_ARRAY != 0 {
+        let base = pv.vt & VT_TYPEMASK;
+        let sa = pv.value;
+        if sa == 0 || oa::safe_array_get_dim(sa) != 1 {
+            return Err(E_INVALIDARG);
+        }
+        let sz = elem_size(base);
+        if sz == 0 {
+            return Err(E_INVALIDARG);
+        }
+        let mut lo = 0i32;
+        if oa::safe_array_get_lbound(sa, 1, &mut lo) != S_OK {
+            return Err(E_INVALIDARG);
+        }
+        let i = lo.wrapping_add(idx as i32);
+        let mut tmp = [0u8; 8];
+        let hr = oa::safe_array_get_element(sa, &i, tmp.as_mut_ptr());
+        if hr != S_OK {
+            return Err(hr);
+        }
+        let mut value = 0u64;
+        // SAFETY: tmp holds sz bytes (<= 8) copied by SafeArrayGetElement.
+        unsafe { core::ptr::copy_nonoverlapping(tmp.as_ptr(), &mut value as *mut u64 as *mut u8, sz) };
+        return Ok(Pv { vt: base, value: scalar_mask(base, value), count: 0, elems: 0 });
+    }
+    if idx != 0 {
+        return Err(E_INVALIDARG);
+    }
+    Ok(*pv)
+}
+
+extern "win64" fn PropVariantToInt16WithDefault(v: *const u8, default: i16) -> i16 {
+    if v.is_null() {
+        return default;
+    }
+    let pv = unsafe { load_pv(v) };
+    if pv.vt == VT_EMPTY || pv.vt == VT_NULL {
+        return default;
+    }
+    match convert_number(&pv, 16, true) {
+        Ok(n) => n as i16,
+        Err(_) => default,
+    }
+}
+
+extern "win64" fn PropVariantToInt32WithDefault(v: *const u8, default: i32) -> i32 {
+    if v.is_null() {
+        return default;
+    }
+    let pv = unsafe { load_pv(v) };
+    if pv.vt == VT_EMPTY || pv.vt == VT_NULL {
+        return default;
+    }
+    match convert_number(&pv, 32, true) {
+        Ok(n) => n as i32,
+        Err(_) => default,
+    }
+}
+
+extern "win64" fn PropVariantToInt64WithDefault(v: *const u8, default: i64) -> i64 {
+    if v.is_null() {
+        return default;
+    }
+    let pv = unsafe { load_pv(v) };
+    if pv.vt == VT_EMPTY || pv.vt == VT_NULL {
+        return default;
+    }
+    match convert_number(&pv, 64, true) {
+        Ok(n) => n,
+        Err(_) => default,
+    }
+}
+
+extern "win64" fn PropVariantToUInt16WithDefault(v: *const u8, default: u16) -> u16 {
+    if v.is_null() {
+        return default;
+    }
+    let pv = unsafe { load_pv(v) };
+    if pv.vt == VT_EMPTY || pv.vt == VT_NULL {
+        return default;
+    }
+    match convert_number(&pv, 16, false) {
+        Ok(n) => n as u16,
+        Err(_) => default,
+    }
+}
+
+extern "win64" fn PropVariantToUInt64WithDefault(v: *const u8, default: u64) -> u64 {
+    if v.is_null() {
+        return default;
+    }
+    let pv = unsafe { load_pv(v) };
+    if pv.vt == VT_EMPTY || pv.vt == VT_NULL {
+        return default;
+    }
+    match convert_number(&pv, 64, false) {
+        Ok(n) => n as u64,
+        Err(_) => default,
+    }
+}
+
+extern "win64" fn PropVariantToDoubleWithDefault(v: *const u8, default: f64) -> f64 {
+    if v.is_null() {
+        return default;
+    }
+    let pv = unsafe { load_pv(v) };
+    if pv.vt == VT_EMPTY || pv.vt == VT_NULL {
+        return default;
+    }
+    match pv.vt {
+        VT_R8 => f64::from_bits(pv.value),
+        VT_R4 => f32::from_bits(pv.value as u32) as f64,
+        _ => match convert_number(&pv, 64, true) {
+            Ok(n) => n as f64,
+            Err(_) => default,
+        },
+    }
+}
+
+extern "win64" fn PropVariantToBooleanWithDefault(v: *const u8, default: i32) -> i32 {
+    if v.is_null() {
+        return default;
+    }
+    let pv = unsafe { load_pv(v) };
+    if pv.vt == VT_EMPTY || pv.vt == VT_NULL {
+        return default;
+    }
+    let mut out = 0i32;
+    if PropVariantToBoolean(v, &mut out as *mut i32 as u64) == S_OK {
+        out
+    } else {
+        default
+    }
+}
+
+// Variant* wrappers share PROPVARIANT's layout and conversion rules.
+extern "win64" fn VariantToInt16(v: *const u8, out: u64) -> u32 {
+    PropVariantToInt16(v, out)
+}
+
+extern "win64" fn VariantToInt32(v: *const u8, out: u64) -> u32 {
+    PropVariantToInt32(v, out)
+}
+
+extern "win64" fn VariantToInt64(v: *const u8, out: u64) -> u32 {
+    PropVariantToInt64(v, out)
+}
+
+extern "win64" fn VariantToUInt16(v: *const u8, out: u64) -> u32 {
+    PropVariantToUInt16(v, out)
+}
+
+extern "win64" fn VariantToUInt32(v: *const u8, out: u64) -> u32 {
+    PropVariantToUInt32(v, out)
+}
+
+extern "win64" fn VariantToUInt64(v: *const u8, out: u64) -> u32 {
+    PropVariantToUInt64(v, out)
+}
+
+extern "win64" fn VariantToDouble(v: *const u8, out: u64) -> u32 {
+    PropVariantToDouble(v, out)
+}
+
+extern "win64" fn VariantToBoolean(v: *const u8, out: u64) -> u32 {
+    PropVariantToBoolean(v, out)
+}
+
+extern "win64" fn VariantToStringAlloc(v: *const u8, out: *mut u64) -> u32 {
+    PropVariantToStringAlloc(v, out)
+}
+
+extern "win64" fn VariantToBuffer(v: *const u8, ret: *mut u8, cb: u32) -> u32 {
+    PropVariantToBuffer(v, ret, cb)
+}
+
+extern "win64" fn VariantToFileTime(v: *const u8, flags: u32, out: *mut u64) -> u32 {
+    PropVariantToFileTime(v, flags, out)
+}
+
+extern "win64" fn VariantToInt16WithDefault(v: *const u8, default: i16) -> i16 {
+    PropVariantToInt16WithDefault(v, default)
+}
+
+extern "win64" fn VariantToInt32WithDefault(v: *const u8, default: i32) -> i32 {
+    PropVariantToInt32WithDefault(v, default)
+}
+
+extern "win64" fn VariantToInt64WithDefault(v: *const u8, default: i64) -> i64 {
+    PropVariantToInt64WithDefault(v, default)
+}
+
+extern "win64" fn VariantToUInt16WithDefault(v: *const u8, default: u16) -> u16 {
+    PropVariantToUInt16WithDefault(v, default)
+}
+
+extern "win64" fn VariantToUInt32WithDefault(v: *const u8, default: u32) -> u32 {
+    PropVariantToUInt32WithDefault(v, default)
+}
+
+extern "win64" fn VariantToUInt64WithDefault(v: *const u8, default: u64) -> u64 {
+    PropVariantToUInt64WithDefault(v, default)
+}
+
+extern "win64" fn VariantToDoubleWithDefault(v: *const u8, default: f64) -> f64 {
+    PropVariantToDoubleWithDefault(v, default)
+}
+
+extern "win64" fn VariantToBooleanWithDefault(v: *const u8, default: i32) -> i32 {
+    PropVariantToBooleanWithDefault(v, default)
+}
+
+// ---- element extraction -------------------------------------------------------------------
+
+extern "win64" fn PropVariantGetElementCount(propvar: *const u8) -> u32 {
+    if propvar.is_null() {
+        return 0;
+    }
+    let pv = unsafe { load_pv(propvar) };
+    pv_count(&pv)
+}
+
+extern "win64" fn VariantGetElementCount(v: *const u8) -> u32 {
+    PropVariantGetElementCount(v)
+}
+
+macro_rules! pv_get_elem_int {
+    ($name:ident, $bits:expr, $signed:expr, $out_ty:ty) => {
+        extern "win64" fn $name(propvar: *const u8, idx: u32, out: u64) -> u32 {
+            if out == 0 {
+                return E_POINTER;
+            }
+            if propvar.is_null() {
+                return E_INVALIDARG;
+            }
+            let pv = unsafe { load_pv(propvar) };
+            let elem = match pv_elem_scalar(&pv, idx) {
+                Ok(e) => e,
+                Err(hr) => return hr,
+            };
+            match convert_number(&elem, $bits, $signed) {
+                Ok(v) => {
+                    // SAFETY: caller's scalar output pointer.
+                    unsafe { core::ptr::write_unaligned(out as *mut $out_ty, v as $out_ty) };
+                    S_OK
+                }
+                Err(hr) => hr,
+            }
+        }
+    };
+}
+
+pv_get_elem_int!(PropVariantGetInt16Elem, 16, true, i16);
+pv_get_elem_int!(PropVariantGetInt32Elem, 32, true, i32);
+pv_get_elem_int!(PropVariantGetInt64Elem, 64, true, i64);
+pv_get_elem_int!(PropVariantGetUInt16Elem, 16, false, u16);
+pv_get_elem_int!(PropVariantGetUInt32Elem, 32, false, u32);
+pv_get_elem_int!(PropVariantGetUInt64Elem, 64, false, u64);
+
+extern "win64" fn PropVariantGetBooleanElem(propvar: *const u8, idx: u32, out: u64) -> u32 {
+    if out == 0 {
+        return E_POINTER;
+    }
+    if propvar.is_null() {
+        return E_INVALIDARG;
+    }
+    let pv = unsafe { load_pv(propvar) };
+    let elem = match pv_elem_scalar(&pv, idx) {
+        Ok(e) => e,
+        Err(hr) => return hr,
+    };
+    let b = if elem.vt == VT_BOOL {
+        (elem.value as u16) == (VARIANT_TRUE as u16)
+    } else {
+        match convert_number(&elem, 64, true) {
+            Ok(n) => n != 0,
+            Err(hr) => return hr,
+        }
+    };
+    // SAFETY: caller's BOOL output pointer.
+    unsafe { core::ptr::write_unaligned(out as *mut i32, b as i32) };
+    S_OK
+}
+
+extern "win64" fn PropVariantGetDoubleElem(propvar: *const u8, idx: u32, out: u64) -> u32 {
+    if out == 0 {
+        return E_POINTER;
+    }
+    if propvar.is_null() {
+        return E_INVALIDARG;
+    }
+    let pv = unsafe { load_pv(propvar) };
+    let elem = match pv_elem_scalar(&pv, idx) {
+        Ok(e) => e,
+        Err(hr) => return hr,
+    };
+    let d = match elem.vt {
+        VT_R8 => f64::from_bits(elem.value),
+        VT_R4 => f32::from_bits(elem.value as u32) as f64,
+        _ => match convert_number(&elem, 64, true) {
+            Ok(n) => n as f64,
+            Err(hr) => return hr,
+        },
+    };
+    // SAFETY: caller's double output pointer.
+    unsafe { core::ptr::write_unaligned(out as *mut f64, d) };
+    S_OK
+}
+
+extern "win64" fn PropVariantGetFileTimeElem(propvar: *const u8, idx: u32, out: u64) -> u32 {
+    if out == 0 {
+        return E_POINTER;
+    }
+    if propvar.is_null() {
+        return E_INVALIDARG;
+    }
+    let pv = unsafe { load_pv(propvar) };
+    let elem = match pv_elem_scalar(&pv, idx) {
+        Ok(e) => e,
+        Err(hr) => return hr,
+    };
+    if elem.vt != VT_FILETIME {
+        return E_INVALIDARG;
+    }
+    // SAFETY: caller's FILETIME output pointer.
+    unsafe { core::ptr::write_unaligned(out as *mut u64, elem.value) };
+    S_OK
+}
+
+extern "win64" fn VariantGetInt16Elem(v: *const u8, idx: u32, out: u64) -> u32 {
+    PropVariantGetInt16Elem(v, idx, out)
+}
+extern "win64" fn VariantGetInt32Elem(v: *const u8, idx: u32, out: u64) -> u32 {
+    PropVariantGetInt32Elem(v, idx, out)
+}
+extern "win64" fn VariantGetInt64Elem(v: *const u8, idx: u32, out: u64) -> u32 {
+    PropVariantGetInt64Elem(v, idx, out)
+}
+extern "win64" fn VariantGetUInt16Elem(v: *const u8, idx: u32, out: u64) -> u32 {
+    PropVariantGetUInt16Elem(v, idx, out)
+}
+extern "win64" fn VariantGetUInt32Elem(v: *const u8, idx: u32, out: u64) -> u32 {
+    PropVariantGetUInt32Elem(v, idx, out)
+}
+extern "win64" fn VariantGetUInt64Elem(v: *const u8, idx: u32, out: u64) -> u32 {
+    PropVariantGetUInt64Elem(v, idx, out)
+}
+extern "win64" fn VariantGetBooleanElem(v: *const u8, idx: u32, out: u64) -> u32 {
+    PropVariantGetBooleanElem(v, idx, out)
+}
+extern "win64" fn VariantGetDoubleElem(v: *const u8, idx: u32, out: u64) -> u32 {
+    PropVariantGetDoubleElem(v, idx, out)
+}
+extern "win64" fn VariantGetStringElem(v: *const u8, idx: u32, out: *mut u64) -> u32 {
+    PropVariantGetStringElem(v, idx, out)
+}
+
+// ---- vector / array conversions -----------------------------------------------------------
+
+fn pv_to_int_vector(
+    propvar: *const u8,
+    out: u64,
+    size: u32,
+    count: *mut u32,
+    bits: u32,
+    signed: bool,
+    width: usize,
+) -> u32 {
+    if count.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: caller's count output.
+    unsafe { *count = 0 };
+    if propvar.is_null() {
+        return E_INVALIDARG;
+    }
+    let pv = unsafe { load_pv(propvar) };
+    let n = pv_count(&pv);
+    if n == 0 {
+        return S_OK;
+    }
+    if n > size || out == 0 {
+        return E_INVALIDARG;
+    }
+    for i in 0..n {
+        let elem = match pv_elem_scalar(&pv, i) {
+            Ok(e) => e,
+            Err(hr) => return hr,
+        };
+        let v = match convert_number(&elem, bits, signed) {
+            Ok(v) => v,
+            Err(hr) => return hr,
+        };
+        // SAFETY: caller's output buffer has size elements of width bytes.
+        unsafe {
+            let at = out + (i as usize * width) as u64;
+            match width {
+                2 => core::ptr::write_unaligned(at as *mut u16, v as u16),
+                4 => core::ptr::write_unaligned(at as *mut u32, v as u32),
+                _ => core::ptr::write_unaligned(at as *mut u64, v as u64),
+            }
+        }
+    }
+    // SAFETY: caller's count output.
+    unsafe { *count = n };
+    S_OK
+}
+
+fn pv_to_double_vector(propvar: *const u8, out: u64, size: u32, count: *mut u32) -> u32 {
+    if count.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: caller's count output.
+    unsafe { *count = 0 };
+    if propvar.is_null() {
+        return E_INVALIDARG;
+    }
+    let pv = unsafe { load_pv(propvar) };
+    let n = pv_count(&pv);
+    if n == 0 {
+        return S_OK;
+    }
+    if n > size || out == 0 {
+        return E_INVALIDARG;
+    }
+    for i in 0..n {
+        let elem = match pv_elem_scalar(&pv, i) {
+            Ok(e) => e,
+            Err(hr) => return hr,
+        };
+        let d = match elem.vt {
+            VT_R8 => f64::from_bits(elem.value),
+            VT_R4 => f32::from_bits(elem.value as u32) as f64,
+            _ => match convert_number(&elem, 64, true) {
+                Ok(v) => v as f64,
+                Err(hr) => return hr,
+            },
+        };
+        // SAFETY: caller's output buffer has size doubles.
+        unsafe { core::ptr::write_unaligned((out + (i as usize * 8) as u64) as *mut f64, d) };
+    }
+    // SAFETY: caller's count output.
+    unsafe { *count = n };
+    S_OK
+}
+
+fn pv_to_bool_vector(propvar: *const u8, out: u64, size: u32, count: *mut u32) -> u32 {
+    if count.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: caller's count output.
+    unsafe { *count = 0 };
+    if propvar.is_null() {
+        return E_INVALIDARG;
+    }
+    let pv = unsafe { load_pv(propvar) };
+    let n = pv_count(&pv);
+    if n == 0 {
+        return S_OK;
+    }
+    if n > size || out == 0 {
+        return E_INVALIDARG;
+    }
+    for i in 0..n {
+        let elem = match pv_elem_scalar(&pv, i) {
+            Ok(e) => e,
+            Err(hr) => return hr,
+        };
+        let b = if elem.vt == VT_BOOL {
+            (elem.value as u16) == (VARIANT_TRUE as u16)
+        } else {
+            match convert_number(&elem, 64, true) {
+                Ok(v) => v != 0,
+                Err(hr) => return hr,
+            }
+        };
+        // SAFETY: caller's BOOL array has size entries.
+        unsafe { core::ptr::write_unaligned((out + (i as usize * 4) as u64) as *mut i32, b as i32) };
+    }
+    // SAFETY: caller's count output.
+    unsafe { *count = n };
+    S_OK
+}
+
+extern "win64" fn PropVariantToInt16Vector(propvar: *const u8, out: u64, size: u32, count: *mut u32) -> u32 {
+    pv_to_int_vector(propvar, out, size, count, 16, true, 2)
+}
+extern "win64" fn PropVariantToInt32Vector(propvar: *const u8, out: u64, size: u32, count: *mut u32) -> u32 {
+    pv_to_int_vector(propvar, out, size, count, 32, true, 4)
+}
+extern "win64" fn PropVariantToInt64Vector(propvar: *const u8, out: u64, size: u32, count: *mut u32) -> u32 {
+    pv_to_int_vector(propvar, out, size, count, 64, true, 8)
+}
+extern "win64" fn PropVariantToUInt16Vector(propvar: *const u8, out: u64, size: u32, count: *mut u32) -> u32 {
+    pv_to_int_vector(propvar, out, size, count, 16, false, 2)
+}
+extern "win64" fn PropVariantToUInt32Vector(propvar: *const u8, out: u64, size: u32, count: *mut u32) -> u32 {
+    pv_to_int_vector(propvar, out, size, count, 32, false, 4)
+}
+extern "win64" fn PropVariantToUInt64Vector(propvar: *const u8, out: u64, size: u32, count: *mut u32) -> u32 {
+    pv_to_int_vector(propvar, out, size, count, 64, false, 8)
+}
+extern "win64" fn PropVariantToDoubleVector(propvar: *const u8, out: u64, size: u32, count: *mut u32) -> u32 {
+    pv_to_double_vector(propvar, out, size, count)
+}
+extern "win64" fn PropVariantToBooleanVector(propvar: *const u8, out: u64, size: u32, count: *mut u32) -> u32 {
+    pv_to_bool_vector(propvar, out, size, count)
+}
+
+macro_rules! pv_vec_alloc {
+    ($name:ident, $getter:ident, $width:expr) => {
+        extern "win64" fn $name(propvar: *const u8, out: *mut u64, count: *mut u32) -> u32 {
+            if out.is_null() || count.is_null() {
+                return E_POINTER;
+            }
+            // SAFETY: caller's outputs.
+            unsafe {
+                *out = 0;
+                *count = 0;
+            }
+            if propvar.is_null() {
+                return E_INVALIDARG;
+            }
+            let n = PropVariantGetElementCount(propvar);
+            if n == 0 {
+                return S_OK;
+            }
+            let Some(bytes) = (n as usize).checked_mul($width) else { return E_OUTOFMEMORY };
+            let p = match alloc_task(bytes) {
+                Ok(p) => p,
+                Err(hr) => return hr,
+            };
+            let hr = $getter(propvar, p, n, count);
+            if hr != S_OK {
+                CoTaskMemFree(p);
+                // SAFETY: caller's out pointer.
+                unsafe { *out = 0 };
+                return hr;
+            }
+            // SAFETY: caller's out pointer.
+            unsafe { *out = p };
+            S_OK
+        }
+    };
+}
+
+pv_vec_alloc!(PropVariantToInt16VectorAlloc, PropVariantToInt16Vector, 2);
+pv_vec_alloc!(PropVariantToInt32VectorAlloc, PropVariantToInt32Vector, 4);
+pv_vec_alloc!(PropVariantToInt64VectorAlloc, PropVariantToInt64Vector, 8);
+pv_vec_alloc!(PropVariantToUInt16VectorAlloc, PropVariantToUInt16Vector, 2);
+pv_vec_alloc!(PropVariantToUInt32VectorAlloc, PropVariantToUInt32Vector, 4);
+pv_vec_alloc!(PropVariantToUInt64VectorAlloc, PropVariantToUInt64Vector, 8);
+pv_vec_alloc!(PropVariantToDoubleVectorAlloc, PropVariantToDoubleVector, 8);
+pv_vec_alloc!(PropVariantToBooleanVectorAlloc, PropVariantToBooleanVector, 4);
+
+extern "win64" fn PropVariantToStringVectorAlloc(propvar: *const u8, out: *mut u64, count: *mut u32) -> u32 {
+    if out.is_null() || count.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: caller's outputs.
+    unsafe {
+        *out = 0;
+        *count = 0;
+    }
+    if propvar.is_null() {
+        return E_INVALIDARG;
+    }
+    let n = PropVariantGetElementCount(propvar);
+    if n == 0 {
+        return S_OK;
+    }
+    let Some(bytes) = (n as usize).checked_mul(if crate::wow64::is_active() { 4 } else { 8 }) else {
+        return E_OUTOFMEMORY;
+    };
+    let arr = match alloc_task(bytes) {
+        Ok(p) => p,
+        Err(hr) => return hr,
+    };
+    // SAFETY: fresh zeroed array of n pointers.
+    unsafe { core::ptr::write_bytes(arr as *mut u8, 0, bytes) };
+    let pv = unsafe { load_pv(propvar) };
+    for i in 0..n {
+        let elem = match pv_elem_scalar(&pv, i) {
+            Ok(e) => e,
+            Err(hr) => {
+                for j in 0..i as usize {
+                    let p = unsafe { vec_ptr(arr, j) };
+                    if p != 0 {
+                        CoTaskMemFree(p);
+                    }
+                }
+                CoTaskMemFree(arr);
+                return hr;
+            }
+        };
+        let mut tmp = [0u8; 24];
+        unsafe { store_pv(tmp.as_mut_ptr(), elem) };
+        let mut s = 0u64;
+        let hr = PropVariantToStringAlloc(tmp.as_ptr(), &mut s);
+        if hr != S_OK {
+            for j in 0..i as usize {
+                let p = unsafe { vec_ptr(arr, j) };
+                if p != 0 {
+                    CoTaskMemFree(p);
+                }
+            }
+            CoTaskMemFree(arr);
+            return hr;
+        }
+        unsafe { vec_set_ptr(arr, i as usize, s) };
+    }
+    // SAFETY: caller's outputs.
+    unsafe {
+        *out = arr;
+        *count = n;
+    }
+    S_OK
+}
+
+extern "win64" fn PropVariantToStringVector(propvar: *const u8, out: *mut u64, size: u32, count: *mut u32) -> u32 {
+    // Non-alloc form: CoTaskMemAlloc strings written into the caller's pointer array.
+    if count.is_null() {
+        return E_POINTER;
+    }
+    unsafe { *count = 0 };
+    let mut alloc = 0u64;
+    let mut n = 0u32;
+    let hr = PropVariantToStringVectorAlloc(propvar, &mut alloc, &mut n);
+    if hr != S_OK {
+        return hr;
+    }
+    if n > size || (n != 0 && out.is_null()) {
+        // Free the allocated strings and array.
+        for j in 0..n as usize {
+            let p = unsafe { vec_ptr(alloc, j) };
+            if p != 0 {
+                CoTaskMemFree(p);
+            }
+        }
+        if alloc != 0 {
+            CoTaskMemFree(alloc);
+        }
+        return E_INVALIDARG;
+    }
+    for i in 0..n as usize {
+        let p = unsafe { vec_ptr(alloc, i) };
+        unsafe { vec_set_ptr(out as u64, i, p) };
+    }
+    if alloc != 0 {
+        CoTaskMemFree(alloc);
+    }
+    unsafe { *count = n };
+    S_OK
+}
+
+// VariantTo*Array are the VARIANT variants of the vector helpers.
+extern "win64" fn VariantToInt16Array(v: *const u8, out: u64, size: u32, count: *mut u32) -> u32 {
+    PropVariantToInt16Vector(v, out, size, count)
+}
+extern "win64" fn VariantToInt32Array(v: *const u8, out: u64, size: u32, count: *mut u32) -> u32 {
+    PropVariantToInt32Vector(v, out, size, count)
+}
+extern "win64" fn VariantToInt64Array(v: *const u8, out: u64, size: u32, count: *mut u32) -> u32 {
+    PropVariantToInt64Vector(v, out, size, count)
+}
+extern "win64" fn VariantToUInt16Array(v: *const u8, out: u64, size: u32, count: *mut u32) -> u32 {
+    PropVariantToUInt16Vector(v, out, size, count)
+}
+extern "win64" fn VariantToUInt32Array(v: *const u8, out: u64, size: u32, count: *mut u32) -> u32 {
+    PropVariantToUInt32Vector(v, out, size, count)
+}
+extern "win64" fn VariantToUInt64Array(v: *const u8, out: u64, size: u32, count: *mut u32) -> u32 {
+    PropVariantToUInt64Vector(v, out, size, count)
+}
+extern "win64" fn VariantToDoubleArray(v: *const u8, out: u64, size: u32, count: *mut u32) -> u32 {
+    PropVariantToDoubleVector(v, out, size, count)
+}
+extern "win64" fn VariantToBooleanArray(v: *const u8, out: u64, size: u32, count: *mut u32) -> u32 {
+    PropVariantToBooleanVector(v, out, size, count)
+}
+extern "win64" fn VariantToStringArray(v: *const u8, out: *mut u64, size: u32, count: *mut u32) -> u32 {
+    PropVariantToStringVector(v, out, size, count)
+}
+
+macro_rules! array_alloc_wrapper {
+    ($name:ident, $vec:ident) => {
+        extern "win64" fn $name(v: *const u8, out: *mut u64, count: *mut u32) -> u32 {
+            $vec(v, out, count)
+        }
+    };
+}
+array_alloc_wrapper!(VariantToInt16ArrayAlloc, PropVariantToInt16VectorAlloc);
+array_alloc_wrapper!(VariantToInt32ArrayAlloc, PropVariantToInt32VectorAlloc);
+array_alloc_wrapper!(VariantToInt64ArrayAlloc, PropVariantToInt64VectorAlloc);
+array_alloc_wrapper!(VariantToUInt16ArrayAlloc, PropVariantToUInt16VectorAlloc);
+array_alloc_wrapper!(VariantToUInt32ArrayAlloc, PropVariantToUInt32VectorAlloc);
+array_alloc_wrapper!(VariantToUInt64ArrayAlloc, PropVariantToUInt64VectorAlloc);
+array_alloc_wrapper!(VariantToDoubleArrayAlloc, PropVariantToDoubleVectorAlloc);
+array_alloc_wrapper!(VariantToBooleanArrayAlloc, PropVariantToBooleanVectorAlloc);
+array_alloc_wrapper!(VariantToStringArrayAlloc, PropVariantToStringVectorAlloc);
+
+// ---- vector / array initialization -------------------------------------------------------
+
+fn init_pv_vector(src: u64, count: u32, out: *mut u8, vt: u16, elem_bytes: usize, bool_input: bool) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    if count != 0 && src == 0 {
+        return E_INVALIDARG;
+    }
+    let Some(total) = (count as usize).checked_mul(elem_bytes) else { return E_OUTOFMEMORY };
+    let p = match alloc_task(total) {
+        Ok(p) => p,
+        Err(hr) => return hr,
+    };
+    if bool_input {
+        for i in 0..count as usize {
+            let v = unsafe { *(src as *const i32).add(i) };
+            unsafe { core::ptr::write_unaligned((p + (i * 2) as u64) as *mut i16, if v != 0 { -1 } else { 0 }) };
+        }
+    } else if total != 0 {
+        unsafe { core::ptr::copy_nonoverlapping(src as *const u8, p as *mut u8, total) };
+    }
+    unsafe { store_pv(out, Pv { vt: vt | VT_VECTOR, value: 0, count, elems: p }) };
+    S_OK
+}
+
+extern "win64" fn InitPropVariantFromBooleanVector(src: u64, count: u32, out: *mut u8) -> u32 {
+    init_pv_vector(src, count, out, VT_BOOL, 2, true)
+}
+extern "win64" fn InitPropVariantFromInt16Vector(src: u64, count: u32, out: *mut u8) -> u32 {
+    init_pv_vector(src, count, out, VT_I2, 2, false)
+}
+extern "win64" fn InitPropVariantFromUInt16Vector(src: u64, count: u32, out: *mut u8) -> u32 {
+    init_pv_vector(src, count, out, VT_UI2, 2, false)
+}
+extern "win64" fn InitPropVariantFromInt32Vector(src: u64, count: u32, out: *mut u8) -> u32 {
+    init_pv_vector(src, count, out, VT_I4, 4, false)
+}
+extern "win64" fn InitPropVariantFromUInt32Vector(src: u64, count: u32, out: *mut u8) -> u32 {
+    init_pv_vector(src, count, out, VT_UI4, 4, false)
+}
+extern "win64" fn InitPropVariantFromInt64Vector(src: u64, count: u32, out: *mut u8) -> u32 {
+    init_pv_vector(src, count, out, VT_I8, 8, false)
+}
+extern "win64" fn InitPropVariantFromUInt64Vector(src: u64, count: u32, out: *mut u8) -> u32 {
+    init_pv_vector(src, count, out, VT_UI8, 8, false)
+}
+extern "win64" fn InitPropVariantFromDoubleVector(src: u64, count: u32, out: *mut u8) -> u32 {
+    init_pv_vector(src, count, out, VT_R8, 8, false)
+}
+extern "win64" fn InitPropVariantFromFileTimeVector(src: u64, count: u32, out: *mut u8) -> u32 {
+    init_pv_vector(src, count, out, VT_FILETIME, 8, false)
+}
+
+fn init_variant_array(src: u64, count: u32, out: *mut u8, vt: u16, elem_bytes: usize, bool_input: bool) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    if count != 0 && src == 0 {
+        return E_INVALIDARG;
+    }
+    let sa = oa::safe_array_create_vector(vt, 0, count);
+    if sa == 0 {
+        return E_OUTOFMEMORY;
+    }
+    if count != 0 {
+        let mut data = 0u64;
+        let hr = oa::safe_array_access_data(sa, &mut data);
+        if hr != S_OK {
+            oa::safe_array_destroy(sa);
+            return hr;
+        }
+        if bool_input {
+            for i in 0..count as usize {
+                let v = unsafe { *(src as *const i32).add(i) };
+                unsafe { core::ptr::write_unaligned((data + (i * 2) as u64) as *mut i16, if v != 0 { -1 } else { 0 }) };
+            }
+        } else {
+            unsafe { core::ptr::copy_nonoverlapping(src as *const u8, data as *mut u8, count as usize * elem_bytes) };
+        }
+        let _ = oa::safe_array_unaccess_data(sa);
+    }
+    unsafe { store_pv(out, Pv { vt: VT_ARRAY | vt, value: sa, count: 0, elems: 0 }) };
+    S_OK
+}
+
+extern "win64" fn InitVariantFromBooleanArray(src: u64, count: u32, out: *mut u8) -> u32 {
+    init_variant_array(src, count, out, VT_BOOL, 2, true)
+}
+extern "win64" fn InitVariantFromInt16Array(src: u64, count: u32, out: *mut u8) -> u32 {
+    init_variant_array(src, count, out, VT_I2, 2, false)
+}
+extern "win64" fn InitVariantFromUInt16Array(src: u64, count: u32, out: *mut u8) -> u32 {
+    init_variant_array(src, count, out, VT_UI2, 2, false)
+}
+extern "win64" fn InitVariantFromInt32Array(src: u64, count: u32, out: *mut u8) -> u32 {
+    init_variant_array(src, count, out, VT_I4, 4, false)
+}
+extern "win64" fn InitVariantFromUInt32Array(src: u64, count: u32, out: *mut u8) -> u32 {
+    init_variant_array(src, count, out, VT_UI4, 4, false)
+}
+extern "win64" fn InitVariantFromInt64Array(src: u64, count: u32, out: *mut u8) -> u32 {
+    init_variant_array(src, count, out, VT_I8, 8, false)
+}
+extern "win64" fn InitVariantFromUInt64Array(src: u64, count: u32, out: *mut u8) -> u32 {
+    init_variant_array(src, count, out, VT_UI8, 8, false)
+}
+extern "win64" fn InitVariantFromDoubleArray(src: u64, count: u32, out: *mut u8) -> u32 {
+    init_variant_array(src, count, out, VT_R8, 8, false)
+}
+extern "win64" fn InitVariantFromFileTimeArray(src: u64, count: u32, out: *mut u8) -> u32 {
+    init_variant_array(src, count, out, VT_FILETIME, 8, false)
+}
+
+extern "win64" fn InitVariantFromStringArray(strs: u64, count: u32, out: *mut u8) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    if count != 0 && strs == 0 {
+        return E_INVALIDARG;
+    }
+    let sa = oa::safe_array_create_vector(VT_BSTR, 0, count);
+    if sa == 0 {
+        return E_OUTOFMEMORY;
+    }
+    for i in 0..count as usize {
+        let p = unsafe { vec_ptr(strs, i) };
+        let b = if p == 0 { 0 } else { oa::sys_alloc_string(p as *const u16) };
+        if p != 0 && b == 0 {
+            oa::safe_array_destroy(sa);
+            return E_OUTOFMEMORY;
+        }
+        let idx = i as i32;
+        let hr = oa::safe_array_put_element(sa, &idx, b as *const u8);
+        if b != 0 {
+            oa::sys_free_string(b);
+        }
+        if hr != S_OK {
+            oa::safe_array_destroy(sa);
+            return hr;
+        }
+    }
+    // SAFETY: caller's VARIANT output.
+    unsafe { store_pv(out, Pv { vt: VT_ARRAY | VT_BSTR, value: sa, count: 0, elems: 0 }) };
+    S_OK
+}
+
+extern "win64" fn InitVariantFromVariantArrayElem(var: *const u8, idx: u32, out: *mut u8) -> u32 {
+    if var.is_null() || out.is_null() {
+        return E_INVALIDARG;
+    }
+    let pv = unsafe { load_pv(var) };
+    let elem = match pv_elem_scalar(&pv, idx) {
+        Ok(e) => e,
+        Err(hr) => return hr,
+    };
+    unsafe { store_pv(out, elem) };
+    S_OK
+}
+
+// ---- property system formatting and store helpers -----------------------------------------
+
+extern "win64" fn PSFormatForDisplay(
+    _key: *const u8,
+    propvar: *const u8,
+    _flags: u32,
+    text: *mut u16,
+    cch: u32,
+) -> u32 {
+    if text.is_null() {
+        return E_POINTER;
+    }
+    PropVariantToString(propvar, text, cch)
+}
+
+extern "win64" fn PSFormatForDisplayAlloc(_key: *const u8, propvar: *const u8, _flags: u32, out: *mut u64) -> u32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    PropVariantToStringAlloc(propvar, out)
+}
+
+extern "win64" fn PSGetPropertyValue(store: u64, key: *const u8, out: *mut u8) -> u32 {
+    if store == 0 || key.is_null() || out.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: IPropertyStore::GetValue is vtable slot 5.
+    unsafe {
+        let vtbl = *(store as *const *const u64);
+        let f: extern "win64" fn(u64, *const u8, *mut u8) -> u32 = core::mem::transmute(*vtbl.add(5));
+        f(store, key, out)
+    }
+}
+
+extern "win64" fn PSSetPropertyValue(store: u64, key: *const u8, value: *const u8) -> u32 {
+    if store == 0 || key.is_null() || value.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: IPropertyStore::SetValue is vtable slot 6.
+    unsafe {
+        let vtbl = *(store as *const *const u64);
+        let f: extern "win64" fn(u64, *const u8, *const u8) -> u32 = core::mem::transmute(*vtbl.add(6));
+        f(store, key, value)
+    }
+}
+
+extern "win64" fn SHGetPropertyStoreForWindow(hwnd: u64, riid: *const [u8; 16], out: *mut u64) -> u32 {
+    window_property_store(hwnd, riid, out)
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         PSCreateMemoryPropertyStore,
@@ -3722,6 +5016,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         PropVariantGetStringElem,
         PropVariantToUInt32Vector,
         PropVariantCopy,
+        PropVariantClear,
         InitPropVariantFromGUIDAsString,
         InitPropVariantFromCLSID,
         InitPropVariantFromBuffer,
@@ -3736,6 +5031,112 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         VariantToGUID,
         ClearPropVariantArray,
         ClearVariantArray,
+        PropVariantToInt16WithDefault,
+        PropVariantToInt32WithDefault,
+        PropVariantToInt64WithDefault,
+        PropVariantToUInt16WithDefault,
+        PropVariantToUInt64WithDefault,
+        PropVariantToDoubleWithDefault,
+        PropVariantToBooleanWithDefault,
+        VariantToInt16,
+        VariantToInt32,
+        VariantToInt64,
+        VariantToUInt16,
+        VariantToUInt32,
+        VariantToUInt64,
+        VariantToDouble,
+        VariantToBoolean,
+        VariantToStringAlloc,
+        VariantToBuffer,
+        VariantToFileTime,
+        VariantToInt16WithDefault,
+        VariantToInt32WithDefault,
+        VariantToInt64WithDefault,
+        VariantToUInt16WithDefault,
+        VariantToUInt32WithDefault,
+        VariantToUInt64WithDefault,
+        VariantToDoubleWithDefault,
+        VariantToBooleanWithDefault,
+        PropVariantGetElementCount,
+        VariantGetElementCount,
+        PropVariantGetInt16Elem,
+        PropVariantGetInt32Elem,
+        PropVariantGetInt64Elem,
+        PropVariantGetUInt16Elem,
+        PropVariantGetUInt32Elem,
+        PropVariantGetUInt64Elem,
+        PropVariantGetBooleanElem,
+        PropVariantGetDoubleElem,
+        PropVariantGetFileTimeElem,
+        VariantGetInt16Elem,
+        VariantGetInt32Elem,
+        VariantGetInt64Elem,
+        VariantGetUInt16Elem,
+        VariantGetUInt32Elem,
+        VariantGetUInt64Elem,
+        VariantGetBooleanElem,
+        VariantGetDoubleElem,
+        VariantGetStringElem,
+        PropVariantToInt16Vector,
+        PropVariantToInt32Vector,
+        PropVariantToInt64Vector,
+        PropVariantToUInt16Vector,
+        PropVariantToUInt64Vector,
+        PropVariantToDoubleVector,
+        PropVariantToBooleanVector,
+        PropVariantToStringVector,
+        PropVariantToStringVectorAlloc,
+        PropVariantToInt16VectorAlloc,
+        PropVariantToInt32VectorAlloc,
+        PropVariantToInt64VectorAlloc,
+        PropVariantToUInt16VectorAlloc,
+        PropVariantToUInt32VectorAlloc,
+        PropVariantToUInt64VectorAlloc,
+        PropVariantToDoubleVectorAlloc,
+        PropVariantToBooleanVectorAlloc,
+        VariantToInt16Array,
+        VariantToInt32Array,
+        VariantToInt64Array,
+        VariantToUInt16Array,
+        VariantToUInt32Array,
+        VariantToUInt64Array,
+        VariantToDoubleArray,
+        VariantToBooleanArray,
+        VariantToStringArray,
+        VariantToInt16ArrayAlloc,
+        VariantToInt32ArrayAlloc,
+        VariantToInt64ArrayAlloc,
+        VariantToUInt16ArrayAlloc,
+        VariantToUInt32ArrayAlloc,
+        VariantToUInt64ArrayAlloc,
+        VariantToDoubleArrayAlloc,
+        VariantToBooleanArrayAlloc,
+        VariantToStringArrayAlloc,
+        InitPropVariantFromBooleanVector,
+        InitPropVariantFromInt16Vector,
+        InitPropVariantFromUInt16Vector,
+        InitPropVariantFromInt32Vector,
+        InitPropVariantFromUInt32Vector,
+        InitPropVariantFromInt64Vector,
+        InitPropVariantFromUInt64Vector,
+        InitPropVariantFromDoubleVector,
+        InitPropVariantFromFileTimeVector,
+        InitVariantFromBooleanArray,
+        InitVariantFromInt16Array,
+        InitVariantFromUInt16Array,
+        InitVariantFromInt32Array,
+        InitVariantFromUInt32Array,
+        InitVariantFromInt64Array,
+        InitVariantFromUInt64Array,
+        InitVariantFromDoubleArray,
+        InitVariantFromFileTimeArray,
+        InitVariantFromStringArray,
+        InitVariantFromVariantArrayElem,
+        PSFormatForDisplay,
+        PSFormatForDisplayAlloc,
+        PSGetPropertyValue,
+        PSSetPropertyValue,
+        SHGetPropertyStoreForWindow,
         PSGetPropertyKeyFromName,
         PSGetNameFromPropertyKey,
         PSStringFromPropertyKey,

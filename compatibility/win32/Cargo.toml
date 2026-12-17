@@ -17,6 +17,7 @@ os-sys = { path = "../../runtime/os-sys" }
 fernt-abi = { path = "../../shared/abi" }
 fernt-pe = { path = "../pe-parser" }
 fernt-pe-loader = { path = "../pe-loader" }
+fernt-win-sysdrv = { path = "../win-sysdrv" }
 fernt-gfx = { path = "../../boot/gfx" }
 fernt-font = { path = "../../graphics/font" }
 prism-client = { path = "../../graphics/prism-client" }

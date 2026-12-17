@@ -345,6 +345,66 @@ pub(crate) fn application_events() -> Vec<EventView> {
         .collect()
 }
 
+extern "win64" fn GetNumberOfEventLogRecords(h: u64, out: *mut u32) -> i32 {
+    if out.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let readers = READERS.lock().unwrap();
+    let Some((application, _)) = readers.get(&h).copied() else { return fail(ERROR_INVALID_HANDLE, 0) };
+    drop(readers);
+    let n = if application { LOG.lock().unwrap().records.len() as u32 } else { 0 };
+    // SAFETY: the caller's out pointer.
+    unsafe { *out = n };
+    1
+}
+
+extern "win64" fn GetOldestEventLogRecord(h: u64, out: *mut u32) -> i32 {
+    if out.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let readers = READERS.lock().unwrap();
+    let Some((application, _)) = readers.get(&h).copied() else { return fail(ERROR_INVALID_HANDLE, 0) };
+    drop(readers);
+    let first = if application { LOG.lock().unwrap().first } else { 1 };
+    // SAFETY: the caller's out pointer.
+    unsafe { *out = first };
+    1
+}
+
+fn clear_log(h: u64, backup: Option<String>) -> i32 {
+    if backup.is_some() {
+        return fail(ERROR_NOT_SUPPORTED, 0);
+    }
+    let readers = READERS.lock().unwrap();
+    let Some((application, _)) = readers.get(&h).copied() else { return fail(ERROR_INVALID_HANDLE, 0) };
+    drop(readers);
+    if application {
+        let mut log = LOG.lock().unwrap();
+        log.first = log.first.wrapping_add(log.records.len() as u32);
+        log.records.clear();
+        log.data_bytes = 0;
+    }
+    1
+}
+
+extern "win64" fn ClearEventLogW(h: u64, backup: *const u16) -> i32 {
+    // SAFETY: NULL or a NUL-terminated string.
+    clear_log(h, unsafe { path::wide_to_string(backup) }.filter(|s| !s.is_empty()))
+}
+
+extern "win64" fn ClearEventLogA(h: u64, backup: *const u8) -> i32 {
+    // SAFETY: NULL or a NUL-terminated string.
+    clear_log(h, unsafe { path::ansi_to_string(backup) }.filter(|s| !s.is_empty()))
+}
+
+extern "win64" fn NotifyChangeEventLog(h: u64, _event: u64) -> i32 {
+    if READERS.lock().unwrap().contains_key(&h) {
+        1
+    } else {
+        fail(ERROR_INVALID_HANDLE, 0)
+    }
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         RegisterEventSourceW,
@@ -355,6 +415,11 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         OpenEventLogW,
         OpenEventLogA,
         CloseEventLog,
-        ReadEventLogW
+        ReadEventLogW,
+        GetNumberOfEventLogRecords,
+        GetOldestEventLogRecord,
+        ClearEventLogW,
+        ClearEventLogA,
+        NotifyChangeEventLog
     ]
 }

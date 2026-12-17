@@ -79,6 +79,48 @@ extern "win64" fn GetAdaptersInfo(out: u64, len: *mut u32) -> u32 {
     }
     0
 }
+/// Fills one MIB_IFROW (860 bytes) for interface `i`.
+fn fill_if_row(p: u64, i: &net::NetIface) {
+    let loopback = i.flags & net::IFF_LOOPBACK != 0;
+    let name = net::field(&i.name);
+    out_w(name, p as *mut u16, 256);
+    unsafe {
+        teb::put(p, 512, i.index as u32);
+        teb::put(
+            p,
+            516,
+            if loopback {
+                24u32
+            } else if i.flags & net::IFF_WIRELESS != 0 {
+                71u32
+            } else {
+                6u32
+            },
+        );
+        teb::put(p, 520, i.mtu);
+        // Link speed is not provided by FerNT: leave it unknown (zero).
+        if !loopback {
+            teb::put(p, 528, 6u32);
+            core::ptr::copy_nonoverlapping(i.mac.as_ptr(), (p + 532) as *mut u8, 6);
+        }
+        teb::put(p, 540, if i.flags & net::IFF_UP != 0 { 1u32 } else { 2u32 });
+        teb::put(p, 544, if i.flags & net::IFF_LINK != 0 { 5u32 } else { 0u32 });
+        for (off, n) in [
+            (552, i.rx_bytes),
+            (556, i.rx_packets),
+            (564, i.rx_dropped),
+            (568, i.rx_errors),
+            (576, i.tx_bytes),
+            (580, i.tx_packets),
+            (588, i.tx_dropped),
+        ] {
+            teb::put(p, off, n as u32);
+        }
+        teb::put(p, 600, name.len() as u32);
+        core::ptr::copy_nonoverlapping(name.as_ptr(), (p + 604) as *mut u8, name.len());
+    }
+}
+
 extern "win64" fn GetIfTable(out: u64, len: *mut u32, ordered: i32) -> u32 {
     if len.is_null() {
         return ERROR_INVALID_PARAMETER;
@@ -104,44 +146,484 @@ extern "win64" fn GetIfTable(out: u64, len: *mut u32, ordered: i32) -> u32 {
         teb::put(out, 0, ifs.len() as u32);
     }
     for (k, i) in ifs.iter().enumerate() {
-        let p = out + 4 + k as u64 * 860;
-        let loopback = i.flags & net::IFF_LOOPBACK != 0;
-        let name = net::field(&i.name);
-        out_w(name, p as *mut u16, 256);
+        fill_if_row(out + 4 + k as u64 * 860, i);
+    }
+    0
+}
+
+/// GetIfEntry: the MIB_IFROW whose dwIndex names an interface.
+extern "win64" fn GetIfEntry(row: *mut u8) -> u32 {
+    if row.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let p = row as u64;
+    // SAFETY: the caller's MIB_IFROW.
+    let index: u32 = unsafe { teb::get(p, 512) };
+    let ifs = match list() {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let Some(i) = ifs.iter().find(|i| i.index as u32 == index) else {
+        return ERROR_INVALID_PARAMETER;
+    };
+    // SAFETY: the caller's MIB_IFROW (860 bytes).
+    unsafe { core::ptr::write_bytes(row, 0, 860) };
+    fill_if_row(p, i);
+    0
+}
+
+extern "win64" fn GetNumberOfInterfaces(out: *mut u32) -> u32 {
+    if out.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let ifs = match list() {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    // SAFETY: the caller's out pointer.
+    unsafe { *out = ifs.len() as u32 };
+    0
+}
+
+/// Copy an IPv4 address's raw network-order bytes into a table field.
+fn put_ip(p: u64, off: usize, a: [u8; 4]) {
+    // SAFETY: the caller's table buffer, large enough for the field.
+    unsafe { core::ptr::copy_nonoverlapping(a.as_ptr(), (p + off as u64) as *mut u8, 4) };
+}
+
+/// GetIpAddrTable: MIB_IPADDRTABLE, one 24-byte MIB_IPADDRROW per address.
+extern "win64" fn GetIpAddrTable(table: u64, size: *mut u32, ordered: i32) -> u32 {
+    if size.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let ifs = match list() {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let mut rows: Vec<(u32, [u8; 4], u8, u8)> =
+        ifs.iter().filter(|i| i.addr != [0, 0, 0, 0]).map(|i| (i.index as u32, i.addr, i.prefix, i.method)).collect();
+    if ordered != 0 {
+        rows.sort_by_key(|r| (r.1, r.0));
+    }
+    let need = 4 + rows.len() as u32 * 24;
+    // SAFETY: the caller's in/out size and buffer.
+    unsafe {
+        if table == 0 || (*size as usize) < need as usize {
+            *size = need;
+            return ERROR_INSUFFICIENT_BUFFER_IP;
+        }
+        core::ptr::write_bytes(table as *mut u8, 0, need as usize);
+        teb::put(table, 0, rows.len() as u32);
+    }
+    for (k, (index, addr, prefix, method)) in rows.iter().enumerate() {
+        let p = table + 4 + k as u64 * 24;
+        let m = mask(*prefix);
+        let bcast = [addr[0] | !m[0], addr[1] | !m[1], addr[2] | !m[2], addr[3] | !m[3]];
+        put_ip(p, 0, *addr);
+        // SAFETY: the caller's table row.
         unsafe {
-            teb::put(p, 512, i.index as u32);
-            teb::put(
-                p,
-                516,
-                if loopback {
-                    24u32
-                } else if i.flags & net::IFF_WIRELESS != 0 {
-                    71u32
-                } else {
-                    6u32
-                },
-            );
-            teb::put(p, 520, i.mtu);
-            // Link speed is not provided by FerNT: leave it unknown (zero).
-            if !loopback {
-                teb::put(p, 528, 6u32);
-                core::ptr::copy_nonoverlapping(i.mac.as_ptr(), (p + 532) as *mut u8, 6);
+            teb::put(p, 4, *index);
+            core::ptr::copy_nonoverlapping(m.as_ptr(), (p + 8) as *mut u8, 4);
+            core::ptr::copy_nonoverlapping(bcast.as_ptr(), (p + 12) as *mut u8, 4);
+            teb::put(p, 16, 65535u32);
+            let wtype = 1u16 | if *method == net::CONFIG_DHCP { 4u16 } else { 0u16 };
+            teb::put(p, 22, wtype);
+        }
+    }
+    0
+}
+
+/// GetIpForwardTable: MIB_IPFORWARDTABLE, one 56-byte row per route.
+extern "win64" fn GetIpForwardTable(table: u64, size: *mut u32, ordered: i32) -> u32 {
+    if size.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let mut routes = match net::routes() {
+        Ok(v) => v,
+        Err(_) => return ERROR_GEN_FAILURE,
+    };
+    if ordered != 0 {
+        routes.sort_by_key(|r| (r.dest, r.prefix));
+    }
+    let need = 4 + routes.len() as u32 * 56;
+    // SAFETY: the caller's in/out size and buffer.
+    unsafe {
+        if table == 0 || (*size as usize) < need as usize {
+            *size = need;
+            return ERROR_INSUFFICIENT_BUFFER_IP;
+        }
+        core::ptr::write_bytes(table as *mut u8, 0, need as usize);
+        teb::put(table, 0, routes.len() as u32);
+    }
+    for (k, r) in routes.iter().enumerate() {
+        let p = table + 4 + k as u64 * 56;
+        let direct = r.gateway == [0, 0, 0, 0];
+        put_ip(p, 0, r.dest);
+        // SAFETY: the caller's table row.
+        unsafe {
+            core::ptr::copy_nonoverlapping(mask(r.prefix).as_ptr(), (p + 4) as *mut u8, 4);
+            core::ptr::copy_nonoverlapping(r.gateway.as_ptr(), (p + 12) as *mut u8, 4);
+            teb::put(p, 16, r.iface as u32);
+            teb::put(p, 20, if direct { 3u32 } else { 4u32 });
+            teb::put(p, 24, 3u32);
+            teb::put(p, 36, 1u32);
+        }
+    }
+    0
+}
+
+/// GetIpNetTable: MIB_IPNETTABLE, one 24-byte row per resolved neighbor.
+extern "win64" fn GetIpNetTable(table: u64, size: *mut u32, ordered: i32) -> u32 {
+    if size.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let mut entries: Vec<net::NetArp> = match net::arp_cache() {
+        Ok(v) => v,
+        Err(_) => return ERROR_GEN_FAILURE,
+    };
+    entries.retain(|a| a.resolved != 0 && a.mac != [0; 6]);
+    if ordered != 0 {
+        entries.sort_by_key(|a| (a.addr, a.iface));
+    }
+    let need = 4 + entries.len() as u32 * 24;
+    // SAFETY: the caller's in/out size and buffer.
+    unsafe {
+        if table == 0 || (*size as usize) < need as usize {
+            *size = need;
+            return ERROR_INSUFFICIENT_BUFFER_IP;
+        }
+        core::ptr::write_bytes(table as *mut u8, 0, need as usize);
+        teb::put(table, 0, entries.len() as u32);
+    }
+    for (k, e) in entries.iter().enumerate() {
+        let p = table + 4 + k as u64 * 24;
+        // SAFETY: the caller's table row.
+        unsafe {
+            teb::put(p, 0, e.iface as u32);
+            teb::put(p, 4, 6u32);
+            core::ptr::copy_nonoverlapping(e.mac.as_ptr(), (p + 8) as *mut u8, 6);
+            core::ptr::copy_nonoverlapping(e.addr.as_ptr(), (p + 16) as *mut u8, 4);
+            teb::put(p, 20, 3u32); // MIB_IPNET_TYPE_DYNAMIC
+        }
+    }
+    0
+}
+
+/// SendARP: the MAC address of a cached IPv4 neighbor.
+extern "win64" fn SendARP(dest: u32, _src: u32, mac: *mut u8, len: *mut u32) -> u32 {
+    if mac.is_null() || len.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    // SAFETY: the caller's in/out length.
+    let cap = unsafe { *len as usize };
+    if cap < 6 {
+        // SAFETY: the caller's in/out length.
+        unsafe { *len = 6 };
+        return 111; // ERROR_BUFFER_OVERFLOW
+    }
+    let want = dest.to_ne_bytes();
+    let entries = match net::arp_cache() {
+        Ok(v) => v,
+        Err(_) => return 31, // ERROR_GEN_FAILURE
+    };
+    let Some(e) = entries.iter().find(|a| a.addr == want && a.resolved != 0 && a.mac != [0; 6]) else {
+        return 31;
+    };
+    // SAFETY: the caller's 6+ byte buffer.
+    unsafe {
+        core::ptr::copy_nonoverlapping(e.mac.as_ptr(), mac, e.mac.len());
+        *len = 6;
+    }
+    0
+}
+
+/// GetIpStatistics / GetIpStatisticsEx: MIB_IPSTATS from the stack counters.
+extern "win64" fn GetIpStatistics(stats: *mut u8) -> u32 {
+    let fill = |ex_family: u32| -> u32 {
+        if stats.is_null() {
+            return ERROR_INVALID_PARAMETER;
+        }
+        if ex_family == 23 {
+            // SAFETY: the caller's MIB_IPSTATS (92 bytes).
+            unsafe { core::ptr::write_bytes(stats, 0, 92) };
+            return 0;
+        }
+        let s = net::stats().unwrap_or_default();
+        let c = s.counters;
+        let ifs = list().unwrap_or_default();
+        let routes = net::routes().unwrap_or_default();
+        let p = stats as u64;
+        // SAFETY: the caller's MIB_IPSTATS (92 bytes).
+        unsafe {
+            core::ptr::write_bytes(stats, 0, 92);
+            teb::put(p, 0, 2u32); // MIB_IP_NOT_FORWARDING
+            teb::put(p, 4, 128u32); // default TTL
+            teb::put(p, 8, c[0] as u32); // InReceives
+            teb::put(p, 12, c[2] as u32); // InHdrErrors
+            teb::put(p, 16, c[5] as u32); // InAddrErrors
+            teb::put(p, 32, c[0] as u32); // InDelivers
+            teb::put(p, 36, c[1] as u32); // OutRequests
+            teb::put(p, 52, 60u32); // ReasmTimeout
+            teb::put(p, 56, c[3] as u32); // ReasmReqds
+            teb::put(p, 60, c[4] as u32); // ReasmOks
+            teb::put(p, 64, c[3].saturating_sub(c[4]) as u32); // ReasmFails
+            teb::put(p, 80, ifs.len() as u32);
+            teb::put(p, 84, ifs.iter().filter(|i| i.addr != [0, 0, 0, 0]).count() as u32);
+            teb::put(p, 88, routes.len() as u32);
+        }
+        0
+    };
+    fill(0)
+}
+
+extern "win64" fn GetIpStatisticsEx(stats: *mut u8, family: u32) -> u32 {
+    if family != 0 && family != 2 && family != 23 {
+        return ERROR_INVALID_PARAMETER;
+    }
+    if stats.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let s = if family == 23 { [net::NetStats::default()] } else { [net::stats().unwrap_or_default()] };
+    let ifs = if family == 23 { Vec::new() } else { list().unwrap_or_default() };
+    let routes = if family == 23 { Vec::new() } else { net::routes().unwrap_or_default() };
+    let c = s[0].counters;
+    let p = stats as u64;
+    // SAFETY: the caller's MIB_IPSTATS (92 bytes).
+    unsafe {
+        core::ptr::write_bytes(stats, 0, 92);
+        if family != 23 {
+            teb::put(p, 0, 2u32);
+            teb::put(p, 4, 128u32);
+            teb::put(p, 8, c[0] as u32);
+            teb::put(p, 12, c[2] as u32);
+            teb::put(p, 16, c[5] as u32);
+            teb::put(p, 32, c[0] as u32);
+            teb::put(p, 36, c[1] as u32);
+            teb::put(p, 52, 60u32);
+            teb::put(p, 56, c[3] as u32);
+            teb::put(p, 60, c[4] as u32);
+            teb::put(p, 64, c[3].saturating_sub(c[4]) as u32);
+            teb::put(p, 80, ifs.len() as u32);
+            teb::put(p, 84, ifs.iter().filter(|i| i.addr != [0, 0, 0, 0]).count() as u32);
+            teb::put(p, 88, routes.len() as u32);
+        }
+    }
+    0
+}
+
+fn tcp_state_code(name: &str) -> u32 {
+    match name {
+        "CLOSED" => 1,
+        "LISTEN" => 2,
+        "SYN-SENT" => 3,
+        "SYN-RECEIVED" => 4,
+        "ESTABLISHED" => 5,
+        "FIN-WAIT-1" => 6,
+        "FIN-WAIT-2" => 7,
+        "CLOSE-WAIT" => 8,
+        "CLOSING" => 9,
+        "LAST-ACK" => 10,
+        "TIME-WAIT" => 11,
+        _ => 1,
+    }
+}
+
+fn tcp_rows() -> Vec<net::NetSocket> {
+    let mut v: Vec<net::NetSocket> =
+        net::sockets().unwrap_or_default().into_iter().filter(|s| net::field(&s.kind) == "tcp").collect();
+    v.sort_by_key(|s| (s.local.port, s.local.addr, s.remote.port));
+    v
+}
+
+fn udp_rows() -> Vec<net::NetSocket> {
+    let mut v: Vec<net::NetSocket> = net::sockets()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| net::field(&s.kind) == "udp" && s.local.port != 0)
+        .collect();
+    v.sort_by_key(|s| (s.local.port, s.local.addr));
+    v
+}
+
+extern "win64" fn GetTcpTable(table: u64, size: *mut u32, _ordered: i32) -> u32 {
+    if size.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let rows = tcp_rows();
+    let need = 4 + rows.len() as u32 * 20;
+    // SAFETY: the caller's in/out size and buffer.
+    unsafe {
+        if table == 0 || (*size as usize) < need as usize {
+            *size = need;
+            return ERROR_INSUFFICIENT_BUFFER_IP;
+        }
+        core::ptr::write_bytes(table as *mut u8, 0, need as usize);
+        teb::put(table, 0, rows.len() as u32);
+    }
+    for (k, s) in rows.iter().enumerate() {
+        let p = table + 4 + k as u64 * 20;
+        // SAFETY: the caller's table row.
+        unsafe {
+            teb::put(p, 0, tcp_state_code(net::field(&s.state)));
+            core::ptr::copy_nonoverlapping(s.local.addr.as_ptr(), (p + 4) as *mut u8, 4);
+            teb::put(p, 8, s.local.port.to_be() as u32);
+            core::ptr::copy_nonoverlapping(s.remote.addr.as_ptr(), (p + 12) as *mut u8, 4);
+            teb::put(p, 16, s.remote.port.to_be() as u32);
+        }
+    }
+    0
+}
+
+extern "win64" fn GetTcpTable2(table: u64, size: *mut u32, _ordered: i32) -> u32 {
+    if size.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let rows = tcp_rows();
+    let need = 4 + rows.len() as u32 * 28;
+    // SAFETY: the caller's in/out size and buffer.
+    unsafe {
+        if table == 0 || (*size as usize) < need as usize {
+            *size = need;
+            return ERROR_INSUFFICIENT_BUFFER_IP;
+        }
+        core::ptr::write_bytes(table as *mut u8, 0, need as usize);
+        teb::put(table, 0, rows.len() as u32);
+    }
+    for (k, s) in rows.iter().enumerate() {
+        let p = table + 4 + k as u64 * 28;
+        // SAFETY: the caller's table row.
+        unsafe {
+            teb::put(p, 0, tcp_state_code(net::field(&s.state)));
+            core::ptr::copy_nonoverlapping(s.local.addr.as_ptr(), (p + 4) as *mut u8, 4);
+            teb::put(p, 8, s.local.port.to_be() as u32);
+            core::ptr::copy_nonoverlapping(s.remote.addr.as_ptr(), (p + 12) as *mut u8, 4);
+            teb::put(p, 16, s.remote.port.to_be() as u32);
+            teb::put(p, 20, s.pid);
+        }
+    }
+    0
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn GetExtendedTcpTable(
+    table: u64,
+    size: *mut u32,
+    _ordered: i32,
+    family: u32,
+    class: u32,
+    _reserved: u32,
+) -> u32 {
+    if size.is_null() || class > 8 || !matches!(family, 2 | 23) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let listener_only = matches!(class, 0 | 3 | 6);
+    let conns_only = matches!(class, 1 | 4 | 7);
+    let rows: Vec<net::NetSocket> = if family == 23 {
+        Vec::new()
+    } else {
+        tcp_rows()
+            .into_iter()
+            .filter(|s| {
+                let listen = net::field(&s.state) == "LISTEN";
+                (listener_only && listen) || (conns_only && !listen) || (!listener_only && !conns_only)
+            })
+            .collect()
+    };
+    let row_size = match class {
+        0..=2 => 20usize,
+        3..=5 => 24usize,
+        _ => 160usize,
+    };
+    let need = 4 + (rows.len() * row_size) as u32;
+    // SAFETY: the caller's in/out size and buffer.
+    unsafe {
+        if table == 0 || (*size as usize) < need as usize {
+            *size = need;
+            return ERROR_INSUFFICIENT_BUFFER_IP;
+        }
+        core::ptr::write_bytes(table as *mut u8, 0, need as usize);
+        teb::put(table, 0, rows.len() as u32);
+    }
+    for (k, s) in rows.iter().enumerate() {
+        let p = table + 4 + (k * row_size) as u64;
+        // SAFETY: the caller's table row.
+        unsafe {
+            teb::put(p, 0, tcp_state_code(net::field(&s.state)));
+            core::ptr::copy_nonoverlapping(s.local.addr.as_ptr(), (p + 4) as *mut u8, 4);
+            teb::put(p, 8, s.local.port.to_be() as u32);
+            core::ptr::copy_nonoverlapping(s.remote.addr.as_ptr(), (p + 12) as *mut u8, 4);
+            teb::put(p, 16, s.remote.port.to_be() as u32);
+            if row_size >= 24 {
+                teb::put(p, 20, s.pid);
             }
-            teb::put(p, 540, if i.flags & net::IFF_UP != 0 { 1u32 } else { 2u32 });
-            teb::put(p, 544, if i.flags & net::IFF_LINK != 0 { 5u32 } else { 0u32 });
-            for (off, n) in [
-                (552, i.rx_bytes),
-                (556, i.rx_packets),
-                (564, i.rx_dropped),
-                (568, i.rx_errors),
-                (576, i.tx_bytes),
-                (580, i.tx_packets),
-                (588, i.tx_dropped),
-            ] {
-                teb::put(p, off, n as u32);
+        }
+    }
+    0
+}
+
+extern "win64" fn GetUdpTable(table: u64, size: *mut u32, _ordered: i32) -> u32 {
+    if size.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let rows = udp_rows();
+    let need = 4 + rows.len() as u32 * 8;
+    // SAFETY: the caller's in/out size and buffer.
+    unsafe {
+        if table == 0 || (*size as usize) < need as usize {
+            *size = need;
+            return ERROR_INSUFFICIENT_BUFFER_IP;
+        }
+        core::ptr::write_bytes(table as *mut u8, 0, need as usize);
+        teb::put(table, 0, rows.len() as u32);
+    }
+    for (k, s) in rows.iter().enumerate() {
+        let p = table + 4 + k as u64 * 8;
+        // SAFETY: the caller's table row.
+        unsafe {
+            core::ptr::copy_nonoverlapping(s.local.addr.as_ptr(), p as *mut u8, 4);
+            teb::put(p, 4, s.local.port.to_be() as u32);
+        }
+    }
+    0
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn GetExtendedUdpTable(
+    table: u64,
+    size: *mut u32,
+    _ordered: i32,
+    family: u32,
+    class: u32,
+    _reserved: u32,
+) -> u32 {
+    if size.is_null() || class > 2 || !matches!(family, 2 | 23) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let rows: Vec<net::NetSocket> = if family == 23 { Vec::new() } else { udp_rows() };
+    let row_size = match class {
+        0 => 8usize,
+        1 => 12usize,
+        _ => 160usize,
+    };
+    let need = 4 + (rows.len() * row_size) as u32;
+    // SAFETY: the caller's in/out size and buffer.
+    unsafe {
+        if table == 0 || (*size as usize) < need as usize {
+            *size = need;
+            return ERROR_INSUFFICIENT_BUFFER_IP;
+        }
+        core::ptr::write_bytes(table as *mut u8, 0, need as usize);
+        teb::put(table, 0, rows.len() as u32);
+    }
+    for (k, s) in rows.iter().enumerate() {
+        let p = table + 4 + (k * row_size) as u64;
+        // SAFETY: the caller's table row.
+        unsafe {
+            core::ptr::copy_nonoverlapping(s.local.addr.as_ptr(), p as *mut u8, 4);
+            teb::put(p, 4, s.local.port.to_be() as u32);
+            if row_size >= 12 {
+                teb::put(p, 8, s.pid);
             }
-            teb::put(p, 600, name.len() as u32);
-            core::ptr::copy_nonoverlapping(name.as_ptr(), (p + 604) as *mut u8, name.len());
         }
     }
     0
@@ -499,6 +981,43 @@ extern "win64" fn GetAdaptersAddresses(family: u32, flags: u32, reserved: u64, o
     let bytes = b.finish(out);
     unsafe {
         core::ptr::copy_nonoverlapping(bytes.as_ptr(), out as *mut u8, bytes.len());
+    }
+    0
+}
+
+/// GetIpInterfaceEntry: fills a MIB_IPINTERFACE_ROW for the interface
+/// named by InterfaceLuid, else InterfaceIndex.
+extern "win64" fn GetIpInterfaceEntry(row: *mut u8) -> u32 {
+    if row.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let p = row as u64;
+    // SAFETY: the caller's MIB_IPINTERFACE_ROW input fields.
+    let (family, luid, index): (u16, u64, u32) = unsafe { (teb::get(p, 0), teb::get(p, 8), teb::get(p, 16)) };
+    if (family != 2 && family != 0) || (luid == 0 && index == 0) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let ifs = match list() {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let Some(i) =
+        ifs.iter().find(|i| if luid != 0 { iface_luid(i.flags, i.index) == luid } else { i.index as u32 == index })
+    else {
+        return ERROR_FILE_NOT_FOUND;
+    };
+    let p = row as u64;
+    // SAFETY: the caller's MIB_IPINTERFACE_ROW (168 bytes).
+    unsafe {
+        core::ptr::write_bytes(row, 0, 168);
+        teb::put(p, 0, 2u16);
+        teb::put(p, 8, iface_luid(i.flags, i.index));
+        teb::put(p, 16, i.index as u32);
+        teb::put(p, 20, 65535u32);
+        teb::put(p, 53, u8::from(i.flags & net::IFF_UP != 0));
+        teb::put(p, 108, i.mtu);
+        teb::put(p, 112, 1u32);
+        teb::put(p, 136, i.prefix);
     }
     0
 }
@@ -1020,22 +1539,96 @@ pub fn dhcp_exports() -> Vec<(&'static str, u64)> {
     export_table![DhcpCApiInitialize, DhcpCApiCleanup, DhcpRequestParams]
 }
 
+extern "win64" fn ConvertInterfaceIndexToLuid(index: u32, luid: *mut u64) -> u32 {
+    if luid.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    match list().ok().and_then(|v| v.into_iter().find(|i| i.index as u32 == index)) {
+        Some(i) => {
+            // SAFETY: the caller's out pointer.
+            unsafe { *luid = iface_luid(i.flags, i.index) };
+            0
+        }
+        None => ERROR_INVALID_PARAMETER,
+    }
+}
+
+extern "win64" fn ConvertInterfaceLuidToIndex(luid: *const u64, index: *mut u32) -> u32 {
+    if luid.is_null() || index.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    // SAFETY: the caller's LUID.
+    let want = unsafe { *luid };
+    match list().ok().and_then(|v| v.into_iter().find(|i| iface_luid(i.flags, i.index) == want)) {
+        Some(i) => {
+            // SAFETY: the caller's out pointer.
+            unsafe { *index = i.index as u32 };
+            0
+        }
+        None => ERROR_INVALID_PARAMETER,
+    }
+}
+
+extern "win64" fn ConvertLengthToIpv4Mask(len: u32, out: *mut u32) -> u32 {
+    if out.is_null() || len > 32 {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let m = mask(len as u8);
+    // SAFETY: the caller's out pointer; mask is stored in network order.
+    unsafe { core::ptr::copy_nonoverlapping(m.as_ptr(), out as *mut u8, 4) };
+    0
+}
+
+extern "win64" fn GetFriendlyIfIndex(index: u32) -> u32 {
+    list().ok().and_then(|v| v.into_iter().find(|i| i.index as u32 == index)).map_or(0, |i| i.index as u32)
+}
+
+extern "win64" fn GetIfEntry2Ex(level: u32, row: *mut u8) -> u32 {
+    if level > 2 {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let r = GetIfEntry2(row);
+    if r == 0 && level == 2 && !row.is_null() {
+        // SAFETY: the caller's MIB_IF_ROW2 (1352 bytes); clear the counters.
+        unsafe { core::ptr::write_bytes((row as u64 + 1208) as *mut u8, 0, 1352 - 1208) };
+    }
+    r
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         GetBestInterface,
         ConvertInterfaceGuidToLuid,
         ConvertInterfaceLuidToGuid,
+        ConvertInterfaceIndexToLuid,
+        ConvertInterfaceLuidToIndex,
+        ConvertLengthToIpv4Mask,
+        GetIfEntry,
         GetIfEntry2,
+        GetIfEntry2Ex,
+        GetIfTable,
         GetIfTable2,
         GetIfTable2Ex,
+        GetNumberOfInterfaces,
+        GetFriendlyIfIndex,
         GetInterfaceInfo,
+        GetIpAddrTable,
+        GetIpForwardTable,
+        GetIpNetTable,
+        GetTcpTable,
+        GetTcpTable2,
+        GetExtendedTcpTable,
+        GetUdpTable,
+        GetExtendedUdpTable,
+        GetIpStatistics,
+        GetIpStatisticsEx,
+        SendARP,
         IpReleaseAddress,
         IpRenewAddress,
         NotifyAddrChange,
         NotifyRouteChange,
         CancelIPChangeNotify,
         GetAdaptersInfo,
-        GetIfTable,
         GetNetworkParams,
         IcmpCreateFile,
         IcmpCloseHandle,
@@ -1045,6 +1638,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         NotifyRouteChange2,
         CancelMibChangeNotify2,
         FreeMibTable,
+        GetIpInterfaceEntry,
         GetIpInterfaceTable,
         GetBestInterfaceEx,
         if_indextoname,

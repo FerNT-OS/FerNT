@@ -14,6 +14,7 @@ const ERROR_SERVICE_DOES_NOT_EXIST: u32 = 1060;
 const ERROR_SERVICE_NOT_ACTIVE: u32 = 1062;
 use crate::kernel32::fail;
 use crate::path;
+use crate::sysdrv;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
@@ -22,6 +23,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use os_std::sync::Mutex;
 
 const SVC_DIR: &str = "/ProgramData/FerNT/Run/services";
+const SERVICE_KERNEL_DRIVER: u32 = 1;
 const SERVICE_WIN32_OWN_PROCESS: u32 = 0x10;
 const SERVICE_STOPPED: u32 = 1;
 const SERVICE_RUNNING: u32 = 4;
@@ -39,6 +41,7 @@ struct ServiceRecord {
     bin_path: String,
     start_type: u32,
     service_type: u32,
+    error_control: u32,
     state: u32,
     pid: u32,
 }
@@ -46,8 +49,15 @@ struct ServiceRecord {
 impl ServiceRecord {
     fn to_text(&self) -> String {
         format!(
-            "name={}\ndisplay={}\nbin={}\nstart={}\ntype={}\nstate={}\npid={}\n",
-            self.name, self.display_name, self.bin_path, self.start_type, self.service_type, self.state, self.pid
+            "name={}\ndisplay={}\nbin={}\nstart={}\ntype={}\nerror={}\nstate={}\npid={}\n",
+            self.name,
+            self.display_name,
+            self.bin_path,
+            self.start_type,
+            self.service_type,
+            self.error_control,
+            self.state,
+            self.pid
         )
     }
 
@@ -61,6 +71,7 @@ impl ServiceRecord {
             bin_path: String::from(get("bin").unwrap_or("")),
             start_type: get("start").and_then(|v| v.parse().ok()).unwrap_or(3),
             service_type: get("type").and_then(|v| v.parse().ok()).unwrap_or(SERVICE_WIN32_OWN_PROCESS),
+            error_control: get("error").and_then(|v| v.parse().ok()).unwrap_or(1),
             state: get("state").and_then(|v| v.parse().ok()).unwrap_or(SERVICE_STOPPED),
             pid: get("pid").and_then(|v| v.parse().ok()).unwrap_or(0),
         })
@@ -72,8 +83,35 @@ fn svc_path(name: &str) -> String {
 }
 
 fn load_service(name: &str) -> Option<ServiceRecord> {
-    let text = os_std::fs::read_to_string(&svc_path(name)).ok()?;
-    ServiceRecord::from_text(&text)
+    if let Ok(text) = os_std::fs::read_to_string(&svc_path(name)) {
+        if let Some(mut rec) = ServiceRecord::from_text(&text) {
+            // The registry is the source of truth for a kernel driver's
+            // ImagePath/Start/Type; the .service file keeps its runtime state.
+            if rec.service_type == SERVICE_KERNEL_DRIVER {
+                if let Some(cfg) = sysdrv::registry_load_driver_service(name) {
+                    rec.display_name = cfg.display_name;
+                    rec.bin_path = cfg.image_path;
+                    rec.start_type = cfg.start_type;
+                    rec.service_type = cfg.service_type;
+                    rec.error_control = cfg.error_control;
+                }
+            }
+            return Some(rec);
+        }
+    }
+    // Kernel driver services live in the Windows registry even before they
+    // are started; runtime state is kept in the .service record.
+    let cfg = sysdrv::registry_load_driver_service(name)?;
+    Some(ServiceRecord {
+        name: cfg.name,
+        display_name: cfg.display_name,
+        bin_path: cfg.image_path,
+        start_type: cfg.start_type,
+        service_type: cfg.service_type,
+        error_control: cfg.error_control,
+        state: SERVICE_STOPPED,
+        pid: 0,
+    })
 }
 
 fn save_service(rec: &ServiceRecord) -> bool {
@@ -82,18 +120,31 @@ fn save_service(rec: &ServiceRecord) -> bool {
 }
 
 fn list_services() -> Vec<ServiceRecord> {
-    let Ok(entries) = os_std::fs::read_dir(SVC_DIR) else {
-        return Vec::new();
-    };
     let mut out = Vec::new();
-    for entry in entries {
-        let name = entry.file_name();
-        if name.ends_with(".service") {
-            if let Ok(text) = os_std::fs::read_to_string(format!("{SVC_DIR}/{name}")) {
-                if let Some(rec) = ServiceRecord::from_text(&text) {
-                    out.push(rec);
+    if let Ok(entries) = os_std::fs::read_dir(SVC_DIR) {
+        for entry in entries {
+            let name = entry.file_name();
+            if name.ends_with(".service") {
+                if let Ok(text) = os_std::fs::read_to_string(format!("{SVC_DIR}/{name}")) {
+                    if let Some(rec) = ServiceRecord::from_text(&text) {
+                        out.push(rec);
+                    }
                 }
             }
+        }
+    }
+    for cfg in sysdrv::registry_list_driver_services() {
+        if !out.iter().any(|r| r.name.eq_ignore_ascii_case(&cfg.name)) {
+            out.push(ServiceRecord {
+                name: cfg.name,
+                display_name: cfg.display_name,
+                bin_path: cfg.image_path,
+                start_type: cfg.start_type,
+                service_type: cfg.service_type,
+                error_control: cfg.error_control,
+                state: SERVICE_STOPPED,
+                pid: 0,
+            });
         }
     }
     out
@@ -168,7 +219,7 @@ extern "win64" fn CreateServiceW(
     _access: u32,
     service_type: u32,
     start_type: u32,
-    _error_ctrl: u32,
+    error_ctrl: u32,
     bin_path: *const u16,
     _load_group: *const u16,
     _tag_id: *mut u32,
@@ -187,16 +238,27 @@ extern "win64" fn CreateServiceW(
     }
     let display_name = unsafe { path::wide_to_string(display) }.unwrap_or_else(|| name.clone());
     let bin_path = unsafe { path::wide_to_string(bin_path) }.unwrap_or_default();
+    let service_type = if service_type == 0 { SERVICE_WIN32_OWN_PROCESS } else { service_type };
+    if service_type == SERVICE_KERNEL_DRIVER {
+        if let Err(e) = sysdrv::registry_create_driver_service(&name, &display_name, &bin_path, start_type, error_ctrl)
+        {
+            return fail(e, 0);
+        }
+    }
     let rec = ServiceRecord {
         name: name.clone(),
         display_name,
         bin_path,
         start_type,
-        service_type: if service_type == 0 { SERVICE_WIN32_OWN_PROCESS } else { service_type },
+        service_type,
+        error_control: error_ctrl,
         state: SERVICE_STOPPED,
         pid: 0,
     };
     if !save_service(&rec) {
+        if service_type == SERVICE_KERNEL_DRIVER {
+            let _ = sysdrv::registry_delete_driver_service(&name);
+        }
         return fail(ERROR_ACCESS_DENIED, 0);
     }
     alloc_handle(ScHandle::Service(name))
@@ -259,7 +321,25 @@ extern "win64" fn DeleteService(h: u64) -> i32 {
     let Some(name) = get_service_name(h) else {
         return fail(ERROR_INVALID_HANDLE, 0);
     };
+    let rec = load_service(&name);
+    if rec.as_ref().is_some_and(|r| r.service_type == SERVICE_KERNEL_DRIVER && r.state == SERVICE_RUNNING) {
+        if let Err(e) = sysdrv::stop_driver(&name) {
+            return fail(e.win32(), 0);
+        }
+    }
+    let mut removed = false;
+    if rec.is_some_and(|r| r.service_type == SERVICE_KERNEL_DRIVER) {
+        let e = sysdrv::registry_delete_driver_service(&name);
+        if e == 0 {
+            removed = true;
+        } else if e != ERROR_FILE_NOT_FOUND {
+            return fail(e, 0);
+        }
+    }
     if os_std::fs::remove_file(&svc_path(&name)).is_ok() {
+        removed = true;
+    }
+    if removed {
         1
     } else {
         fail(ERROR_SERVICE_DOES_NOT_EXIST, 0)
@@ -281,6 +361,18 @@ extern "win64" fn StartServiceW(h: u64, _argc: u32, _argv: *const u64) -> i32 {
     }
     if rec.bin_path.is_empty() {
         return fail(ERROR_FILE_NOT_FOUND, 0);
+    }
+    if rec.service_type == SERVICE_KERNEL_DRIVER {
+        if let Err(e) = sysdrv::start_driver(&name, &rec.bin_path) {
+            if crate::VERBOSE.load(core::sync::atomic::Ordering::Relaxed) {
+                os_std::eprintln!("winrun: driver {name}: {} (NTSTATUS {:#010x})", e.describe(), e.status());
+            }
+            return fail(e.win32(), 0);
+        }
+        rec.pid = 0;
+        rec.state = SERVICE_RUNNING;
+        save_service(&rec);
+        return 1;
     }
     let fernt = match crate::kernel32::locate(&rec.bin_path) {
         Ok((fernt, true)) => fernt,
@@ -319,19 +411,23 @@ extern "win64" fn ControlService(h: u64, control: u32, status: *mut u8) -> i32 {
             if rec.state == SERVICE_STOPPED {
                 return fail(ERROR_SERVICE_NOT_ACTIVE, 0);
             }
-            if rec.pid != 0 {
+            if rec.service_type == SERVICE_KERNEL_DRIVER {
+                if let Err(e) = sysdrv::stop_driver(&name) {
+                    return fail(e.win32(), 0);
+                }
+            } else if rec.pid != 0 {
                 let _ = os_sys::kill(rec.pid as u64);
                 rec.pid = 0;
             }
+            rec.pid = 0;
             rec.state = SERVICE_STOPPED;
             save_service(&rec);
         }
-        SERVICE_CONTROL_PAUSE => {
-            rec.state = SERVICE_PAUSED;
-            save_service(&rec);
-        }
-        SERVICE_CONTROL_CONTINUE => {
-            rec.state = SERVICE_RUNNING;
+        SERVICE_CONTROL_PAUSE | SERVICE_CONTROL_CONTINUE => {
+            if rec.service_type == SERVICE_KERNEL_DRIVER {
+                return fail(ERROR_NOT_SUPPORTED, 0);
+            }
+            rec.state = if control == SERVICE_CONTROL_PAUSE { SERVICE_PAUSED } else { SERVICE_RUNNING };
             save_service(&rec);
         }
         SERVICE_CONTROL_INTERROGATE => {}
@@ -379,9 +475,9 @@ extern "win64" fn QueryServiceStatusEx(h: u64, level: u32, buf: *mut u8, size: u
 #[allow(clippy::too_many_arguments)]
 extern "win64" fn ChangeServiceConfigW(
     h: u64,
-    _service_type: u32,
+    service_type: u32,
     start_type: u32,
-    _error_ctrl: u32,
+    error_ctrl: u32,
     bin_path: *const u16,
     _group: *const u16,
     _tag: *mut u32,
@@ -396,6 +492,10 @@ extern "win64" fn ChangeServiceConfigW(
     let Some(mut rec) = load_service(&name) else {
         return fail(ERROR_SERVICE_DOES_NOT_EXIST, 0);
     };
+    if rec.service_type == SERVICE_KERNEL_DRIVER && service_type != 0xFFFF_FFFF && service_type != SERVICE_KERNEL_DRIVER
+    {
+        return fail(ERROR_NOT_SUPPORTED, 0);
+    }
     if start_type != 0xFFFF_FFFF {
         rec.start_type = start_type;
     }
@@ -409,10 +509,24 @@ extern "win64" fn ChangeServiceConfigW(
             rec.display_name = d;
         }
     }
+    if error_ctrl != 0xFFFF_FFFF {
+        rec.error_control = error_ctrl;
+    }
+    if rec.service_type == SERVICE_KERNEL_DRIVER {
+        if let Err(e) = sysdrv::registry_create_driver_service(
+            &rec.name,
+            &rec.display_name,
+            &rec.bin_path,
+            rec.start_type,
+            rec.error_control,
+        ) {
+            return fail(e, 0);
+        }
+    }
     if save_service(&rec) {
         1
     } else {
-        0
+        fail(ERROR_ACCESS_DENIED, 0)
     }
 }
 

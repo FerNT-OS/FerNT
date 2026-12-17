@@ -18,9 +18,9 @@ pub const O_TRUNC: i32 = 0x200;
 pub const O_EXCL: i32 = 0x400;
 pub const O_TEXT: i32 = 0x4000;
 pub const O_BINARY: i32 = 0x8000;
-const O_WTEXT: i32 = 0x10000;
-const O_U16TEXT: i32 = 0x20000;
-const O_U8TEXT: i32 = 0x40000;
+pub const O_WTEXT: i32 = 0x10000;
+pub const O_U16TEXT: i32 = 0x20000;
+pub const O_U8TEXT: i32 = 0x40000;
 const UNICODE_MODES: i32 = O_WTEXT | O_U16TEXT | O_U8TEXT;
 const O_ACCMODE: i32 = 3;
 
@@ -40,6 +40,9 @@ struct Fd {
     handle: u64,
     text: bool,
     append: bool,
+    /// Unicode translation mode: 0 byte text/binary, 1 U8TEXT, 2 U16TEXT,
+    /// 3 WTEXT.
+    unicode: u8,
     /// A character device or pipe (no seeking, no Ctrl+Z rule).
     device: bool,
     /// Ctrl+Z was read in text mode: reads return 0 until a seek.
@@ -64,7 +67,7 @@ k32fn!(fn duplicate_handle = "DuplicateHandle"(sp: u64, s: u64, dp: u64, d: *mut
 const FILE_TYPE_DISK: u32 = 1;
 
 fn new_fd(handle: u64, text: bool, append: bool) -> Fd {
-    Fd { handle, text, append, device: get_file_type(handle) != FILE_TYPE_DISK, eof: false, peek: None }
+    Fd { handle, text, append, unicode: 0, device: get_file_type(handle) != FILE_TYPE_DISK, eof: false, peek: None }
 }
 
 /// The table, with fds 0-2 bound to the standard handles on first use.
@@ -105,8 +108,14 @@ fn checked(fd: i32) -> Option<Fd> {
 
 /// Allocates the lowest free descriptor.
 pub fn alloc_fd(handle: u64, text: bool, append: bool) -> Result<i32, i32> {
+    alloc_fd_mode(handle, text, append, 0)
+}
+
+fn alloc_fd_mode(handle: u64, text: bool, append: bool, unicode: u8) -> Result<i32, i32> {
     let mut t = table();
-    let e = Some(new_fd(handle, text, append));
+    let mut e = new_fd(handle, text, append);
+    e.unicode = unicode;
+    let e = Some(e);
     if let Some(i) = t.iter().position(|e| e.is_none()) {
         t[i] = e;
         return Ok(i as i32);
@@ -116,6 +125,10 @@ pub fn alloc_fd(handle: u64, text: bool, append: bool) -> Result<i32, i32> {
     }
     t.push(e);
     Ok(t.len() as i32 - 1)
+}
+
+pub fn unicode_mode(fd: i32) -> u8 {
+    get(fd).map_or(0, |e| e.unicode)
 }
 
 pub fn handle_of(fd: i32) -> Option<u64> {
@@ -143,9 +156,18 @@ pub fn is_device(fd: i32) -> bool {
 
 /// Opens `path` (wide, NUL-terminated) with C flags; returns the fd.
 pub fn open(path: &[u16], oflag: i32, shflag: i32, pmode: i32) -> Result<i32, i32> {
-    if oflag & UNICODE_MODES != 0 {
+    let umode = oflag & UNICODE_MODES;
+    let unicode = if umode == O_U8TEXT {
+        1
+    } else if umode == O_U16TEXT {
+        2
+    } else if umode == O_WTEXT {
+        3
+    } else if umode != 0 {
         return Err(EINVAL);
-    }
+    } else {
+        0
+    };
     let access = match oflag & O_ACCMODE {
         O_RDONLY => 0x8000_0000u32,
         O_WRONLY => 0x4000_0000,
@@ -187,14 +209,18 @@ pub fn open(path: &[u16], oflag: i32, shflag: i32, pmode: i32) -> Result<i32, i3
         dosmaperr(get_last_error());
         return Err(errno());
     }
-    let text = if oflag & O_BINARY != 0 {
+    let text = if unicode == 1 {
+        true
+    } else if unicode != 0 {
+        false
+    } else if oflag & O_BINARY != 0 {
         false
     } else if oflag & O_TEXT != 0 {
         true
     } else {
         FMODE.load(Ordering::SeqCst) != O_BINARY
     };
-    alloc_fd(h, text, oflag & O_APPEND != 0).inspect_err(|_| {
+    alloc_fd_mode(h, text, oflag & O_APPEND != 0, unicode).inspect_err(|_| {
         close_handle(h);
     })
 }
@@ -469,6 +495,7 @@ extern "win64" fn _write(fd: i32, buf: *const u8, n: u32) -> i32 {
     if checked(fd).is_none() {
         return -1;
     }
+    validate!(n <= i32::MAX as u32, EINVAL, -1);
     if n == 0 {
         return 0;
     }
@@ -531,14 +558,26 @@ extern "win64" fn _open_osfhandle(h: u64, flags: i32) -> i32 {
         set_errno(EBADF);
         return -1;
     }
-    let text = if flags & O_BINARY != 0 {
+    let umode = flags & UNICODE_MODES;
+    let unicode = if umode == O_U8TEXT {
+        1
+    } else if umode == O_U16TEXT {
+        2
+    } else if umode == O_WTEXT {
+        3
+    } else {
+        0
+    };
+    let text = if unicode != 0 {
+        unicode == 1
+    } else if flags & O_BINARY != 0 {
         false
     } else if flags & O_TEXT != 0 {
         true
     } else {
         FMODE.load(Ordering::SeqCst) != O_BINARY
     };
-    alloc_fd(h, text, flags & O_APPEND != 0).unwrap_or_else(|e| {
+    alloc_fd_mode(h, text, flags & O_APPEND != 0, unicode).unwrap_or_else(|e| {
         set_errno(e);
         -1
     })
@@ -546,7 +585,7 @@ extern "win64" fn _open_osfhandle(h: u64, flags: i32) -> i32 {
 
 extern "win64" fn _isatty(fd: i32) -> i32 {
     match get(fd) {
-        Some(e) if e.device && get_file_type(e.handle) == 2 => 0x40, // FDEV
+        Some(e) if get_file_type(e.handle) == 2 => 2, // FILE_TYPE_CHAR
         Some(_) => 0,
         None => {
             set_errno(EBADF);
@@ -560,16 +599,37 @@ extern "win64" fn _setmode(fd: i32, mode: i32) -> i32 {
         return -1;
     }
     validate!(matches!(mode, O_TEXT | O_BINARY | O_WTEXT | O_U8TEXT | O_U16TEXT), EINVAL, -1);
-    if mode & UNICODE_MODES != 0 {
-        set_errno(EINVAL);
-        return -1;
-    }
     let mut old = O_TEXT;
     update(fd, |f| {
-        if !f.text {
-            old = O_BINARY;
+        old = match f.unicode {
+            1 => O_U8TEXT,
+            2 => O_U16TEXT,
+            3 => O_WTEXT,
+            _ if !f.text => O_BINARY,
+            _ => O_TEXT,
+        };
+        match mode {
+            O_U8TEXT => {
+                f.unicode = 1;
+                f.text = true;
+            }
+            O_U16TEXT => {
+                f.unicode = 2;
+                f.text = false;
+            }
+            O_WTEXT => {
+                f.unicode = 3;
+                f.text = false;
+            }
+            O_BINARY => {
+                f.unicode = 0;
+                f.text = false;
+            }
+            _ => {
+                f.unicode = 0;
+                f.text = true;
+            }
         }
-        f.text = mode == O_TEXT;
     });
     old
 }
@@ -596,7 +656,7 @@ fn dup_handle(h: u64) -> Option<u64> {
 extern "win64" fn _dup(fd: i32) -> i32 {
     let Some(e) = checked(fd) else { return -1 };
     let Some(h) = dup_handle(e.handle) else { return -1 };
-    match alloc_fd(h, e.text, e.append) {
+    match alloc_fd_mode(h, e.text, e.append, e.unicode) {
         Ok(n) => n,
         Err(err) => {
             close_handle(h);
@@ -650,6 +710,220 @@ extern "win64" fn __p__fmode() -> u64 {
     FMODE.as_ptr() as u64
 }
 
+// ---- additional low-level I/O -------------------------------------------------------
+
+k32fn!(fn create_pipe = "CreatePipe"(r: *mut u64, w: *mut u64, sa: u64, size: u32) -> i32);
+k32fn!(fn set_end_of_file = "SetEndOfFile"(h: u64) -> i32);
+k32fn!(fn lock_file_ex = "LockFileEx"(h: u64, flags: u32, reserved: u32, len_lo: u32, len_hi: u32, ov: *const u8) -> i32);
+k32fn!(fn unlock_file_ex = "UnlockFileEx"(h: u64, reserved: u32, len_lo: u32, len_hi: u32, ov: *const u8) -> i32);
+
+#[repr(C)]
+struct Overlapped {
+    internal: u64,
+    internal_high: u64,
+    offset: u32,
+    offset_high: u32,
+    event: u64,
+}
+
+#[repr(C)]
+struct SecurityAttributes {
+    length: u32,
+    _pad: u32,
+    descriptor: u64,
+    inherit: i32,
+    _pad2: i32,
+}
+
+extern "win64" fn _pipe(fds: *mut i32, size: u32, textmode: i32) -> i32 {
+    validate!(!fds.is_null(), EINVAL, -1);
+    if textmode & !(O_TEXT | O_BINARY | O_NOINHERIT) != 0 {
+        set_errno(EINVAL);
+        return -1;
+    }
+    let mut read = 0u64;
+    let mut write = 0u64;
+    let inherit = textmode & O_NOINHERIT == 0;
+    let mut sa = SecurityAttributes { length: 24, _pad: 0, descriptor: 0, inherit: inherit as i32, _pad2: 0 };
+    let sa_ptr = if inherit { &mut sa as *mut SecurityAttributes as u64 } else { 0 };
+    if create_pipe(&mut read, &mut write, sa_ptr, size) == 0 {
+        dosmaperr(get_last_error());
+        return -1;
+    }
+    let text = textmode & O_BINARY == 0;
+    let rfd = match alloc_fd(read, text, false) {
+        Ok(fd) => fd,
+        Err(e) => {
+            close_handle(read);
+            close_handle(write);
+            set_errno(e);
+            return -1;
+        }
+    };
+    let wfd = match alloc_fd(write, text, false) {
+        Ok(fd) => fd,
+        Err(e) => {
+            let _ = close(rfd);
+            close_handle(write);
+            set_errno(e);
+            return -1;
+        }
+    };
+    // SAFETY: validated output array of two fds.
+    unsafe {
+        *fds = rfd;
+        *fds.add(1) = wfd;
+    }
+    0
+}
+
+fn chsize(fd: i32, size: i64) -> i32 {
+    if checked(fd).is_none() {
+        return errno();
+    }
+    if size < 0 {
+        set_errno(EINVAL);
+        return EINVAL;
+    }
+    let Some(e) = get(fd) else { return EBADF };
+    let mut cur = 0i64;
+    if set_file_pointer_ex(e.handle, 0, &mut cur, 1) == 0 {
+        dosmaperr(get_last_error());
+        return errno();
+    }
+    if set_file_pointer_ex(e.handle, size, core::ptr::null_mut(), 0) == 0 {
+        dosmaperr(get_last_error());
+        return errno();
+    }
+    let r = if set_end_of_file(e.handle) == 0 {
+        dosmaperr(get_last_error());
+        errno()
+    } else {
+        0
+    };
+    set_file_pointer_ex(e.handle, cur, core::ptr::null_mut(), 0);
+    r
+}
+
+extern "win64" fn _chsize_s(fd: i32, size: i64) -> i32 {
+    chsize(fd, size)
+}
+
+extern "win64" fn _chsize(fd: i32, size: i32) -> i32 {
+    if chsize(fd, size as i64) == 0 {
+        0
+    } else {
+        -1
+    }
+}
+
+extern "win64" fn _tell(fd: i32) -> i32 {
+    let r = _lseeki64(fd, 0, 1);
+    if r > i32::MAX as i64 {
+        set_errno(EINVAL);
+        -1
+    } else {
+        r as i32
+    }
+}
+
+extern "win64" fn _filelength(fd: i32) -> i32 {
+    let n = _filelengthi64(fd);
+    if n > i32::MAX as i64 {
+        set_errno(EINVAL);
+        return -1;
+    }
+    n as i32
+}
+
+extern "win64" fn _locking(fd: i32, mode: i32, nbyte: i32) -> i32 {
+    let Some(e) = checked(fd) else { return -1 };
+    if nbyte < 0 || !(0..=4).contains(&mode) {
+        set_errno(EINVAL);
+        return -1;
+    }
+    let mut pos = 0i64;
+    if set_file_pointer_ex(e.handle, 0, &mut pos, 1) == 0 {
+        dosmaperr(get_last_error());
+        return -1;
+    }
+    let off = pos as u64;
+    let len = nbyte as u64;
+    let ov =
+        Overlapped { internal: 0, internal_high: 0, offset: off as u32, offset_high: (off >> 32) as u32, event: 0 };
+    let ok = if mode == 0 {
+        unlock_file_ex(e.handle, 0, len as u32, (len >> 32) as u32, &ov as *const Overlapped as *const u8)
+    } else {
+        const LOCKFILE_FAIL_IMMEDIATELY: u32 = 1;
+        const LOCKFILE_EXCLUSIVE_LOCK: u32 = 2;
+        let exclusive = mode == 1 || mode == 2;
+        let nonblocking = mode == 2 || mode == 4;
+        let mut flags = 0u32;
+        if exclusive {
+            flags |= LOCKFILE_EXCLUSIVE_LOCK;
+        }
+        if nonblocking {
+            flags |= LOCKFILE_FAIL_IMMEDIATELY;
+        }
+        lock_file_ex(e.handle, flags, 0, len as u32, (len >> 32) as u32, &ov as *const Overlapped as *const u8)
+    };
+    if ok == 0 {
+        dosmaperr(get_last_error());
+        -1
+    } else {
+        0
+    }
+}
+
+static UMASK: AtomicI32 = AtomicI32::new(0);
+
+extern "win64" fn _umask_s(pmask: *mut i32, newmask: i32) -> i32 {
+    validate!(!pmask.is_null(), EINVAL, EINVAL);
+    validate!(newmask & !0x180 == 0, EINVAL, EINVAL);
+    // SAFETY: validated output pointer.
+    unsafe { *pmask = UMASK.swap(newmask, Ordering::SeqCst) };
+    0
+}
+
+extern "win64" fn _umask(newmask: i32) -> i32 {
+    validate!(newmask & !0x180 == 0, EINVAL, -1);
+    UMASK.swap(newmask, Ordering::SeqCst)
+}
+
+extern "win64" fn _sopen(path: *const u8, oflag: i32, shflag: i32, pmode: i32) -> i32 {
+    validate!(!path.is_null(), EINVAL, -1);
+    open(&super::fs::widen_path(path), oflag, shflag, pmode).unwrap_or_else(|e| {
+        set_errno(e);
+        -1
+    })
+}
+
+extern "win64" fn _wsopen(path: *const u16, oflag: i32, shflag: i32, pmode: i32) -> i32 {
+    validate!(!path.is_null(), EINVAL, -1);
+    open(&super::fs::wide_path(path), oflag, shflag, pmode).unwrap_or_else(|e| {
+        set_errno(e);
+        -1
+    })
+}
+
+extern "win64" fn _creat(path: *const u8, pmode: i32) -> i32 {
+    validate!(!path.is_null(), EINVAL, -1);
+    let oflag = O_CREAT | O_TRUNC | O_WRONLY;
+    open(&super::fs::widen_path(path), oflag, SH_DENYNO, pmode).unwrap_or_else(|e| {
+        set_errno(e);
+        -1
+    })
+}
+
+extern "win64" fn _wcreat(path: *const u16, pmode: i32) -> i32 {
+    validate!(!path.is_null(), EINVAL, -1);
+    let oflag = O_CREAT | O_TRUNC | O_WRONLY;
+    open(&super::fs::wide_path(path), oflag, SH_DENYNO, pmode).unwrap_or_else(|e| {
+        set_errno(e);
+        -1
+    })
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         _open,
@@ -674,5 +948,17 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         _set_fmode,
         _get_fmode,
         __p__fmode,
+        _pipe,
+        _chsize,
+        _chsize_s,
+        _tell,
+        _filelength,
+        _locking,
+        _umask,
+        _umask_s,
+        _sopen,
+        _wsopen,
+        _creat,
+        _wcreat,
     ]
 }

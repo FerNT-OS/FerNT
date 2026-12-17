@@ -131,6 +131,7 @@ pub struct ProcessState {
     pub command_line_w: u64,
     pub std: [u64; 3],
     pub env: Vec<(String, String)>,
+    pub console_title: String,
 }
 
 static PROCESS: Mutex<Option<ProcessState>> = Mutex::new(None);
@@ -161,8 +162,15 @@ pub fn init_process(exe_path: &str, command_line: &str, env: Vec<(String, String
         core::ptr::copy_nonoverlapping(command_line.as_ptr(), a as *mut u8, command_line.len());
         core::ptr::copy_nonoverlapping(units.as_ptr(), w as *mut u16, units.len());
     }
-    *PROCESS.lock().unwrap() =
-        Some(ProcessState { exe_path: exe_path.to_string(), command_line_a: a, command_line_w: w, std, env });
+    let title = exe_path.rsplit(['\\', '/']).next().unwrap_or(exe_path).to_string();
+    *PROCESS.lock().unwrap() = Some(ProcessState {
+        exe_path: exe_path.to_string(),
+        command_line_a: a,
+        command_line_w: w,
+        std,
+        env,
+        console_title: title,
+    });
 }
 
 /// The process heap handle (an opaque value; all heaps share one allocator).
@@ -261,16 +269,24 @@ extern "win64" fn SetStdHandle(which: u32, h: u64) -> Bool {
     TRUE
 }
 
-/// The console is the process's standard output: it exists already, so
-/// AllocConsole fails as for a process that has one.
+/// Whether the process is attached to its console. The console is the
+/// process's standard streams; detaching and reattaching is tracked so
+/// AllocConsole has the Windows result for a process that already has one.
+static CONSOLE_ATTACHED: AtomicBool = AtomicBool::new(true);
+
+/// A process has a console when it starts (its standard streams);
+/// AllocConsole succeeds only after FreeConsole detached it.
 extern "win64" fn AllocConsole() -> Bool {
-    fail(ERROR_ACCESS_DENIED, FALSE)
+    if CONSOLE_ATTACHED.swap(true, Ordering::SeqCst) {
+        return fail(ERROR_ACCESS_DENIED, FALSE);
+    }
+    TRUE
 }
 
-/// The process's console is its standard output stream, which FerNT keeps
-/// for the process's life: detaching succeeds and leaves the standard
-/// handles as they are, as Windows does.
+/// Detaches this process from its console; the stream handles stay valid,
+/// as Windows leaves them for the process to close.
 extern "win64" fn FreeConsole() -> Bool {
+    CONSOLE_ATTACHED.store(false, Ordering::SeqCst);
     TRUE
 }
 
@@ -284,38 +300,233 @@ extern "win64" fn GetConsoleDisplayMode(flags: *mut u32) -> Bool {
     TRUE
 }
 
-/// CONSOLE_SCREEN_BUFFER_INFO for the text console: FerNT's console is a
-/// stream with no cursor or size to query, so the classic 80x25 window on
-/// an 80x300 buffer is reported.
+/// Text attributes are kept and reported, not rendered: the console is a
+/// byte stream (often a serial line) without colour.
+static CONSOLE_ATTRIBUTE: AtomicU32 = AtomicU32::new(7);
+/// Console mode words: input (line/echo/processed/...) and output
+/// (processed/wrap/VT processing).
+static CONSOLE_INPUT_MODE: AtomicU32 = AtomicU32::new(0x7);
+static CONSOLE_OUTPUT_MODE: AtomicU32 = AtomicU32::new(0x3);
+/// Cursor position in the 80x300 text buffer.
+static CONSOLE_CURSOR: AtomicU32 = AtomicU32::new(0);
+static CONSOLE_CURSOR_SIZE: AtomicU32 = AtomicU32::new(25);
+static CONSOLE_CURSOR_VISIBLE: AtomicBool = AtomicBool::new(true);
+/// Screen buffer size in character cells: (columns, rows).
+static CONSOLE_BUFFER_SIZE: AtomicU32 = AtomicU32::new((80u32 << 16) | 300);
+
+fn console_out(h: u64) -> bool {
+    matches!(objects::get(h), Some(Object::Console(Console::Out | Console::Err)))
+}
+
+fn console_coord(v: u32) -> (i16, i16) {
+    (v as u16 as i16, (v >> 16) as u16 as i16)
+}
+
+/// CONSOLE_SCREEN_BUFFER_INFO for the text console: 80 columns on a 300-row
+/// buffer with a 80x25 window, the stored cursor and current attributes.
 extern "win64" fn GetConsoleScreenBufferInfo(h: u64, out: *mut u8) -> Bool {
-    if !matches!(objects::get(h), Some(Object::Console(Console::Out | Console::Err))) {
+    if !console_out(h) {
         return fail(ERROR_INVALID_HANDLE, FALSE);
     }
     if out.is_null() {
         return fail(ERROR_INVALID_PARAMETER, FALSE);
     }
+    let size = CONSOLE_BUFFER_SIZE.load(Ordering::Relaxed);
+    let lines = (size >> 16) as i16;
+    let cols = size as u16 as i16;
     // SAFETY: the caller's 22-byte structure.
     unsafe {
         core::ptr::write_bytes(out, 0, 22);
         let p = out as u64;
-        teb::put(p, 0, [80i16, 300]); // dwSize
+        teb::put(p, 0, [cols, lines]); // dwSize
+        teb::put(p, 4, CONSOLE_CURSOR.load(Ordering::Relaxed)); // dwCursorPosition
         teb::put(p, 8, CONSOLE_ATTRIBUTE.load(Ordering::Relaxed) as u16);
-        teb::put(p, 10, [0i16, 0, 79, 24]); // srWindow
-        teb::put(p, 18, [80i16, 25]); // dwMaximumWindowSize
+        teb::put(p, 10, [0i16, 0, cols - 1, (lines.min(25) - 1).max(0)]); // srWindow
+        teb::put(p, 18, [cols, lines.min(25).max(1)]); // dwMaximumWindowSize
     }
     TRUE
 }
 
-/// Text attributes are kept and reported, not rendered: the console is a
-/// byte stream (often a serial line) without colour.
-static CONSOLE_ATTRIBUTE: AtomicU32 = AtomicU32::new(7);
+extern "win64" fn SetConsoleCursorPosition(h: u64, pos: u32) -> Bool {
+    if !console_out(h) {
+        return fail(ERROR_INVALID_HANDLE, FALSE);
+    }
+    let (x, y) = console_coord(pos);
+    let size = CONSOLE_BUFFER_SIZE.load(Ordering::Relaxed);
+    if x < 0 || y < 0 || x >= (size as u16 as i16) || y >= ((size >> 16) as i16) {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    CONSOLE_CURSOR.store(pos, Ordering::Relaxed);
+    TRUE
+}
 
+extern "win64" fn GetConsoleCursorInfo(h: u64, out: *mut u8) -> Bool {
+    if !console_out(h) {
+        return fail(ERROR_INVALID_HANDLE, FALSE);
+    }
+    if out.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    // SAFETY: the caller's CONSOLE_CURSOR_INFO (8 bytes).
+    unsafe {
+        teb::put(out as u64, 0, CONSOLE_CURSOR_SIZE.load(Ordering::Relaxed));
+        teb::put(out as u64, 4, b(CONSOLE_CURSOR_VISIBLE.load(Ordering::Relaxed)));
+    }
+    TRUE
+}
+
+extern "win64" fn SetConsoleCursorInfo(h: u64, info: *const u8) -> Bool {
+    if !console_out(h) {
+        return fail(ERROR_INVALID_HANDLE, FALSE);
+    }
+    if info.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    // SAFETY: the caller's CONSOLE_CURSOR_INFO.
+    let (size, visible) = unsafe { (teb::get::<u32>(info as u64, 0), teb::get::<u32>(info as u64, 4)) };
+    if size == 0 || size > 100 {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    CONSOLE_CURSOR_SIZE.store(size, Ordering::Relaxed);
+    CONSOLE_CURSOR_VISIBLE.store(visible != 0, Ordering::Relaxed);
+    TRUE
+}
+
+extern "win64" fn GetLargestConsoleWindowSize(h: u64) -> u32 {
+    if !console_out(h) {
+        return fail(ERROR_INVALID_HANDLE, 0);
+    }
+    // COORD { Width, Height } in the low and high halves of the result.
+    80 | (25 << 16)
+}
+
+extern "win64" fn SetConsoleScreenBufferSize(h: u64, size: u32) -> Bool {
+    if !console_out(h) {
+        return fail(ERROR_INVALID_HANDLE, FALSE);
+    }
+    let (cols, rows) = console_coord(size);
+    if cols < 1 || rows < 1 || cols as u32 * rows as u32 > 0xFFFF {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    CONSOLE_BUFFER_SIZE.store((cols as u16 as u32) | ((rows as u16 as u32) << 16), Ordering::Relaxed);
+    let (cx, cy) = console_coord(CONSOLE_CURSOR.load(Ordering::Relaxed));
+    if cx >= cols || cy >= rows {
+        let nx = cx.min(cols - 1).max(0) as u16;
+        let ny = cy.min(rows - 1).max(0) as u16;
+        CONSOLE_CURSOR.store(nx as u32 | ((ny as u32) << 16), Ordering::Relaxed);
+    }
+    TRUE
+}
+
+extern "win64" fn SetConsoleWindowInfo(h: u64, _absolute: Bool, rect: *const u8) -> Bool {
+    if !console_out(h) {
+        return fail(ERROR_INVALID_HANDLE, FALSE);
+    }
+    if rect.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    // SAFETY: the caller's SMALL_RECT of four i16 coordinates.
+    let r = unsafe {
+        [
+            teb::get::<i16>(rect as u64, 0),
+            teb::get::<i16>(rect as u64, 2),
+            teb::get::<i16>(rect as u64, 4),
+            teb::get::<i16>(rect as u64, 6),
+        ]
+    };
+    let size = CONSOLE_BUFFER_SIZE.load(Ordering::Relaxed);
+    let cols = size as u16 as i16;
+    let lines = (size >> 16) as i16;
+    if r[0] < 0 || r[1] < 0 || r[2] < r[0] || r[3] < r[1] || r[2] >= cols || r[3] >= lines {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    TRUE
+}
+
+extern "win64" fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32 {
+    if list.is_null() || count == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: the caller's buffer of `count` DWORDs.
+    unsafe { *list = pid() as u32 };
+    1
+}
+
+/// Text attributes are kept and reported, not rendered.
 extern "win64" fn SetConsoleTextAttribute(h: u64, attr: u16) -> Bool {
-    if !matches!(objects::get(h), Some(Object::Console(Console::Out | Console::Err))) {
+    if !console_out(h) {
         return fail(ERROR_INVALID_HANDLE, FALSE);
     }
     CONSOLE_ATTRIBUTE.store(attr as u32, Ordering::Relaxed);
     TRUE
+}
+
+extern "win64" fn SetConsoleTitleW(title: *const u16) -> Bool {
+    // SAFETY: a NUL-terminated title string.
+    let Some(t) = (unsafe { sw(title) }) else { return fail(ERROR_INVALID_PARAMETER, FALSE) };
+    if t.encode_utf16().count() >= 65535 {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    with_process(|p| p.console_title = t);
+    TRUE
+}
+
+extern "win64" fn SetConsoleTitleA(title: *const u8) -> Bool {
+    // SAFETY: a NUL-terminated title string.
+    let Some(t) = (unsafe { sa(title) }) else { return fail(ERROR_INVALID_PARAMETER, FALSE) };
+    if t.encode_utf16().count() >= 65535 {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    with_process(|p| p.console_title = t);
+    TRUE
+}
+
+fn get_console_title(buf: *mut u16, size: u32) -> u32 {
+    if size == 0 || buf.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let title = with_process(|p| p.console_title.clone());
+    let units: Vec<u16> = title.encode_utf16().collect();
+    if units.len() + 1 > size as usize {
+        return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+    }
+    // SAFETY: the caller's buffer of `size` UTF-16 units.
+    unsafe {
+        core::ptr::copy_nonoverlapping(units.as_ptr(), buf, units.len());
+        *buf.add(units.len()) = 0;
+    }
+    units.len() as u32
+}
+
+extern "win64" fn GetConsoleTitleW(buf: *mut u16, size: u32) -> u32 {
+    get_console_title(buf, size)
+}
+
+extern "win64" fn GetConsoleOriginalTitleW(buf: *mut u16, size: u32) -> u32 {
+    get_console_title(buf, size)
+}
+
+extern "win64" fn GetConsoleTitleA(buf: *mut u8, size: u32) -> u32 {
+    if size == 0 || buf.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let title = with_process(|p| p.console_title.clone());
+    let r = out_a(&title, buf, size);
+    if r >= size {
+        fail(ERROR_INSUFFICIENT_BUFFER, 0)
+    } else {
+        r
+    }
+}
+
+extern "win64" fn GetConsoleOriginalTitleA(buf: *mut u8, size: u32) -> u32 {
+    GetConsoleTitleA(buf, size)
+}
+
+/// The console has no PRISM window of its own (it is the process's text
+/// streams), so there is no console window handle to return.
+extern "win64" fn GetConsoleWindow() -> u64 {
+    0
 }
 
 // Serial ports: FerNT exposes none, so no handle is a communications device.
@@ -355,18 +566,55 @@ fn comm(h: u64) -> Bool {
 }
 
 extern "win64" fn GetConsoleMode(h: u64, mode: *mut u32) -> Bool {
+    let current = match objects::get(h) {
+        Some(Object::Console(c)) => {
+            let fd = match c {
+                Console::In => 0,
+                Console::Out => 1,
+                Console::Err => 2,
+            };
+            if !console_fd_tty(fd) {
+                return fail(ERROR_INVALID_HANDLE, FALSE);
+            }
+            match c {
+                Console::In => CONSOLE_INPUT_MODE.load(Ordering::Relaxed),
+                Console::Out | Console::Err => CONSOLE_OUTPUT_MODE.load(Ordering::Relaxed),
+            }
+        }
+        _ => return fail(ERROR_INVALID_HANDLE, FALSE),
+    };
+    if mode.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    // SAFETY: the caller's out pointer.
+    unsafe { *mode = current };
+    TRUE
+}
+
+/// SetConsoleMode: input and output mode words keep the flags programs set
+/// (processed/line/echo input, processed/wrap/VT-processing output). The
+/// console is a UTF-8 stream, so mode bits do not change line endings, but
+/// they read back exactly as set.
+extern "win64" fn SetConsoleMode(h: u64, mode: u32) -> Bool {
     match objects::get(h) {
-        Some(Object::Console(_)) if !mode.is_null() => {
-            // SAFETY: the caller's out pointer.
-            unsafe { *mode = 3 }; // ENABLE_PROCESSED_INPUT/OUTPUT
+        Some(Object::Console(Console::In)) => {
+            const KNOWN: u32 = 0x1FF | 0x200; // line, echo, window, mouse, VT input
+            if mode & !KNOWN != 0 {
+                return fail(ERROR_INVALID_PARAMETER, FALSE);
+            }
+            CONSOLE_INPUT_MODE.store(mode, Ordering::Relaxed);
+            TRUE
+        }
+        Some(Object::Console(Console::Out | Console::Err)) => {
+            const KNOWN: u32 = 0x1F; // processed, wrap, VT processing, no auto CR, LVB
+            if mode & !KNOWN != 0 {
+                return fail(ERROR_INVALID_PARAMETER, FALSE);
+            }
+            CONSOLE_OUTPUT_MODE.store(mode, Ordering::Relaxed);
             TRUE
         }
         _ => fail(ERROR_INVALID_HANDLE, FALSE),
     }
-}
-
-extern "win64" fn SetConsoleMode(h: u64, _mode: u32) -> Bool {
-    b(matches!(objects::get(h), Some(Object::Console(_))))
 }
 
 extern "win64" fn GetConsoleCP() -> u32 {
@@ -378,11 +626,41 @@ extern "win64" fn GetConsoleOutputCP() -> u32 {
 }
 
 /// The FerNT console is UTF-8 only.
+extern "win64" fn SetConsoleCP(cp: u32) -> Bool {
+    if cp == 65001 {
+        TRUE
+    } else {
+        fail(ERROR_NOT_SUPPORTED, FALSE)
+    }
+}
+
+/// The FerNT console is UTF-8 only.
 extern "win64" fn SetConsoleOutputCP(cp: u32) -> Bool {
     if cp == 65001 {
         TRUE
     } else {
         fail(ERROR_NOT_SUPPORTED, FALSE)
+    }
+}
+
+/// Whether a standard output descriptor is the FerNT character console
+/// (CRLF is translated to LF there); redirected files and pipes receive the
+/// exact bytes, as with WriteFile.
+static CONSOLE_FD_TTY: [core::sync::atomic::AtomicU8; 3] = [const { core::sync::atomic::AtomicU8::new(0) }; 3];
+
+fn console_fd_tty(fd: u64) -> bool {
+    if fd >= 3 {
+        return true;
+    }
+    let slot = &CONSOLE_FD_TTY[fd as usize];
+    match slot.load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => {
+            let tty = os_sys::fstat(fd).map_or(true, |s| s.kind == fernt_abi::KIND_CHAR_DEVICE);
+            slot.store(if tty { 1 } else { 2 }, Ordering::Relaxed);
+            tty
+        }
     }
 }
 
@@ -392,8 +670,10 @@ fn console_write(c: Console, bytes: &[u8]) -> Result<usize, u32> {
         Console::Err => 2,
         Console::In => return Err(ERROR_ACCESS_DENIED),
     };
-    // Windows programs end lines with CRLF; the FerNT console wants LF.
-    let text: Vec<u8> = bytes.iter().copied().filter(|&b| b != b'\r').collect();
+    // Windows programs end lines with CRLF; the FerNT character console
+    // wants LF. Redirected streams keep the bytes unchanged.
+    let text: Vec<u8> =
+        if console_fd_tty(fd) { bytes.iter().copied().filter(|&b| b != b'\r').collect() } else { bytes.to_vec() };
     os_sys::write(fd, &text).map(|_| bytes.len()).map_err(errno_to_win32)
 }
 
@@ -419,6 +699,100 @@ extern "win64" fn WriteConsoleW(h: u64, buf: *const u16, n: u32, written: *mut u
     let units = unsafe { core::slice::from_raw_parts(buf, n as usize) };
     let s: String = char::decode_utf16(units.iter().copied()).map(|c| c.unwrap_or('\u{FFFD}')).collect();
     match console_write(c, s.as_bytes()) {
+        Ok(_) => {
+            if !written.is_null() {
+                // SAFETY: the caller's out pointer.
+                unsafe { *written = n };
+            }
+            TRUE
+        }
+        Err(e) => fail(e, FALSE),
+    }
+}
+
+fn console_fill(h: u64, bytes: &[u8], n: u32, written: *mut u32) -> Bool {
+    let Some(Object::Console(c)) = objects::get(h) else { return fail(ERROR_INVALID_HANDLE, FALSE) };
+    if c == Console::In || n > 0 && bytes.is_empty() {
+        return fail(if c == Console::In { ERROR_ACCESS_DENIED } else { ERROR_INVALID_PARAMETER }, FALSE);
+    }
+    let mut left = n as usize;
+    while left > 0 {
+        let k = left.min(bytes.len());
+        if let Err(e) = console_write(c, &bytes[..k]) {
+            return fail(e, FALSE);
+        }
+        left -= k;
+    }
+    if !written.is_null() {
+        // SAFETY: the caller's out pointer.
+        unsafe { *written = n };
+    }
+    TRUE
+}
+
+/// FillConsoleOutputCharacter: the console is a stream, so the repeated
+/// character is written to the output stream and the count is reported.
+extern "win64" fn FillConsoleOutputCharacterW(h: u64, ch: u16, n: u32, _coord: u32, written: *mut u32) -> Bool {
+    let mut tmp = [0u8; 4];
+    let s = char::decode_utf16(core::iter::once(ch)).next().and_then(|r| r.ok()).unwrap_or('\u{FFFD}');
+    let text = s.encode_utf8(&mut tmp);
+    console_fill(h, text.as_bytes(), n, written)
+}
+
+extern "win64" fn FillConsoleOutputCharacterA(h: u64, ch: u8, n: u32, coord: u32, written: *mut u32) -> Bool {
+    let _ = coord;
+    console_fill(h, &[ch], n, written)
+}
+
+/// The console has no per-cell colour attributes; filling cells with an
+/// attribute reports the count, as the attribute is not rendered.
+extern "win64" fn FillConsoleOutputAttribute(h: u64, attr: u16, n: u32, _coord: u32, written: *mut u32) -> Bool {
+    if !console_out(h) {
+        return fail(ERROR_INVALID_HANDLE, FALSE);
+    }
+    let _ = attr;
+    if !written.is_null() {
+        // SAFETY: the caller's out pointer.
+        unsafe { *written = n };
+    }
+    TRUE
+}
+
+extern "win64" fn WriteConsoleOutputCharacterW(
+    h: u64,
+    buf: *const u16,
+    n: u32,
+    _coord: u32,
+    written: *mut u32,
+) -> Bool {
+    let Some(Object::Console(c)) = objects::get(h) else { return fail(ERROR_INVALID_HANDLE, FALSE) };
+    if buf.is_null() && n > 0 {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    // SAFETY: the caller's buffer of `n` UTF-16 units.
+    let units = unsafe { core::slice::from_raw_parts(buf, n as usize) };
+    let s: String = char::decode_utf16(units.iter().copied()).map(|c| c.unwrap_or('\u{FFFD}')).collect();
+    match console_write(c, s.as_bytes()) {
+        Ok(_) => {
+            if !written.is_null() {
+                // SAFETY: the caller's out pointer.
+                unsafe { *written = n };
+            }
+            TRUE
+        }
+        Err(e) => fail(e, FALSE),
+    }
+}
+
+extern "win64" fn WriteConsoleOutputCharacterA(h: u64, buf: *const u8, n: u32, coord: u32, written: *mut u32) -> Bool {
+    let Some(Object::Console(c)) = objects::get(h) else { return fail(ERROR_INVALID_HANDLE, FALSE) };
+    if buf.is_null() && n > 0 {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    // SAFETY: the caller's buffer of `n` bytes.
+    let bytes = unsafe { core::slice::from_raw_parts(buf, n as usize) };
+    let _ = coord;
+    match console_write(c, bytes) {
         Ok(_) => {
             if !written.is_null() {
                 // SAFETY: the caller's out pointer.
@@ -483,7 +857,7 @@ pub fn create_file(name: &str, access: u32, share: u32, disposition: u32, flags:
         if disposition != OPEN_EXISTING {
             return Err(ERROR_INVALID_PARAMETER);
         }
-        return crate::pipes::open_client(pipe, flags).map(|h| (h, true));
+        return crate::pipes::open_client(pipe, flags, access).map(|h| (h, true));
     }
     match path::special(name) {
         Some(path::Special::Null) => return Ok((objects::insert(Object::Null), true)),
@@ -624,16 +998,34 @@ extern "win64" fn CreateFileA(
     attributes: u64,
     disposition: u32,
     flags: u32,
-    _template: u64,
+    template: u64,
 ) -> u64 {
     let inherit = match crate::security::validate_inheritable(attributes) {
         Ok(i) => i,
         Err(e) => return fail(e, INVALID_HANDLE_VALUE),
     };
+    let template_attrs = if template != 0 {
+        match crate::files::template_attributes(template) {
+            Ok(a) => Some(a),
+            Err(e) => return fail(e, INVALID_HANDLE_VALUE),
+        }
+    } else {
+        None
+    };
     // SAFETY: the caller passes a NUL-terminated name.
     let h = create_file_common(unsafe { sa(name) }, access, share, disposition, flags);
-    if inherit && h != INVALID_HANDLE_VALUE {
-        objects::set_inheritable(h, true);
+    if h != INVALID_HANDLE_VALUE {
+        if inherit {
+            objects::set_inheritable(h, true);
+        }
+        if let Some(attrs) = template_attrs {
+            if attrs != 0 && teb::last_error() != ERROR_ALREADY_EXISTS {
+                if let Err(e) = crate::files::set_handle_attributes(h, attrs) {
+                    objects::close(h);
+                    return fail(e, INVALID_HANDLE_VALUE);
+                }
+            }
+        }
     }
     h
 }
@@ -645,7 +1037,7 @@ extern "win64" fn CreateFileW(
     attributes: u64,
     disposition: u32,
     flags: u32,
-    _template: u64,
+    template: u64,
 ) -> u64 {
     // An inheritable file handle is marked so (CreateProcess does not pass
     // files on: see inherit.rs).
@@ -653,12 +1045,30 @@ extern "win64" fn CreateFileW(
         Ok(i) => i,
         Err(e) => return fail(e, INVALID_HANDLE_VALUE),
     };
+    let template_attrs = if template != 0 {
+        match crate::files::template_attributes(template) {
+            Ok(a) => Some(a),
+            Err(e) => return fail(e, INVALID_HANDLE_VALUE),
+        }
+    } else {
+        None
+    };
     // SAFETY: as above.
     let path = unsafe { sw(name) };
     let traced = TRACE.load(Ordering::Relaxed).then(|| path.clone()).flatten();
     let h = create_file_common(path, access, share, disposition, flags);
-    if inherit && h != INVALID_HANDLE_VALUE {
-        objects::set_inheritable(h, true);
+    if h != INVALID_HANDLE_VALUE {
+        if inherit {
+            objects::set_inheritable(h, true);
+        }
+        if let Some(attrs) = template_attrs {
+            if attrs != 0 && teb::last_error() != ERROR_ALREADY_EXISTS {
+                if let Err(e) = crate::files::set_handle_attributes(h, attrs) {
+                    objects::close(h);
+                    return fail(e, INVALID_HANDLE_VALUE);
+                }
+            }
+        }
     }
     if let Some(p) = traced {
         let result = if h == INVALID_HANDLE_VALUE {
@@ -1076,6 +1486,7 @@ extern "win64" fn PeekNamedPipe(h: u64, buf: *mut u8, n: u32, read: *mut u32, av
 }
 
 const STATUS_PENDING: u64 = 0x103;
+const ERROR_IO_PENDING: u32 = 997;
 
 /// Pending operations are those of overlapped pipe handles (pipes.rs);
 /// waiting uses the OVERLAPPED's event, or polls without one.
@@ -1096,6 +1507,46 @@ extern "win64" fn GetOverlappedResult(h: u64, ov: *const u8, n: *mut u32, wait: 
             0 => os_std::thread::sleep(core::time::Duration::from_millis(1)),
             event => {
                 let _ = objects::wait(&[event], false, 10);
+            }
+        }
+    }
+    let (status, bytes) = (status(), unsafe { overlapped::bytes(ov as u64) });
+    if !n.is_null() {
+        // SAFETY: the caller's out pointer.
+        unsafe { *n = bytes as u32 };
+    }
+    if status != 0 {
+        return fail(crate::pipes::error_of(status), FALSE);
+    }
+    TRUE
+}
+
+/// GetOverlappedResultEx: GetOverlappedResult with a timeout and alertable
+/// wait. An APC that runs while the operation is still pending returns
+/// FALSE with ERROR_IO_PENDING, as Windows does.
+extern "win64" fn GetOverlappedResultEx(h: u64, ov: *const u8, n: *mut u32, ms: u32, alertable: Bool) -> Bool {
+    if objects::get(h).is_none() {
+        return fail(ERROR_INVALID_HANDLE, FALSE);
+    }
+    if ov.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    // SAFETY (all three): the caller's OVERLAPPED; a helper thread may complete it.
+    let status = || unsafe { overlapped::status(ov as u64) };
+    let deadline =
+        (ms != objects::INFINITE).then(|| os_std::time::Instant::now() + core::time::Duration::from_millis(ms as u64));
+    while status() == STATUS_PENDING {
+        if alertable != 0 && crate::apc::before_wait(true).is_some() {
+            return fail(ERROR_IO_PENDING, FALSE);
+        }
+        if deadline.is_some_and(|d| os_std::time::Instant::now() >= d) {
+            return fail(ERROR_IO_INCOMPLETE, FALSE);
+        }
+        let slice = deadline.map_or(10, |d| d.duration_since(os_std::time::Instant::now()).as_millis().min(10) as u32);
+        match unsafe { overlapped::event(ov as u64) } & !1 {
+            0 => os_std::thread::sleep(core::time::Duration::from_millis(slice.max(1) as u64)),
+            event => {
+                let _ = objects::wait(&[event], false, slice);
             }
         }
     }
@@ -1179,20 +1630,22 @@ extern "win64" fn CancelIo(h: u64) -> Bool {
 }
 
 /// An anonymous pipe over a kernel pipe; `size` is a hint Windows may
-/// ignore too. Inheritable ends are not supported (validate_attributes).
+/// ignore too. A SECURITY_ATTRIBUTES with bInheritHandle marks both ends
+/// inheritable, so a child process can receive them.
 extern "win64" fn CreatePipe(read: *mut u64, write: *mut u64, attributes: u64, _size: u32) -> Bool {
     if read.is_null() || write.is_null() {
         return fail(ERROR_INVALID_PARAMETER, FALSE);
     }
-    if let Err(e) = crate::security::validate_attributes(attributes) {
-        return fail(e, FALSE);
-    }
+    let inherit = match crate::security::validate_inheritable(attributes) {
+        Ok(i) => i,
+        Err(e) => return fail(e, FALSE),
+    };
     let (r, w) = match os_sys::pipe() {
         Ok(p) => p,
         Err(e) => return fail(errno_to_win32(e), FALSE),
     };
     let end = |fd: u64, access: (bool, bool, bool)| {
-        objects::insert(Object::File(Arc::new(FileObj::new(
+        let h = objects::insert(Object::File(Arc::new(FileObj::new(
             fd,
             String::new(),
             access,
@@ -1201,7 +1654,11 @@ extern "win64" fn CreatePipe(read: *mut u64, write: *mut u64, attributes: u64, _
             false,
             false,
             false,
-        ))))
+        ))));
+        if inherit {
+            objects::set_inheritable(h, true);
+        }
+        h
     };
     // SAFETY: the caller's out pointers.
     unsafe {
@@ -1321,7 +1778,23 @@ extern "win64" fn GetFileType(h: u64) -> u32 {
         Some(Object::File(f)) if f.key.0 == objects::PIPE_DEV => FILE_TYPE_PIPE,
         Some(Object::Pipe(_)) => FILE_TYPE_PIPE,
         Some(Object::File(_)) => FILE_TYPE_DISK,
-        Some(Object::Console(_)) | Some(Object::Null) => FILE_TYPE_CHAR,
+        Some(Object::Console(c)) => {
+            let fd = match c {
+                Console::In => 0,
+                Console::Out => 1,
+                Console::Err => 2,
+            };
+            if console_fd_tty(fd) {
+                FILE_TYPE_CHAR
+            } else {
+                match os_sys::fstat(fd) {
+                    Ok(s) if s.kind == fernt_abi::KIND_CHAR_DEVICE => FILE_TYPE_CHAR,
+                    Ok(_) => FILE_TYPE_DISK,
+                    Err(_) => FILE_TYPE_CHAR,
+                }
+            }
+        }
+        Some(Object::Null) => FILE_TYPE_CHAR,
         _ => fail(ERROR_INVALID_HANDLE, 0),
     }
 }
@@ -1369,8 +1842,18 @@ fn get_attributes(name: Option<String>) -> u32 {
     match locate(&name) {
         Ok((p, true)) => {
             path::note_stat(&p, "attrs");
-            match os_sys::stat(&p) {
-                Ok(s) => attributes(&s),
+            match os_sys::lstat(&p) {
+                Ok(s) => {
+                    let mut a = attributes(&s);
+                    if s.kind == fernt_abi::KIND_SYMLINK {
+                        // A directory symbolic link is both a directory and a
+                        // reparse point to Windows callers.
+                        if os_sys::stat(&p).is_ok_and(|t| t.kind == fernt_abi::KIND_DIR) {
+                            a |= FILE_ATTRIBUTE_DIRECTORY;
+                        }
+                    }
+                    a
+                }
                 Err(e) => fail(errno_to_win32(e), INVALID_FILE_ATTRIBUTES),
             }
         }
@@ -1450,6 +1933,44 @@ extern "win64" fn CreateDirectoryW(name: *const u16, attributes: u64) -> Bool {
     create_directory(unsafe { sw(name) }, attributes)
 }
 
+/// CreateDirectoryEx: creates the directory with the template directory's
+/// attributes (and the caller's security attributes for its descriptor).
+fn create_directory_ex(template: Option<String>, name: Option<String>, attributes: u64) -> Bool {
+    let (Some(template), Some(name)) = (template, name) else { return fail(ERROR_INVALID_PARAMETER, FALSE) };
+    let tpath = match locate(&template) {
+        Ok((p, true)) => p,
+        Ok((_, false)) => return fail(ERROR_FILE_NOT_FOUND, FALSE),
+        Err(e) => return fail(e, FALSE),
+    };
+    let tstat = match os_sys::stat(&tpath) {
+        Ok(s) if s.kind == fernt_abi::KIND_DIR => s,
+        Ok(_) => return fail(ERROR_DIRECTORY, FALSE),
+        Err(e) => return fail(errno_to_win32(e), FALSE),
+    };
+    if create_directory(Some(name.clone()), attributes) == FALSE {
+        return FALSE;
+    }
+    if let Ok((p, true)) = locate(&name) {
+        if tstat.attributes != 0 {
+            let _ = os_sys::set_attributes(&p, tstat.attributes);
+        }
+        if tstat.mode & 0o200 == 0 {
+            let _ = os_sys::chmod(&p, tstat.mode);
+        }
+    }
+    TRUE
+}
+
+extern "win64" fn CreateDirectoryExW(template: *const u16, name: *const u16, attributes: u64) -> Bool {
+    // SAFETY: NUL-terminated names.
+    create_directory_ex(unsafe { sw(template) }, unsafe { sw(name) }, attributes)
+}
+
+extern "win64" fn CreateDirectoryExA(template: *const u8, name: *const u8, attributes: u64) -> Bool {
+    // SAFETY: NULL or NUL-terminated names.
+    create_directory_ex(unsafe { sa(template) }, unsafe { sa(name) }, attributes)
+}
+
 fn remove_directory(name: Option<String>) -> Bool {
     let Some(name) = name else { return fail(ERROR_INVALID_PARAMETER, FALSE) };
     match locate(&name) {
@@ -1483,6 +2004,10 @@ pub(crate) fn delete_file(name: Option<String>) -> Bool {
     if s.kind == fernt_abi::KIND_DIR {
         return fail(ERROR_ACCESS_DENIED, FALSE);
     }
+    // A read-only file cannot be deleted until its attribute is cleared.
+    if s.attributes & FILE_ATTRIBUTE_READONLY != 0 || (s.attributes == 0 && s.mode & 0o200 == 0) {
+        return fail(ERROR_ACCESS_DENIED, FALSE);
+    }
     if objects::delete_blocked((s.dev, s.ino)) {
         return fail(ERROR_SHARING_VIOLATION, FALSE);
     }
@@ -1500,8 +2025,25 @@ extern "win64" fn DeleteFileW(name: *const u16) -> Bool {
 }
 
 const MOVEFILE_REPLACE_EXISTING: u32 = 1;
+const MOVEFILE_COPY_ALLOWED: u32 = 2;
+const MOVEFILE_DELAY_UNTIL_REBOOT: u32 = 4;
+const MOVEFILE_WRITE_THROUGH: u32 = 8;
+const MOVEFILE_CREATE_DIRECTORY: u32 = 0x10;
+const MOVEFILE_FAIL_IF_NOT_TRACKABLE: u32 = 0x20;
+const MOVEFILE_KNOWN: u32 = MOVEFILE_REPLACE_EXISTING
+    | MOVEFILE_COPY_ALLOWED
+    | MOVEFILE_DELAY_UNTIL_REBOOT
+    | MOVEFILE_WRITE_THROUGH
+    | MOVEFILE_CREATE_DIRECTORY
+    | MOVEFILE_FAIL_IF_NOT_TRACKABLE;
 
 pub(crate) fn move_file(from: Option<String>, to: Option<String>, flags: u32) -> Bool {
+    if flags & !MOVEFILE_KNOWN != 0 {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    if flags & MOVEFILE_DELAY_UNTIL_REBOOT != 0 {
+        return fail(ERROR_NOT_SUPPORTED, FALSE);
+    }
     let (Some(from), Some(to)) = (from, to) else { return fail(ERROR_INVALID_PARAMETER, FALSE) };
     let src = match locate(&from) {
         Ok((p, true)) => p,
@@ -1515,15 +2057,33 @@ pub(crate) fn move_file(from: Option<String>, to: Option<String>, flags: u32) ->
     if exists && flags & MOVEFILE_REPLACE_EXISTING == 0 {
         return fail(ERROR_ALREADY_EXISTS, FALSE);
     }
-    if let Ok(s) = os_sys::lstat(&src) {
-        if objects::delete_blocked((s.dev, s.ino)) {
-            return fail(ERROR_SHARING_VIOLATION, FALSE);
+    let src_stat = match os_sys::lstat(&src) {
+        Ok(s) => s,
+        Err(e) => return fail(errno_to_win32(e), FALSE),
+    };
+    if objects::delete_blocked((src_stat.dev, src_stat.ino)) {
+        return fail(ERROR_SHARING_VIOLATION, FALSE);
+    }
+    if exists {
+        if let Ok(d) = os_sys::lstat(&dst) {
+            if d.attributes & FILE_ATTRIBUTE_READONLY != 0 || (d.attributes == 0 && d.mode & 0o200 == 0) {
+                return fail(ERROR_ACCESS_DENIED, FALSE);
+            }
         }
     }
-    os_sys::rename(&src, &dst).map_or_else(
-        |e| fail(if e == Errno::CrossDevice { ERROR_NOT_SAME_DEVICE } else { errno_to_win32(e) }, FALSE),
-        |_| TRUE,
-    )
+    match os_sys::rename(&src, &dst) {
+        Ok(()) => TRUE,
+        Err(Errno::CrossDevice) if flags & MOVEFILE_COPY_ALLOWED != 0 => {
+            if src_stat.kind == fernt_abi::KIND_DIR {
+                return fail(ERROR_NOT_SAME_DEVICE, FALSE);
+            }
+            match crate::files::copy(&from, &to, false).and_then(|()| os_sys::unlink(&src).map_err(errno_to_win32)) {
+                Ok(()) => TRUE,
+                Err(e) => fail(e, FALSE),
+            }
+        }
+        Err(e) => fail(if e == Errno::CrossDevice { ERROR_NOT_SAME_DEVICE } else { errno_to_win32(e) }, FALSE),
+    }
 }
 
 extern "win64" fn MoveFileA(from: *const u8, to: *const u8) -> Bool {
@@ -1544,6 +2104,172 @@ extern "win64" fn MoveFileExA(from: *const u8, to: *const u8, flags: u32) -> Boo
 extern "win64" fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> Bool {
     // SAFETY: NUL-terminated names.
     move_file(unsafe { sw(from) }, unsafe { sw(to) }, flags)
+}
+
+/// MoveFileWithProgress: the move plus one CALLBACK_CHUNK_FINISHED progress
+/// notification when the routine is non-NULL.
+extern "win64" fn MoveFileWithProgressW(from: *const u16, to: *const u16, progress: u64, data: u64, flags: u32) -> i32 {
+    // SAFETY: NUL-terminated names.
+    let (Some(f), Some(t)) = (unsafe { sw(from) }, unsafe { sw(to) }) else {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    };
+    if move_file(Some(f.clone()), Some(t.clone()), flags) == 0 {
+        return 0;
+    }
+    if progress != 0 {
+        let size = locate(&t)
+            .ok()
+            .and_then(|(p, exists)| exists.then(|| os_sys::stat(&p).ok()).flatten())
+            .map_or(0, |s| s.size as i64);
+        let action = if crate::wow64::is_active() {
+            let (lo, hi) = (size as u64 & 0xFFFF_FFFF, size as u64 >> 32);
+            crate::wow64::callback(progress, &[lo, hi, lo, hi, lo, hi, lo, hi, 1, 0, 0, 0, data]) as u32
+        } else {
+            type Progress = extern "win64" fn(i64, i64, i64, i64, u32, u32, u64, u64, u64) -> u32;
+            // SAFETY: the caller's LPPROGRESS_ROUTINE.
+            let func: Progress = unsafe { core::mem::transmute(progress as usize) };
+            func(size, size, size, size, 1, 0, 0, 0, data)
+        };
+        if matches!(action, 1 | 2) {
+            return fail(ERROR_REQUEST_ABORTED, 0);
+        }
+    }
+    1
+}
+
+extern "win64" fn MoveFileWithProgressA(from: *const u8, to: *const u8, progress: u64, data: u64, flags: u32) -> i32 {
+    // SAFETY: NULL or NUL-terminated ANSI names.
+    let (Some(f), Some(t)) = (ansi_to_wide(from), ansi_to_wide(to)) else {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    };
+    MoveFileWithProgressW(f.as_ptr(), t.as_ptr(), progress, data, flags)
+}
+
+/// ReOpenFile: another handle to the same file with new access, sharing
+/// and flags. The path is opened again under the usual sharing rules.
+extern "win64" fn ReOpenFile(h: u64, access: u32, share: u32, flags: u32) -> u64 {
+    let f = match objects::file(h) {
+        Ok(f) if !f.path.is_empty() && f.key.0 != objects::PIPE_DEV => f,
+        Ok(_) => return fail(ERROR_INVALID_FUNCTION, INVALID_HANDLE_VALUE),
+        Err(e) => return fail(e, INVALID_HANDLE_VALUE),
+    };
+    let win = path::to_windows(&f.path);
+    create_file_common(Some(win), access, share, OPEN_EXISTING, flags)
+}
+
+// ---- legacy HFILE APIs ---------------------------------------------------------------
+
+const OF_WRITE: u32 = 1;
+const OF_READWRITE: u32 = 2;
+const OF_SHARE_EXCLUSIVE: u32 = 0x10;
+const OF_SHARE_DENY_WRITE: u32 = 0x20;
+const OF_SHARE_DENY_READ: u32 = 0x30;
+const OF_SHARE_DENY_NONE: u32 = 0x40;
+const OF_DELETE: u32 = 0x200;
+const OF_CREATE: u32 = 0x1000;
+
+/// _lopen: the old HFILE integer handle API over CreateFileA.
+extern "win64" fn _lopen(path_a: *const u8, flags: u32) -> i32 {
+    // SAFETY: NULL or a NUL-terminated name.
+    let Some(win) = (unsafe { sa(path_a) }) else { return fail(ERROR_INVALID_PARAMETER, -1) };
+    let access = match flags & 3 {
+        OF_WRITE => objects::GENERIC_WRITE,
+        OF_READWRITE => objects::GENERIC_READ | objects::GENERIC_WRITE,
+        _ => objects::GENERIC_READ,
+    } | if flags & OF_DELETE != 0 { objects::DELETE } else { 0 };
+    let share = match flags & 0x70 {
+        OF_SHARE_EXCLUSIVE => 0,
+        OF_SHARE_DENY_WRITE => objects::FILE_SHARE_READ,
+        OF_SHARE_DENY_READ => objects::FILE_SHARE_WRITE,
+        OF_SHARE_DENY_NONE => objects::FILE_SHARE_READ | objects::FILE_SHARE_WRITE | objects::FILE_SHARE_DELETE,
+        _ => objects::FILE_SHARE_READ | objects::FILE_SHARE_WRITE,
+    };
+    let disposition = if flags & OF_CREATE != 0 { CREATE_ALWAYS } else { OPEN_EXISTING };
+    let h = create_file_common(Some(win), access, share, disposition, 0);
+    if h == INVALID_HANDLE_VALUE || h > i32::MAX as u64 {
+        if h != INVALID_HANDLE_VALUE {
+            objects::close(h);
+            fail(ERROR_NOT_ENOUGH_MEMORY, -1)
+        } else {
+            -1
+        }
+    } else {
+        h as i32
+    }
+}
+
+extern "win64" fn _lcreat(path_a: *const u8, _attributes: u32) -> i32 {
+    // SAFETY: NULL or a NUL-terminated name.
+    let Some(win) = (unsafe { sa(path_a) }) else { return fail(ERROR_INVALID_PARAMETER, -1) };
+    let h = create_file_common(Some(win), objects::GENERIC_READ | objects::GENERIC_WRITE, 0, CREATE_ALWAYS, 0);
+    if h == INVALID_HANDLE_VALUE || h > i32::MAX as u64 {
+        if h != INVALID_HANDLE_VALUE {
+            objects::close(h);
+            fail(ERROR_NOT_ENOUGH_MEMORY, -1)
+        } else {
+            -1
+        }
+    } else {
+        h as i32
+    }
+}
+
+extern "win64" fn _lread(h: i32, buf: *mut u8, n: u32) -> i32 {
+    if h < 0 {
+        return fail(ERROR_INVALID_HANDLE, -1);
+    }
+    let mut got = 0u32;
+    if ReadFile(h as u32 as u64, buf, n, &mut got, core::ptr::null()) == FALSE {
+        return -1;
+    }
+    got.min(i32::MAX as u32) as i32
+}
+
+extern "win64" fn _lwrite(h: i32, buf: *const u8, n: u32) -> i32 {
+    if h < 0 {
+        return fail(ERROR_INVALID_HANDLE, -1);
+    }
+    let mut put = 0u32;
+    if WriteFile(h as u32 as u64, buf, n, &mut put, core::ptr::null()) == FALSE {
+        return -1;
+    }
+    put.min(i32::MAX as u32) as i32
+}
+
+extern "win64" fn _hread(h: i32, buf: *mut u8, n: i32) -> i32 {
+    if n < 0 {
+        return fail(ERROR_INVALID_PARAMETER, -1);
+    }
+    _lread(h, buf, n as u32)
+}
+
+extern "win64" fn _hwrite(h: i32, buf: *const u8, n: i32) -> i32 {
+    if n < 0 {
+        return fail(ERROR_INVALID_PARAMETER, -1);
+    }
+    _lwrite(h, buf, n as u32)
+}
+
+extern "win64" fn _lclose(h: i32) -> i32 {
+    if h < 0 {
+        return fail(ERROR_INVALID_HANDLE, -1);
+    }
+    if CloseHandle(h as u32 as u64) == FALSE {
+        -1
+    } else {
+        0
+    }
+}
+
+extern "win64" fn _llseek(h: i32, offset: i32, origin: u32) -> i32 {
+    if h < 0 {
+        return fail(ERROR_INVALID_HANDLE, -1);
+    }
+    match seek_handle(h as u32 as u64, offset as i64, origin) {
+        Ok(p) if p <= i32::MAX as u64 => p as i32,
+        Ok(_) => fail(ERROR_INVALID_PARAMETER, -1),
+        Err(e) => fail(e, -1),
+    }
 }
 
 extern "win64" fn GetCurrentDirectoryA(size: u32, buf: *mut u8) -> u32 {
@@ -1610,8 +2336,36 @@ extern "win64" fn GetFullPathNameW(name: *const u16, size: u32, buf: *mut u16, f
     }
 }
 
+/// GetTempPath: TMP, TEMP, USERPROFILE (in that Windows order) when the
+/// directory exists on FerNT, otherwise the system temporary directory.
+fn temp_path_str() -> String {
+    for name in ["TMP", "TEMP", "USERPROFILE"] {
+        if let Some(v) = env_get(name) {
+            if v.is_empty() {
+                continue;
+            }
+            if let Ok((p, true)) = locate(&v) {
+                if os_sys::stat(&p).is_ok_and(|s| s.kind == fernt_abi::KIND_DIR) {
+                    let mut w = path::to_windows(&p);
+                    if !w.ends_with('\\') {
+                        w.push('\\');
+                    }
+                    return w;
+                }
+            }
+        }
+    }
+    String::from("C:\\tmp\\")
+}
+
 extern "win64" fn GetTempPathA(size: u32, buf: *mut u8) -> u32 {
-    out_a("C:\\tmp\\", buf, size)
+    let p = temp_path_str();
+    let r = out_a(&p, buf, size);
+    if r >= size {
+        fail(ERROR_INSUFFICIENT_BUFFER, r)
+    } else {
+        r
+    }
 }
 
 /// GetTempPath2W: for a process not running as SYSTEM, GetTempPathW's.
@@ -1619,8 +2373,23 @@ extern "win64" fn GetTempPath2W(size: u32, buf: *mut u16) -> u32 {
     GetTempPathW(size, buf)
 }
 
+extern "win64" fn GetTempPath2A(size: u32, buf: *mut u8) -> u32 {
+    GetTempPathA(size, buf)
+}
+
 extern "win64" fn GetTempPathW(size: u32, buf: *mut u16) -> u32 {
-    out_w("C:\\tmp\\", buf, size)
+    let p = temp_path_str();
+    let r = out_w(&p, buf, size);
+    if r >= size {
+        fail(ERROR_INSUFFICIENT_BUFFER, r)
+    } else {
+        r
+    }
+}
+
+fn ansi_to_wide(p: *const u8) -> Option<Vec<u16>> {
+    // SAFETY: NULL or a NUL-terminated ANSI string from the caller.
+    unsafe { path::ansi_to_wide(p) }
 }
 
 /// `<dir>\<up to 3 prefix chars><hex>.TMP`; with `unique` 0 a new number
@@ -2114,9 +2883,10 @@ pub(crate) extern "win64" fn CreateThread(
     flags: u32,
     tid: *mut u32,
 ) -> u64 {
-    if let Err(e) = crate::security::validate_attributes(attributes) {
-        return fail(e, 0);
-    }
+    let inherit = match crate::security::validate_inheritable(attributes) {
+        Ok(i) => i,
+        Err(e) => return fail(e, 0),
+    };
     if start == 0 {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
@@ -2127,7 +2897,11 @@ pub(crate) extern "win64" fn CreateThread(
                 // SAFETY: the caller's out pointer.
                 unsafe { *tid = t.tid.load(Ordering::SeqCst) };
             }
-            objects::insert(Object::Thread(t))
+            let h = objects::insert(Object::Thread(t));
+            if inherit {
+                objects::set_inheritable(h, true);
+            }
+            h
         }
         Err(e) => fail(e, 0),
     }
@@ -2366,6 +3140,42 @@ extern "win64" fn GetMaximumProcessorGroupCount() -> u16 {
     1
 }
 
+/// DEP is always enforced by FerNT's W^X memory protection; the system
+/// policy is therefore AlwaysOn.
+extern "win64" fn GetSystemDEPPolicy() -> u32 {
+    1 // AlwaysOn
+}
+
+extern "win64" fn GetProcessDEPPolicy(h: u64, flags: *mut u32, permanent: *mut Bool) -> Bool {
+    match objects::get(h) {
+        Some(Object::Process(_)) => {}
+        _ if h == objects::CURRENT_PROCESS => {}
+        _ => return fail(ERROR_INVALID_HANDLE, FALSE),
+    }
+    if flags.is_null() || permanent.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    // SAFETY: the caller's out pointers.
+    unsafe {
+        *flags = 1; // PROCESS_DEP_ENABLE
+        *permanent = TRUE;
+    }
+    TRUE
+}
+
+/// DEP cannot be turned off on FerNT (no-execute memory is always enforced).
+extern "win64" fn SetProcessDEPPolicy(policy: u32) -> Bool {
+    if policy & !3 != 0 {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    if policy & 1 != 0 {
+        teb::set_last_error(ERROR_SUCCESS);
+        TRUE
+    } else {
+        fail(ERROR_NOT_SUPPORTED, FALSE)
+    }
+}
+
 /// FerNT boots through UEFI only.
 extern "win64" fn GetFirmwareType(kind: *mut u32) -> Bool {
     if kind.is_null() {
@@ -2523,6 +3333,21 @@ extern "win64" fn SwitchToThread() -> Bool {
     TRUE
 }
 
+/// The calling thread's stack bounds from its TEB (low limit, high base).
+extern "win64" fn GetCurrentThreadStackLimits(low: *mut u64, high: *mut u64) {
+    if low.is_null() || high.is_null() {
+        return;
+    }
+    let t = teb::current();
+    // SAFETY: the current thread's TEB.
+    let (base, limit) = unsafe { (teb::get::<u64>(t, teb::TEB_STACK_BASE), teb::get::<u64>(t, teb::TEB_STACK_LIMIT)) };
+    // SAFETY: the caller's out pointers.
+    unsafe {
+        *low = limit;
+        *high = base;
+    }
+}
+
 extern "win64" fn GetCommandLineA() -> u64 {
     with_process(|p| p.command_line_a)
 }
@@ -2647,6 +3472,77 @@ extern "win64" fn GetEnvironmentStrings() -> u64 {
 
 extern "win64" fn FreeEnvironmentStringsA(p: u64) -> Bool {
     b(heap_free(p))
+}
+
+/// GetEnvironmentStringsA is the same ANSI (UTF-8) block as the
+/// unsuffixed GetEnvironmentStrings.
+extern "win64" fn GetEnvironmentStringsA() -> u64 {
+    GetEnvironmentStrings()
+}
+
+/// Replaces the process environment from a double-NUL-terminated block.
+/// Entries need the form NAME=VALUE with a non-empty name; a malformed
+/// block leaves the old environment untouched.
+extern "win64" fn SetEnvironmentStringsW(block: *const u16) -> Bool {
+    if block.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    let mut vars: Vec<(String, String)> = Vec::new();
+    let mut at = block as u64;
+    loop {
+        // SAFETY: a double-NUL-terminated block from the caller.
+        let s = unsafe { path::wide_to_string(at as *const u16) };
+        let Some(s) = s else { return fail(ERROR_INVALID_PARAMETER, FALSE) };
+        if s.is_empty() {
+            break;
+        }
+        let Some((k, v)) = s.split_once('=') else { return fail(ERROR_INVALID_PARAMETER, FALSE) };
+        // Hidden per-drive variables start with '=' (e.g. =C:=C:\dir);
+        // FerNT has one drive and does not keep them.
+        if !k.is_empty() {
+            vars.retain(|(old, _)| !old.eq_ignore_ascii_case(k));
+            vars.push((k.to_string(), v.to_string()));
+        }
+        at += ((s.encode_utf16().count() + 1) * 2) as u64;
+    }
+    with_process(|p| p.env = vars);
+    TRUE
+}
+
+extern "win64" fn SetEnvironmentStringsA(block: *const u8) -> Bool {
+    // SAFETY: NULL or the caller's double-NUL-terminated ANSI block.
+    let Some(w) = (unsafe { wide_from_ansi_block(block) }) else {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    };
+    SetEnvironmentStringsW(w.as_ptr())
+}
+
+/// Converts a double-NUL-terminated ANSI environment block to UTF-16.
+///
+/// # Safety
+/// `block` must be NULL or a readable double-NUL-terminated block.
+unsafe fn wide_from_ansi_block(block: *const u8) -> Option<Vec<u16>> {
+    if block.is_null() {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut at = block;
+    loop {
+        // SAFETY: forwarded from the caller's block.
+        let raw = unsafe { core::ffi::CStr::from_ptr(at.cast()) }.to_bytes();
+        if raw.is_empty() {
+            out.push(0);
+            return Some(out);
+        }
+        let s = match core::str::from_utf8(raw) {
+            Ok(s) => String::from(s),
+            Err(_) => raw.iter().map(|&b| b as char).collect(),
+        };
+        out.extend(s.encode_utf16());
+        out.push(0);
+        // SAFETY: `raw` reached the terminator within the block.
+        at = unsafe { at.add(raw.len() + 1) };
+    }
 }
 
 // ---- synchronisation ---------------------------------------------------------------
@@ -3008,6 +3904,9 @@ extern "win64" fn CreateEventW(attributes: u64, manual: Bool, initial: Bool, nam
 }
 
 extern "win64" fn CreateEventExW(attributes: u64, name: *const u16, flags: u32, _access: u32) -> u64 {
+    if flags & !3 != 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
     // SAFETY: as above.
     let name = unsafe { sw(name) };
     let (inherit, sd) = match sync_attributes(attributes, &crate::objsec::EVENT, name.as_deref()) {
@@ -3015,6 +3914,18 @@ extern "win64" fn CreateEventExW(attributes: u64, name: *const u16, flags: u32, 
         Err(e) => return fail(e, 0),
     };
     finish_sync(create_event(flags & 1 != 0, flags & 2 != 0, name), inherit, sd)
+}
+
+extern "win64" fn CreateEventExA(attributes: u64, name: *const u8, flags: u32, access: u32) -> u64 {
+    // SAFETY: NULL or a NUL-terminated name.
+    let Some(name) = ansi_to_wide(name) else {
+        return if name.is_null() {
+            CreateEventExW(attributes, core::ptr::null(), flags, access)
+        } else {
+            fail(ERROR_INVALID_PARAMETER, 0)
+        };
+    };
+    CreateEventExW(attributes, name.as_ptr(), flags, access)
 }
 
 /// Signals an event for code that is not a Windows caller (registry
@@ -3104,6 +4015,28 @@ extern "win64" fn CreateMutexW(attributes: u64, owned: Bool, name: *const u16) -
     finish_sync(create_mutex(owned != 0, name), inherit, sd)
 }
 
+extern "win64" fn CreateMutexExW(attributes: u64, name: *const u16, flags: u32, _access: u32) -> u64 {
+    if flags & !1 != 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: NULL or a NUL-terminated name.
+    let name = unsafe { sw(name) };
+    let (inherit, sd) = match sync_attributes(attributes, &crate::objsec::MUTEX, name.as_deref()) {
+        Ok(v) => v,
+        Err(e) => return fail(e, 0),
+    };
+    finish_sync(create_mutex(flags & 1 != 0, name), inherit, sd)
+}
+
+extern "win64" fn CreateMutexExA(attributes: u64, name: *const u8, flags: u32, access: u32) -> u64 {
+    if name.is_null() {
+        return CreateMutexExW(attributes, core::ptr::null(), flags, access);
+    }
+    // SAFETY: a NUL-terminated name.
+    let Some(name) = ansi_to_wide(name) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    CreateMutexExW(attributes, name.as_ptr(), flags, access)
+}
+
 extern "win64" fn ReleaseMutex(h: u64) -> Bool {
     let Some(Object::Mutex(m)) = objects::get(h) else { return fail(ERROR_INVALID_HANDLE, FALSE) };
     let me = teb::current_tid() as u32;
@@ -3141,6 +4074,35 @@ extern "win64" fn OpenSemaphoreA(_access: u32, _inherit: Bool, name: *const u8) 
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
     fail(ERROR_FILE_NOT_FOUND, 0)
+}
+
+extern "win64" fn OpenSemaphoreW(_access: u32, _inherit: Bool, name: *const u16) -> u64 {
+    if name.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    fail(ERROR_FILE_NOT_FOUND, 0)
+}
+
+extern "win64" fn CreateSemaphoreExA(
+    attributes: u64,
+    initial: i32,
+    max: i32,
+    name: *const u8,
+    flags: u32,
+    access: u32,
+) -> u64 {
+    if name.is_null() {
+        return CreateSemaphoreEx_common(attributes, initial, max, flags, access);
+    }
+    // Named semaphores are not offered (see CreateSemaphoreExW).
+    fail(ERROR_NOT_SUPPORTED, 0)
+}
+
+fn CreateSemaphoreEx_common(attributes: u64, initial: i32, max: i32, flags: u32, _access: u32) -> u64 {
+    if flags != 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    CreateSemaphoreA(attributes, initial, max, core::ptr::null())
 }
 
 extern "win64" fn ReleaseSemaphore(h: u64, n: i32, prev: *mut i32) -> Bool {
@@ -3312,6 +4274,168 @@ extern "win64" fn VirtualFree(addr: u64, size: usize, kind: u32) -> Bool {
     mem::virtual_free(addr, size, kind).map_or_else(|s| fail(status_to_win32(s), FALSE), |_| TRUE)
 }
 
+/// VirtualAlloc2: the VirtualAlloc arguments plus MEM_EXTENDED_PARAMETERs.
+/// Address requirements with an alignment up to the 64 KiB allocation
+/// granularity are honoured; NUMA node 0 and attribute flags are accepted
+/// (one node, no special memory attributes). Other parameters and placeholder
+/// ranges are refused with ERROR_INVALID_PARAMETER, as Windows does for an
+/// unsupported combination.
+extern "win64" fn VirtualAlloc2(
+    process: u64,
+    base: u64,
+    size: usize,
+    kind: u32,
+    protect: u32,
+    params: *const u8,
+    count: u32,
+) -> u64 {
+    match crate::process::other_pid(process) {
+        Ok(None) => {}
+        Ok(Some(_)) => return fail(ERROR_ACCESS_DENIED, 0),
+        Err(e) => return fail(e, 0),
+    }
+    let mut lowest = 0u64;
+    let mut highest = 0u64;
+    let mut align = 0u64;
+    if count > 0 && params.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    for i in 0..count as usize {
+        let at = params as u64 + (i * 16) as u64;
+        // SAFETY: the caller's MEM_EXTENDED_PARAMETER array.
+        let ty = unsafe { teb::get::<u64>(at, 0) } & 0xFF;
+        let value = unsafe { teb::get::<u64>(at, 8) };
+        match ty {
+            0 => {
+                // MEM_ADDRESS_REQUIREMENTS { LowestStartingAddress, HighestEndingAddress, Alignment }
+                if value == 0 {
+                    return fail(ERROR_INVALID_PARAMETER, 0);
+                }
+                // SAFETY: the caller's structure.
+                let (l, h, a) = unsafe {
+                    if crate::wow64::is_active() {
+                        (
+                            teb::get::<u32>(value, 0) as u64,
+                            teb::get::<u32>(value, 4) as u64,
+                            teb::get::<u32>(value, 8) as u64,
+                        )
+                    } else {
+                        (teb::get::<u64>(value, 0), teb::get::<u64>(value, 8), teb::get::<u64>(value, 16))
+                    }
+                };
+                if a != 0 && (!a.is_power_of_two() || a > mem::GRANULARITY as u64) {
+                    return fail(ERROR_INVALID_PARAMETER, 0);
+                }
+                lowest = l;
+                highest = h;
+                align = a;
+            }
+            1 => {
+                // MemExtendedParameterNumaNode
+                if value > u16::MAX as u64 {
+                    return fail(ERROR_INVALID_PARAMETER, 0);
+                }
+            }
+            4 => {} // MemExtendedParameterAttributeFlags: no special memory
+            _ => return fail(ERROR_INVALID_PARAMETER, 0),
+        }
+    }
+    if base == 0 && lowest != 0 {
+        let a = align.max(mem::GRANULARITY as u64);
+        let candidate = lowest.next_multiple_of(a);
+        if highest != 0 && candidate.checked_add(size as u64).is_none_or(|e| e > highest) {
+            return fail(ERROR_INVALID_PARAMETER, 0);
+        }
+        match mem::virtual_alloc(candidate, size, kind, protect) {
+            Ok(p) => return p,
+            Err(s) => return fail(status_to_win32(s), 0),
+        }
+    }
+    if highest != 0 && lowest == 0 && base == 0 {
+        // An upper bound without a lower one: allocation anywhere is fine
+        // only if the result stays below it.
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    match mem::virtual_alloc(base, size, kind, protect) {
+        Ok(p) => p,
+        Err(s) => fail(status_to_win32(s), 0),
+    }
+}
+
+extern "win64" fn VirtualAlloc2FromApp(
+    process: u64,
+    base: u64,
+    size: usize,
+    kind: u32,
+    protect: u32,
+    params: *const u8,
+    count: u32,
+) -> u64 {
+    VirtualAlloc2(process, base, size, kind, protect, params, count)
+}
+
+/// VirtualAllocFromApp is VirtualAlloc for app-container processes; FerNT
+/// enforces the same W^X protections for all processes.
+extern "win64" fn VirtualAllocFromApp(base: u64, size: usize, kind: u32, protect: u32) -> u64 {
+    VirtualAlloc(base, size, kind, protect)
+}
+
+extern "win64" fn VirtualProtectFromApp(addr: u64, size: usize, protect: u32, old: *mut u32) -> Bool {
+    VirtualProtect(addr, size, protect, old)
+}
+
+/// GetWriteWatch: FerNT does not track hardware dirty bits, so every page
+/// of the watched range is reported as written (conservative for garbage
+/// collectors: they simply rescan all pages) and ResetWriteWatch starts a
+/// fresh interval whose first report is again the whole range.
+extern "win64" fn GetWriteWatch(
+    flags: u32,
+    base: u64,
+    size: usize,
+    addresses: *mut u64,
+    count: *mut usize,
+    granularity: *mut u32,
+) -> u32 {
+    if flags & !1 != 0 || base == 0 || size == 0 || count.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, u32::MAX);
+    }
+    let commit = mem::virtual_query(base);
+    if !commit.is_some_and(|i| i.state == mem::MEM_COMMIT) {
+        return fail(ERROR_INVALID_PARAMETER, u32::MAX);
+    }
+    let page = mem::PAGE as u64;
+    let Some(end) = base.checked_add(size as u64).and_then(|e| e.checked_next_multiple_of(page)) else {
+        return fail(ERROR_INVALID_PARAMETER, u32::MAX);
+    };
+    let start = base & !(page - 1);
+    let pages = ((end - start) / page) as usize;
+    if !granularity.is_null() {
+        // SAFETY: the caller's out pointer.
+        unsafe { *granularity = page as u32 };
+    }
+    // SAFETY: the caller's in/out count pointer.
+    if addresses.is_null() || unsafe { *count } < pages {
+        // SAFETY: as above.
+        unsafe { *count = pages };
+        return fail(ERROR_INVALID_PARAMETER, u32::MAX);
+    }
+    // SAFETY: the caller's array of `pages` entries.
+    unsafe {
+        for i in 0..pages {
+            *addresses.add(i) = start + i as u64 * page;
+        }
+        *count = pages;
+    }
+    0
+}
+
+extern "win64" fn ResetWriteWatch(base: u64, size: usize) -> u32 {
+    if base == 0 || size == 0 {
+        return fail(ERROR_INVALID_PARAMETER, u32::MAX);
+    }
+    0
+}
+
 extern "win64" fn VirtualProtect(addr: u64, size: usize, protect: u32, old: *mut u32) -> Bool {
     match mem::virtual_protect(addr, size, protect) {
         Ok(o) => {
@@ -3344,21 +4468,45 @@ pub fn write_mbi(out: *mut u8, i: &mem::Info) {
 static LOCKED: Mutex<Vec<(u64, usize)>> = Mutex::new(Vec::new());
 
 extern "win64" fn VirtualLock(addr: u64, size: usize) -> Bool {
-    let mut info = [0u8; 48];
-    if VirtualQuery(addr, info.as_mut_ptr(), 48) == 0
-        || u32::from_le_bytes(info[32..36].try_into().unwrap()) != mem::MEM_COMMIT
-    {
-        return fail(ERROR_NOACCESS, FALSE);
+    if addr == 0 || size == 0 {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
     }
-    let base = addr & !(mem::PAGE as u64 - 1);
-    let end = (addr + size as u64).next_multiple_of(mem::PAGE as u64);
-    LOCKED.lock().unwrap().push((base, (end - base) as usize));
+    let Some(end) = addr.checked_add(size as u64) else { return fail(ERROR_INVALID_PARAMETER, FALSE) };
+    let (base, end) = (addr & !(mem::PAGE as u64 - 1), end.next_multiple_of(mem::PAGE as u64));
+    // Every page in the range must be committed; FerNT never pages memory
+    // out, so locking only means remembering the range for VirtualUnlock.
+    let mut at = base;
+    while at < end {
+        let mut info = [0u8; 48];
+        if VirtualQuery(at, info.as_mut_ptr(), 48) == 0 {
+            return fail(ERROR_NOACCESS, FALSE);
+        }
+        let state = u32::from_le_bytes(info[32..36].try_into().unwrap());
+        let region_end =
+            u64::from_le_bytes(info[0..8].try_into().unwrap()) + u64::from_le_bytes(info[24..32].try_into().unwrap());
+        if state != mem::MEM_COMMIT {
+            return fail(ERROR_NOACCESS, FALSE);
+        }
+        at = region_end.min(end);
+        if at <= base || at > end {
+            return fail(ERROR_NOACCESS, FALSE);
+        }
+    }
+    let mut l = LOCKED.lock().unwrap();
+    let span = (end - base) as usize;
+    if !l.iter().any(|&(b, n)| b < end && b + n as u64 > base) {
+        l.push((base, span));
+    }
     TRUE
 }
 
 extern "win64" fn VirtualUnlock(addr: u64, size: usize) -> Bool {
+    if addr == 0 || size == 0 {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    let Some(end) = addr.checked_add(size as u64) else { return fail(ERROR_INVALID_PARAMETER, FALSE) };
     let base = addr & !(mem::PAGE as u64 - 1);
-    let end = (addr + size as u64).next_multiple_of(mem::PAGE as u64);
+    let end = end.next_multiple_of(mem::PAGE as u64);
     let mut l = LOCKED.lock().unwrap();
     match l.iter().position(|&(b, n)| b == base && b + n as u64 == end) {
         Some(i) => {
@@ -3390,9 +4538,16 @@ pub fn heap_alloc(size: usize, zero: bool) -> Option<u64> {
     heap_alloc_for(0, size, zero)
 }
 
+/// Heap blocks carry a 32-byte header, keeping the pointer 16-byte aligned:
+/// capacity at p-32 (the allocator's layout size), the logical Windows size
+/// at p-24 (what HeapSize/GlobalSize report) and the owner at p-16. The
+/// capacity lets a block shrink or grow in place within its allocation
+/// without changing the layout deallocation uses.
+const HEAP_HEADER: usize = 32;
+
 /// A block owned by heap `owner` (0: the process heap); see heaps.rs.
 pub fn heap_alloc_for(owner: u64, size: usize, zero: bool) -> Option<u64> {
-    let layout = core::alloc::Layout::from_size_align(size.checked_add(16)?, 16).ok()?;
+    let layout = core::alloc::Layout::from_size_align(size.checked_add(HEAP_HEADER)?, 16).ok()?;
     // SAFETY: a non-zero-sized layout.
     let p = unsafe {
         // 32-bit programs get zeroed memory whatever they asked for: they
@@ -3410,20 +4565,33 @@ pub fn heap_alloc_for(owner: u64, size: usize, zero: bool) -> Option<u64> {
     // SAFETY: `p` has room for the header.
     unsafe {
         *(p as *mut usize) = size;
-        *(p as *mut u64).add(1) = owner;
+        *(p.add(8) as *mut usize) = size;
+        *(p.add(16) as *mut u64) = owner;
     }
-    Some(p as u64 + 16)
+    Some(p as u64 + HEAP_HEADER as u64)
 }
 
 /// The heap that owns block `p` (0: the process heap).
 pub fn heap_owner(p: u64) -> u64 {
     // SAFETY: `p` came from `heap_alloc_for`.
-    unsafe { *((p - 8) as *const u64) }
+    unsafe { *((p - 16) as *const u64) }
 }
 
+/// The block's logical size (Windows HeapSize/GlobalSize).
 pub fn heap_size(p: u64) -> usize {
     // SAFETY: `p` came from `heap_alloc` (Windows contract).
-    unsafe { *((p - 16) as *const usize) }
+    unsafe { *((p - 24) as *const usize) }
+}
+
+fn heap_capacity(p: u64) -> usize {
+    // SAFETY: `p` came from `heap_alloc_for`.
+    unsafe { *((p - 32) as *const usize) }
+}
+
+/// Sets the logical size of a live block; its capacity is unchanged.
+fn heap_set_size(p: u64, size: usize) {
+    // SAFETY: `p` came from `heap_alloc_for`.
+    unsafe { *((p - 24) as *mut usize) = size };
 }
 
 pub fn heap_free(p: u64) -> bool {
@@ -3433,10 +4601,13 @@ pub fn heap_free(p: u64) -> bool {
     if heap_owner(p) == 0 {
         crate::heaps::gate_process();
     }
-    let size = heap_size(p);
-    // SAFETY: as allocated in `heap_alloc`.
+    let capacity = heap_capacity(p);
+    // SAFETY: as allocated in `heap_alloc_for`.
     unsafe {
-        alloc::alloc::dealloc((p - 16) as *mut u8, core::alloc::Layout::from_size_align_unchecked(size + 16, 16))
+        alloc::alloc::dealloc(
+            (p - HEAP_HEADER as u64) as *mut u8,
+            core::alloc::Layout::from_size_align_unchecked(capacity + HEAP_HEADER, 16),
+        )
     };
     true
 }
@@ -3671,8 +4842,9 @@ const GMEM_MOVEABLE: u32 = 0x2;
 const GMEM_ZEROINIT: u32 = 0x40;
 const GMEM_MODIFY: u32 = 0x80;
 
-/// A fixed block may move only with GMEM_MOVEABLE; shrinking keeps it.
-extern "win64" fn GlobalReAlloc(h: u64, size: usize, flags: u32) -> u64 {
+/// Shrinks or grows in place when the block's capacity allows; a fixed
+/// block cannot move, so growth beyond its capacity fails as on Windows.
+fn global_realloc(h: u64, size: usize, flags: u32) -> u64 {
     if h == 0 {
         return fail(ERROR_INVALID_HANDLE, 0);
     }
@@ -3680,19 +4852,62 @@ extern "win64" fn GlobalReAlloc(h: u64, size: usize, flags: u32) -> u64 {
         return h;
     }
     let old = heap_size(h);
-    if size <= old {
-        // SAFETY: `h` came from heap_alloc; its header holds the size.
-        unsafe { *((h - 16) as *mut usize) = size };
+    if size <= heap_capacity(h) {
+        if flags & GMEM_ZEROINIT != 0 && size > old {
+            // SAFETY: bytes old..size lie within the block's capacity.
+            unsafe { core::ptr::write_bytes((h + old as u64) as *mut u8, 0, size - old) };
+        }
+        heap_set_size(h, size);
         return h;
     }
     if flags & GMEM_MOVEABLE == 0 {
         return fail(ERROR_NOT_ENOUGH_MEMORY, 0);
     }
     let Some(n) = heap_alloc(size, flags & GMEM_ZEROINIT != 0) else { return fail(ERROR_NOT_ENOUGH_MEMORY, 0) };
-    // SAFETY: both blocks hold at least `old` bytes.
-    unsafe { core::ptr::copy_nonoverlapping(h as *const u8, n as *mut u8, old) };
+    // SAFETY: both blocks hold at least `old.min(size)` bytes.
+    unsafe { core::ptr::copy_nonoverlapping(h as *const u8, n as *mut u8, old.min(size)) };
     heap_free(h);
     n
+}
+
+extern "win64" fn GlobalReAlloc(h: u64, size: usize, flags: u32) -> u64 {
+    global_realloc(h, size, flags)
+}
+
+extern "win64" fn LocalReAlloc(h: u64, size: usize, flags: u32) -> u64 {
+    global_realloc(h, size, flags)
+}
+
+extern "win64" fn GlobalHandle(p: u64) -> u64 {
+    if p == 0 {
+        return fail(ERROR_INVALID_HANDLE, 0);
+    }
+    p
+}
+
+/// Fixed blocks report GMEM_FIXED (0) and have no movable state.
+extern "win64" fn GlobalFlags(h: u64) -> u32 {
+    if h == 0 {
+        return fail(ERROR_INVALID_HANDLE, 0x8000); // GMEM_INVALID_HANDLE
+    }
+    0
+}
+
+extern "win64" fn LocalFlags(h: u64) -> u32 {
+    GlobalFlags(h)
+}
+
+extern "win64" fn LocalSize(h: u64) -> usize {
+    GlobalSize(h)
+}
+
+extern "win64" fn LocalLock(h: u64) -> u64 {
+    GlobalLock(h)
+}
+
+/// A fixed block has no lock count; Windows reports TRUE for it.
+extern "win64" fn LocalUnlock(h: u64) -> Bool {
+    GlobalUnlock(h)
 }
 
 extern "win64" fn HeapLock(h: u64) -> Bool {
@@ -3709,7 +4924,7 @@ pub(crate) extern "win64" fn HeapWalk(h: u64, entry: *mut u8) -> Bool {
 }
 
 extern "win64" fn LocalAlloc(flags: u32, size: usize) -> u64 {
-    heap_alloc(size, flags & 0x40 != 0).unwrap_or_else(|| fail(ERROR_NOT_ENOUGH_MEMORY, 0))
+    heap_alloc(size, flags & HEAP_ZERO_MEMORY != 0).unwrap_or_else(|| fail(ERROR_NOT_ENOUGH_MEMORY, 0))
 }
 
 extern "win64" fn LocalFree(p: u64) -> u64 {
@@ -3840,6 +5055,93 @@ extern "win64" fn QueryPerformanceFrequency(out: *mut i64) -> Bool {
     // SAFETY: the caller's out pointer.
     unsafe { *out = 1_000_000_000 };
     TRUE
+}
+
+/// GetSystemTimes: the idle, kernel and user times in 100 ns units. FerNT's
+/// kernel does not export system-wide CPU counters, so the idle time is the
+/// uptime since boot minus the CPU samples of this process's threads, kernel
+/// time is reported as the idle time (Windows' kernel time includes idle)
+/// and user time is the CPU samples of this process. All three are real,
+/// monotonically nondecreasing counters from the scheduler and clock.
+extern "win64" fn GetSystemTimes(idle: *mut u64, kernel: *mut u64, user: *mut u64) -> Bool {
+    static LAST_IDLE: AtomicU64 = AtomicU64::new(0);
+    static LAST_USER: AtomicU64 = AtomicU64::new(0);
+    if idle.is_null() || kernel.is_null() || user.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    let cpus = processor_count() as u64;
+    let uptime_ms = now_ns() / 1_000_000 * cpus;
+    let busy_ms: u64 = thread_list().iter().map(|&(tid, _)| os_sys::thread_times(tid as u64).unwrap_or(0)).sum();
+    let busy = busy_ms.min(uptime_ms);
+    let to_filetime = |ms: u64| ms.saturating_mul(10_000);
+    let user_now = to_filetime(busy);
+    let user_ft = LAST_USER.fetch_max(user_now, Ordering::Relaxed).max(user_now);
+    let raw_idle = to_filetime(uptime_ms.saturating_sub(busy));
+    let idle_ft = LAST_IDLE.fetch_max(raw_idle, Ordering::Relaxed).max(raw_idle);
+    // SAFETY: the caller's out pointers.
+    unsafe {
+        *idle = idle_ft;
+        *kernel = idle_ft;
+        *user = user_ft;
+    }
+    TRUE
+}
+
+/// The process working set limits: FerNT never pages, so both are the
+/// process's resident frame size.
+fn working_set_bounds(h: u64) -> Result<u64, u32> {
+    let pid = crate::process::handle_pid(h).ok_or(ERROR_INVALID_HANDLE)?;
+    let info = os_sys::proc_info(pid).map_err(errno_to_win32)?;
+    Ok(info.frames.saturating_mul(mem::PAGE as u64))
+}
+
+extern "win64" fn GetProcessWorkingSetSize(h: u64, min: *mut usize, max: *mut usize) -> Bool {
+    if min.is_null() || max.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    match working_set_bounds(h) {
+        Ok(bytes) => {
+            // SAFETY: the caller's out pointers.
+            unsafe {
+                *min = bytes as usize;
+                *max = bytes as usize;
+            }
+            TRUE
+        }
+        Err(e) => fail(e, FALSE),
+    }
+}
+
+extern "win64" fn GetProcessWorkingSetSizeEx(h: u64, min: *mut usize, max: *mut usize, flags: *mut u32) -> Bool {
+    if flags.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    if GetProcessWorkingSetSize(h, min, max) == FALSE {
+        return FALSE;
+    }
+    // SAFETY: the caller's out pointer.
+    unsafe { *flags = 0 };
+    TRUE
+}
+
+extern "win64" fn SetProcessWorkingSetSize(h: u64, min: usize, max: usize) -> Bool {
+    if working_set_bounds(h).is_err() {
+        return fail(ERROR_INVALID_HANDLE, FALSE);
+    }
+    let trim = min == usize::MAX || max == usize::MAX;
+    if !trim && min > max {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    // FerNT memory is always resident; changing the limits has no paging
+    // effect, but a successful call is still the documented result.
+    TRUE
+}
+
+extern "win64" fn SetProcessWorkingSetSizeEx(h: u64, min: usize, max: usize, flags: u32) -> Bool {
+    if flags & !0x3 != 0 {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    SetProcessWorkingSetSize(h, min, max)
 }
 
 extern "win64" fn GetSystemTimeAsFileTime(out: *mut u64) {
@@ -4425,6 +5727,73 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         GetVersionExA,
         GetVersionExW,
     ];
+    exports.extend(export_table![
+        SetConsoleCP,
+        SetConsoleCursorPosition,
+        GetConsoleCursorInfo,
+        SetConsoleCursorInfo,
+        GetLargestConsoleWindowSize,
+        SetConsoleScreenBufferSize,
+        SetConsoleWindowInfo,
+        GetConsoleProcessList,
+        SetConsoleTitleW,
+        SetConsoleTitleA,
+        GetConsoleTitleW,
+        GetConsoleTitleA,
+        GetConsoleOriginalTitleW,
+        GetConsoleOriginalTitleA,
+        GetConsoleWindow,
+        FillConsoleOutputCharacterW,
+        FillConsoleOutputCharacterA,
+        FillConsoleOutputAttribute,
+        WriteConsoleOutputCharacterW,
+        WriteConsoleOutputCharacterA,
+        GetOverlappedResultEx,
+        VirtualAlloc2,
+        VirtualAlloc2FromApp,
+        VirtualAllocFromApp,
+        VirtualProtectFromApp,
+        GetWriteWatch,
+        ResetWriteWatch,
+        GlobalHandle,
+        GlobalFlags,
+        LocalFlags,
+        LocalSize,
+        LocalLock,
+        LocalUnlock,
+        LocalReAlloc,
+        GetEnvironmentStringsA,
+        SetEnvironmentStringsW,
+        SetEnvironmentStringsA,
+        GetTempPath2A,
+        CreateEventExA,
+        CreateMutexExW,
+        CreateMutexExA,
+        OpenSemaphoreW,
+        CreateSemaphoreExA,
+        GetSystemDEPPolicy,
+        GetProcessDEPPolicy,
+        SetProcessDEPPolicy,
+        GetCurrentThreadStackLimits,
+        GetSystemTimes,
+        GetProcessWorkingSetSize,
+        GetProcessWorkingSetSizeEx,
+        SetProcessWorkingSetSize,
+        SetProcessWorkingSetSizeEx,
+        MoveFileWithProgressW,
+        MoveFileWithProgressA,
+        CreateDirectoryExW,
+        CreateDirectoryExA,
+        ReOpenFile,
+        _lopen,
+        _lcreat,
+        _lread,
+        _lwrite,
+        _hread,
+        _hwrite,
+        _lclose,
+        _llseek,
+    ]);
     exports.extend(crate::volumes::exports());
     exports.extend(crate::synch::exports());
     exports.extend(crate::psapi::kernel_exports());

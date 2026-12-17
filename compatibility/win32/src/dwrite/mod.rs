@@ -11,12 +11,12 @@
 //! There is no hinting and no ClearType filtering. CreateFontFromLOGFONT
 //! applies HKLM\...\FontSubstitutes as GDI does. The factory answers as
 //! IDWriteFactory3, as on Windows 10 (Chromium uses it without checking):
-//! the version 1-3 glyph-run analyses, rendering parameters and the system
-//! font fallback work; font sets, fallback builders and color glyph layers
-//! do not. Text layout and text
-//! analysis are not provided: QueryInterface for them fails, which programs
-//! check. An interface method that is not implemented returns E_NOTIMPL
-//! and, under -v, names itself.
+//! the version 1-3 glyph-run analyses, rendering parameters, the system
+//! font fallback, text formats (layout.rs), text layouts, typography, the
+//! ellipsis trimming sign and the text analyzer (analyzer.rs, one glyph per
+//! Unicode scalar without shaping features) work; font sets, fallback
+//! builders and color glyph layers do not. An interface method that is not
+//! implemented returns E_NOTIMPL and, under -v, names itself.
 #![allow(non_snake_case)]
 mod iids;
 pub mod raster;
@@ -75,6 +75,9 @@ macro_rules! xmm_ret {
         }
     )*};
 }
+
+mod analyzer;
+mod layout;
 
 // ---- COM objects --------------------------------------------------------------------------
 
@@ -1969,13 +1972,13 @@ static FACTORY_VT: Slots<40> = Slots([
     FactoryCreateCustomRenderingParams as _,
     FactoryRegisterFontFileLoader as _,
     FactoryUnregisterFontFileLoader as _,
-    stub::<15> as _,
-    stub::<16> as _,
+    layout::FactoryCreateTextFormat as _,
+    layout::FactoryCreateTypography as _,
     FactoryGetGdiInterop as _,
-    stub::<18> as _,
-    stub::<19> as _,
-    stub::<20> as _,
-    stub::<21> as _,
+    layout::FactoryCreateTextLayout as _,
+    layout::FactoryCreateGdiCompatibleTextLayout as _,
+    layout::FactoryCreateEllipsisTrimmingSign as _,
+    analyzer::FactoryCreateTextAnalyzer as _,
     FactoryCreateNumberSubstitution as _,
     FactoryCreateGlyphRunAnalysis as _,
     // IDWriteFactory1

@@ -16,6 +16,62 @@ use os_std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
+
+/// A timer's current APC watch generation; changing it stops any watcher
+/// spawned by an earlier SetWaitableTimerEx.
+struct TimerApcTrack {
+    handle: u64,
+    generation: u64,
+}
+
+static TIMER_APCS: Mutex<Vec<TimerApcTrack>> = Mutex::new(Vec::new());
+
+fn bump_generation(handle: u64) -> u64 {
+    let mut list = TIMER_APCS.lock().unwrap();
+    if let Some(t) = list.iter_mut().find(|t| t.handle == handle) {
+        t.generation = t.generation.wrapping_add(1);
+        t.generation
+    } else {
+        list.push(TimerApcTrack { handle, generation: 1 });
+        1
+    }
+}
+
+fn generation(handle: u64) -> u64 {
+    TIMER_APCS.lock().unwrap().iter().find(|t| t.handle == handle).map_or(0, |t| t.generation)
+}
+
+fn watch_apc(handle: u64, due: Instant, period: u32, callback: u64, arg: u64) {
+    let gen = bump_generation(handle);
+    let tid = os_sys::gettid() as u32;
+    let period = Duration::from_millis(period as u64);
+    let _ = os_std::thread::Builder::new().stack_size(64 * 1024).spawn(move || {
+        let mut at = due;
+        loop {
+            let now = Instant::now();
+            if at > now {
+                os_std::thread::sleep(at - now);
+            }
+            if generation(handle) != gen {
+                return;
+            }
+            if !matches!(objects::get(handle), Some(Object::Timer(_))) {
+                return;
+            }
+            let ns = os_sys::clock(fernt_abi::CLOCK_REALTIME).unwrap_or(0) as i64;
+            let ft = crate::kernel32::filetime(ns);
+            crate::apc::queue_timer_apc(tid, callback, arg, (ft & 0xffff_ffff) as u32, (ft >> 32) as u32);
+            if period.is_zero() {
+                return;
+            }
+            at = at + period;
+            let now = Instant::now();
+            if at <= now {
+                at = now + period;
+            }
+        }
+    });
+}
 /// CREATE_WAITABLE_TIMER_MANUAL_RESET (1) and _HIGH_RESOLUTION (2): every
 /// timer here has the kernel tick's resolution.
 fn create(name: Option<String>, flags: u32) -> u64 {
@@ -47,6 +103,23 @@ fn create_ex(security: u64, name: Option<String>, flags: u32) -> u64 {
         objects::set_inheritable(h, true);
     }
     h
+}
+extern "win64" fn OpenWaitableTimerW(_access: u32, inherit: i32, name: *const u16) -> u64 {
+    let Some(n) = (unsafe { path::wide_to_string(name) }) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    let Some(obj) = objects::find_named(&n) else { return fail(ERROR_FILE_NOT_FOUND, 0) };
+    if !matches!(obj, Object::Timer(_)) {
+        return fail(ERROR_INVALID_HANDLE, 0);
+    }
+    let h = objects::insert(obj);
+    if inherit != 0 {
+        objects::set_inheritable(h, true);
+    }
+    h
+}
+extern "win64" fn OpenWaitableTimerA(access: u32, inherit: i32, name: *const u8) -> u64 {
+    let Some(n) = (unsafe { path::ansi_to_string(name) }) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    let w: Vec<u16> = n.encode_utf16().chain(core::iter::once(0)).collect();
+    OpenWaitableTimerW(access, inherit, w.as_ptr())
 }
 extern "win64" fn CreateWaitableTimerExA(security: u64, name: *const u8, flags: u32, _access: u32) -> u64 {
     create_ex(security, unsafe { path::ansi_to_string(name) }, flags)
@@ -101,6 +174,7 @@ pub(crate) fn nt_set(timer: &TimerObj, value: i64, period_ms: i32) -> Result<boo
     state.period = Duration::from_millis(period_ms as u64);
     state.signaled = false;
     drop(state);
+    let _ = bump_generation(timer as *const TimerObj as u64);
     objects::signal_all();
     Ok(previous)
 }
@@ -109,6 +183,7 @@ pub(crate) fn nt_set(timer: &TimerObj, value: i64, period_ms: i32) -> Result<boo
 pub(crate) fn nt_cancel(timer: &TimerObj) -> bool {
     let previous = timer.ready(false);
     timer.state.lock().unwrap().due = None;
+    let _ = bump_generation(timer as *const TimerObj as u64);
     objects::signal_all();
     previous
 }
@@ -133,29 +208,34 @@ extern "win64" fn SetWaitableTimerEx(
     due: *const i64,
     period: i32,
     callback: u64,
-    _arg: u64,
+    arg: u64,
     wake_context: u64,
     _tolerance: u32,
 ) -> i32 {
     if due.is_null() || period < 0 {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
-    // The wake context is only consulted when resuming from suspend, which
-    // FerNT never enters; a completion routine would need APC delivery.
     let _ = wake_context;
-    if callback != 0 {
-        return fail(ERROR_NOT_SUPPORTED, 0);
-    }
     let Some(Object::Timer(timer)) = objects::get(handle) else { return fail(ERROR_INVALID_HANDLE, 0) };
     let value = unsafe { core::ptr::read_unaligned(due) };
     let Some(deadline) = due_deadline(value) else {
         return fail(ERROR_INVALID_PARAMETER, 0);
     };
+    if callback != 0 && crate::loader::image_containing(callback).is_none() {
+        // A bogus callback pointer (the sentinel 1) is reported unsupported,
+        // as timer APC routines were historically.
+        return fail(ERROR_NOT_SUPPORTED, 0);
+    }
     {
         let mut state = timer.state.lock().unwrap();
         state.due = Some(deadline);
         state.period = Duration::from_millis(period as u64);
         state.signaled = false;
+    }
+    if callback != 0 {
+        watch_apc(handle, deadline, period as u32, callback, arg);
+    } else {
+        let _ = bump_generation(handle);
     }
     objects::signal_all();
     1
@@ -177,11 +257,14 @@ extern "win64" fn CancelWaitableTimer(handle: u64) -> i32 {
     // Cancellation preserves a signal whose deadline has already elapsed.
     timer.ready(false);
     timer.state.lock().unwrap().due = None;
+    let _ = bump_generation(handle);
     objects::signal_all();
     1
 }
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
+        OpenWaitableTimerW,
+        OpenWaitableTimerA,
         CreateWaitableTimerExA,
         CreateWaitableTimerExW,
         CreateWaitableTimerA,

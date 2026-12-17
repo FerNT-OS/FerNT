@@ -833,10 +833,18 @@ extern "win64" fn CoSetProxyBlanket(
             *((vtbl + 8 * n) as *const u64)
         }
     };
-    let hr = crate::wow64::callback(
-        slot(proxy, 0),
-        &[proxy, IID_ICLIENT_SECURITY.as_ptr() as u64, &mut security as *mut u64 as u64],
-    ) as u32;
+    let low = if width == 4 { crate::kernel32::heap_alloc(4, true) } else { None };
+    let out: u64 = match low {
+        Some(p) => p,
+        None if width == 4 => return crate::kernel32::fail(ERROR_NOT_ENOUGH_MEMORY, 0),
+        None => &mut security as *mut u64 as u64,
+    };
+    let hr = crate::wow64::callback(slot(proxy, 0), &[proxy, IID_ICLIENT_SECURITY.as_ptr() as u64, out]) as u32;
+    if let Some(p) = low {
+        // SAFETY: the 4-byte COM out parameter allocated above.
+        security = unsafe { core::ptr::read_unaligned(p as *const u32) } as u64;
+        let _ = crate::kernel32::heap_free(p);
+    }
     if hr != 0 || security == 0 {
         return hr;
     }
@@ -978,7 +986,33 @@ impl IconFile {
 /// output asks for the number of groups. A negative index names a
 /// resource id. Returns how many icons were extracted.
 fn extract_icons(file: Option<String>, index: i32, large: *mut u64, small: *mut u64, n: u32) -> u32 {
-    let Some(f) = file.and_then(|f| IconFile::open(&f)) else { return 0 };
+    let Some(name) = file else { return 0 };
+    if name.to_ascii_lowercase().ends_with(".ico") {
+        let count = crate::user32::icon_count_file(&name);
+        if index == -1 && large.is_null() && small.is_null() {
+            return count;
+        }
+        if count == 0 || index != 0 || n == 0 {
+            return 0;
+        }
+        let width = if narrow() { 4 } else { 8 };
+        for (out, size) in [(large, 32u32), (small, 16)] {
+            if out.is_null() {
+                continue;
+            }
+            let h = crate::user32::icon_from_file(&name, 0, size);
+            // SAFETY: the caller's arrays of n HICONs.
+            unsafe {
+                if width == 4 {
+                    *(out as *mut u32) = h as u32;
+                } else {
+                    *out = h;
+                }
+            }
+        }
+        return 1;
+    }
+    let Some(f) = IconFile::open(&name) else { return 0 };
     let groups = f.groups();
     if index == -1 && large.is_null() && small.is_null() {
         return groups.len() as u32;
@@ -1047,8 +1081,14 @@ extern "win64" fn HidD_GetAttributes(h: u64, _attributes: *mut u8) -> u8 {
 
 extern "win64" fn HidD_GetPreparsedData(h: u64, out: *mut u64) -> u8 {
     if !out.is_null() {
-        // SAFETY: the caller's out pointer.
-        unsafe { core::ptr::write_unaligned(out as *mut u32, 0) };
+        // SAFETY: the caller's out pointer in its pointer width.
+        unsafe {
+            if narrow() {
+                core::ptr::write_unaligned(out as *mut u32, 0);
+            } else {
+                *out = 0;
+            }
+        }
     }
     if objects::get(h).is_none() {
         return fail(ERROR_INVALID_HANDLE, 0);

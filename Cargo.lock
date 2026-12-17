@@ -938,6 +938,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fernt-win-sysdrv"
+version = "0.1.0"
+dependencies = [
+ "fernt-pe",
+ "fernt-pe-loader",
+]
+
+[[package]]
 name = "fernt-win32"
 version = "0.1.0"
 dependencies = [
@@ -949,6 +957,7 @@ dependencies = [
  "fernt-pe",
  "fernt-pe-loader",
  "fernt-ui",
+ "fernt-win-sysdrv",
  "getrandom 0.2.17",
  "os-std",
  "os-sys",

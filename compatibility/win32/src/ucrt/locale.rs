@@ -13,17 +13,18 @@ const NAMES: [&str; 6] = ["LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MONETARY", "LC
 const UTF8_NAME: &str = "C.UTF-8";
 
 /// Bit `c` set: category `c` (1..=5) uses the UTF-8 code page.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Locale(u8);
 
 impl Locale {
     pub const C: Locale = Locale(0);
+    pub const C_UTF8: Locale = Locale(0b11_1110);
 
-    fn utf8(self, cat: i32) -> bool {
+    pub(crate) fn utf8(self, cat: i32) -> bool {
         self.0 & (1 << cat) != 0
     }
 
-    fn with(self, cat: i32, utf8: bool) -> Locale {
+    pub(crate) fn with(self, cat: i32, utf8: bool) -> Locale {
         let bits = if cat == LC_ALL { 0b11_1110 } else { 1 << cat };
         Locale(if utf8 { self.0 | bits } else { self.0 & !bits })
     }
@@ -100,6 +101,124 @@ fn apply(loc: Locale, cat: i32, name: &str) -> Option<Locale> {
     }
     Some(loc.with(cat, parse_one(name)?))
 }
+
+/// Parses a locale name for _create_locale; None for unknown names.
+pub(crate) fn parse_locale(cat: i32, name: &str) -> Option<Locale> {
+    if !(0..=LC_MAX).contains(&cat) {
+        return None;
+    }
+    apply(Locale::C, cat, name)
+}
+
+/// The _locale_t behind a pointer from _create_locale.
+pub(crate) fn from_ptr(p: u64) -> Locale {
+    if p == 0 {
+        return current();
+    }
+    // SAFETY: a pointer returned by _create_locale (or a compatible
+    // CRT locale object whose first byte is the encoding bits).
+    Locale(unsafe { *(p as *const u8) })
+}
+
+fn create(loc: Locale) -> u64 {
+    let p = crt_malloc(8);
+    if p.is_null() {
+        set_errno(ENOMEM);
+        return 0;
+    }
+    // SAFETY: an 8-byte block; the first byte holds the locale bits.
+    unsafe {
+        core::ptr::write_bytes(p, 0, 8);
+        *p = loc.0;
+    }
+    p as u64
+}
+
+static MBCP: AtomicI32 = AtomicI32::new(-1);
+
+/// The locale used by the multibyte functions: an explicit _setmbcp
+/// override applies, otherwise the thread's LC_CTYPE selection.
+pub(crate) fn mb_locale() -> Locale {
+    match MBCP.load(Ordering::SeqCst) {
+        65001 => Locale::C_UTF8,
+        0 => Locale::C,
+        _ => current(),
+    }
+}
+
+extern "win64" fn _create_locale(cat: i32, name: *const u8) -> u64 {
+    validate!(!name.is_null(), EINVAL, 0);
+    // SAFETY: a NUL-terminated locale name.
+    let Some(loc) = parse_locale(cat, &String::from_utf8_lossy(unsafe { cstr(name) })) else {
+        set_errno(EINVAL);
+        return 0;
+    };
+    create(loc)
+}
+
+extern "win64" fn _wcreate_locale(cat: i32, name: *const u16) -> u64 {
+    validate!(!name.is_null(), EINVAL, 0);
+    // SAFETY: a NUL-terminated locale name.
+    let Some(loc) = parse_locale(cat, &String::from_utf16_lossy(unsafe { wstr(name) })) else {
+        set_errno(EINVAL);
+        return 0;
+    };
+    create(loc)
+}
+
+extern "win64" fn _free_locale(loc: u64) {
+    if loc != 0 {
+        crt_free(loc as *mut u8);
+    }
+}
+
+extern "win64" fn _get_current_locale() -> u64 {
+    create(current())
+}
+
+extern "win64" fn _getmbcp() -> i32 {
+    match MBCP.load(Ordering::SeqCst) {
+        65001 => 65001,
+        0 => 0,
+        _ => {
+            if current().utf8(LC_CTYPE) {
+                65001
+            } else {
+                0
+            }
+        }
+    }
+}
+
+extern "win64" fn _setmbcp(cp: i32) -> i32 {
+    match cp {
+        -4 | -1 | -2 | -3 => {
+            MBCP.store(-1, Ordering::SeqCst);
+            0
+        }
+        0 | 65001 => {
+            MBCP.store(cp, Ordering::SeqCst);
+            0
+        }
+        _ => {
+            set_errno(EINVAL);
+            -1
+        }
+    }
+}
+
+static MBCTYPE: [u8; 258] = [0; 258];
+static MBCASEMAP: [u8; 258] = [0; 258];
+
+extern "win64" fn __p__mbctype() -> u64 {
+    MBCTYPE.as_ptr() as u64
+}
+
+extern "win64" fn __p__mbcasemap() -> u64 {
+    MBCASEMAP.as_ptr() as u64
+}
+
+extern "win64" fn __initialize_lconv_for_unsigned_char() {}
 
 /// Storage for the strings setlocale returns: one per locale and
 /// category, never freed (there are 32 locales x 6 categories at most).
@@ -341,7 +460,11 @@ extern "win64" fn localeconv() -> u64 {
 /// Appends the multibyte form of a UTF-16 string. Err: a unit the
 /// LC_CTYPE code page cannot represent (EILSEQ).
 pub fn wide_to_mb(units: &[u16], out: &mut Vec<u8>) -> Result<(), ()> {
-    if ctype_utf8() {
+    wide_to_mb_loc(current(), units, out)
+}
+
+pub(crate) fn wide_to_mb_loc(loc: Locale, units: &[u16], out: &mut Vec<u8>) -> Result<(), ()> {
+    if loc.utf8(LC_CTYPE) {
         for c in char::decode_utf16(units.iter().copied()) {
             let c = c.map_err(|_| ())?;
             let mut b = [0u8; 4];
@@ -358,7 +481,11 @@ pub fn wide_to_mb(units: &[u16], out: &mut Vec<u8>) -> Result<(), ()> {
 /// Appends the UTF-16 form of a multibyte string. Err: an invalid or
 /// incomplete sequence (EILSEQ).
 pub fn mb_to_wide(bytes: &[u8], out: &mut Vec<u16>) -> Result<(), ()> {
-    if ctype_utf8() {
+    mb_to_wide_loc(current(), bytes, out)
+}
+
+pub(crate) fn mb_to_wide_loc(loc: Locale, bytes: &[u8], out: &mut Vec<u16>) -> Result<(), ()> {
+    if loc.utf8(LC_CTYPE) {
         let s = core::str::from_utf8(bytes).map_err(|_| ())?;
         out.extend(s.encode_utf16());
     } else {
@@ -367,11 +494,15 @@ pub fn mb_to_wide(bytes: &[u8], out: &mut Vec<u16>) -> Result<(), ()> {
     Ok(())
 }
 
-/// Length of the multibyte character at the start of `bytes` (0 for
-/// NUL), or None if it is invalid or incomplete.
+/// Length of the multibyte character at the start of bytes (0 for NUL),
+/// or None if it is invalid or incomplete.
 pub fn mb_char(bytes: &[u8]) -> Option<(u32, usize)> {
+    mb_char_loc(current(), bytes)
+}
+
+pub(crate) fn mb_char_loc(loc: Locale, bytes: &[u8]) -> Option<(u32, usize)> {
     let b0 = *bytes.first()?;
-    if !ctype_utf8() || b0 < 0x80 {
+    if !loc.utf8(LC_CTYPE) || b0 < 0x80 {
         return Some((b0 as u32, if b0 == 0 { 0 } else { 1 }));
     }
     let n = match b0 {
@@ -382,6 +513,46 @@ pub fn mb_char(bytes: &[u8]) -> Option<(u32, usize)> {
     };
     let s = core::str::from_utf8(bytes.get(..n)?).ok()?;
     Some((s.chars().next()? as u32, n))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locale_names_and_create() {
+        assert_eq!(parse_locale(LC_CTYPE, "C"), Some(Locale::C));
+        assert!(parse_locale(LC_CTYPE, ".UTF-8").unwrap().utf8(LC_CTYPE));
+        assert!(parse_locale(LC_CTYPE, "C.UTF-8").unwrap().utf8(LC_CTYPE));
+        assert!(parse_locale(LC_CTYPE, "").unwrap().utf8(LC_CTYPE));
+        assert_eq!(parse_locale(LC_CTYPE, "de-DE"), None);
+        let loc = parse_locale(LC_ALL, "LC_CTYPE=C.UTF-8;LC_NUMERIC=C").unwrap();
+        assert!(loc.utf8(LC_CTYPE));
+        assert!(!loc.utf8(4));
+
+        let p = _create_locale(LC_CTYPE, b"C.UTF-8\0".as_ptr());
+        assert_ne!(p, 0);
+        assert!(from_ptr(p).utf8(LC_CTYPE));
+        _free_locale(p);
+        set_errno(0);
+        assert_eq!(_create_locale(LC_CTYPE, b"xx-YY\0".as_ptr()), 0);
+        assert_eq!(errno(), EINVAL);
+
+        assert_eq!(_setmbcp(65001), 0);
+        assert_eq!(_getmbcp(), 65001);
+        assert_eq!(_setmbcp(-4), 0);
+        assert_eq!(_setmbcp(1252), -1);
+    }
+
+    #[test]
+    fn locale_name_reports() {
+        let c = Locale::C;
+        assert_eq!(c.name(LC_CTYPE), "C");
+        assert_eq!(Locale::C_UTF8.name(LC_CTYPE), "C.UTF-8");
+        let mixed = Locale::C.with(LC_CTYPE, true);
+        assert!(mixed.name(LC_ALL).contains("LC_CTYPE=C.UTF-8"));
+        assert!(mixed.name(LC_ALL).contains("LC_COLLATE=C"));
+    }
 }
 
 pub fn exports() -> Vec<(&'static str, u64)> {
@@ -399,5 +570,14 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         _lock_locales,
         _unlock_locales,
         localeconv,
+        _create_locale,
+        _wcreate_locale,
+        _free_locale,
+        _get_current_locale,
+        _getmbcp,
+        _setmbcp,
+        __p__mbctype,
+        __p__mbcasemap,
+        __initialize_lconv_for_unsigned_char,
     ]
 }

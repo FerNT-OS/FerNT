@@ -46,12 +46,15 @@ struct Link {
     /// Windows path of the target.
     path: String,
     description: String,
+    relative_path: String,
     arguments: String,
     working_dir: String,
     icon: String,
     icon_index: i32,
     show: i32,
     hotkey: u16,
+    /// FILE_ATTRIBUTE_* of the target; 0 keeps FILE_ATTRIBUTE_ARCHIVE.
+    attributes: u32,
     /// The file last saved or loaded (Windows path).
     file: String,
     refs: u32,
@@ -145,7 +148,7 @@ pub(crate) unsafe fn create(iid: *const u8, out: *mut u64) -> u32 {
         *(object as *mut u64) = link_table;
         *((object + 8) as *mut u64) = file_table;
     }
-    LINKS.lock().unwrap().insert(object, Link { show: 1, refs: 1, ..Link::default() });
+    LINKS.lock().unwrap().insert(object, Link { show: 1, attributes: 0x20, refs: 1, ..Link::default() });
     let hr = query(object, iid, out);
     release(object); // the caller's reference is the one query() added
     hr
@@ -345,8 +348,11 @@ extern "win64" fn ShellLinkW_SetIconLocation(this: u64, text: *const u16, index:
     .map_or(E_FAIL, |_| S_OK)
 }
 #[allow(non_snake_case)]
-extern "win64" fn ShellLinkW_SetRelativePath(_this: u64, _text: *const u16, _reserved: u32) -> u32 {
-    S_OK // the target is stored as a full path
+extern "win64" fn ShellLinkW_SetRelativePath(this: u64, text: *const u16, _reserved: u32) -> u32 {
+    if text.is_null() {
+        return E_INVALIDARG;
+    }
+    text_setter(this, text, |l, t| l.relative_path = t)
 }
 #[allow(non_snake_case)]
 extern "win64" fn ShellLinkW_Resolve(_this: u64, _hwnd: u64, _flags: u32) -> u32 {
@@ -446,20 +452,46 @@ extern "win64" fn PersistFile_GetCurFile(this: u64, out: *mut u64) -> u32 {
 
 // ---- the .lnk file ----------------------------------------------------------------------
 
+/// The fields the shell reads from a Shell Link file.
+pub(crate) struct LinkSummary {
+    pub(crate) target: String,
+    pub(crate) arguments: String,
+    pub(crate) working_dir: String,
+    pub(crate) icon: Option<(String, i32)>,
+    pub(crate) icon_index: i32,
+}
+
 const HAS_LINK_INFO: u32 = 0x02;
 const HAS_NAME: u32 = 0x04;
+const HAS_RELATIVE_PATH: u32 = 0x08;
 const HAS_WORKING_DIR: u32 = 0x10;
 const HAS_ARGUMENTS: u32 = 0x20;
 const HAS_ICON_LOCATION: u32 = 0x40;
 const IS_UNICODE: u32 = 0x80;
 const FORCE_NO_LINK_TRACK: u32 = 0x10_0000;
 
-/// A Shell Link file: header, a LinkInfo block with the target's local base
-/// path, and the Unicode string data (name, working directory, arguments,
-/// icon location).
+fn ansi_path(text: &str) -> Vec<u8> {
+    // Match filekit's lnk.rs and scripts/gen-shortcuts.py: the ANSI path is
+    // ASCII-only and the Unicode offsets carry the real path.
+    text.as_bytes().iter().map(|&b| if b < 0x80 { b } else { b'?' }).collect()
+}
+
+fn wide_path(text: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    for unit in text.encode_utf16() {
+        out.extend_from_slice(&unit.to_le_bytes());
+    }
+    out.extend_from_slice(&[0, 0]);
+    out
+}
+
+/// A Shell Link file: header, a LinkInfo block with ANSI and Unicode local
+/// base paths, and the Unicode string data (name, relative path, working
+/// directory, arguments, icon location), followed by the TerminalBlock.
 fn build(l: &Link) -> Vec<u8> {
-    let strings: [(u32, &str); 4] = [
+    let strings: [(u32, &str); 5] = [
         (HAS_NAME, &l.description),
+        (HAS_RELATIVE_PATH, &l.relative_path),
         (HAS_WORKING_DIR, &l.working_dir),
         (HAS_ARGUMENTS, &l.arguments),
         (HAS_ICON_LOCATION, &l.icon),
@@ -479,31 +511,43 @@ fn build(l: &Link) -> Vec<u8> {
         0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46,
     ]);
     out.extend_from_slice(&flags.to_le_bytes());
-    out.extend_from_slice(&0x20u32.to_le_bytes()); // FILE_ATTRIBUTE_ARCHIVE
+    out.extend_from_slice(&if l.attributes == 0 { 0x20u32 } else { l.attributes }.to_le_bytes());
     out.extend_from_slice(&[0u8; 24]); // creation, access and write times
     out.extend_from_slice(&0u32.to_le_bytes()); // target size
     out.extend_from_slice(&l.icon_index.to_le_bytes());
-    out.extend_from_slice(&(l.show.max(1) as u32).to_le_bytes());
+    out.extend_from_slice(&(if l.show <= 0 { 1 } else { l.show } as u32).to_le_bytes());
     out.extend_from_slice(&l.hotkey.to_le_bytes());
     out.extend_from_slice(&[0u8; 10]); // reserved
     if flags & HAS_LINK_INFO != 0 {
-        let mut target = l.path.as_bytes().to_vec();
-        target.push(0);
+        let mut ansi = ansi_path(&l.path);
+        ansi.push(0);
+        let wide = wide_path(&l.path);
         let mut volume = [0u8; 17];
         volume[0..4].copy_from_slice(&17u32.to_le_bytes()); // VolumeIDSize
         volume[4..8].copy_from_slice(&3u32.to_le_bytes()); // DRIVE_FIXED
-        volume[12..16].copy_from_slice(&16u32.to_le_bytes()); // an empty label
-        let size = 0x1C + volume.len() + target.len() + 1;
+        volume[8..12].copy_from_slice(&0x1234_5678u32.to_le_bytes()); // drive serial
+        volume[12..16].copy_from_slice(&16u32.to_le_bytes()); // empty label at offset 16
+        let header_size = 0x24u32;
+        let vol_off = header_size as usize;
+        let base_off = vol_off + volume.len();
+        let common_off = base_off + ansi.len();
+        let base_u_off = common_off + 1;
+        let common_u_off = base_u_off + wide.len();
+        let size = common_u_off + 2;
         out.extend_from_slice(&(size as u32).to_le_bytes());
-        out.extend_from_slice(&0x1Cu32.to_le_bytes()); // LinkInfoHeaderSize
+        out.extend_from_slice(&header_size.to_le_bytes());
         out.extend_from_slice(&1u32.to_le_bytes()); // VolumeIDAndLocalBasePath
-        out.extend_from_slice(&0x1Cu32.to_le_bytes()); // VolumeIDOffset
-        out.extend_from_slice(&((0x1C + volume.len()) as u32).to_le_bytes()); // LocalBasePathOffset
+        out.extend_from_slice(&(vol_off as u32).to_le_bytes());
+        out.extend_from_slice(&(base_off as u32).to_le_bytes());
         out.extend_from_slice(&0u32.to_le_bytes()); // CommonNetworkRelativeLinkOffset
-        out.extend_from_slice(&((0x1C + volume.len() + target.len()) as u32).to_le_bytes()); // CommonPathSuffixOffset
+        out.extend_from_slice(&(common_off as u32).to_le_bytes());
+        out.extend_from_slice(&(base_u_off as u32).to_le_bytes());
+        out.extend_from_slice(&(common_u_off as u32).to_le_bytes());
         out.extend_from_slice(&volume);
-        out.extend_from_slice(&target);
-        out.push(0); // empty CommonPathSuffix
+        out.extend_from_slice(&ansi);
+        out.push(0); // empty ANSI CommonPathSuffix
+        out.extend_from_slice(&wide);
+        out.extend_from_slice(&[0, 0]); // empty Unicode CommonPathSuffix
     }
     for (_, text) in strings {
         if text.is_empty() {
@@ -515,10 +559,40 @@ fn build(l: &Link) -> Vec<u8> {
             out.extend_from_slice(&unit.to_le_bytes());
         }
     }
+    out.extend_from_slice(&0u32.to_le_bytes()); // TerminalBlock
     out
 }
 
-/// The fields of a Shell Link file this module writes.
+fn read_ansi_at(data: &[u8], base: usize, offset: usize, end: usize) -> Option<String> {
+    let start = base.checked_add(offset)?;
+    if start >= end || end > data.len() {
+        return None;
+    }
+    let bytes = data.get(start..end)?;
+    let nul = bytes.iter().position(|&b| b == 0)?;
+    Some(String::from_utf8_lossy(&bytes[..nul]).into_owned())
+}
+
+fn read_wide_at(data: &[u8], base: usize, offset: usize, end: usize) -> Option<String> {
+    let start = base.checked_add(offset)?;
+    if start >= end || end > data.len() {
+        return None;
+    }
+    let bytes = data.get(start..end)?;
+    let mut units = Vec::new();
+    let mut i = 0;
+    while i + 2 <= bytes.len() {
+        let unit = u16::from_le_bytes([bytes[i], bytes[i + 1]]);
+        if unit == 0 {
+            return Some(String::from_utf16_lossy(&units));
+        }
+        units.push(unit);
+        i += 2;
+    }
+    None
+}
+
+/// The fields of a Shell Link file.
 fn parse(data: &[u8]) -> Option<Link> {
     let u16_at = |at: usize| data.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize);
     let u32_at = |at: usize| data.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
@@ -530,42 +604,71 @@ fn parse(data: &[u8]) -> Option<Link> {
         show: u32_at(0x3C)? as i32,
         icon_index: u32_at(0x38)? as i32,
         hotkey: u16_at(0x40)? as u16,
+        attributes: u32_at(0x18)? as u32,
         ..Link::default()
     };
-    let mut at = 0x4C;
+    let mut at: usize = 0x4C;
     if flags & 0x01 != 0 {
-        at += 2 + u16_at(at)?;
+        at = at.checked_add(2 + u16_at(at)?)?;
     }
     if flags & HAS_LINK_INFO != 0 {
         let base = at;
         let size = u32_at(base)?;
-        if u32_at(base + 8)? & 1 != 0 {
-            let text = |from: usize| -> Option<String> {
-                let bytes = data.get(from..)?;
-                let end = bytes.iter().position(|&b| b == 0)?;
-                Some(String::from_utf8_lossy(&bytes[..end]).into_owned())
-            };
-            let mut target = text(base + u32_at(base + 0x10)?)?;
-            let tail = text(base + u32_at(base + 0x18)?).unwrap_or_default();
-            if !tail.is_empty() {
-                if !target.ends_with('\\') {
-                    target.push('\\');
-                }
-                target.push_str(&tail);
-            }
-            link.path = target;
+        let end = base.checked_add(size)?;
+        if size < 0x1C || end > data.len() {
+            return None;
         }
-        at = base + size;
+        if u32_at(base + 8)? & 1 != 0 {
+            let mut target = None;
+            if u32_at(base + 4)? >= 0x24 {
+                let base_u = u32_at(base + 0x1C)?;
+                let common_u = u32_at(base + 0x20)?;
+                if base_u != 0 {
+                    if let Some(mut path) = read_wide_at(data, base, base_u, end) {
+                        if !path.is_empty() {
+                            if common_u != 0 {
+                                if let Some(tail) = read_wide_at(data, base, common_u, end) {
+                                    if !tail.is_empty() {
+                                        if !path.ends_with('\\') {
+                                            path.push('\\');
+                                        }
+                                        path.push_str(&tail);
+                                    }
+                                }
+                            }
+                            target = Some(path);
+                        }
+                    }
+                }
+            }
+            if target.is_none() {
+                let base_off = u32_at(base + 0x10)?;
+                let mut path = read_ansi_at(data, base, base_off, end)?;
+                if let Some(common_off) = u32_at(base + 0x18) {
+                    if let Some(tail) = read_ansi_at(data, base, common_off, end) {
+                        if !tail.is_empty() {
+                            if !path.ends_with('\\') {
+                                path.push('\\');
+                            }
+                            path.push_str(&tail);
+                        }
+                    }
+                }
+                target = Some(path);
+            }
+            link.path = target.unwrap_or_default();
+        }
+        at = end;
     }
     let unicode = flags & IS_UNICODE != 0;
-    for bit in [HAS_NAME, 0x08, HAS_WORKING_DIR, HAS_ARGUMENTS, HAS_ICON_LOCATION] {
+    for bit in [HAS_NAME, HAS_RELATIVE_PATH, HAS_WORKING_DIR, HAS_ARGUMENTS, HAS_ICON_LOCATION] {
         if flags & bit == 0 {
             continue;
         }
         let count = u16_at(at)?;
-        at += 2;
-        let bytes = if unicode { count * 2 } else { count };
-        let raw = data.get(at..at + bytes)?;
+        at = at.checked_add(2)?;
+        let bytes = if unicode { count.checked_mul(2)? } else { count };
+        let raw = data.get(at..at.checked_add(bytes)?)?;
         at += bytes;
         let text = if unicode {
             char::decode_utf16((0..raw.len() / 2).map(|i| u16::from_le_bytes([raw[2 * i], raw[2 * i + 1]])))
@@ -576,11 +679,74 @@ fn parse(data: &[u8]) -> Option<Link> {
         };
         match bit {
             HAS_NAME => link.description = text,
+            HAS_RELATIVE_PATH => link.relative_path = text,
             HAS_WORKING_DIR => link.working_dir = text,
             HAS_ARGUMENTS => link.arguments = text,
             HAS_ICON_LOCATION => link.icon = text,
             _ => {}
         }
     }
+    if link.path.is_empty() && link.relative_path.contains(":\\") {
+        link.path = link.relative_path.clone();
+    }
     Some(link)
+}
+
+/// Reads a Shell Link file for the shell (no COM instance needed).
+pub(crate) fn read_file(win: &str) -> Option<LinkSummary> {
+    let fernt = path::to_fernt(win, &kernel32::cwd_win()).ok()?;
+    let data = os_std::fs::read(&fernt).ok()?;
+    let link = parse(&data)?;
+    let target = if !link.path.is_empty() {
+        link.path
+    } else if link.relative_path.contains(":\\") {
+        link.relative_path
+    } else {
+        String::new()
+    };
+    let icon = if link.icon.is_empty() { None } else { Some((link.icon, link.icon_index)) };
+    Some(LinkSummary {
+        target,
+        arguments: link.arguments,
+        working_dir: link.working_dir,
+        icon,
+        icon_index: link.icon_index,
+    })
+}
+
+/// Builds a Shell Link file without a COM instance (SHAddToRecentDocs).
+pub(crate) fn encode_shortcut(
+    name: &str,
+    target: &str,
+    arguments: &str,
+    working_dir: &str,
+    icon: &str,
+    icon_index: i32,
+) -> Vec<u8> {
+    encode_shortcut_with_attributes(name, target, arguments, working_dir, icon, icon_index, 0x20)
+}
+
+/// The same with explicit FILE_ATTRIBUTE_* for the target (0x10 for a
+/// directory shortcut).
+pub(crate) fn encode_shortcut_with_attributes(
+    name: &str,
+    target: &str,
+    arguments: &str,
+    working_dir: &str,
+    icon: &str,
+    icon_index: i32,
+    attributes: u32,
+) -> Vec<u8> {
+    let link = Link {
+        path: String::from(target),
+        description: String::from(name),
+        arguments: String::from(arguments),
+        working_dir: String::from(working_dir),
+        icon: String::from(icon),
+        icon_index,
+        show: 1,
+        attributes,
+        ..Link::default()
+    };
+    build(&link)
 }

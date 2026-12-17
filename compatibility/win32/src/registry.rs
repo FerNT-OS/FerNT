@@ -1,10 +1,16 @@
 //! The Windows registry as persistent hives on the FerNT file system:
-//! HKEY_LOCAL_MACHINE in /etc/fernt/registry/machine.reg and
+//! HKEY_LOCAL_MACHINE in /ProgramData/FerNT/Registry/machine.reg and
 //! HKEY_CURRENT_USER in $HOME/.fernt-registry/user.reg (each written whole
 //! to a temporary file and renamed over the old one). HKEY_CLASSES_ROOT is
 //! HKLM\Software\Classes. Volatile keys live in memory only. Writing a
 //! hive the user cannot write fails with that file system error. Other
 //! predefined keys and remote registries are not supported.
+//!
+//! Native access sees the whole hive. A 32-bit process (or an explicit
+//! KEY_WOW64_32KEY) is redirected for HKLM\Software and HKCU\Software to
+//! the WOW6432Node key, as on 64-bit Windows; KEY_WOW64_64KEY selects the
+//! native view. Standard Windows version and shell-folder values are
+//! supplied as volatile defaults when a hive does not define them.
 #![allow(non_snake_case)]
 use crate::{error::*, path};
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
@@ -48,6 +54,9 @@ const REG_NOTIFY_CHANGE_LAST_SET: u32 = 0x4;
 const REG_NOTIFY_CHANGE_SECURITY: u32 = 0x8;
 const REG_NOTIFY_THREAD_AGNOSTIC: u32 = 0x1000_0000;
 
+const KEY_WOW64_64KEY: u32 = 0x0100;
+const KEY_WOW64_32KEY: u32 = 0x0200;
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Hive {
     Machine,
@@ -59,6 +68,8 @@ struct Value {
     name: String,
     kind: u32,
     data: Vec<u8>,
+    /// Supplied by seed_defaults; never written back to the hive file.
+    volatile: bool,
 }
 
 #[derive(Clone, Default)]
@@ -66,6 +77,8 @@ struct Key {
     /// Path with its original case ("Software\Mozilla").
     name: String,
     volatile: bool,
+    /// Seeded built-in default key, not yet created by the user.
+    seeded: bool,
     /// By lower-case name.
     values: BTreeMap<String, Value>,
 }
@@ -163,33 +176,198 @@ fn load(h: Hive, d: &mut HiveData) {
     d.loaded = true;
     d.keys.insert(String::new(), Key::default());
     let (_, file) = hive_file(h);
-    let Ok(bytes) = os_std::fs::read(&file) else { return };
-    let text = String::from_utf8_lossy(&bytes);
-    let decode = |s: &str| unhex(s).and_then(|b| String::from_utf8(b).ok());
-    for line in text.lines() {
-        let f: Vec<&str> = line.split('\t').collect();
-        match f.as_slice() {
-            ["K", p] => {
-                if let Some(p) = decode(p) {
-                    d.keys.entry(p.to_lowercase()).or_insert(Key { name: p, ..Key::default() });
+    if let Ok(bytes) = os_std::fs::read(&file) {
+        let text = String::from_utf8_lossy(&bytes);
+        let decode = |s: &str| unhex(s).and_then(|b| String::from_utf8(b).ok());
+        for line in text.lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            match f.as_slice() {
+                ["K", p] => {
+                    if let Some(p) = decode(p) {
+                        d.keys.entry(p.to_lowercase()).or_insert(Key { name: p, ..Key::default() });
+                    }
                 }
-            }
-            ["V", p, n, t, data] => {
-                if let (Some(p), Some(n), Ok(t), Some(data)) = (decode(p), decode(n), t.parse(), unhex(data)) {
-                    let key = d.keys.entry(p.to_lowercase()).or_insert(Key { name: p, ..Key::default() });
-                    key.values.insert(n.to_lowercase(), Value { name: n, kind: t, data });
+                ["V", p, n, t, data] => {
+                    if let (Some(p), Some(n), Ok(t), Some(data)) = (decode(p), decode(n), t.parse(), unhex(data)) {
+                        let key = d.keys.entry(p.to_lowercase()).or_insert(Key { name: p, ..Key::default() });
+                        key.values.insert(n.to_lowercase(), Value { name: n, kind: t, data, volatile: false });
+                    }
                 }
+                _ => {}
             }
-            _ => {}
+        }
+    }
+    seed_defaults(h, d);
+}
+
+/// Adds a key (and any missing ancestors) as volatile when it does not
+/// exist, preserving the original case of existing components.
+fn seed_key<'a>(d: &'a mut HiveData, path: &str) -> &'a mut Key {
+    let mut prefix = String::new();
+    for part in path.split('\\').filter(|p| !p.is_empty()) {
+        prefix = if prefix.is_empty() { String::from(part) } else { format!("{prefix}\\{part}") };
+        let lower = prefix.to_lowercase();
+        d.keys.entry(lower).or_insert_with(|| Key {
+            name: prefix.clone(),
+            volatile: true,
+            seeded: true,
+            values: BTreeMap::new(),
+        });
+    }
+    let lower = path.to_lowercase();
+    d.keys.get_mut(&lower).expect("seeded path has at least one component")
+}
+
+fn seed_value(d: &mut HiveData, path: &str, name: &str, kind: u32, data: Vec<u8>) {
+    seed_key(d, path).values.entry(name.to_lowercase()).or_insert(Value {
+        name: String::from(name),
+        kind,
+        data,
+        volatile: true,
+    });
+}
+
+fn seed_sz(d: &mut HiveData, path: &str, name: &str, text: &str) {
+    seed_value(d, path, name, REG_SZ, utf16_bytes(text));
+}
+
+fn seed_expand(d: &mut HiveData, path: &str, name: &str, text: &str) {
+    seed_value(d, path, name, REG_EXPAND_SZ, utf16_bytes(text));
+}
+
+fn seed_dw(d: &mut HiveData, path: &str, name: &str, value: u32) {
+    seed_value(d, path, name, REG_DWORD, value.to_le_bytes().to_vec());
+}
+
+/// Standard values programs read at start-up without installing them:
+/// Windows edition and version, program folders, and the user's shell
+/// folders. Values in the hive file take precedence; these are volatile
+/// so they never leak into a later save.
+fn seed_defaults(hive: Hive, d: &mut HiveData) {
+    let profile = crate::kernel32::env_get("USERPROFILE")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| String::from("C:\\Users\\user"));
+    let profile = String::from(profile.trim_end_matches('\\'));
+    let machine = |d: &mut HiveData, root: &str| {
+        let nt = format!("{root}\\Microsoft\\Windows NT\\CurrentVersion");
+        seed_sz(d, &nt, "ProductName", "Windows 10 Pro");
+        seed_sz(d, &nt, "ProductType", "WinNT");
+        seed_sz(d, &nt, "CurrentVersion", "6.3");
+        seed_dw(d, &nt, "CurrentMajorVersionNumber", 10);
+        seed_dw(d, &nt, "CurrentMinorVersionNumber", 0);
+        seed_sz(d, &nt, "CurrentBuild", "19041");
+        seed_sz(d, &nt, "CurrentBuildNumber", "19041");
+        seed_dw(d, &nt, "UBR", 0);
+        seed_sz(d, &nt, "EditionID", "Professional");
+        seed_sz(d, &nt, "InstallationType", "Client");
+        seed_sz(d, &nt, "SystemRoot", "C:\\FerNT");
+        seed_sz(d, &nt, "DisplayVersion", "22H2");
+        seed_sz(d, &nt, "ReleaseId", "2009");
+        seed_sz(d, &nt, "CSDVersion", "");
+        seed_sz(d, &nt, "BuildLab", "19041.1.amd64fre.vb_release.191206-1406");
+        seed_sz(d, &nt, "BuildLabEx", "19041.1.amd64fre.vb_release.191206-1406");
+        seed_sz(d, &nt, "BuildBranch", "vb_release");
+        seed_sz(d, &nt, "RegisteredOwner", "FerNT");
+        seed_sz(d, &nt, "RegisteredOrganization", "FerNT");
+        seed_sz(d, &nt, "PathName", "C:\\FerNT");
+        seed_sz(d, &nt, "ProgramFilesDir", "C:\\Program Files");
+        seed_sz(d, &nt, "ProgramFilesDir (x86)", "C:\\Program Files (x86)");
+        seed_sz(d, &nt, "CommonFilesDir", "C:\\Program Files\\Common Files");
+        seed_sz(d, &nt, "CommonFilesDir (x86)", "C:\\Program Files (x86)\\Common Files");
+        seed_sz(d, &nt, "SystemDirectory", "C:\\FerNT\\System32");
+        seed_sz(d, &nt, "SystemWow64Directory", "C:\\FerNT\\SysWOW64");
+        let cv = format!("{root}\\Microsoft\\Windows\\CurrentVersion");
+        seed_sz(d, &cv, "ProgramFilesDir", "C:\\Program Files");
+        seed_sz(d, &cv, "ProgramFilesDir (x86)", "C:\\Program Files (x86)");
+        seed_sz(d, &cv, "ProgramFilesPath", "%ProgramFiles%");
+        seed_sz(d, &cv, "ProgramW6432Dir", "C:\\Program Files");
+        seed_sz(d, &cv, "CommonFilesDir", "C:\\Program Files\\Common Files");
+        seed_sz(d, &cv, "CommonFilesDir (x86)", "C:\\Program Files (x86)\\Common Files");
+        seed_sz(d, &cv, "SystemRoot", "C:\\FerNT");
+        seed_sz(d, &cv, "MediaPath", "C:\\FerNT\\Media");
+        seed_key(d, &format!("{cv}\\Run"));
+        seed_key(d, &format!("{cv}\\RunOnce"));
+        seed_key(d, &format!("{cv}\\RunOnceEx"));
+        seed_key(d, &format!("{cv}\\Uninstall"));
+    };
+    let user = |d: &mut HiveData, root: &str| {
+        let shell = format!("{root}\\Microsoft\\Windows\\CurrentVersion\\Explorer");
+        let usf = format!("{shell}\\User Shell Folders");
+        let sf = format!("{shell}\\Shell Folders");
+        for (name, suffix) in [
+            ("AppData", "AppData\\Roaming"),
+            ("Local AppData", "AppData\\Local"),
+            ("Desktop", "Desktop"),
+            ("Personal", "Documents"),
+            ("My Pictures", "Pictures"),
+            ("My Music", "Music"),
+            ("My Video", "Videos"),
+            ("Start Menu", "AppData\\Roaming\\Microsoft\\Windows\\Start Menu"),
+            ("Programs", "AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs"),
+            ("Startup", "AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup"),
+            ("Recent", "AppData\\Roaming\\Microsoft\\Windows\\Recent"),
+            ("SendTo", "AppData\\Roaming\\Microsoft\\Windows\\SendTo"),
+            ("Templates", "AppData\\Roaming\\Microsoft\\Windows\\Templates"),
+            ("Cache", "AppData\\Local\\Microsoft\\Windows\\INetCache"),
+            ("Cookies", "AppData\\Local\\Microsoft\\Windows\\INetCookies"),
+            ("History", "AppData\\Local\\Microsoft\\Windows\\History"),
+        ] {
+            seed_expand(d, &usf, name, &format!("%USERPROFILE%\\{suffix}"));
+            seed_sz(d, &sf, name, &format!("{profile}\\{suffix}"));
+        }
+        let internet = format!("{root}\\Microsoft\\Windows\\CurrentVersion\\Internet Settings");
+        seed_dw(d, &internet, "ProxyEnable", 0);
+        seed_sz(d, &internet, "ProxyServer", "");
+        let advanced = format!("{shell}\\Advanced");
+        seed_dw(d, &advanced, "EnableLUA", 0);
+        let runner = format!("{root}\\Microsoft\\Windows\\CurrentVersion");
+        seed_key(d, &format!("{runner}\\Run"));
+        seed_key(d, &format!("{runner}\\RunOnce"));
+        seed_key(d, &format!("{runner}\\Uninstall"));
+        seed_key(d, &format!("{shell}\\StartupApproved\\Run"));
+    };
+    match hive {
+        Hive::Machine => {
+            seed_key(d, "SOFTWARE\\Classes");
+            machine(d, "SOFTWARE");
+            machine(d, "SOFTWARE\\Wow6432Node");
+        }
+        Hive::User => {
+            seed_key(d, "Software\\Classes");
+            user(d, "Software");
+            user(d, "Software\\Wow6432Node");
         }
     }
 }
 
 fn save(h: Hive, d: &HiveData) -> Result<(), u32> {
+    // Keys that exist on disk: user-created persistent keys and their
+    // ancestors (including seeded default ancestors), plus any key that
+    // holds a non-volatile value.
+    let mut persistent: alloc::collections::BTreeSet<String> = alloc::collections::BTreeSet::new();
+    for (lower, key) in &d.keys {
+        if lower.is_empty() {
+            continue;
+        }
+        let has_value = key.values.values().any(|v| !v.volatile);
+        if (!key.volatile && !key.seeded) || has_value {
+            let mut path = lower.clone();
+            loop {
+                if !persistent.insert(path.clone()) {
+                    break;
+                }
+                match path.rsplit_once('\\') {
+                    Some((parent, _)) => path = String::from(parent),
+                    None => break,
+                }
+            }
+        }
+    }
     let mut text = String::new();
-    for k in d.keys.values().filter(|k| !k.volatile) {
+    for lower in &persistent {
+        let Some(k) = d.keys.get(lower) else { continue };
         text.push_str(&format!("K\t{}\n", hex(k.name.as_bytes())));
-        for v in k.values.values() {
+        for v in k.values.values().filter(|v| !v.volatile) {
             text.push_str(&format!(
                 "V\t{}\t{}\t{}\t{}\n",
                 hex(k.name.as_bytes()),
@@ -242,6 +420,65 @@ fn root(hkey: u64) -> Option<(Hive, String)> {
         HKEY_CLASSES_ROOT => Some((Hive::Machine, String::from("Software\\Classes"))),
         _ => None,
     }
+}
+
+/// Whether a SAM selects the 32-bit registry view: an explicit
+/// KEY_WOW64_32KEY/KEY_WOW64_64KEY wins, otherwise the process's own view.
+fn view_is_32(sam: u32) -> Result<bool, u32> {
+    let bits = sam & (KEY_WOW64_32KEY | KEY_WOW64_64KEY);
+    if bits == KEY_WOW64_32KEY | KEY_WOW64_64KEY {
+        return Err(ERROR_INVALID_PARAMETER);
+    }
+    if bits == KEY_WOW64_32KEY {
+        Ok(true)
+    } else if bits == KEY_WOW64_64KEY {
+        Ok(false)
+    } else {
+        Ok(crate::wow64::is_active())
+    }
+}
+
+/// An open or predefined key whose children live under Software can have
+/// separate 32- and 64-bit views. HKEY_CLASSES_ROOT's merged view is not
+/// redirected here.
+fn view_redirectable(hkey: u64) -> bool {
+    if hkey >> 32 != 0xffff_ffff {
+        return false;
+    }
+    matches!(hkey & 0xffff_ffff, HKEY_LOCAL_MACHINE | HKEY_CURRENT_USER)
+}
+
+/// Maps Software\... to Software\Wow6432Node\... in the 32-bit view.
+fn redirect_path(path: String, view32: bool) -> String {
+    if !view32 {
+        return path;
+    }
+    let lower = path.to_lowercase();
+    if lower == "software" {
+        return String::from("Software\\Wow6432Node");
+    }
+    let Some(rest) = lower.strip_prefix("software\\") else { return path };
+    if rest == "wow6432node" || rest.starts_with("wow6432node\\") {
+        return path;
+    }
+    // Preserve the caller's case in the subkey; the view component has the
+    // spelling Windows uses.
+    match path.find('\\') {
+        Some(i) => format!("Software\\Wow6432Node\\{}", &path[i + 1..]),
+        None => String::from("Software\\Wow6432Node"),
+    }
+}
+
+/// The full path of sub below hkey, applying the requested registry view
+/// when hkey is a predefined root.
+fn path_with_view(r: &mut Registry, hkey: u64, sub: &str, sam: u32) -> Result<(Hive, String, u32), u32> {
+    let view32 = view_is_32(sam)?;
+    let (hive, base, access) = resolve(r, hkey)?;
+    let mut path = join(&base, sub)?;
+    if view_redirectable(hkey) {
+        path = redirect_path(path, view32);
+    }
+    Ok((hive, path, access))
 }
 
 /// Grants for a requested SAM: generic rights mapped, MAXIMUM_ALLOWED as all.
@@ -368,13 +605,9 @@ pub(crate) extern "win64" fn RegOpenKeyExW(hkey: u64, sub: *const u16, options: 
         return ERROR_INVALID_PARAMETER;
     }
     let mut r = REG.lock().unwrap();
-    let (hive, base, _) = match resolve(&mut r, hkey) {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
     // SAFETY: the caller's string.
-    let path = match join(&base, &unsafe { ws(sub) }) {
-        Ok(p) => p,
+    let (hive, path, _) = match path_with_view(&mut r, hkey, &unsafe { ws(sub) }, sam) {
+        Ok(v) => v,
         Err(e) => return e,
     };
     let (hive, path) = follow(&mut r, hive, path, true);
@@ -406,13 +639,9 @@ pub(crate) extern "win64" fn RegCreateKeyExW(
         return e;
     }
     let mut r = REG.lock().unwrap();
-    let (hive, base, access) = match resolve(&mut r, hkey) {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
     // SAFETY: the caller's string.
-    let path = match join(&base, &unsafe { ws(sub) }) {
-        Ok(p) => p,
+    let (hive, path, access) = match path_with_view(&mut r, hkey, &unsafe { ws(sub) }, sam) {
+        Ok(v) => v,
         Err(e) => return e,
     };
     // A link key is created at its own name; otherwise links on the way are
@@ -431,10 +660,11 @@ pub(crate) extern "win64" fn RegCreateKeyExW(
             prefix = if prefix.is_empty() { String::from(part) } else { format!("{prefix}\\{part}") };
             let lower = prefix.to_lowercase();
             match d.keys.get(&lower) {
-                Some(k) if k.volatile && !volatile => return ERROR_CHILD_MUST_BE_VOLATILE,
+                Some(k) if k.volatile && !volatile && !k.seeded => return ERROR_CHILD_MUST_BE_VOLATILE,
                 Some(_) => {}
                 None => {
-                    d.keys.insert(lower, Key { name: prefix.clone(), volatile, values: BTreeMap::new() });
+                    d.keys
+                        .insert(lower, Key { name: prefix.clone(), volatile, seeded: false, values: BTreeMap::new() });
                 }
             }
         }
@@ -470,25 +700,104 @@ extern "win64" fn RegCloseKey(hkey: u64) -> u32 {
     }
 }
 
-fn get_value(hkey: u64, sub: Option<String>, name: &str, need: u32) -> Result<Value, u32> {
+fn get_value(hkey: u64, sub: Option<String>, name: &str, need: u32, sam: u32) -> Result<Value, u32> {
     let mut r = REG.lock().unwrap();
-    let (hive, base, access) = resolve(&mut r, hkey)?;
+    let (hive, path, access) = path_with_view(&mut r, hkey, sub.as_deref().unwrap_or(""), sam)?;
     if access & need == 0 && sub.is_none() {
         return Err(ERROR_ACCESS_DENIED);
     }
-    let path = join(&base, sub.as_deref().unwrap_or(""))?;
     let key = r.hives[hive as usize].keys.get(&path.to_lowercase()).ok_or(ERROR_FILE_NOT_FOUND)?;
     key.values.get(&name.to_lowercase()).cloned().ok_or(ERROR_FILE_NOT_FOUND)
 }
 
 /// The string values (REG_SZ) of HKLM\`path`, as (name, text) pairs.
-pub(crate) fn machine_strings(path: &str) -> Vec<(String, String)> {
+fn hive_strings(hive: Hive, path: &str) -> Vec<(String, String)> {
     let mut r = REG.lock().unwrap();
-    let d = &mut r.hives[Hive::Machine as usize];
-    load(Hive::Machine, d);
-    d.keys.get(&path.to_lowercase()).map_or_else(Vec::new, |k| {
-        k.values.values().filter(|v| v.kind == 1).map(|v| (v.name.clone(), utf16_string(&v.data))).collect()
+    let idx = hive as usize;
+    load(hive, &mut r.hives[idx]);
+    r.hives[idx].keys.get(&path.to_lowercase()).map_or_else(Vec::new, |k| {
+        k.values
+            .values()
+            .filter(|v| matches!(v.kind, REG_SZ | REG_EXPAND_SZ))
+            .map(|v| (v.name.clone(), utf16_string(&v.data)))
+            .collect()
     })
+}
+
+pub(crate) fn machine_strings(path: &str) -> Vec<(String, String)> {
+    hive_strings(Hive::Machine, path)
+}
+
+pub(crate) fn user_strings(path: &str) -> Vec<(String, String)> {
+    hive_strings(Hive::User, path)
+}
+
+fn hive_subkeys(hive: Hive, path: &str) -> Vec<String> {
+    let mut r = REG.lock().unwrap();
+    let idx = hive as usize;
+    load(hive, &mut r.hives[idx]);
+    let d = &r.hives[idx];
+    children(d, path).iter().map(|k| String::from(last_component(&k.name))).collect()
+}
+
+pub(crate) fn machine_subkeys(path: &str) -> Vec<String> {
+    hive_subkeys(Hive::Machine, path)
+}
+
+pub(crate) fn user_subkeys(path: &str) -> Vec<String> {
+    hive_subkeys(Hive::User, path)
+}
+
+/// Whether HKLM\path or HKCU\path exists.
+pub(crate) fn key_exists(machine: bool, path: &str) -> bool {
+    let hive = if machine { Hive::Machine } else { Hive::User };
+    let mut r = REG.lock().unwrap();
+    let idx = hive as usize;
+    load(hive, &mut r.hives[idx]);
+    r.hives[idx].keys.contains_key(&path.to_lowercase())
+}
+
+/// Native registry enumeration: nth subkey name of an open key.
+pub(crate) fn native_enum_key(hkey: u64, index: u32) -> Result<String, u32> {
+    let mut r = REG.lock().unwrap();
+    let (hive, path, access) = resolve(&mut r, hkey)?;
+    if access & 0x8 == 0 {
+        return Err(ERROR_ACCESS_DENIED);
+    }
+    let kids = children(&r.hives[hive as usize], &path);
+    kids.get(index as usize).map(|k| String::from(last_component(&k.name))).ok_or(ERROR_NO_MORE_ITEMS)
+}
+
+/// Native registry enumeration: nth value name, type and data.
+pub(crate) fn native_enum_value(hkey: u64, index: u32) -> Result<(String, u32, Vec<u8>), u32> {
+    let mut r = REG.lock().unwrap();
+    let (hive, path, access) = resolve(&mut r, hkey)?;
+    if access & KEY_QUERY_VALUE == 0 {
+        return Err(ERROR_ACCESS_DENIED);
+    }
+    let key = r.hives[hive as usize].keys.get(&path.to_lowercase()).ok_or(ERROR_KEY_DELETED)?;
+    key.values.values().nth(index as usize).map(|v| (v.name.clone(), v.kind, v.data.clone())).ok_or(ERROR_NO_MORE_ITEMS)
+}
+
+/// Full physical path and hive of an open key, and whether it is HKLM.
+pub(crate) fn native_key_path(hkey: u64) -> Result<(bool, String), u32> {
+    let mut r = REG.lock().unwrap();
+    let (hive, path, _) = resolve(&mut r, hkey)?;
+    Ok((hive == Hive::Machine, path))
+}
+
+/// Number of direct subkeys and values of an open key.
+pub(crate) fn native_key_counts(hkey: u64) -> Result<(u32, u32), u32> {
+    let mut r = REG.lock().unwrap();
+    let (hive, path, _) = resolve(&mut r, hkey)?;
+    let d = &r.hives[hive as usize];
+    let kids = children(d, &path).len() as u32;
+    let vals = d.keys.get(&path.to_lowercase()).map_or(0, |k| k.values.len() as u32);
+    Ok((kids, vals))
+}
+
+pub(crate) fn flush_key(hkey: u64) -> u32 {
+    RegFlushKey(hkey)
 }
 
 /// Copies `data` out like RegQueryValueEx: size query, ERROR_MORE_DATA.
@@ -523,7 +832,7 @@ pub(crate) extern "win64" fn RegQueryValueExW(
         return ERROR_INVALID_PARAMETER;
     }
     // SAFETY: the caller's string.
-    let v = match get_value(hkey, None, &unsafe { ws(name) }, KEY_QUERY_VALUE) {
+    let v = match get_value(hkey, None, &unsafe { ws(name) }, KEY_QUERY_VALUE, 0) {
         Ok(v) => v,
         Err(e) => return e,
     };
@@ -590,11 +899,24 @@ extern "win64" fn RegGetValueW(
     buf: *mut u8,
     size: *mut u32,
 ) -> u32 {
+    const RRF_SUBKEY_WOW6464KEY: u32 = 0x0001_0000;
+    const RRF_SUBKEY_WOW6432KEY: u32 = 0x0002_0000;
     let types = flags & 0xffff;
-    if types == 0 || (types == RRF_RT_REG_EXPAND_SZ && flags & RRF_NOEXPAND == 0) || (!buf.is_null() && size.is_null())
+    let view_bits = flags & (RRF_SUBKEY_WOW6464KEY | RRF_SUBKEY_WOW6432KEY);
+    if types == 0
+        || (types == RRF_RT_REG_EXPAND_SZ && flags & RRF_NOEXPAND == 0)
+        || (!buf.is_null() && size.is_null())
+        || view_bits == RRF_SUBKEY_WOW6464KEY | RRF_SUBKEY_WOW6432KEY
     {
         return ERROR_INVALID_PARAMETER;
     }
+    let sam = if view_bits == RRF_SUBKEY_WOW6432KEY {
+        KEY_WOW64_32KEY
+    } else if view_bits == RRF_SUBKEY_WOW6464KEY {
+        KEY_WOW64_64KEY
+    } else {
+        0
+    };
     let zero = |r: u32| {
         if r != ERROR_SUCCESS
             && r != ERROR_MORE_DATA
@@ -609,7 +931,7 @@ extern "win64" fn RegGetValueW(
     };
     // SAFETY: the caller's strings.
     let (sub, name) = unsafe { (path::wide_to_string(sub).filter(|s| !s.is_empty()), ws(name)) };
-    let v = match get_value(hkey, sub, &name, KEY_QUERY_VALUE) {
+    let v = match get_value(hkey, sub, &name, KEY_QUERY_VALUE, sam) {
         Ok(v) => v,
         Err(e) => return zero(e),
     };
@@ -678,7 +1000,12 @@ pub(crate) extern "win64" fn RegSetValueExW(
     }
     let d = &mut r.hives[hive as usize];
     let key = d.keys.get_mut(&path.to_lowercase()).expect("resolved key exists");
-    let old = key.values.insert(name.to_lowercase(), Value { name: name.clone(), kind, data: bytes });
+    if key.seeded {
+        // A seeded key becomes a real persistent key once written to.
+        key.seeded = false;
+        key.volatile = false;
+    }
+    let old = key.values.insert(name.to_lowercase(), Value { name: name.clone(), kind, data: bytes, volatile: false });
     if key.volatile {
         changed(&mut r, hive, &path, REG_NOTIFY_CHANGE_LAST_SET);
         return ERROR_SUCCESS;
@@ -729,31 +1056,21 @@ pub(crate) extern "win64" fn RegDeleteValueW(hkey: u64, name: *const u16) -> u32
     }
 }
 
-/// Deletes a key without subkeys, as Windows does.
-/// RegDeleteKeyExW: the 32- and 64-bit registry views are one here, so
-/// the view in `sam` changes nothing.
-extern "win64" fn RegDeleteKeyExW(hkey: u64, sub: *const u16, _sam: u32, reserved: u32) -> u32 {
+/// RegDeleteKeyExW: deletes a key in the requested registry view.
+extern "win64" fn RegDeleteKeyExW(hkey: u64, sub: *const u16, sam: u32, reserved: u32) -> u32 {
     if reserved != 0 {
         return ERROR_INVALID_PARAMETER;
     }
-    RegDeleteKeyW(hkey, sub)
+    delete_key_view(hkey, sub, sam)
 }
 
+/// Deletes a key without subkeys, as Windows does.
 extern "win64" fn RegDeleteKeyW(hkey: u64, sub: *const u16) -> u32 {
+    delete_key_view(hkey, sub, 0)
+}
+
+fn delete_physical(hive: Hive, path: &str) -> u32 {
     let mut r = REG.lock().unwrap();
-    let (hive, base, _) = match resolve(&mut r, hkey) {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
-    // SAFETY: the caller's string.
-    let sub = unsafe { ws(sub) };
-    if sub.is_empty() {
-        return ERROR_INVALID_PARAMETER;
-    }
-    let path = match join(&base, &sub) {
-        Ok(p) => p,
-        Err(e) => return e,
-    };
     let lower = path.to_lowercase();
     let d = &mut r.hives[hive as usize];
     if !d.keys.contains_key(&lower) {
@@ -765,12 +1082,12 @@ extern "win64" fn RegDeleteKeyW(hkey: u64, sub: *const u16) -> u32 {
     }
     let old = d.keys.remove(&lower).expect("checked");
     if old.volatile {
-        changed(&mut r, hive, &path, REG_NOTIFY_CHANGE_NAME);
+        changed(&mut r, hive, path, REG_NOTIFY_CHANGE_NAME);
         return ERROR_SUCCESS;
     }
     match save(hive, d) {
         Ok(()) => {
-            changed(&mut r, hive, &path, REG_NOTIFY_CHANGE_NAME);
+            changed(&mut r, hive, path, REG_NOTIFY_CHANGE_NAME);
             ERROR_SUCCESS
         }
         Err(e) => {
@@ -778,6 +1095,21 @@ extern "win64" fn RegDeleteKeyW(hkey: u64, sub: *const u16) -> u32 {
             e
         }
     }
+}
+
+fn delete_key_view(hkey: u64, sub: *const u16, sam: u32) -> u32 {
+    let mut r = REG.lock().unwrap();
+    // SAFETY: the caller's string.
+    let sub = unsafe { ws(sub) };
+    if sub.is_empty() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let (hive, path, _) = match path_with_view(&mut r, hkey, &sub, sam) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    drop(r);
+    delete_physical(hive, &path)
 }
 
 /// NtClose of a key handle: true if `h` was an open key.
@@ -801,10 +1133,7 @@ pub(crate) fn delete_key(h: u64) -> u32 {
     if path.is_empty() {
         return ERROR_ACCESS_DENIED;
     }
-    let top = 0xFFFF_FFFF_0000_0000
-        | if hive as usize == Hive::Machine as usize { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER };
-    let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
-    RegDeleteKeyW(top, wide.as_ptr())
+    delete_physical(hive, &path)
 }
 
 const ERROR_NOACCESS: u32 = 998;
@@ -834,6 +1163,7 @@ fn name_out(s: &str, buf: *mut u16, len: *mut u32) -> u32 {
     // SAFETY: the caller's in/out length and buffer of that many units.
     unsafe {
         if (*len as usize) <= units.len() {
+            *len = units.len() as u32 + 1;
             return ERROR_MORE_DATA;
         }
         core::ptr::copy_nonoverlapping(units.as_ptr(), buf, units.len());
@@ -996,14 +1326,10 @@ extern "win64" fn RegQueryInfoKeyW(
 /// values of the key itself (which stays).
 pub(crate) extern "win64" fn RegDeleteTreeW(hkey: u64, sub: *const u16) -> u32 {
     let mut r = REG.lock().unwrap();
-    let (hive, base, access) = match resolve(&mut r, hkey) {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
     // SAFETY: the caller's string.
     let sub = unsafe { ws(sub) };
-    let path = match join(&base, &sub) {
-        Ok(p) => p,
+    let (hive, path, access) = match path_with_view(&mut r, hkey, &sub, 0) {
+        Ok(v) => v,
         Err(e) => return e,
     };
     let lower = path.to_lowercase();
@@ -1085,17 +1411,13 @@ extern "win64" fn RegSetKeyValueW(
 /// Renames `sub` (or the key itself) and all its descendants.
 extern "win64" fn RegRenameKey(hkey: u64, sub: *const u16, new_name: *const u16) -> u32 {
     let mut r = REG.lock().unwrap();
-    let (hive, base, _) = match resolve(&mut r, hkey) {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
     // SAFETY: the caller's strings.
     let (sub, new) = unsafe { (ws(sub), ws(new_name)) };
     if new.is_empty() || new.contains('\\') {
         return ERROR_INVALID_PARAMETER;
     }
-    let old_path = match join(&base, &sub) {
-        Ok(p) => p,
+    let (hive, old_path, _) = match path_with_view(&mut r, hkey, &sub, 0) {
+        Ok(v) => v,
         Err(e) => return e,
     };
     if old_path.is_empty() {
@@ -1250,8 +1572,380 @@ extern "win64" fn RegDisablePredefinedCacheEx() -> u32 {
     ERROR_SUCCESS
 }
 
+pub(crate) extern "win64" fn RegFlushKey(hkey: u64) -> u32 {
+    let mut r = REG.lock().unwrap();
+    let (hive, path, _) = match resolve(&mut r, hkey) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let lower = path.to_lowercase();
+    let Some(key) = r.hives[hive as usize].keys.get(&lower) else { return ERROR_KEY_DELETED };
+    if key.volatile {
+        return ERROR_SUCCESS;
+    }
+    match save(hive, &r.hives[hive as usize]) {
+        Ok(()) => ERROR_SUCCESS,
+        Err(e) => e,
+    }
+}
+
+/// RegCopyTreeW: copies the values and subkeys of a source key to an open
+/// destination key. Synthetic seed values are not copied.
+pub(crate) extern "win64" fn RegCopyTreeW(hsrc: u64, sub: *const u16, hdst: u64) -> u32 {
+    let mut r = REG.lock().unwrap();
+    // SAFETY: the caller's string.
+    let (sh, sp, _) = match path_with_view(&mut r, hsrc, &unsafe { ws(sub) }, 0) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let (dh, dp, _) = match resolve(&mut r, hdst) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let src_lower = sp.to_lowercase();
+    if !r.hives[sh as usize].keys.contains_key(&src_lower) {
+        return ERROR_FILE_NOT_FOUND;
+    }
+    if src_lower.is_empty() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let dst_lower = dp.to_lowercase();
+    if sh == dh && !dst_lower.is_empty() && (dst_lower == src_lower || dst_lower.starts_with(&format!("{src_lower}\\")))
+    {
+        return ERROR_ACCESS_DENIED;
+    }
+    let prefix = format!("{src_lower}\\");
+    let copied: Vec<(String, bool, Vec<(String, u32, Vec<u8>)>)> = r.hives[sh as usize]
+        .keys
+        .iter()
+        .filter(|(k, _)| *k == &src_lower || k.starts_with(&prefix))
+        .map(|(_k, key)| {
+            let components = sp.split('\\').count();
+            let tail_parts: Vec<&str> = key.name.split('\\').skip(components).collect();
+            let tail_owned = if tail_parts.is_empty() { String::new() } else { format!("\\{}", tail_parts.join("\\")) };
+            let tail = tail_owned.as_str();
+            let dest_name =
+                if dp.is_empty() { String::from(tail.trim_start_matches('\\')) } else { format!("{dp}{tail}") };
+            let values =
+                key.values.values().filter(|v| !v.volatile).map(|v| (v.name.clone(), v.kind, v.data.clone())).collect();
+            (dest_name, key.volatile, values)
+        })
+        .collect();
+    let before = r.hives[dh as usize].keys.clone();
+    let mut any = false;
+    for (dest_name, src_volatile, values) in copied {
+        if dest_name.is_empty() {
+            if let Some(dest) = r.hives[dh as usize].keys.get_mut("") {
+                for (name, kind, data) in values {
+                    dest.values.insert(name.to_lowercase(), Value { name, kind, data, volatile: false });
+                    any = true;
+                }
+            }
+            continue;
+        }
+        let dest_lower = dest_name.to_lowercase();
+        if !r.hives[dh as usize].keys.contains_key(&dest_lower) {
+            // Create missing ancestors, preserving source spelling.
+            let mut path = String::new();
+            for part in dest_name.split('\\').filter(|p| !p.is_empty()) {
+                path = if path.is_empty() { String::from(part) } else { format!("{path}\\{part}") };
+                let lower = path.to_lowercase();
+                let parent_volatile = if let Some((parent, _)) = lower.rsplit_once('\\') {
+                    r.hives[dh as usize].keys.get(parent).is_some_and(|k| k.volatile)
+                } else {
+                    false
+                };
+                let volatile = src_volatile || parent_volatile;
+                r.hives[dh as usize].keys.entry(lower).or_insert_with(|| Key {
+                    name: path.clone(),
+                    volatile,
+                    seeded: false,
+                    values: BTreeMap::new(),
+                });
+            }
+        }
+        if let Some(dest) = r.hives[dh as usize].keys.get_mut(&dest_lower) {
+            for (name, kind, data) in values {
+                dest.values.insert(name.to_lowercase(), Value { name, kind, data, volatile: false });
+            }
+            any = true;
+        }
+    }
+    if any {
+        if let Err(e) = save(dh, &r.hives[dh as usize]) {
+            r.hives[dh as usize].keys = before;
+            return e;
+        }
+    }
+    if any {
+        changed(&mut r, dh, &dp, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET);
+    }
+    ERROR_SUCCESS
+}
+
+extern "win64" fn RegOpenCurrentUser(sam: u32, out: *mut u64) -> u32 {
+    if out.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    if let Err(e) = view_is_32(sam) {
+        return e;
+    }
+    // SAFETY: the caller's out pointer.
+    unsafe { *out = 0xFFFF_FFFF_0000_0000 | HKEY_CURRENT_USER };
+    ERROR_SUCCESS
+}
+
+/// Scoped registry reflection does not exist here: every key is shared, so
+/// disabling or enabling reflection succeeds and query reports enabled.
+extern "win64" fn RegDisableReflectionKey(hkey: u64) -> u32 {
+    let mut r = REG.lock().unwrap();
+    match resolve(&mut r, hkey) {
+        Ok(_) => ERROR_SUCCESS,
+        Err(e) => e,
+    }
+}
+
+extern "win64" fn RegEnableReflectionKey(hkey: u64) -> u32 {
+    RegDisableReflectionKey(hkey)
+}
+
+extern "win64" fn RegQueryReflectionKey(hkey: u64, disabled: *mut i32) -> u32 {
+    if disabled.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let mut r = REG.lock().unwrap();
+    if let Err(e) = resolve(&mut r, hkey) {
+        return e;
+    }
+    // SAFETY: the caller's out pointer.
+    unsafe { *disabled = 0 };
+    ERROR_SUCCESS
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn RegOpenKeyTransactedW(
+    hkey: u64,
+    sub: *const u16,
+    options: u32,
+    sam: u32,
+    out: *mut u64,
+    transaction: u64,
+    extended: u64,
+) -> u32 {
+    if extended != 0 {
+        return ERROR_INVALID_PARAMETER;
+    }
+    if let Err(e) = crate::ktm::active(transaction) {
+        return e;
+    }
+    RegOpenKeyExW(hkey, sub, options, sam, out)
+}
+
+extern "win64" fn RegDeleteKeyTransactedW(
+    hkey: u64,
+    sub: *const u16,
+    sam: u32,
+    reserved: u32,
+    transaction: u64,
+    extended: u64,
+) -> u32 {
+    if reserved != 0 || extended != 0 {
+        return ERROR_INVALID_PARAMETER;
+    }
+    if let Err(e) = crate::ktm::active(transaction) {
+        return e;
+    }
+    RegDeleteKeyExW(hkey, sub, sam, 0)
+}
+
+const REG_SZ_A: u32 = 1;
+const REG_EXPAND_SZ_A: u32 = 2;
+const REG_MULTI_SZ_A: u32 = 7;
+
+fn aw(p: *const u8) -> Option<Vec<u16>> {
+    // SAFETY: NULL or a NUL-terminated ANSI string.
+    unsafe { path::ansi_to_string(p) }.map(|s| s.encode_utf16().chain(core::iter::once(0)).collect())
+}
+
+extern "win64" fn RegDeleteKeyA(hkey: u64, sub: *const u8) -> u32 {
+    match aw(sub) {
+        Some(w) => delete_key_view(hkey, w.as_ptr(), 0),
+        None => fail_error(ERROR_INVALID_PARAMETER),
+    }
+}
+
+extern "win64" fn RegDeleteKeyExA(hkey: u64, sub: *const u8, sam: u32, reserved: u32) -> u32 {
+    if reserved != 0 {
+        return ERROR_INVALID_PARAMETER;
+    }
+    match aw(sub) {
+        Some(w) => delete_key_view(hkey, w.as_ptr(), sam),
+        None => ERROR_INVALID_PARAMETER,
+    }
+}
+
+fn fail_error(e: u32) -> u32 {
+    e
+}
+
+extern "win64" fn RegDeleteKeyValueA(hkey: u64, sub: *const u8, name: *const u8) -> u32 {
+    let (Some(s), Some(n)) = (aw(sub), aw(name)) else { return ERROR_INVALID_PARAMETER };
+    RegDeleteKeyValueW(hkey, s.as_ptr(), n.as_ptr())
+}
+
+extern "win64" fn RegSetKeyValueA(
+    hkey: u64,
+    sub: *const u8,
+    name: *const u8,
+    kind: u32,
+    data: *const u8,
+    size: u32,
+) -> u32 {
+    let (Some(s), Some(n)) = (aw(sub), aw(name)) else { return ERROR_INVALID_PARAMETER };
+    if matches!(kind, REG_SZ_A | REG_EXPAND_SZ_A | REG_MULTI_SZ_A) && !data.is_null() {
+        // SAFETY: the caller's size bytes.
+        let bytes = unsafe { core::slice::from_raw_parts(data, size as usize) };
+        let units: Vec<u16> = String::from_utf8_lossy(bytes).encode_utf16().collect();
+        return RegSetKeyValueW(
+            hkey,
+            s.as_ptr(),
+            n.as_ptr(),
+            kind,
+            units.as_ptr() as *const u8,
+            units.len() as u32 * 2,
+        );
+    }
+    RegSetKeyValueW(hkey, s.as_ptr(), n.as_ptr(), kind, data, size)
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn RegQueryInfoKeyA(
+    hkey: u64,
+    class: *mut u8,
+    class_len: *mut u32,
+    reserved: *const u32,
+    subkeys: *mut u32,
+    max_subkey: *mut u32,
+    max_class: *mut u32,
+    values: *mut u32,
+    max_value_name: *mut u32,
+    max_value: *mut u32,
+    security: *mut u32,
+    written: *mut u64,
+) -> u32 {
+    let e = RegQueryInfoKeyW(
+        hkey,
+        core::ptr::null_mut(),
+        class_len,
+        reserved,
+        subkeys,
+        max_subkey,
+        max_class,
+        values,
+        max_value_name,
+        max_value,
+        security,
+        written,
+    );
+    if e == ERROR_SUCCESS && !class.is_null() && !class_len.is_null() {
+        // SAFETY: the caller's class buffer of class_len bytes.
+        unsafe {
+            if *class_len > 0 {
+                *class = 0;
+            }
+        }
+    }
+    e
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn RegGetValueA(
+    hkey: u64,
+    sub: *const u8,
+    name: *const u8,
+    flags: u32,
+    kind: *mut u32,
+    buf: *mut u8,
+    size: *mut u32,
+) -> u32 {
+    let (s, n) = match (aw(sub), aw(name)) {
+        (Some(s), Some(n)) => (s, n),
+        _ => return ERROR_INVALID_PARAMETER,
+    };
+    let (sp, np) = (if sub.is_null() { core::ptr::null() } else { s.as_ptr() }, n.as_ptr());
+    let mut k = 0u32;
+    let mut need = 0u32;
+    let e = RegGetValueW(hkey, sp, np, flags, &mut k, core::ptr::null_mut(), &mut need);
+    if e != ERROR_SUCCESS && e != ERROR_MORE_DATA {
+        return e;
+    }
+    let mut data = alloc::vec![0u8; need as usize];
+    let mut got = need;
+    let e = RegGetValueW(
+        hkey,
+        sp,
+        np,
+        flags,
+        &mut k,
+        if need == 0 { core::ptr::null_mut() } else { data.as_mut_ptr() },
+        &mut got,
+    );
+    if e != ERROR_SUCCESS {
+        return e;
+    }
+    data.truncate(got as usize);
+    if matches!(k, REG_SZ_A | REG_EXPAND_SZ_A | REG_MULTI_SZ_A) {
+        let units: Vec<u16> = data.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let text = String::from_utf16_lossy(&units);
+        data = if k == REG_MULTI_SZ_A {
+            let mut out: Vec<u8> = text
+                .split('\0')
+                .filter(|x| !x.is_empty())
+                .flat_map(|part| part.bytes().chain(core::iter::once(0)))
+                .collect();
+            out.push(0);
+            out
+        } else {
+            text.trim_end_matches('\0').bytes().chain(core::iter::once(0)).collect()
+        };
+    }
+    if !kind.is_null() {
+        // SAFETY: the caller's out pointer.
+        unsafe { *kind = k };
+    }
+    if size.is_null() {
+        return if buf.is_null() { ERROR_SUCCESS } else { ERROR_INVALID_PARAMETER };
+    }
+    // SAFETY: the caller's size and buffer of that size.
+    unsafe {
+        let cap = *size as usize;
+        *size = data.len() as u32;
+        if buf.is_null() {
+            return ERROR_SUCCESS;
+        }
+        if cap < data.len() {
+            if flags & RRF_ZEROONFAILURE != 0 {
+                core::ptr::write_bytes(buf, 0, cap);
+            }
+            return ERROR_MORE_DATA;
+        }
+        core::ptr::copy_nonoverlapping(data.as_ptr(), buf, data.len());
+    }
+    ERROR_SUCCESS
+}
+
+extern "win64" fn RegOpenKeyW(hkey: u64, sub: *const u16, out: *mut u64) -> u32 {
+    RegOpenKeyExW(hkey, sub, 0, 0x000f_003f, out)
+}
+
+extern "win64" fn RegCreateKeyW(hkey: u64, sub: *const u16, out: *mut u64) -> u32 {
+    RegCreateKeyExW(hkey, sub, 0, core::ptr::null(), 0, 0x000f_003f, 0, out, core::ptr::null_mut())
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
+        RegOpenKeyW,
+        RegCreateKeyW,
         RegOpenKeyExW,
         RegCreateKeyExW,
         RegCloseKey,
@@ -1273,5 +1967,33 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         RegRenameKey,
         RegCreateKeyTransactedW,
         RegNotifyChangeKeyValue,
+        RegFlushKey,
+        RegCopyTreeW,
+        RegOpenCurrentUser,
+        RegDisableReflectionKey,
+        RegEnableReflectionKey,
+        RegQueryReflectionKey,
+        RegOpenKeyTransactedW,
+        RegDeleteKeyTransactedW,
+        RegDeleteKeyA,
+        RegDeleteKeyExA,
+        RegDeleteKeyValueA,
+        RegSetKeyValueA,
+        RegQueryInfoKeyA,
+        RegGetValueA,
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wow64_path_redirect() {
+        assert_eq!(redirect_path(String::from("Software\\Foo"), true), "Software\\Wow6432Node\\Foo");
+        assert_eq!(redirect_path(String::from("SOFTWARE"), true), "Software\\Wow6432Node");
+        assert_eq!(redirect_path(String::from("Software\\Foo"), false), "Software\\Foo");
+        assert_eq!(redirect_path(String::from("Software\\Wow6432Node\\Foo"), true), "Software\\Wow6432Node\\Foo");
+        assert_eq!(redirect_path(String::from("System\\Foo"), true), "System\\Foo");
+    }
 }
