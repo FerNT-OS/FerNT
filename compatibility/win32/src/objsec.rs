@@ -310,6 +310,7 @@ fn target(h: u64) -> Result<Target, u32> {
         Object::WindowStation(a) => (WINSTA, true, weak(a)),
         Object::Desktop(a) => (DESKTOP, true, weak(a)),
         Object::File(_)
+        | Object::DriverDevice(_)
         | Object::Console(_)
         | Object::Null
         | Object::Pipe(_)

@@ -91,20 +91,21 @@ struct Place {
 fn volume_places() -> Vec<Place> {
     let Ok(mounts) = system::mounts() else { return Vec::new() };
     let media = fernt_abi::media::parse(&fs::read_to_string(fernt_abi::media::STATUS_PATH).unwrap_or_default());
-    let mut next_letter = b'E';
+    let mut next_letter = b'D';
     let mut out = Vec::new();
     for m in mounts.iter() {
         let path = system::field_str(&m.path);
         let fstype = system::field_str(&m.fstype);
-        // Virtual tmpfs mounts (/Temp, /ProgramData/FerNT/Run) are internal
-        // system paths, not drives: keep This PC looking like Windows.
-        if path == "/" || fstype == "tmpfs" || path.starts_with("/ProgramData/FerNT/Run") {
+        // Like Windows: the EFI system partition (/Boot), devfs (/Device) and
+        // tmpfs system mounts are not drive letters. Only real data volumes
+        // mounted for the user (/media, /mnt) appear under This PC.
+        let real_fs = matches!(fstype, "ntfs" | "fat32" | "exfat" | "ext4");
+        let user_volume = path.starts_with("/media/") || path.starts_with("/mnt/");
+        if path == "/" || !real_fs || !user_volume {
             continue;
         }
         let volume = media.iter().flat_map(|d| d.volumes.iter()).find(|v| v.mount.as_deref() == Some(&path[..]));
-        let label = if path == "/Boot" {
-            String::from("BOOT (D:)")
-        } else if let Some(v) = volume {
+        let label = if let Some(v) = volume {
             let name = v.name();
             let name = if name.is_empty() { "Local Disk" } else { name };
             let l = format!("{name} ({}:)", next_letter as char);

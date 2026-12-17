@@ -865,6 +865,17 @@ pub fn create_file(name: &str, access: u32, share: u32, disposition: u32, flags:
         Some(path::Special::ConsoleIn) => return Ok((objects::insert(Object::Console(Console::In)), true)),
         None => {}
     }
+    if crate::sysdrv::is_device_path(name) {
+        if disposition != OPEN_EXISTING || flags & FILE_FLAG_DELETE_ON_CLOSE != 0 {
+            return Err(ERROR_INVALID_PARAMETER);
+        }
+        if access & objects::DELETE != 0 {
+            return Err(ERROR_ACCESS_DENIED);
+        }
+        let service = crate::sysdrv::device_driver(name).map_err(|e| e.win32())?;
+        let dev = objects::DriverDeviceObj { service, access };
+        return Ok((objects::insert(Object::DriverDevice(Arc::new(dev))), true));
+    }
     if !(CREATE_NEW..=TRUNCATE_EXISTING).contains(&disposition) {
         return Err(ERROR_INVALID_PARAMETER);
     }
@@ -1019,7 +1030,10 @@ extern "win64" fn CreateFileA(
             objects::set_inheritable(h, true);
         }
         if let Some(attrs) = template_attrs {
-            if attrs != 0 && teb::last_error() != ERROR_ALREADY_EXISTS {
+            if attrs != 0
+                && teb::last_error() != ERROR_ALREADY_EXISTS
+                && matches!(objects::get(h), Some(Object::File(_)))
+            {
                 if let Err(e) = crate::files::set_handle_attributes(h, attrs) {
                     objects::close(h);
                     return fail(e, INVALID_HANDLE_VALUE);
@@ -1062,7 +1076,10 @@ extern "win64" fn CreateFileW(
             objects::set_inheritable(h, true);
         }
         if let Some(attrs) = template_attrs {
-            if attrs != 0 && teb::last_error() != ERROR_ALREADY_EXISTS {
+            if attrs != 0
+                && teb::last_error() != ERROR_ALREADY_EXISTS
+                && matches!(objects::get(h), Some(Object::File(_)))
+            {
                 if let Err(e) = crate::files::set_handle_attributes(h, attrs) {
                     objects::close(h);
                     return fail(e, INVALID_HANDLE_VALUE);
@@ -1209,6 +1226,13 @@ pub fn read_handle(h: u64, buf: *mut u8, n: u32, offset: Option<u64>) -> Result<
             }
             r
         }
+        Some(Object::DriverDevice(d)) => {
+            if objects::rights(d.access).0 {
+                Err(ERROR_INVALID_FUNCTION)
+            } else {
+                Err(ERROR_ACCESS_DENIED)
+            }
+        }
         _ => Err(ERROR_INVALID_HANDLE),
     }
 }
@@ -1315,6 +1339,13 @@ pub fn write_handle(h: u64, buf: *const u8, n: u32, offset: Option<u64>) -> Resu
                 trace_io('W', &f.path, at, n, &r, buf);
             }
             r
+        }
+        Some(Object::DriverDevice(d)) => {
+            if objects::rights(d.access).1 {
+                Err(ERROR_INVALID_FUNCTION)
+            } else {
+                Err(ERROR_ACCESS_DENIED)
+            }
         }
         _ => Err(ERROR_INVALID_HANDLE),
     }
@@ -1588,23 +1619,128 @@ extern "win64" fn CancelSynchronousIo(h: u64) -> Bool {
     fail(ERROR_NOT_SUPPORTED, FALSE)
 }
 
-/// No device or file system control codes are implemented for FerNT's
-/// files; Windows reports such codes as ERROR_INVALID_FUNCTION.
+/// Checks that `[addr, addr + len)` is committed, accessible caller memory
+/// (writable when `write` is set) before a driver I/O copies through it.
+fn user_range_committed(addr: u64, len: usize, write: bool) -> bool {
+    if len == 0 {
+        return true;
+    }
+    if addr == 0 {
+        return false;
+    }
+    let Some(end) = addr.checked_add(len as u64) else { return false };
+    let mut at = addr;
+    while at < end {
+        let Some(info) = mem::virtual_query(at) else { return false };
+        if info.state != mem::MEM_COMMIT || info.protect & (mem::PAGE_NOACCESS | mem::PAGE_GUARD) != 0 {
+            return false;
+        }
+        if write {
+            let prot = info.protect & !mem::PAGE_GUARD;
+            if !matches!(
+                prot,
+                mem::PAGE_READWRITE | mem::PAGE_WRITECOPY | mem::PAGE_EXECUTE_READWRITE | mem::PAGE_EXECUTE_WRITECOPY
+            ) {
+                return false;
+            }
+        }
+        let Some(next) = info.base.checked_add(info.size).filter(|&n| n > at) else { return false };
+        at = next.min(end);
+    }
+    true
+}
+
+fn device_ioctl_error(status: u32) -> u32 {
+    match status {
+        0xC000_0010 => ERROR_INVALID_FUNCTION,    // STATUS_INVALID_DEVICE_REQUEST
+        0xC000_0023 => ERROR_INSUFFICIENT_BUFFER, // STATUS_BUFFER_TOO_SMALL
+        0x8000_0005 => ERROR_MORE_DATA,           // STATUS_BUFFER_OVERFLOW
+        _ => status_to_win32(status),
+    }
+}
+
+/// DeviceIoControl for driver-device handles: input/output/returned pointers
+/// are validated, the call runs as one synchronous METHOD_BUFFERED
+/// IRP_MJ_DEVICE_CONTROL through the driver host, and NTSTATUS values map to
+/// Win32 errors. Other FerNT files report ERROR_INVALID_FUNCTION.
 #[allow(clippy::too_many_arguments)]
 extern "win64" fn DeviceIoControl(
     h: u64,
-    _code: u32,
-    _i: u64,
-    _il: u32,
-    _o: u64,
-    _ol: u32,
-    _ret: *mut u32,
-    _ov: u64,
+    code: u32,
+    input: u64,
+    input_len: u32,
+    output: u64,
+    output_len: u32,
+    returned: *mut u32,
+    ov: u64,
 ) -> Bool {
-    if objects::get(h).is_none() {
-        return fail(ERROR_INVALID_HANDLE, FALSE);
+    let Some(Object::DriverDevice(dev)) = objects::get(h) else {
+        return fail(if objects::get(h).is_none() { ERROR_INVALID_HANDLE } else { ERROR_INVALID_FUNCTION }, FALSE);
+    };
+    const MAX_IOCTL_BYTES: usize = 64 << 20;
+    if input_len as usize > MAX_IOCTL_BYTES || output_len as usize > MAX_IOCTL_BYTES {
+        return fail(ERROR_NOT_ENOUGH_MEMORY, FALSE);
     }
-    fail(ERROR_INVALID_FUNCTION, FALSE)
+    if input_len != 0 && !user_range_committed(input, input_len as usize, false) {
+        return fail(ERROR_NOACCESS, FALSE);
+    }
+    if output_len != 0 && !user_range_committed(output, output_len as usize, true) {
+        return fail(ERROR_NOACCESS, FALSE);
+    }
+    if !returned.is_null() && !user_range_committed(returned as u64, 4, true) {
+        return fail(ERROR_NOACCESS, FALSE);
+    }
+    if ov != 0 {
+        let ov_size = if crate::wow64::is_active() { 20 } else { 32 };
+        if !user_range_committed(ov, ov_size, true) {
+            return fail(ERROR_NOACCESS, FALSE);
+        }
+    }
+    let mut input_buf = Vec::new();
+    if input_len != 0 {
+        input_buf.resize(input_len as usize, 0);
+        // SAFETY: the input range was checked as committed caller memory.
+        unsafe { core::ptr::copy_nonoverlapping(input as *const u8, input_buf.as_mut_ptr(), input_len as usize) };
+    }
+    let result = match crate::sysdrv::driver_ioctl(&dev.service, code, &input_buf, output_len as usize) {
+        Ok(r) => r,
+        Err(e) => {
+            if !returned.is_null() {
+                // SAFETY: validated writable above.
+                unsafe { *returned = 0 };
+            }
+            return fail(e.win32(), FALSE);
+        }
+    };
+    if result.status == STATUS_PENDING as u32 {
+        if !returned.is_null() {
+            // SAFETY: validated writable above.
+            unsafe { *returned = 0 };
+        }
+        return fail(ERROR_IO_PENDING, FALSE);
+    }
+    if (result.status as i32) < 0 {
+        if !returned.is_null() {
+            // SAFETY: validated writable above.
+            unsafe { *returned = 0 };
+        }
+        return fail(device_ioctl_error(result.status), FALSE);
+    }
+    let out_len = result.output.len().min(output_len as usize);
+    if out_len != 0 {
+        // SAFETY: the output range was checked as committed writable memory
+        // and result.output holds out_len <= output_len bytes.
+        unsafe { core::ptr::copy_nonoverlapping(result.output.as_ptr(), output as *mut u8, out_len) };
+    }
+    let bytes = out_len as u32;
+    if !returned.is_null() {
+        // SAFETY: validated writable above.
+        unsafe { *returned = bytes };
+    }
+    if ov != 0 {
+        complete_overlapped(ov as *const u8, bytes);
+    }
+    TRUE
 }
 
 /// Cancels the handle's pending operations (pipes, directory watches,
@@ -1778,6 +1914,7 @@ extern "win64" fn GetFileType(h: u64) -> u32 {
         Some(Object::File(f)) if f.key.0 == objects::PIPE_DEV => FILE_TYPE_PIPE,
         Some(Object::Pipe(_)) => FILE_TYPE_PIPE,
         Some(Object::File(_)) => FILE_TYPE_DISK,
+        Some(Object::DriverDevice(_)) => FILE_TYPE_CHAR,
         Some(Object::Console(c)) => {
             let fd = match c {
                 Console::In => 0,

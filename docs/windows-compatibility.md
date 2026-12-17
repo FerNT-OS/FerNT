@@ -109,6 +109,31 @@ APIs, hardware, interrupts, DMA, kernel threads or asynchronous I/O is
 rejected or fails honestly; this is a foundation, not full Windows kernel
 driver compatibility.
 
+User-mode access uses the same in-memory namespace. `IoCreateDevice` records
+named devices and `IoCreateSymbolicLink` normalizes `\DosDevices\Name`,
+`\??\Name`, `\\.\Name` and `\Device\Name` forms. `CreateFileW`/`CreateFileA`
+opens a loaded driver's device through `\\.\Link` or
+`\\?\GLOBALROOT\Device\Name` with `OPEN_EXISTING` (other dispositions fail
+with `ERROR_INVALID_PARAMETER`, `DELETE` access with `ERROR_ACCESS_DENIED`).
+A missing device reports `ERROR_FILE_NOT_FOUND`; a loaded but unstarted
+driver reports `ERROR_SERVICE_NOT_ACTIVE`. `DeviceIoControl` sends one
+synchronous `METHOD_BUFFERED` `IRP_MJ_DEVICE_CONTROL` to the driver's first
+device, validates committed caller input/output/returned/overlapped ranges,
+copies input and output bytes, sets `lpBytesReturned`, completes a supplied
+`OVERLAPPED` synchronously and maps driver NTSTATUS failures to Win32 errors.
+`ReadFile`/`WriteFile` on driver handles fail with `ERROR_INVALID_FUNCTION`
+(`ERROR_ACCESS_DENIED` without the matching access), `GetFileType` reports
+`FILE_TYPE_CHAR`, waits treat the handle as ready and `CloseHandle` releases
+it. There is no `IRP_MJ_READ`/`IRP_MJ_WRITE` dispatch, asynchronous completion
+queue, device open/close dispatch, buffered/direct/neither I/O method
+selection or cross-driver dispatch beyond the first device.
+`QueryServiceConfigW` and `QueryServiceConfigA` return the registry-backed
+`QUERY_SERVICE_CONFIG`
+layout (64 bytes fixed on x64, 36 on 32-bit) with
+`ERROR_INSUFFICIENT_BUFFER` and the required size; `QueryServiceConfig2W`/
+`QueryServiceConfig2A` and service descriptions are not implemented.
+`EnumServicesStatusExW`/`EnumServicesStatusExA` enumerate the service list.
+
 ## Software GDI surfaces
 
 `user32/gdi.rs` supplies display/information DCs and memory DCs. Selected

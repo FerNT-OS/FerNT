@@ -490,9 +490,18 @@ impl Drop for SectionObj {
     }
 }
 
+/// A handle to a device exported by a loaded kernel driver service.
+pub struct DriverDeviceObj {
+    /// Service name of the driver that created the device.
+    pub service: String,
+    /// Granted access mask from CreateFile.
+    pub access: u32,
+}
+
 #[derive(Clone)]
 pub enum Object {
     File(Arc<FileObj>),
+    DriverDevice(Arc<DriverDeviceObj>),
     Console(Console),
     Null,
     Thread(Arc<ThreadObj>),
@@ -636,6 +645,7 @@ pub fn insert(o: Object) -> u64 {
 pub fn kind_name(o: &Object) -> &'static str {
     match o {
         Object::File(_) => "file",
+        Object::DriverDevice(_) => "driver device",
         Object::Console(_) => "console",
         Object::Null => "null device",
         Object::Thread(_) => "thread",
@@ -663,6 +673,7 @@ pub fn same_object(a: u64, b: u64) -> Option<bool> {
     use alloc::sync::Arc as A;
     Some(match (get(a)?, get(b)?) {
         (Object::File(x), Object::File(y)) => A::ptr_eq(&x, &y),
+        (Object::DriverDevice(x), Object::DriverDevice(y)) => A::ptr_eq(&x, &y),
         (Object::Console(x), Object::Console(y)) => core::mem::discriminant(&x) == core::mem::discriminant(&y),
         (Object::Null, Object::Null) => true,
         (Object::Thread(x), Object::Thread(y)) => A::ptr_eq(&x, &y),
@@ -724,6 +735,7 @@ pub fn same_kernel_object(a: &Object, b: &Object) -> bool {
         (Object::Section(x), Object::Section(y)) => Arc::ptr_eq(x, y),
         (Object::Event(x), Object::Event(y)) => Arc::ptr_eq(x, y),
         (Object::Mutex(x), Object::Mutex(y)) => Arc::ptr_eq(x, y),
+        (Object::DriverDevice(x), Object::DriverDevice(y)) => Arc::ptr_eq(x, y),
         _ => false,
     }
 }
@@ -889,7 +901,7 @@ fn ready(o: &Object, consume: bool, me: u32) -> Result<bool, u32> {
             }
             free
         }
-        Object::Console(_) | Object::File(_) | Object::Null | Object::Pipe(_) => true,
+        Object::Console(_) | Object::File(_) | Object::Null | Object::Pipe(_) | Object::DriverDevice(_) => true,
         Object::Process(p) => p.done.load(Ordering::SeqCst),
         Object::KeyedEvent(_)
         | Object::Section(_)
