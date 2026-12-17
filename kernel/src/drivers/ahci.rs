@@ -19,8 +19,9 @@ use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 const PAGE: usize = PAGE_SIZE as usize;
-/// Bounce buffer size: 32 KiB per request.
-const MAX_DATA_PAGES: usize = 8;
+/// Bounce buffer size: 128 KiB per request. The command table has room for
+/// 248 PRDT entries, so 32 pages fit easily.
+const MAX_DATA_PAGES: usize = 32;
 const TIMEOUT_MS: u64 = 5000;
 
 // Generic host control registers.
