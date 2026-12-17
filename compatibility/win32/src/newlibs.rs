@@ -873,15 +873,20 @@ pub fn oleacc_exports() -> Vec<(&'static str, u64)> {
 /// C++ allocation operators under their msvcrt names (operator new / delete,
 /// 32-bit and 64-bit decoration). Unlike msvcrt's operator new this one
 /// returns NULL when memory runs out instead of throwing std::bad_alloc.
-extern "win64" fn msvcrt_lock(f: u64) {
-    if f != 0 {
-        crate::ucrt::legacy_file_lock(f as *mut u8);
+/// msvcrt's `_lock(int)` takes a CRT lock-table index, not a `FILE*`:
+/// the old CRT locks global tables such as the locale, stdio and heap
+/// locks by number (for example `_lock(8)` in getfilesiginforedist.dll).
+static MSVCRT_LOCKS: [crate::ucrt::RLock; 64] = [const { crate::ucrt::RLock::new() }; 64];
+
+extern "win64" fn msvcrt_lock(locknum: u64) {
+    if let Some(lock) = MSVCRT_LOCKS.get(locknum as usize) {
+        lock.lock();
     }
 }
 
-extern "win64" fn msvcrt_unlock(f: u64) {
-    if f != 0 {
-        crate::ucrt::legacy_file_unlock(f as *mut u8);
+extern "win64" fn msvcrt_unlock(locknum: u64) {
+    if let Some(lock) = MSVCRT_LOCKS.get(locknum as usize) {
+        lock.unlock();
     }
 }
 
