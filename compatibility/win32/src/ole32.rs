@@ -787,6 +787,257 @@ extern "win64" fn CoGetCallerTID(tid: *mut u32) -> u32 {
     S_OK
 }
 
+// ---- object contexts, context tokens and external locks ------------------------------
+
+const IID_ICOMTHREADINGINFO: [u8; 16] =
+    [0xce, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46];
+const IID_IEXTERNALCONNECTION: [u8; 16] =
+    [0x19, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46];
+const THDTYPE_BLOCKMESSAGES: i32 = 0;
+const THDTYPE_PROCESSMESSAGES: i32 = 1;
+
+#[repr(C)]
+struct ComContextVtbl {
+    query_interface: extern "win64" fn(u64, *const [u8; 16], *mut u64) -> u32,
+    add_ref: extern "win64" fn(u64) -> u32,
+    release: extern "win64" fn(u64) -> u32,
+    get_current_apartment_type: extern "win64" fn(u64, *mut i32) -> u32,
+    get_current_thread_type: extern "win64" fn(u64, *mut i32) -> u32,
+    get_current_logical_thread_id: extern "win64" fn(u64, *mut [u8; 16]) -> u32,
+    set_current_logical_thread_id: extern "win64" fn(u64, *const [u8; 16]) -> u32,
+}
+
+#[repr(C)]
+struct ComContext {
+    vtbl: &'static ComContextVtbl,
+    refs: AtomicU32,
+}
+
+static COM_CONTEXT_VTBL: ComContextVtbl = ComContextVtbl {
+    query_interface: com_context_qi,
+    add_ref: com_context_addref,
+    release: com_context_release,
+    get_current_apartment_type: com_context_get_apartment_type,
+    get_current_thread_type: com_context_get_thread_type,
+    get_current_logical_thread_id: com_context_get_logical_thread_id,
+    set_current_logical_thread_id: com_context_set_logical_thread_id,
+};
+
+static COM_CONTEXT: ComContext = ComContext { vtbl: &COM_CONTEXT_VTBL, refs: AtomicU32::new(1) };
+static LOGICAL_IDS: Mutex<BTreeMap<u64, [u8; 16]>> = Mutex::new(BTreeMap::new());
+
+fn com_context_addr() -> u64 {
+    core::ptr::addr_of!(COM_CONTEXT) as u64
+}
+
+extern "win64" fn com_context_qi(this: u64, riid: *const [u8; 16], out: *mut u64) -> u32 {
+    if riid.is_null() || out.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: caller's IID and out pointer.
+    unsafe {
+        if *riid == IID_IUNKNOWN || *riid == IID_ICOMTHREADINGINFO {
+            com_context_addref(this);
+            *out = this;
+            return S_OK;
+        }
+        *out = 0;
+    }
+    E_NOINTERFACE
+}
+
+extern "win64" fn com_context_addref(_this: u64) -> u32 {
+    // SAFETY: COM_CONTEXT is a process-lifetime static.
+    unsafe { (*core::ptr::addr_of!(COM_CONTEXT)).refs.fetch_add(1, Ordering::AcqRel) + 1 }
+}
+
+extern "win64" fn com_context_release(_this: u64) -> u32 {
+    // Keep the static context object alive as the token returned by
+    // CoGetContextToken; releasing references saturates at one.
+    let refs = unsafe { &(*core::ptr::addr_of!(COM_CONTEXT)).refs };
+    let old = refs.load(Ordering::Acquire);
+    if old > 1 {
+        refs.fetch_sub(1, Ordering::AcqRel);
+        old - 1
+    } else {
+        1
+    }
+}
+
+fn current_apartment(com: &Com) -> Option<Apartment> {
+    match (com.threads.get(&os_sys::gettid()), com.mta_exists()) {
+        (Some((Apartment::Single, _)), _) => Some(Apartment::Single),
+        (Some((Apartment::Multi, _)), _) => Some(Apartment::Multi),
+        (None, true) => Some(Apartment::Multi),
+        (None, false) => None,
+    }
+}
+
+extern "win64" fn com_context_get_apartment_type(_this: u64, out: *mut i32) -> u32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    let com = COM.lock().unwrap();
+    let Some(kind) = current_apartment(&com) else { return CO_E_NOTINITIALIZED };
+    // SAFETY: caller's APTTYPE output.
+    unsafe { *out = if kind == Apartment::Single { APTTYPE_STA } else { APTTYPE_MTA } };
+    S_OK
+}
+
+extern "win64" fn com_context_get_thread_type(_this: u64, out: *mut i32) -> u32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    let com = COM.lock().unwrap();
+    let Some(kind) = current_apartment(&com) else { return CO_E_NOTINITIALIZED };
+    // SAFETY: caller's THDTYPE output.
+    unsafe {
+        *out = match kind {
+            Apartment::Single => THDTYPE_PROCESSMESSAGES,
+            Apartment::Multi => THDTYPE_BLOCKMESSAGES,
+        };
+    }
+    S_OK
+}
+
+fn logical_thread_id(tid: u64) -> [u8; 16] {
+    let mut ids = LOGICAL_IDS.lock().unwrap();
+    if let Some(g) = ids.get(&tid) {
+        return *g;
+    }
+    let pid = os_std::process::id().unwrap_or(0) as u64;
+    let mut g = [0u8; 16];
+    g[0..8].copy_from_slice(&tid.to_le_bytes());
+    g[8..16].copy_from_slice(&(pid ^ 0x434f_4d00_0000_0000).to_le_bytes());
+    ids.insert(tid, g);
+    g
+}
+
+extern "win64" fn com_context_get_logical_thread_id(_this: u64, out: *mut [u8; 16]) -> u32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    let g = logical_thread_id(os_sys::gettid());
+    // SAFETY: caller's GUID output.
+    unsafe { *out = g };
+    S_OK
+}
+
+extern "win64" fn com_context_set_logical_thread_id(_this: u64, guid: *const [u8; 16]) -> u32 {
+    if guid.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: caller's GUID input.
+    let g = unsafe { *guid };
+    LOGICAL_IDS.lock().unwrap().insert(os_sys::gettid(), g);
+    S_OK
+}
+
+extern "win64" fn CoGetObjectContext(riid: *const [u8; 16], out: *mut u64) -> u32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: caller's interface pointer output.
+    unsafe { *out = 0 };
+    if riid.is_null() {
+        return E_INVALIDARG;
+    }
+    let active = {
+        let com = COM.lock().unwrap();
+        current_apartment(&com).is_some()
+    };
+    if !active {
+        return CO_E_NOTINITIALIZED;
+    }
+    com_context_qi(com_context_addr(), riid, out)
+}
+
+extern "win64" fn CoGetContextToken(token: *mut u64) -> u32 {
+    if token.is_null() {
+        return E_POINTER;
+    }
+    let active = {
+        let com = COM.lock().unwrap();
+        current_apartment(&com).is_some()
+    };
+    if !active {
+        return CO_E_NOTINITIALIZED;
+    }
+    // SAFETY: caller's ULONG_PTR output.
+    unsafe { *token = com_context_addr() };
+    S_OK
+}
+
+static COM_LOCKS: Mutex<BTreeMap<u64, Vec<u64>>> = Mutex::new(BTreeMap::new());
+
+type ComAddRef = extern "win64" fn(u64) -> u32;
+type ComRelease = extern "win64" fn(u64) -> u32;
+type ComQueryIExternal = extern "win64" fn(u64, *const [u8; 16], *mut u64) -> u32;
+type ComAddConnection = extern "win64" fn(u64, u32, u32) -> u32;
+type ComReleaseConnection = extern "win64" fn(u64, u32, u32, i32) -> u32;
+
+/// Locks or unlocks an object with an external connection. A lock takes an
+/// AddRef and, when supported, calls IExternalConnection::AddConnection; the
+/// matching unlock calls ReleaseConnection and Release.
+extern "win64" fn CoLockObjectExternal(unk: u64, lock: i32, last_unlock_releases: i32) -> u32 {
+    if unk == 0 {
+        return E_INVALIDARG;
+    }
+    // SAFETY: unk is a live COM object whose vtable starts with IUnknown.
+    unsafe {
+        let vtbl = *(unk as *const *const u64);
+        let add_ref: ComAddRef = core::mem::transmute(*vtbl.add(1));
+        if lock != 0 {
+            add_ref(unk);
+            let qi: ComQueryIExternal = core::mem::transmute(*vtbl);
+            let mut ext = 0u64;
+            let hr = qi(unk, &IID_IEXTERNALCONNECTION, &mut ext);
+            if hr == S_OK && ext != 0 {
+                let evtbl = *(ext as *const *const u64);
+                let add_connection: ComAddConnection = core::mem::transmute(*evtbl.add(3));
+                add_connection(ext, 1, 0);
+            } else if ext != 0 {
+                let evtbl = *(ext as *const *const u64);
+                let release_iface: ComRelease = core::mem::transmute(*evtbl.add(2));
+                release_iface(ext);
+                ext = 0;
+            }
+            COM_LOCKS.lock().unwrap().entry(unk).or_default().push(ext);
+            return S_OK;
+        }
+    }
+    let ext = {
+        let mut locks = COM_LOCKS.lock().unwrap();
+        let mut found = None;
+        let mut remove = false;
+        if let Some(list) = locks.get_mut(&unk) {
+            found = list.pop();
+            if list.is_empty() {
+                remove = true;
+            }
+        }
+        if remove {
+            locks.remove(&unk);
+        }
+        found
+    };
+    let Some(ext) = ext else { return S_OK };
+    // SAFETY: the references and external interface taken by the lock.
+    unsafe {
+        if ext != 0 {
+            let evtbl = *(ext as *const *const u64);
+            let release_connection: ComReleaseConnection = core::mem::transmute(*evtbl.add(4));
+            release_connection(ext, 1, 0, (last_unlock_releases != 0) as i32);
+            let release_iface: ComRelease = core::mem::transmute(*evtbl.add(2));
+            release_iface(ext);
+        }
+        let vtbl = *(unk as *const *const u64);
+        let release: ComRelease = core::mem::transmute(*vtbl.add(2));
+        release(unk);
+    }
+    S_OK
+}
+
 // ---- GUID strings ------------------------------------------------------------------------
 
 const CO_E_CLASSSTRING: u32 = 0x8004_01F3;
@@ -3938,6 +4189,9 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         OleUninitialize,
         CoInitializeSecurity,
         CoGetApartmentType,
+        CoGetContextToken,
+        CoGetObjectContext,
+        CoLockObjectExternal,
         CoCreateInstance,
         CoCreateInstanceEx,
         CoCreateInstanceFromApp,

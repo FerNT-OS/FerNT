@@ -875,6 +875,7 @@ pub fn oleacc_exports() -> Vec<(&'static str, u64)> {
 /// returns NULL when memory runs out instead of throwing std::bad_alloc.
 pub fn msvcrt_exports() -> Vec<(&'static str, u64)> {
     let mut e = crate::ucrt::exports();
+    e.extend(crate::cxxrt::exports());
     let find = |e: &Vec<(&'static str, u64)>, n: &str| e.iter().find(|(k, _)| *k == n).map(|(_, a)| *a);
     // msvcrt.dll exports the memory functions that the UCRT leaves to
     // vcruntime (NSIS plugins such as StdUtils import memset from msvcrt).

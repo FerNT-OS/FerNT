@@ -1595,6 +1595,333 @@ extern "win64" fn GetIfEntry2Ex(level: u32, row: *mut u8) -> u32 {
     r
 }
 
+// ---- IP Helper v2 route/neighbor and compartment APIs --------------------------------
+
+const ERROR_NOT_SUPPORTED: u32 = 50;
+const ERROR_NOT_FOUND: u32 = 1168;
+const ERROR_BAD_NET_NAME: u32 = 67;
+
+fn sockaddr_in_addr(p: u64) -> Result<[u8; 4], u32> {
+    if p == 0 {
+        return Err(ERROR_INVALID_PARAMETER);
+    }
+    // SAFETY: the caller's SOCKADDR_INET, at least the family/address fields.
+    let family: u16 = unsafe { teb::get(p, 0) };
+    match family {
+        2 => Ok(unsafe { teb::get(p, 4) }),
+        23 => Err(ERROR_NOT_SUPPORTED),
+        _ => Err(ERROR_INVALID_PARAMETER),
+    }
+}
+
+/// Writes an AF_INET SOCKADDR_INET (28 bytes) at `p`.
+fn write_sockaddr_inet(p: u64, addr: [u8; 4]) {
+    // SAFETY: the caller's SOCKADDR_INET-sized output field.
+    unsafe {
+        core::ptr::write_bytes(p as *mut u8, 0, 28);
+        teb::put(p, 0, 2u16);
+        core::ptr::copy_nonoverlapping(addr.as_ptr(), (p + 4) as *mut u8, 4);
+    }
+}
+
+fn iface_by_luid_or_index(luid: u64, index: u32) -> Result<Option<net::NetIface>, u32> {
+    let ifs = list()?;
+    if luid != 0 {
+        return match ifs.iter().find(|i| iface_luid(i.flags, i.index) == luid) {
+            Some(i) => Ok(Some(*i)),
+            None => Err(ERROR_FILE_NOT_FOUND),
+        };
+    }
+    if index != 0 {
+        return match ifs.iter().find(|i| i.index as u32 == index) {
+            Some(i) => Ok(Some(*i)),
+            None => Err(ERROR_FILE_NOT_FOUND),
+        };
+    }
+    Ok(None)
+}
+
+/// Best interface for IPv4 destination using the same rules as GetBestInterfaceEx.
+fn best_iface_for(dest: [u8; 4]) -> Result<Option<net::NetIface>, u32> {
+    let ifs = list()?;
+    let chosen = ifs
+        .iter()
+        .find(|i| i.addr == dest || (dest[0] == 127 && i.flags & net::IFF_LOOPBACK != 0))
+        .or_else(|| {
+            ifs.iter().find(|i| {
+                let m = mask(i.prefix);
+                i.addr != [0, 0, 0, 0] && (0..4).all(|k| (i.addr[k] & m[k]) == (dest[k] & m[k]))
+            })
+        })
+        .or_else(|| ifs.iter().find(|i| i.flags & net::IFF_LOOPBACK == 0 && i.gateway != [0, 0, 0, 0]))
+        .or_else(|| ifs.first());
+    Ok(chosen.copied())
+}
+
+fn route_matches(r: &net::NetRoute, dest: [u8; 4]) -> bool {
+    let m = mask(r.prefix);
+    (0..4).all(|k| (r.dest[k] & m[k]) == (dest[k] & m[k]))
+}
+
+/// GetBestRoute2: selects the longest-prefix route to the destination on
+/// the selected interface (or chooses the interface when none is given).
+extern "win64" fn GetBestRoute2(
+    interface_luid: *const u64,
+    interface_index: u32,
+    source_address: *const u8,
+    destination_address: *const u8,
+    _address_sort_options: u32,
+    best_route: *mut u8,
+    best_source_address: *mut u8,
+) -> u32 {
+    if destination_address.is_null() || best_route.is_null() || best_source_address.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let dest = match sockaddr_in_addr(destination_address as u64) {
+        Ok(a) => a,
+        Err(e) => return e,
+    };
+    let luid = if interface_luid.is_null() {
+        0
+    } else {
+        // SAFETY: the caller's NET_LUID.
+        unsafe { core::ptr::read_unaligned(interface_luid) }
+    };
+    let selected = match iface_by_luid_or_index(luid, interface_index) {
+        Ok(Some(i)) => Some(i),
+        Ok(None) => match best_iface_for(dest) {
+            Ok(i) => i,
+            Err(e) => return e,
+        },
+        Err(e) => return e,
+    };
+    let routes = match net::routes() {
+        Ok(v) => v,
+        Err(_) => return ERROR_GEN_FAILURE,
+    };
+    let route = routes
+        .iter()
+        .filter(|r| selected.is_none_or(|i| r.iface == i.index))
+        .filter(|r| route_matches(r, dest))
+        .max_by_key(|r| r.prefix)
+        .copied()
+        .or_else(|| {
+            selected.map(|i| net::NetRoute {
+                dest: [0, 0, 0, 0],
+                gateway: i.gateway,
+                prefix: 0,
+                iface: i.index,
+                origin: if i.method == net::CONFIG_DHCP { 2 } else { 0 },
+                reserved: 0,
+            })
+        });
+    let Some(route) = route else { return ERROR_NOT_FOUND };
+    let iface = match selected {
+        Some(i) if i.index == route.iface => Some(i),
+        _ => match list() {
+            Ok(v) => v.into_iter().find(|i| i.index == route.iface),
+            Err(e) => return e,
+        },
+    };
+    let Some(iface) = iface else { return ERROR_NOT_FOUND };
+    let p = best_route as u64;
+    // SAFETY: the caller's MIB_IPFORWARD_ROW2 (104 bytes).
+    unsafe { core::ptr::write_bytes(best_route, 0, 104) };
+    let direct = route.gateway == [0, 0, 0, 0];
+    let loopback = iface.flags & net::IFF_LOOPBACK != 0 || dest[0] == 127;
+    let origin = match route.origin {
+        0 => 1i32, // NlroWellKnown
+        2 => 2i32, // NlroDHCP
+        _ => 0i32, // NlroManual
+    };
+    // SAFETY: the caller's MIB_IPFORWARD_ROW2 fields.
+    unsafe {
+        teb::put(p, 0, iface_luid(iface.flags, iface.index));
+        teb::put(p, 8, iface.index as u32);
+        // DestinationPrefix: Prefix SOCKADDR_INET at 12, PrefixLength at 40.
+        write_sockaddr_inet(p + 12, route.dest);
+        teb::put(p, 40, route.prefix);
+        // NextHop SOCKADDR_INET at 44.
+        write_sockaddr_inet(p + 44, if direct { [0, 0, 0, 0] } else { route.gateway });
+        teb::put(p, 72, 0u8); // SitePrefixLength
+        teb::put(p, 76, u32::MAX); // ValidLifetime: infinite
+        teb::put(p, 80, u32::MAX); // PreferredLifetime: infinite
+        teb::put(p, 84, 1u32); // Metric
+        teb::put(p, 88, 3i32); // Protocol: MIB_IPPROTO_NETMGMT
+        teb::put(p, 92, u8::from(loopback)); // Loopback
+        teb::put(p, 93, 0u8); // AutoconfigureAddress
+        teb::put(p, 94, 0u8); // Publish
+        teb::put(p, 95, 0u8); // Immortal
+        teb::put(p, 96, 0u32); // Age
+        teb::put(p, 100, origin); // Origin
+    }
+    let src = if !source_address.is_null() {
+        match sockaddr_in_addr(source_address as u64) {
+            Ok(a) if a != [0, 0, 0, 0] => a,
+            Ok(_) => iface.addr,
+            Err(ERROR_NOT_SUPPORTED) => return ERROR_NOT_SUPPORTED,
+            Err(_) => iface.addr,
+        }
+    } else if dest[0] == 127 && iface.addr == [0, 0, 0, 0] {
+        [127, 0, 0, 1]
+    } else {
+        iface.addr
+    };
+    write_sockaddr_inet(best_source_address as u64, src);
+    0
+}
+
+fn arp_entry(addr: [u8; 4], iface: &net::NetIface) -> Result<Option<net::NetArp>, u32> {
+    let entries = net::arp_cache().map_err(|_| ERROR_GEN_FAILURE)?;
+    Ok(entries.into_iter().find(|a| a.addr == addr && (a.iface == 0 || a.iface as u32 == iface.index as u32)))
+}
+
+fn arp_lookup(addr: [u8; 4], iface: &net::NetIface) -> Result<Option<net::NetArp>, u32> {
+    Ok(arp_entry(addr, iface)?.filter(|a| a.resolved != 0 && a.mac != [0; 6]))
+}
+
+fn fill_ipnet_row(row: *mut u8, addr: [u8; 4], iface: &net::NetIface, entry: Option<&net::NetArp>) {
+    let p = row as u64;
+    // SAFETY: the caller's MIB_IPNET_ROW2 (88 bytes).
+    unsafe {
+        core::ptr::write_bytes(row, 0, 88);
+        write_sockaddr_inet(p, addr);
+        teb::put(p, 28, iface.index as u32);
+        teb::put(p, 32, iface_luid(iface.flags, iface.index));
+        if let Some(e) = entry.filter(|e| e.resolved != 0 && e.mac != [0; 6]) {
+            let n = e.mac.len();
+            core::ptr::copy_nonoverlapping(e.mac.as_ptr(), (p + 40) as *mut u8, n);
+            teb::put(p, 72, n as u32);
+            teb::put(p, 76, 5i32); // NlnsReachable
+            teb::put(p, 80, 0u8);
+            teb::put(p, 84, 0u32);
+        } else {
+            teb::put(p, 76, 1i32); // NlnsIncomplete
+        }
+    }
+}
+
+/// GetIpNetEntry2: the ARP cache entry for a neighbor on an interface.
+extern "win64" fn GetIpNetEntry2(row: *mut u8) -> u32 {
+    if row.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let p = row as u64;
+    // SAFETY: the caller's MIB_IPNET_ROW2 input fields.
+    let (family, addr, index, luid): (u16, [u8; 4], u32, u64) =
+        unsafe { (teb::get(p, 0), teb::get(p, 4), teb::get(p, 28), teb::get(p, 32)) };
+    if family == 23 {
+        return ERROR_NOT_SUPPORTED;
+    }
+    if family != 2 {
+        return ERROR_INVALID_PARAMETER;
+    }
+    if luid == 0 && index == 0 {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let iface = match iface_by_luid_or_index(luid, index) {
+        Ok(Some(i)) => i,
+        Ok(None) => return ERROR_INVALID_PARAMETER,
+        Err(e) => return e,
+    };
+    match arp_entry(addr, &iface) {
+        Ok(Some(e)) => {
+            fill_ipnet_row(row, addr, &iface, Some(&e));
+            0
+        }
+        Ok(None) => ERROR_NOT_FOUND,
+        Err(e) => e,
+    }
+}
+
+/// ResolveIpNetEntry2: resolves a neighbor's MAC from the ARP cache,
+/// probing through an ICMP echo when it is not cached yet.
+extern "win64" fn ResolveIpNetEntry2(row: *mut u8, source_address: *const u8) -> u32 {
+    if row.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let p = row as u64;
+    // SAFETY: the caller's MIB_IPNET_ROW2 input fields.
+    let (family, addr, index, luid): (u16, [u8; 4], u32, u64) =
+        unsafe { (teb::get(p, 0), teb::get(p, 4), teb::get(p, 28), teb::get(p, 32)) };
+    if family == 23 {
+        return ERROR_NOT_SUPPORTED;
+    }
+    if family != 2 || addr[0] == 127 {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let iface = if luid != 0 || index != 0 {
+        match iface_by_luid_or_index(luid, index) {
+            Ok(Some(i)) => i,
+            Ok(None) => return ERROR_INVALID_PARAMETER,
+            Err(ERROR_FILE_NOT_FOUND) => return ERROR_NOT_FOUND,
+            Err(e) => return e,
+        }
+    } else if !source_address.is_null() {
+        let src = match sockaddr_in_addr(source_address as u64) {
+            Ok(a) => a,
+            Err(e) => return e,
+        };
+        match list() {
+            Ok(v) => match v.into_iter().find(|i| i.addr == src) {
+                Some(i) => i,
+                None => return ERROR_NOT_FOUND,
+            },
+            Err(e) => return e,
+        }
+    } else {
+        match best_iface_for(addr) {
+            Ok(Some(i)) => i,
+            Ok(None) => return ERROR_NOT_FOUND,
+            Err(e) => return e,
+        }
+    };
+    if let Ok(Some(e)) = arp_lookup(addr, &iface) {
+        fill_ipnet_row(row, addr, &iface, Some(&e));
+        return 0;
+    }
+    // Trigger the kernel's ARP lookup by sending a small ping; whether or
+    // not the host answers, the ARP cache learns its MAC if it is on-link.
+    if let Ok(sock) = PingSocket::new() {
+        let _ = sock.set_read_timeout(Some(Duration::from_millis(250)));
+        let _ = sock.send(Ipv4Addr(addr), 1, b"fernt");
+        let mut buf = [0u8; 32];
+        let _ = sock.recv(&mut buf);
+    }
+    match arp_lookup(addr, &iface) {
+        Ok(Some(e)) => {
+            fill_ipnet_row(row, addr, &iface, Some(&e));
+            0
+        }
+        Ok(None) => {
+            // Check whether a route to the address even exists; an off-link
+            // neighbor cannot be resolved by ARP.
+            let routes = net::routes().unwrap_or_default();
+            if routes.is_empty() && iface.gateway == [0, 0, 0, 0] {
+                return ERROR_BAD_NET_NAME;
+            }
+            fill_ipnet_row(row, addr, &iface, None);
+            ERROR_NOT_FOUND
+        }
+        Err(e) => e,
+    }
+}
+
+static THREAD_COMPARTMENTS: Mutex<BTreeMap<u64, u32>> = Mutex::new(BTreeMap::new());
+
+/// GetCurrentThreadCompartmentId: FerNT's network compartment id is 1
+/// (the default) unless the thread changed it.
+extern "win64" fn GetCurrentThreadCompartmentId() -> u32 {
+    let tid = teb::current_tid();
+    THREAD_COMPARTMENTS.lock().unwrap().get(&tid).copied().unwrap_or(1)
+}
+
+extern "win64" fn SetCurrentThreadCompartmentId(id: u32) -> u32 {
+    let tid = teb::current_tid();
+    THREAD_COMPARTMENTS.lock().unwrap().insert(tid, id);
+    0
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         GetBestInterface,
@@ -1644,5 +1971,10 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         if_indextoname,
         if_nametoindex,
         GetAdaptersAddresses,
+        GetBestRoute2,
+        GetCurrentThreadCompartmentId,
+        SetCurrentThreadCompartmentId,
+        GetIpNetEntry2,
+        ResolveIpNetEntry2,
     ]
 }

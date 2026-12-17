@@ -2976,6 +2976,34 @@ fn protocol_info(p: u64, kind: i32, proto: i32) {
     }
 }
 
+/// WSAEnumProtocolsW: the visible catalog entries (TCP and UDP over IPv4).
+extern "win64" fn WSAEnumProtocolsW(filter: *const i32, buf: *mut u8, len: *mut u32) -> i32 {
+    if len.is_null() {
+        return err(WSAEFAULT, SOCKET_ERROR);
+    }
+    let wanted = |proto: i32| -> bool {
+        if filter.is_null() {
+            return true;
+        }
+        // SAFETY: the caller's zero-terminated protocol list.
+        unsafe { (0..).map(|i| *filter.add(i)).take_while(|&v| v != 0).any(|v| v == proto) }
+    };
+    let entries: Vec<(i32, i32)> =
+        [(SOCK_STREAM, IPPROTO_TCP), (SOCK_DGRAM, 17)].into_iter().filter(|&(_, p)| wanted(p)).collect();
+    let need = (entries.len() * PROTOCOL_INFO_SIZE) as u32;
+    // SAFETY: the caller's buffer length.
+    unsafe {
+        if buf.is_null() || *len < need {
+            *len = need;
+            return err(WSAENOBUFS, SOCKET_ERROR);
+        }
+    }
+    for (i, &(kind, proto)) in entries.iter().enumerate() {
+        protocol_info(buf as u64 + (i * PROTOCOL_INFO_SIZE) as u64, kind, proto);
+    }
+    entries.len() as i32
+}
+
 extern "win64" fn WSCEnumProtocols(filter: *const i32, buf: *mut u8, len: *mut u32, errno: *mut i32) -> i32 {
     let set_errno = |e: u32| {
         if !errno.is_null() {
@@ -3371,6 +3399,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         WSARecvMsg,
         inet_pton,
         inet_ntop,
+        WSAEnumProtocolsW,
         WSCEnumProtocols,
         WSCGetProviderInfo,
         WSCGetProviderPath,

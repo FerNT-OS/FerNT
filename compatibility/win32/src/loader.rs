@@ -348,7 +348,11 @@ fn builtins() -> Vec<Arc<Builtin>> {
         builtin("winhttp.dll", crate::winhttp::exports(), Vec::new()),
         builtin("powrprof.dll", crate::minordlls::powrprof_exports(), Vec::new()),
         builtin("dhcpcsvc.dll", crate::iphlpapi::dhcp_exports(), Vec::new()),
-        builtin("wintrust.dll", crate::minordlls::wintrust_exports(), Vec::new()),
+        builtin(
+            "wintrust.dll",
+            [crate::minordlls::wintrust_exports(), crate::crypt32::wintrust::exports()].concat(),
+            Vec::new(),
+        ),
         builtin("dxgi.dll", crate::fernt_dx::dxgi_exports(), Vec::new()),
         builtin("d3dcompiler_47.dll", crate::fernt_dx::d3dcompiler_exports(), Vec::new()),
         builtin("wevtapi.dll", crate::wevtapi::exports(), Vec::new()),
@@ -395,6 +399,10 @@ fn schema() -> Vec<u8> {
         "api-ms-win-core-processenvironment-l1-1-0",
         "api-ms-win-core-realtime-l1-1-1",
         "api-ms-win-core-sysinfo-l1-1-0",
+        // API-set presence queries and the delay-load failure/resolver helpers.
+        "api-ms-win-core-apiquery-l1-1-0",
+        "api-ms-win-core-delayload-l1-1-0",
+        "api-ms-win-core-delayload-l1-1-1",
     ];
     for c in k32 {
         b.add(c, "kernel32.dll", &[("kernel32.dll", "kernelbase.dll")]).expect("valid contract name");
@@ -438,6 +446,13 @@ fn schema() -> Vec<u8> {
         b.add(&alloc::format!("api-ms-win-crt-{c}-l1-1-0"), "ucrtbase.dll", &[]).expect("valid contract name");
     }
     b.build()
+}
+
+/// Whether the API-set contract `name` resolves to a host DLL FerNT has.
+pub(crate) fn api_set_present(name: &str) -> bool {
+    let ns = schema();
+    let Ok(s) = Schema::parse(&ns) else { return false };
+    matches!(s.resolve(name, None), Ok(Some(_)))
 }
 
 /// Reports the actual compiled export tables and API-set schema, for

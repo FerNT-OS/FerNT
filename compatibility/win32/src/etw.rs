@@ -244,6 +244,26 @@ extern "win64" fn UnregisterTraceGuids(h: u64) -> u32 {
     EventUnregister(h)
 }
 
+/// TraceMessage is a variadic WPP logging entry point. Only the fixed
+/// header arguments are read here; no session exists to receive the
+/// argument list, so it logs the header under -v and reports invalid handle.
+extern "win64" fn TraceMessage(handle: u64, flags: u32, guid: *const u8, number: u16) -> u32 {
+    if guid.is_null() && flags & 0x6 != 0 {
+        return ERROR_INVALID_PARAMETER;
+    }
+    if crate::VERBOSE.load(core::sync::atomic::Ordering::Relaxed) {
+        if !guid.is_null() && !crate::sysext::is_bad_read(guid as u64, 16) {
+            let mut g = [0u8; 16];
+            // SAFETY: readable 16-byte GUID from the caller.
+            unsafe { core::ptr::copy_nonoverlapping(guid, g.as_mut_ptr(), 16) };
+            os_std::eprintln!("[etw] TraceMessage handle={handle:#x} flags={flags:#x} number={number} guid={g:02x?}");
+        } else {
+            os_std::eprintln!("[etw] TraceMessage handle={handle:#x} flags={flags:#x} number={number}");
+        }
+    }
+    ERROR_INVALID_HANDLE
+}
+
 /// Session handles come from the enable callback, which no session calls.
 extern "win64" fn TraceEvent(_session: u64, header: *const u8) -> u32 {
     if header.is_null() {
@@ -316,6 +336,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         RegisterTraceGuidsW,
         RegisterTraceGuidsA,
         UnregisterTraceGuids,
+        TraceMessage,
         TraceEvent,
         GetTraceLoggerHandle,
         GetTraceEnableFlags,

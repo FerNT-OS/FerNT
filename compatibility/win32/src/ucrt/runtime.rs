@@ -379,6 +379,11 @@ fn exception_signal(code: u32) -> Option<i32> {
     })
 }
 
+/// The signal filter shared with the legacy msvcrt `_XcptFilter` entry point.
+pub(crate) fn xcpt_filter(code: u32, ptrs: u64) -> i32 {
+    _seh_filter_exe(code, ptrs)
+}
+
 /// The C signal view of a structured exception: a program's SIGSEGV,
 /// SIGILL or SIGFPE handler runs for the matching fault.
 extern "win64" fn _seh_filter_exe(code: u32, _ptrs: u64) -> i32 {

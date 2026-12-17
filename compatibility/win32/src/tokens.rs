@@ -29,6 +29,7 @@ const ERROR_INVALID_PRIMARY_GROUP: u32 = 1308;
 const ERROR_PRIVILEGE_NOT_HELD: u32 = 1314;
 pub const ERROR_BAD_IMPERSONATION_LEVEL: u32 = 1346;
 const ERROR_BAD_TOKEN_TYPE: u32 = 1349;
+const ERROR_CANNOT_IMPERSONATE: u32 = 1368;
 const ERROR_INVALID_SID: u32 = 1337;
 const ERROR_INVALID_ACL: u32 = 1336;
 
@@ -898,6 +899,23 @@ extern "win64" fn ImpersonateSelf(level: u32) -> i32 {
     }
 }
 
+/// ImpersonateNamedPipeClient: FerNT named-pipe clients run with the same
+/// FerNT identity as their server, so a valid pipe handle adopts that
+/// identity as a SecurityImpersonation token on the calling thread.
+extern "win64" fn ImpersonateNamedPipeClient(h: u64) -> i32 {
+    if !matches!(objects::get(h), Some(Object::Pipe(_))) {
+        return fail(ERROR_INVALID_HANDLE, 0);
+    }
+    let (uid, gid) = os_sys::getuid();
+    let t = Token { uid, gid, access: TOKEN_ALL, state: process_state() };
+    let mut d = t.state.data.lock().unwrap().clone();
+    d.impersonation = Some(2); // SecurityImpersonation
+    match impersonate(&t, &d) {
+        Ok(()) => 1,
+        Err(_) => fail(ERROR_CANNOT_IMPERSONATE, 0),
+    }
+}
+
 extern "win64" fn IsTokenRestricted(h: u64) -> i32 {
     match token(h).and_then(|t| need(&t, TOKEN_QUERY).map(|()| t)) {
         Ok(t) => (!t.state.data.lock().unwrap().restricting.is_empty()) as i32,
@@ -1445,6 +1463,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         RevertToSelf,
         ImpersonateLoggedOnUser,
         ImpersonateSelf,
+        ImpersonateNamedPipeClient,
         IsTokenRestricted,
         IsTokenUntrusted,
         PrivilegeCheck,

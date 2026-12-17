@@ -867,6 +867,177 @@ extern "win64" fn CertVerifyCertificateChainPolicy(
     1
 }
 
+/// CertAddCertificateLinkToStore: a link to a certificate context. The
+/// store model holds encoded certificates, so the linked certificate is
+/// added as another entry of the store (and removed independently).
+extern "win64" fn CertAddCertificateLinkToStore(store: u64, ctx: u64, disposition: u32, out: *mut u64) -> i32 {
+    CertAddCertificateContextToStore(store, ctx, disposition, out)
+}
+
+const CALG_RSA_KEYX: u32 = 0xA400;
+const CALG_SHA_256: u32 = 0x800c;
+const CALG_SHA_384: u32 = 0x800d;
+const CALG_SHA_512: u32 = 0x800e;
+
+/// CertOIDToAlgId: maps common hash, signature, key-exchange and cipher
+/// OIDs to their CryptoAPI ALG_ID (0 when unknown).
+extern "win64" fn CertOIDToAlgId(oid: *const u8) -> u32 {
+    let Some(s) = (unsafe { path::ansi_to_string(oid) }) else { return 0 };
+    match s.as_str() {
+        // Hash algorithms.
+        "1.3.14.3.2.26" => 0x8004,      // CALG_SHA1
+        "1.2.840.113549.2.2" => 0x8001, // CALG_MD2
+        "1.2.840.113549.2.4" => 0x8002, // CALG_MD4
+        "1.2.840.113549.2.5" => 0x8003, // CALG_MD5
+        "2.16.840.1.101.3.4.2.1" => CALG_SHA_256,
+        "2.16.840.1.101.3.4.2.2" => CALG_SHA_384,
+        "2.16.840.1.101.3.4.2.3" => CALG_SHA_512,
+        // RSA signature algorithms report the digest they sign with.
+        "1.2.840.113549.1.1.2" => 0x8001,
+        "1.2.840.113549.1.1.3" => 0x8002,
+        "1.2.840.113549.1.1.4" => 0x8003,
+        "1.2.840.113549.1.1.5" => 0x8004,
+        "1.2.840.113549.1.1.11" => CALG_SHA_256,
+        "1.2.840.113549.1.1.12" => CALG_SHA_384,
+        "1.2.840.113549.1.1.13" => CALG_SHA_512,
+        "1.3.14.3.2.3" => 0x8003,
+        "1.3.14.3.2.2" | "1.3.14.3.2.4" => 0x8002,
+        "1.3.14.3.2.15" | "1.3.14.3.2.29" => 0x8004,
+        "1.2.840.10045.4.1" => 0x8004,
+        "1.2.840.10045.4.3.2" => CALG_SHA_256,
+        "1.2.840.10045.4.3.3" => CALG_SHA_384,
+        "1.2.840.10045.4.3.4" => CALG_SHA_512,
+        // Public-key and key-exchange algorithms.
+        "1.2.840.113549.1.1.1" => CALG_RSA_KEYX,
+        "1.2.840.113549.1.3.1" => 0xAA01, // CALG_DH_SF
+        "1.2.840.10040.4.1" => 0x2200,    // CALG_DSS_SIGN
+        "1.2.840.10045.2.1" => 0x2203,    // CALG_ECDSA
+        // Ciphers.
+        "1.3.14.3.2.7" => 0x6601,            // CALG_DES
+        "1.2.840.113549.3.7" => 0x6603,      // CALG_3DES
+        "1.2.840.113549.3.2" => 0x6602,      // CALG_RC2
+        "1.2.840.113549.3.4" => 0x6801,      // CALG_RC4
+        "2.16.840.1.101.3.4.1.2" => 0x660E,  // CALG_AES_128
+        "2.16.840.1.101.3.4.1.22" => 0x660F, // CALG_AES_192
+        "2.16.840.1.101.3.4.1.42" => 0x6610, // CALG_AES_256
+        _ => 0,
+    }
+}
+
+const CERT_STORE_SAVE_AS_STORE: u32 = 1;
+const CERT_STORE_SAVE_AS_PKCS7: u32 = 2;
+const CERT_STORE_SAVE_TO_FILE: u32 = 1;
+const CERT_STORE_SAVE_TO_MEMORY: u32 = 2;
+const CERT_STORE_SAVE_TO_FILENAME_A: u32 = 3;
+const CERT_STORE_SAVE_TO_FILENAME_W: u32 = 4;
+const ERROR_MORE_DATA: u32 = 234;
+
+/// A PKCS#7 ContentInfo holding SignedData with only certificates (no
+/// signers), a valid round-trippable encoding for CERT_STORE_SAVE_AS_PKCS7.
+fn encode_pkcs7(certs: &[Vec<u8>]) -> Vec<u8> {
+    let oid = |s: &str| encode::der_oid(s).expect("valid OID");
+    let version = encode::der(0x02, &[1]);
+    let digest_algorithms = encode::der(0x31, &[]);
+    let encap = encode::der(0x30, &oid("1.2.840.113549.1.7.1"));
+    let mut cert_body = Vec::new();
+    for c in certs {
+        cert_body.extend_from_slice(c);
+    }
+    let certs_field = if certs.is_empty() { Vec::new() } else { encode::der(0xa0, &cert_body) };
+    let signer_infos = encode::der(0x31, &[]);
+    let mut sd = Vec::new();
+    sd.extend_from_slice(&version);
+    sd.extend_from_slice(&digest_algorithms);
+    sd.extend_from_slice(&encap);
+    sd.extend_from_slice(&certs_field);
+    sd.extend_from_slice(&signer_infos);
+    let signed_data = encode::der(0x30, &sd);
+    let mut ci = oid(super::OID_SIGNED_DATA);
+    ci.extend_from_slice(&encode::der(0xa0, &signed_data));
+    encode::der(0x30, &ci)
+}
+
+/// CertSaveStore: writes the store's certificates to a memory blob or a
+/// file. AS_PKCS7 is a valid PKCS#7 SignedData; AS_STORE is the model's
+/// serialized form (each certificate's DER concatenated in store order).
+extern "win64" fn CertSaveStore(store: u64, _encoding: u32, save_as: u32, save_to: u32, para: u64, flags: u32) -> i32 {
+    if flags != 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let s = match HANDLES.lock().unwrap().stores.get(&store) {
+        Some(s) => s.clone(),
+        None => return fail(ERROR_INVALID_HANDLE, 0),
+    };
+    let certs = all_certs(&s);
+    let bytes = match save_as {
+        CERT_STORE_SAVE_AS_STORE => {
+            let mut v = Vec::new();
+            for c in &certs {
+                v.extend_from_slice(c);
+            }
+            v
+        }
+        CERT_STORE_SAVE_AS_PKCS7 => encode_pkcs7(&certs),
+        _ => return fail(ERROR_INVALID_PARAMETER, 0),
+    };
+    if bytes.len() > u32::MAX as usize {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    match save_to {
+        CERT_STORE_SAVE_TO_MEMORY => {
+            if para == 0 {
+                return fail(ERROR_INVALID_PARAMETER, 0);
+            }
+            // SAFETY: the caller's CERT_BLOB {cbData, pbData}.
+            let (cap, data): (u32, u64) = unsafe { (teb::get(para, 0), teb::get(para, 8)) };
+            // SAFETY: the caller's CERT_BLOB in/out field.
+            unsafe { teb::put(para, 0, bytes.len() as u32) };
+            if data == 0 {
+                return 1;
+            }
+            if (cap as usize) < bytes.len() {
+                return fail(ERROR_MORE_DATA, 0);
+            }
+            // SAFETY: the caller's output buffer of at least bytes.len() bytes.
+            unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), data as *mut u8, bytes.len()) };
+            1
+        }
+        CERT_STORE_SAVE_TO_FILE => {
+            if para == 0 {
+                return fail(ERROR_INVALID_HANDLE, 0);
+            }
+            match crate::kernel32::write_handle(para, bytes.as_ptr(), bytes.len() as u32, None) {
+                Ok(_) => 1,
+                Err(e) => fail(e, 0),
+            }
+        }
+        CERT_STORE_SAVE_TO_FILENAME_A | CERT_STORE_SAVE_TO_FILENAME_W => {
+            let name = if save_to == CERT_STORE_SAVE_TO_FILENAME_A {
+                // SAFETY: NULL or an ANSI NUL-terminated path.
+                unsafe { path::ansi_to_string(para as *const u8) }
+            } else {
+                // SAFETY: NULL or a UTF-16 NUL-terminated path.
+                unsafe { path::wide_to_string(para as *const u16) }
+            };
+            let Some(name) = name else { return fail(ERROR_INVALID_PARAMETER, 0) };
+            let Ok(os) = path::to_fernt(&name, &crate::kernel32::cwd_win()) else {
+                return fail(ERROR_FILE_NOT_FOUND, 0);
+            };
+            let (h, _) = match crate::kernel32::create_file(&os, crate::objects::GENERIC_WRITE, 0, 2, 0) {
+                Ok(v) => v,
+                Err(e) => return fail(e, 0),
+            };
+            let r = crate::kernel32::write_handle(h, bytes.as_ptr(), bytes.len() as u32, None);
+            crate::objects::close(h);
+            match r {
+                Ok(_) => 1,
+                Err(e) => fail(e, 0),
+            }
+        }
+        _ => fail(ERROR_INVALID_PARAMETER, 0),
+    }
+}
+
 pub(super) fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         CertOpenSystemStoreW,
@@ -885,5 +1056,8 @@ pub(super) fn exports() -> Vec<(&'static str, u64)> {
         CryptProtectMemory,
         CryptUnprotectMemory,
         CertVerifyCertificateChainPolicy,
+        CertAddCertificateLinkToStore,
+        CertOIDToAlgId,
+        CertSaveStore,
     ]
 }

@@ -3231,6 +3231,39 @@ extern "win64" fn NtSetTimerResolution(desired: u32, set: u8, current: *mut u32)
     STATUS_SUCCESS
 }
 
+/// Raises a breakpoint exception through the normal Windows fault path.
+extern "win64" fn DbgBreakPoint() {
+    // SAFETY: int3 raises EXCEPTION_BREAKPOINT, as on Windows.
+    unsafe { core::arch::asm!("int3") };
+}
+
+/// No kernel debugger is connected on FerNT: log the prompt under -v,
+/// return an empty response and report zero bytes read.
+extern "win64" fn DbgPrompt(prompt: *const u8, response: *mut u8, max: u32) -> u32 {
+    if crate::VERBOSE.load(core::sync::atomic::Ordering::Relaxed) && !prompt.is_null() {
+        // SAFETY: a NUL-terminated debug prompt from the caller.
+        if let Some(s) = unsafe { crate::path::ansi_to_string(prompt) } {
+            os_std::eprintln!("[dbg] {}", s.trim_end());
+        }
+    }
+    if !response.is_null() && max > 0 {
+        // SAFETY: the caller's response buffer.
+        unsafe { *response = 0 };
+    }
+    0
+}
+
+/// No kernel debugger is connected: drop the formatted debug print.
+extern "win64" fn DbgPrintEx(component: u32, level: u32, fmt: *const u8) -> u32 {
+    if crate::VERBOSE.load(core::sync::atomic::Ordering::Relaxed) && !fmt.is_null() {
+        // SAFETY: a NUL-terminated format string from the caller.
+        if let Some(s) = unsafe { crate::path::ansi_to_string(fmt) } {
+            os_std::eprintln!("[dbg {component}:{level}] {}", s.trim_end());
+        }
+    }
+    0
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     let mut exports = export_table![
         NtCreateFile,
@@ -3322,6 +3355,9 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         NtTerminateThread,
         NtQueryTimerResolution,
         NtSetTimerResolution,
+        DbgBreakPoint,
+        DbgPrompt,
+        DbgPrintEx,
         LdrLoadDll,
         LdrUnloadDll,
         LdrGetProcedureAddress,

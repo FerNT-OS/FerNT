@@ -5626,6 +5626,914 @@ extern "win64" fn GetVersionExW(info: *mut u8) -> Bool {
     TRUE
 }
 
+// ---- extended CPU, topology, atom, SList and delay-load helpers -------------------------
+
+const ERROR_SEM_TIMEOUT: u32 = 121;
+const DBG_CONTINUE: u32 = 0x0001_0002;
+const DBG_EXCEPTION_NOT_HANDLED: u32 = 0x8001_0001;
+
+fn thread_tid_for_call(h: u64) -> Result<u32, u32> {
+    if h == objects::CURRENT_THREAD {
+        return Ok(teb::current_tid() as u32);
+    }
+    match objects::get(h) {
+        Some(Object::Thread(t)) if !t.done.load(Ordering::SeqCst) => Ok(t.tid.load(Ordering::SeqCst)),
+        Some(Object::Thread(_)) => Err(ERROR_ACCESS_DENIED),
+        _ => Err(ERROR_INVALID_HANDLE),
+    }
+}
+
+/// GROUP_AFFINITY { KAFFINITY Mask; WORD Group; WORD Reserved[3] }.
+extern "win64" fn SetThreadGroupAffinity(h: u64, affinity: *const u8, previous: *mut u8) -> Bool {
+    let tid = match thread_tid_for_call(h) {
+        Ok(t) => t,
+        Err(e) => return fail(e, FALSE),
+    };
+    if affinity.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    let (mask, group) = unsafe {
+        (core::ptr::read_unaligned(affinity as *const u64), core::ptr::read_unaligned(affinity.add(8) as *const u16))
+    };
+    let active = processor_count();
+    let active_mask = if active >= 64 { u64::MAX } else { (1u64 << active) - 1 };
+    if group != 0 || mask == 0 || mask & !active_mask != 0 {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    let old = os_sys::thread_affinity(tid as u64, 0).unwrap_or(active_mask);
+    if !previous.is_null() {
+        unsafe {
+            core::ptr::write_bytes(previous, 0, 16);
+            core::ptr::write_unaligned(previous as *mut u64, old);
+        }
+    }
+    match os_sys::thread_affinity(tid as u64, mask) {
+        Ok(_) => TRUE,
+        Err(e) => fail(errno_to_win32(e), FALSE),
+    }
+}
+
+/// PROCESSOR_NUMBER { WORD Group; BYTE Number; BYTE Reserved }.
+fn write_processor_number(out: *mut u8, number: u8) {
+    if out.is_null() {
+        return;
+    }
+    unsafe {
+        core::ptr::write_bytes(out, 0, 4);
+        core::ptr::write_unaligned(out.add(2), number);
+    }
+}
+
+static IDEAL_PROCESSORS: Mutex<alloc::collections::BTreeMap<u32, u8>> = Mutex::new(alloc::collections::BTreeMap::new());
+
+extern "win64" fn SetThreadIdealProcessorEx(h: u64, ideal: *const u8, previous: *mut u8) -> Bool {
+    let tid = match thread_tid_for_call(h) {
+        Ok(t) => t,
+        Err(e) => return fail(e, FALSE),
+    };
+    if ideal.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    let (group, number) =
+        unsafe { (core::ptr::read_unaligned(ideal as *const u16), core::ptr::read_unaligned(ideal.add(2))) };
+    if group != 0 || number as u32 >= processor_count() {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    let prev = IDEAL_PROCESSORS.lock().unwrap().insert(tid, number).unwrap_or(0);
+    write_processor_number(previous, prev);
+    TRUE
+}
+
+extern "win64" fn GetThreadIdealProcessorEx(h: u64, out: *mut u8) -> Bool {
+    let tid = match thread_tid_for_call(h) {
+        Ok(t) => t,
+        Err(e) => return fail(e, FALSE),
+    };
+    if out.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    let number = IDEAL_PROCESSORS.lock().unwrap().get(&tid).copied().unwrap_or(0);
+    write_processor_number(out, number);
+    TRUE
+}
+
+/// All CPUs of this process are in processor group 0.
+extern "win64" fn GetProcessGroupAffinity(h: u64, count: *mut u16, groups: *mut u16) -> Bool {
+    if crate::process::handle_pid(h).is_none() {
+        return fail(ERROR_INVALID_HANDLE, FALSE);
+    }
+    if count.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    let capacity = unsafe { *count } as usize;
+    unsafe { *count = 1 };
+    if capacity < 1 || groups.is_null() {
+        return fail(ERROR_INSUFFICIENT_BUFFER, FALSE);
+    }
+    unsafe { *groups = 0 };
+    TRUE
+}
+
+/// One NUMA node (node 0) holds every processor and all memory.
+extern "win64" fn GetNumaProcessorNodeEx(processor: *const u8, node: *mut u16) -> Bool {
+    if processor.is_null() || node.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    let (group, number) =
+        unsafe { (core::ptr::read_unaligned(processor as *const u16), core::ptr::read_unaligned(processor.add(2))) };
+    if group != 0 || number as u32 >= processor_count() {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    unsafe { *node = 0 };
+    TRUE
+}
+
+/// FerNT does not provide MEM_LARGE_PAGES, but the architecture's minimum
+/// large-page size is the x64 2 MiB page size.
+extern "win64" fn GetLargePageMinimum() -> usize {
+    2 * 1024 * 1024
+}
+
+/// The scheduler tick is 15.625 ms (156250 in 100 ns units), and the system
+/// uses that default increment without dynamic adjustment.
+extern "win64" fn GetSystemTimeAdjustment(adjustment: *mut u32, increment: *mut u32, disabled: *mut Bool) -> Bool {
+    if adjustment.is_null() || increment.is_null() || disabled.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    unsafe {
+        *adjustment = 156_250;
+        *increment = 156_250;
+        *disabled = TRUE;
+    }
+    TRUE
+}
+
+/// XCR0 is the enabled-feature mask the kernel programs for this CPU; only
+/// x87, SSE and AVX are enabled on FerNT.
+fn enabled_xstate_features() -> u64 {
+    let ecx = core::arch::x86_64::__cpuid(1).ecx;
+    if ecx & (1 << 27) == 0 {
+        return 0;
+    }
+    let (lo, hi): (u32, u32);
+    // SAFETY: OSXSAVE is set, so XGETBV is available and reads XCR0.
+    unsafe {
+        core::arch::asm!(
+            "xgetbv",
+            in("ecx") 0u32,
+            out("eax") lo,
+            out("edx") hi,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    ((hi as u64) << 32) | lo as u64
+}
+
+extern "win64" fn GetEnabledXStateFeatures() -> u64 {
+    enabled_xstate_features()
+}
+
+const CONTEXT_AMD64: u32 = 0x0010_0000;
+const CONTEXT_XSTATE: u32 = 0x0010_0040;
+const CONTEXT_FLOATING_POINT: u32 = 0x0010_0008;
+const CONTEXT_FLAGS_OFFSET: u64 = 0x30;
+const CONTEXT_SIZE: usize = 0x4d0;
+const CONTEXT_EX_SIZE: usize = 0x20;
+const XSAVE_HEADER_SIZE: usize = 0x40;
+const XSTATE_FEATURE_AVX_OFFSET: usize = 0x40;
+const XSTATE_FEATURE_AVX_SIZE: usize = 0x100;
+
+fn xstate_area_len(enabled: u64) -> u32 {
+    if enabled & (1 << 2) != 0 {
+        (XSAVE_HEADER_SIZE + XSTATE_FEATURE_AVX_SIZE) as u32
+    } else {
+        XSAVE_HEADER_SIZE as u32
+    }
+}
+
+/// Returns the XSAVE area (the XSAVE_AREA_HEADER onward, without the
+/// 512-byte legacy region) and its length from a CONTEXT_EX context.
+fn context_xstate_area(ctx: u64) -> Option<(u64, u32)> {
+    let flags = unsafe { core::ptr::read_unaligned((ctx + CONTEXT_FLAGS_OFFSET) as *const u32) };
+    if flags & CONTEXT_AMD64 == 0 || flags & CONTEXT_XSTATE != CONTEXT_XSTATE {
+        return None;
+    }
+    let ext = ctx.checked_add(CONTEXT_SIZE as u64)?;
+    let off = unsafe { core::ptr::read_unaligned((ext + 16) as *const i32) };
+    let len = unsafe { core::ptr::read_unaligned((ext + 20) as *const u32) };
+    if off < 0 || len < XSAVE_HEADER_SIZE as u32 {
+        return None;
+    }
+    let xh = ext.checked_add(off as u64)?;
+    Some((xh, len))
+}
+
+extern "win64" fn InitializeContext(buffer: *mut u8, flags: u32, context: *mut u64, length: *mut u32) -> Bool {
+    const SUPPORTED: u32 = 0xd800_0000 | CONTEXT_AMD64 | 0x1f | 0x40;
+    if flags & CONTEXT_AMD64 == 0 || flags & !SUPPORTED != 0 {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    if length.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    let enabled = enabled_xstate_features();
+    let mut use_flags = flags;
+    if use_flags & 0x40 != 0 && enabled == 0 {
+        use_flags &= !0x40;
+    }
+    let has_xstate = use_flags & 0x40 != 0;
+    let xlen = if has_xstate { xstate_area_len(enabled) } else { 0 };
+    let needed = if has_xstate {
+        (CONTEXT_SIZE + CONTEXT_EX_SIZE + 63) as u32 + xlen
+    } else {
+        (CONTEXT_SIZE + CONTEXT_EX_SIZE + 7) as u32
+    };
+    let original = unsafe { *length };
+    unsafe { *length = needed };
+    if buffer.is_null() || original < needed {
+        return fail(ERROR_INSUFFICIENT_BUFFER, FALSE);
+    }
+    let buf = buffer as u64;
+    let ctx = (buf + 15) & !15;
+    let ext = ctx + CONTEXT_SIZE as u64;
+    let xstate = (ext + CONTEXT_EX_SIZE as u64 + 63) & !63;
+    let end = if has_xstate { xstate + xlen as u64 } else { ext + 24 };
+    if end > buf + original as u64 {
+        return fail(ERROR_INSUFFICIENT_BUFFER, FALSE);
+    }
+    // SAFETY: the caller supplied a buffer of at least needed bytes.
+    unsafe {
+        core::ptr::write_bytes(ctx as *mut u8, 0, CONTEXT_SIZE);
+        core::ptr::write_unaligned((ctx + CONTEXT_FLAGS_OFFSET) as *mut u32, use_flags);
+        let w32 = |off: usize, v: u32| core::ptr::write_unaligned((ext + off as u64) as *mut u32, v);
+        let all_len = if has_xstate {
+            (CONTEXT_SIZE + (xstate - ext) as usize + xlen as usize) as u32
+        } else {
+            (CONTEXT_SIZE + 24) as u32
+        };
+        w32(0, (-(CONTEXT_SIZE as i32)) as u32);
+        w32(4, all_len);
+        w32(8, (-(CONTEXT_SIZE as i32)) as u32);
+        w32(12, CONTEXT_SIZE as u32);
+        if has_xstate {
+            w32(16, (xstate - ext) as u32);
+            w32(20, xlen);
+            core::ptr::write_bytes(xstate as *mut u8, 0, xlen as usize);
+        } else {
+            w32(16, 25);
+            w32(20, 0);
+        }
+        if !context.is_null() {
+            *context = ctx;
+        }
+    }
+    TRUE
+}
+
+extern "win64" fn LocateXStateFeature(context: *mut u8, feature: u32, length: *mut u32) -> *mut u8 {
+    if context.is_null() {
+        return core::ptr::null_mut();
+    }
+    let ctx = context as u64;
+    let flags = unsafe { core::ptr::read_unaligned((ctx + CONTEXT_FLAGS_OFFSET) as *const u32) };
+    if flags & CONTEXT_AMD64 == 0 {
+        return core::ptr::null_mut();
+    }
+    if feature < 2 {
+        let base = ctx + 0x100;
+        let (ptr, len) = if feature == 0 { (base, 0xa0u32) } else { (base + 0xa0, 0x100u32) };
+        if !length.is_null() {
+            unsafe { *length = len };
+        }
+        return ptr as *mut u8;
+    }
+    let Some((xh, xlen)) = context_xstate_area(ctx) else {
+        return core::ptr::null_mut();
+    };
+    let enabled = enabled_xstate_features();
+    if feature >= 64 || enabled & (1u64 << feature) == 0 {
+        return core::ptr::null_mut();
+    }
+    if feature != 2 {
+        return core::ptr::null_mut();
+    }
+    if XSTATE_FEATURE_AVX_OFFSET + XSTATE_FEATURE_AVX_SIZE > xlen as usize {
+        return core::ptr::null_mut();
+    }
+    if !length.is_null() {
+        unsafe { *length = XSTATE_FEATURE_AVX_SIZE as u32 };
+    }
+    (xh + XSTATE_FEATURE_AVX_OFFSET as u64) as *mut u8
+}
+
+extern "win64" fn SetXStateFeaturesMask(context: *mut u8, mask: u64) -> Bool {
+    if context.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    let ctx = context as u64;
+    let mut flags = unsafe { core::ptr::read_unaligned((ctx + CONTEXT_FLAGS_OFFSET) as *const u32) };
+    if flags & CONTEXT_AMD64 == 0 {
+        return fail(ERROR_NOT_SUPPORTED, FALSE);
+    }
+    if mask & 3 != 0 {
+        flags |= 0x8;
+        unsafe { core::ptr::write_unaligned((ctx + CONTEXT_FLAGS_OFFSET) as *mut u32, flags) };
+    }
+    if flags & CONTEXT_XSTATE != CONTEXT_XSTATE {
+        return b(mask & !3 == 0);
+    }
+    let Some((xh, xlen)) = context_xstate_area(ctx) else { return FALSE };
+    if xlen < XSAVE_HEADER_SIZE as u32 {
+        return FALSE;
+    }
+    unsafe { core::ptr::write_unaligned(xh as *mut u64, mask & enabled_xstate_features() & !3) };
+    TRUE
+}
+
+extern "win64" fn GetXStateFeaturesMask(context: *mut u8, mask: *mut u64) -> Bool {
+    if context.is_null() || mask.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    let ctx = context as u64;
+    let flags = unsafe { core::ptr::read_unaligned((ctx + CONTEXT_FLAGS_OFFSET) as *const u32) };
+    if flags & CONTEXT_AMD64 == 0 {
+        return fail(ERROR_NOT_SUPPORTED, FALSE);
+    }
+    let mut result = if flags & CONTEXT_FLOATING_POINT == CONTEXT_FLOATING_POINT { 3 } else { 0 };
+    if flags & CONTEXT_XSTATE == CONTEXT_XSTATE {
+        if let Some((xh, xlen)) = context_xstate_area(ctx) {
+            if xlen >= XSAVE_HEADER_SIZE as u32 {
+                let header = unsafe { core::ptr::read_unaligned(xh as *const u64) };
+                result |= header & !3;
+            }
+        }
+    }
+    unsafe { *mask = result };
+    TRUE
+}
+
+// Lock-free SLIST operations (same x64 layout as rtl.rs): a header is two
+// 64-bit words updated by one CMPXCHG16B.
+//
+// SAFETY: p is a 16-byte aligned SLIST_HEADER.
+unsafe fn slist_cas16(p: *mut u64, old: [u64; 2], new: [u64; 2]) -> bool {
+    let ok: u8;
+    // SAFETY: the caller's header; RBX is saved around the instruction.
+    unsafe {
+        core::arch::asm!(
+            "xchg r9, rbx",
+            "lock cmpxchg16b [r8]",
+            "sete r11b",
+            "mov rbx, r9",
+            in("r8") p,
+            inout("r9") new[0] => _,
+            out("r11b") ok,
+            inout("rax") old[0] => _,
+            inout("rdx") old[1] => _,
+            in("rcx") new[1],
+        );
+    }
+    ok != 0
+}
+
+unsafe fn slist_load16(p: *mut u64) -> [u64; 2] {
+    // SAFETY: the header is readable; a torn read just fails the CAS.
+    unsafe { [core::ptr::read_volatile(p), core::ptr::read_volatile(p.add(1))] }
+}
+
+extern "win64" fn InterlockedPushListSListEx(head: u64, list: u64, tail: u64, count: u32) -> u64 {
+    if head == 0 || !head.is_multiple_of(16) {
+        return 0;
+    }
+    let p = head as *mut u64;
+    if count == 0 {
+        return unsafe { slist_load16(p)[1] & !0xf };
+    }
+    if list == 0 || tail == 0 || !list.is_multiple_of(16) || !tail.is_multiple_of(16) {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    loop {
+        let old = unsafe { slist_load16(p) };
+        let first = old[1] & !0xf;
+        // SAFETY: tail is a chain entry supplied by the caller.
+        unsafe { core::ptr::write_volatile(tail as *mut u64, first) };
+        let depth = (old[0] & 0xffff).wrapping_add(count as u64) & 0xffff;
+        let seq = ((old[0] >> 16).wrapping_add(1)) & 0xffff_ffff_ffff;
+        let new = [depth | seq << 16, (list & !0xf) | (old[1] & 0xf)];
+        if unsafe { slist_cas16(p, old, new) } {
+            return first;
+        }
+    }
+}
+
+// ---- global atom table ----------------------------------------------------------------
+
+struct AtomEntry {
+    text: String,
+    refs: u32,
+}
+
+struct AtomTable {
+    entries: alloc::collections::BTreeMap<u16, AtomEntry>,
+    next: u16,
+}
+
+static ATOMS: Mutex<AtomTable> = Mutex::new(AtomTable { entries: alloc::collections::BTreeMap::new(), next: 0xc000 });
+
+fn atom_integer(s: &str) -> Option<u16> {
+    let digits = s.strip_prefix('#')?;
+    if digits.is_empty() {
+        return None;
+    }
+    let n: u32 = digits.parse().ok()?;
+    (1..=0xbfff).contains(&n).then_some(n as u16)
+}
+
+fn atom_add(s: &str) -> Result<u16, u32> {
+    if s.is_empty() || s.encode_utf16().count() > 255 {
+        return Err(ERROR_INVALID_PARAMETER);
+    }
+    if s.starts_with('#') {
+        return atom_integer(s).ok_or(ERROR_INVALID_PARAMETER);
+    }
+    let mut table = ATOMS.lock().unwrap();
+    if let Some((&atom, _)) = table.entries.iter().find(|(_, e)| e.text.eq_ignore_ascii_case(s)) {
+        if let Some(e) = table.entries.get_mut(&atom) {
+            e.refs = e.refs.saturating_add(1);
+        }
+        return Ok(atom);
+    }
+    let start = table.next;
+    let mut id = start;
+    loop {
+        if !table.entries.contains_key(&id) {
+            table.entries.insert(id, AtomEntry { text: String::from(s), refs: 1 });
+            table.next = if id == 0xffff { 0xc000 } else { id + 1 };
+            return Ok(id);
+        }
+        id = if id == 0xffff { 0xc000 } else { id + 1 };
+        if id == start {
+            return Err(ERROR_NOT_ENOUGH_MEMORY);
+        }
+    }
+}
+
+fn atom_find(s: &str) -> Option<u16> {
+    if s.starts_with('#') {
+        return atom_integer(s);
+    }
+    let table = ATOMS.lock().unwrap();
+    table.entries.iter().find(|(_, e)| e.text.eq_ignore_ascii_case(s)).map(|(&a, _)| a)
+}
+
+fn atom_text(atom: u16) -> Result<String, u32> {
+    if atom < 0xc000 {
+        return Err(ERROR_INVALID_HANDLE);
+    }
+    ATOMS.lock().unwrap().entries.get(&atom).map(|e| e.text.clone()).ok_or(ERROR_INVALID_HANDLE)
+}
+
+extern "win64" fn GlobalAddAtomW(s: *const u16) -> u16 {
+    // SAFETY: the caller's NUL-terminated UTF-16 string.
+    let Some(text) = (unsafe { sw(s) }) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    match atom_add(&text) {
+        Ok(a) => a,
+        Err(e) => fail(e, 0),
+    }
+}
+
+extern "win64" fn GlobalAddAtomA(s: *const u8) -> u16 {
+    // SAFETY: the caller's NUL-terminated ANSI string.
+    let Some(text) = (unsafe { sa(s) }) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    match atom_add(&text) {
+        Ok(a) => a,
+        Err(e) => fail(e, 0),
+    }
+}
+
+extern "win64" fn GlobalFindAtomW(s: *const u16) -> u16 {
+    // SAFETY: the caller's NUL-terminated UTF-16 string.
+    let Some(text) = (unsafe { sw(s) }) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    atom_find(&text).unwrap_or_else(|| fail(ERROR_NOT_FOUND, 0))
+}
+
+extern "win64" fn GlobalFindAtomA(s: *const u8) -> u16 {
+    // SAFETY: the caller's NUL-terminated ANSI string.
+    let Some(text) = (unsafe { sa(s) }) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    atom_find(&text).unwrap_or_else(|| fail(ERROR_NOT_FOUND, 0))
+}
+
+extern "win64" fn GlobalGetAtomNameW(atom: u16, buf: *mut u16, size: u32) -> u32 {
+    let text = match atom_text(atom) {
+        Ok(t) => t,
+        Err(e) => return fail(e, 0),
+    };
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let need = units.len() as u32 + 1;
+    if buf.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if size < need {
+        return fail(ERROR_MORE_DATA, need);
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(units.as_ptr(), buf, units.len());
+        *buf.add(units.len()) = 0;
+    }
+    units.len() as u32
+}
+
+extern "win64" fn GlobalGetAtomNameA(atom: u16, buf: *mut u8, size: u32) -> u32 {
+    let text = match atom_text(atom) {
+        Ok(t) => t,
+        Err(e) => return fail(e, 0),
+    };
+    let bytes = text.as_bytes();
+    let need = bytes.len() as u32 + 1;
+    if buf.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if size < need {
+        return fail(ERROR_MORE_DATA, need);
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, bytes.len());
+        *buf.add(bytes.len()) = 0;
+    }
+    bytes.len() as u32
+}
+
+/// Decrements a global string atom's reference count; always returns 0.
+extern "win64" fn GlobalDeleteAtom(atom: u16) -> u16 {
+    if atom < 0xc000 {
+        teb::set_last_error(ERROR_SUCCESS);
+        return 0;
+    }
+    let mut table = ATOMS.lock().unwrap();
+    if let Some(entry) = table.entries.get_mut(&atom) {
+        entry.refs = entry.refs.saturating_sub(1);
+        if entry.refs == 0 {
+            table.entries.remove(&atom);
+        }
+        teb::set_last_error(ERROR_SUCCESS);
+    } else {
+        teb::set_last_error(ERROR_INVALID_HANDLE);
+    }
+    0
+}
+
+// ---- debugging events -----------------------------------------------------------------
+
+struct DebugState {
+    pending: alloc::collections::BTreeMap<u32, u32>,
+}
+
+static DEBUG_STATE: Mutex<DebugState> = Mutex::new(DebugState { pending: alloc::collections::BTreeMap::new() });
+
+/// FerNT exposes no Windows debug object, so no debug event can arrive.
+/// A finite timeout sleeps and reports ERROR_SEM_TIMEOUT; an infinite wait
+/// without a debug port fails at once with ERROR_INVALID_HANDLE.
+extern "win64" fn WaitForDebugEvent(event: *mut u8, timeout_ms: u32) -> Bool {
+    if event.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    if timeout_ms == u32::MAX {
+        return fail(ERROR_INVALID_HANDLE, FALSE);
+    }
+    if timeout_ms > 0 {
+        os_std::thread::sleep(core::time::Duration::from_millis(timeout_ms as u64));
+    }
+    let _ = DEBUG_STATE.lock().unwrap();
+    fail(ERROR_SEM_TIMEOUT, FALSE)
+}
+
+extern "win64" fn ContinueDebugEvent(pid: u32, tid: u32, status: u32) -> Bool {
+    if status != DBG_CONTINUE && status != DBG_EXCEPTION_NOT_HANDLED {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    let mut state = DEBUG_STATE.lock().unwrap();
+    if state.pending.get(&tid).copied() == Some(pid) {
+        state.pending.remove(&tid);
+        TRUE
+    } else {
+        fail(ERROR_INVALID_PARAMETER, FALSE)
+    }
+}
+
+// ---- fail-fast and printed-window function tables -------------------------------------
+
+const STATUS_STACK_BUFFER_OVERRUN: u32 = 0xc000_0409;
+
+/// Ends the process immediately, bypassing SEH and DLL detach, with the
+/// exception record's code or STATUS_STACK_BUFFER_OVERRUN when none is given.
+extern "win64" fn RaiseFailFastException(record: *const u8, _context: *const u8, flags: u32) -> ! {
+    let code = if record.is_null() || crate::sysext::is_bad_read(record as u64, 4) {
+        STATUS_STACK_BUFFER_OVERRUN
+    } else {
+        let c = unsafe { core::ptr::read_unaligned(record as *const u32) };
+        if c == 0 {
+            STATUS_STACK_BUFFER_OVERRUN
+        } else {
+            c
+        }
+    };
+    if crate::VERBOSE.load(Ordering::Relaxed) || code != 0 {
+        os_std::eprintln!("winrun: RaiseFailFastException({code:#x}, flags {flags:#x}) in thread {}", os_sys::gettid());
+        crate::exceptions::trace_current();
+    }
+    os_std::process::exit(code as i32)
+}
+
+struct FunctionTableCallback {
+    table: u64,
+    base: u64,
+    length: u32,
+    callback: u64,
+    context: u64,
+}
+
+#[allow(dead_code)]
+static FUNCTION_TABLE_CALLBACKS: Mutex<Vec<FunctionTableCallback>> = Mutex::new(Vec::new());
+
+/// Registers a dynamic unwind callback for the range [base, base + length).
+/// The two low bits of table must be set, as on Windows.
+extern "win64" fn RtlInstallFunctionTableCallback(
+    table: u64,
+    base: u64,
+    length: u32,
+    callback: u64,
+    context: u64,
+    _out_of_process_dll: *const u16,
+) -> u8 {
+    if table & 3 != 3 || base == 0 || length == 0 {
+        return 0;
+    }
+    let mut list = FUNCTION_TABLE_CALLBACKS.lock().unwrap();
+    if let Some(entry) = list.iter_mut().find(|e| e.table == table) {
+        entry.base = base;
+        entry.length = length;
+        entry.callback = callback;
+        entry.context = context;
+    } else {
+        list.push(FunctionTableCallback { table, base, length, callback, context });
+    }
+    1
+}
+
+// ---- API-set query and delay-load helpers ---------------------------------------------
+
+/// ApiSetQueryApiSetPresence: reports whether FerNT's API-set schema maps
+/// the requested contract to a host DLL.
+extern "win64" fn ApiSetQueryApiSetPresence(namespace: *const u8, present: *mut u8) -> Bool {
+    if namespace.is_null() || present.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    let narrow = crate::wow64::is_active();
+    let len = unsafe { core::ptr::read_unaligned(namespace as *const u16) } as usize;
+    let buf_off = if narrow { 4 } else { 8 };
+    let buf = if narrow {
+        unsafe { core::ptr::read_unaligned(namespace.add(buf_off) as *const u32) as u64 }
+    } else {
+        unsafe { core::ptr::read_unaligned(namespace.add(buf_off) as *const u64) }
+    };
+    if buf == 0 && len != 0 {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    let mut units = Vec::with_capacity(len / 2);
+    for i in 0..len / 2 {
+        units.push(unsafe { core::ptr::read_unaligned((buf + (i * 2) as u64) as *const u16) });
+    }
+    let name: String = char::decode_utf16(units).map(|c| c.unwrap_or('\u{fffd}')).collect();
+    let found = loader::api_set_present(&name);
+    unsafe { *present = found as u8 };
+    TRUE
+}
+
+#[repr(C)]
+struct DelayLoadProc {
+    import_by_name: u32,
+    description: u64,
+}
+
+#[repr(C)]
+struct DelayLoadInfo {
+    cb: u32,
+    pidd: u64,
+    thunk_address: u64,
+    sz_dll: u64,
+    dlp: DelayLoadProc,
+    hmod_cur: u64,
+    pfn_cur: u64,
+    last_error: u32,
+}
+
+fn delay_ptr_size() -> usize {
+    if crate::wow64::is_active() {
+        4
+    } else {
+        8
+    }
+}
+
+fn delay_rd_ptr(addr: u64) -> u64 {
+    if crate::wow64::is_active() {
+        unsafe { core::ptr::read_unaligned(addr as *const u32) as u64 }
+    } else {
+        unsafe { core::ptr::read_unaligned(addr as *const u64) }
+    }
+}
+
+fn delay_wr_ptr(addr: u64, value: u64) {
+    if crate::wow64::is_active() {
+        unsafe { core::ptr::write_unaligned(addr as *mut u32, value as u32) }
+    } else {
+        unsafe { core::ptr::write_unaligned(addr as *mut u64, value) }
+    }
+}
+
+fn delay_rd32(addr: u64) -> u32 {
+    unsafe { core::ptr::read_unaligned(addr as *const u32) }
+}
+
+fn delay_status(e: u32) -> u32 {
+    match e {
+        ERROR_MOD_NOT_FOUND => STATUS_DLL_NOT_FOUND,
+        ERROR_PROC_NOT_FOUND => STATUS_ENTRYPOINT_NOT_FOUND,
+        ERROR_NOT_ENOUGH_MEMORY => STATUS_NO_MEMORY,
+        ERROR_INVALID_PARAMETER => STATUS_INVALID_PARAMETER,
+        _ => STATUS_DLL_NOT_FOUND,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn delay_failure(
+    desc: u64,
+    thunk: u64,
+    dll: u64,
+    by_name: bool,
+    proc_desc: u64,
+    hmod: u64,
+    status: u32,
+    dllhook: u64,
+    syshook: u64,
+    sys_name: *const u8,
+    sys_proc: *const u8,
+) -> u64 {
+    let mut info = DelayLoadInfo {
+        cb: core::mem::size_of::<DelayLoadInfo>() as u32,
+        pidd: desc,
+        thunk_address: thunk,
+        sz_dll: dll,
+        dlp: DelayLoadProc { import_by_name: by_name as u32, description: proc_desc },
+        hmod_cur: hmod,
+        pfn_cur: 0,
+        last_error: status,
+    };
+    if dllhook != 0 {
+        let hook: extern "win64" fn(u32, *mut u8) -> u64 = unsafe { core::mem::transmute(dllhook) };
+        return hook(4, &mut info as *mut DelayLoadInfo as *mut u8);
+    }
+    let hook = if syshook != 0 { syshook } else { DelayLoadFailureHook as *const () as u64 };
+    let f: extern "win64" fn(*const u8, *const u8) -> u64 = unsafe { core::mem::transmute(hook) };
+    f(sys_name, sys_proc)
+}
+
+/// Default delay-load failure hook: raises ERROR_DELAY_LOAD_FAILED (0x505),
+/// noncontinuable, with the DLL and procedure/ordinal as parameters.
+extern "win64" fn DelayLoadFailureHook(dll: *const u8, function: *const u8) -> u64 {
+    if crate::VERBOSE.load(Ordering::Relaxed) {
+        let d = if dll.is_null() { String::new() } else { unsafe { sa(dll) }.unwrap_or_default() };
+        if function as u64 >= 0x10000 {
+            let p = unsafe { sa(function) }.unwrap_or_default();
+            os_std::eprintln!("[delayload] failed {d}!{p}");
+        } else {
+            os_std::eprintln!("[delayload] failed {d}!#{}", function as u64);
+        }
+    }
+    let args = [dll as u64, function as u64];
+    unsafe { crate::exceptions::RaiseException(0x505, 1, 2, args.as_ptr()) };
+    0
+}
+
+/// ResolveDelayLoadedAPI: loads the descriptor's DLL if needed, resolves
+/// the IAT entry and updates it, or hands the failure to the DLL/system hook.
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn ResolveDelayLoadedAPI(
+    parent: u64,
+    desc: *const u8,
+    dllhook: u64,
+    syshook: u64,
+    thunk: *mut u8,
+    flags: u32,
+) -> u64 {
+    if parent == 0 || desc.is_null() || thunk.is_null() || flags != 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let desc = desc as u64;
+    if delay_rd32(desc) & 1 == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let dll_rva = delay_rd32(desc + 4);
+    let hmod_rva = delay_rd32(desc + 8);
+    let iat_rva = delay_rd32(desc + 12);
+    let int_rva = delay_rd32(desc + 16);
+    if dll_rva == 0 || hmod_rva == 0 || iat_rva == 0 || int_rva == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let dll_ptr = parent + dll_rva as u64;
+    if crate::sysext::is_bad_read(dll_ptr, 1) {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let Some(dll_name) = (unsafe { sa(dll_ptr as *const u8) }) else {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    };
+    let phmod = parent + hmod_rva as u64;
+    let piat = parent + iat_rva as u64;
+    let pint = parent + int_rva as u64;
+    let addr = thunk as u64;
+    let ptr = delay_ptr_size();
+    if addr < piat || (addr - piat) % ptr as u64 != 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let id = (addr - piat) / ptr as u64;
+    let int_entry_addr = pint + id * ptr as u64;
+    let entry = delay_rd_ptr(int_entry_addr);
+    let high = if ptr == 8 { 1u64 << 63 } else { 1u64 << 31 };
+    let by_name = entry & high == 0;
+    let (ordinal, proc_name_ptr, proc_name) = if by_name {
+        let rva = entry as u32;
+        if rva == 0 {
+            return fail(ERROR_PROC_NOT_FOUND, 0);
+        }
+        let np = parent + rva as u64 + 2;
+        if crate::sysext::is_bad_read(np, 1) {
+            return fail(ERROR_INVALID_PARAMETER, 0);
+        }
+        let Some(s) = (unsafe { sa(np as *const u8) }) else {
+            return fail(ERROR_INVALID_PARAMETER, 0);
+        };
+        (0u16, np, Some(s))
+    } else {
+        ((entry & 0xffff) as u16, 0u64, None)
+    };
+    let proc_desc = if by_name { proc_name_ptr } else { ordinal as u64 };
+    let sys_proc = if by_name { proc_name_ptr as *const u8 } else { ordinal as u64 as *const u8 };
+    let sys_name = dll_ptr as *const u8;
+
+    let mut hmod = delay_rd_ptr(phmod);
+    if hmod == 0 {
+        match loader::load_library(&dll_name) {
+            Ok(h) => {
+                hmod = h;
+                delay_wr_ptr(phmod, h);
+            }
+            Err(e) => {
+                teb::set_last_error(e);
+                return delay_failure(
+                    desc,
+                    addr,
+                    dll_ptr,
+                    by_name,
+                    proc_desc,
+                    0,
+                    delay_status(e),
+                    dllhook,
+                    syshook,
+                    sys_name,
+                    sys_proc,
+                );
+            }
+        }
+    }
+    let resolved = if let Some(ref name) = proc_name {
+        loader::get_proc_address(hmod, Symbol::Name(name.as_str()))
+    } else {
+        loader::get_proc_address(hmod, Symbol::Ordinal(ordinal))
+    };
+    match resolved {
+        Ok(fp) => {
+            delay_wr_ptr(addr, fp);
+            fp
+        }
+        Err(e) => {
+            teb::set_last_error(e);
+            delay_failure(
+                desc,
+                addr,
+                dll_ptr,
+                by_name,
+                proc_desc,
+                hmod,
+                delay_status(e),
+                dllhook,
+                syshook,
+                sys_name,
+                sys_proc,
+            )
+        }
+    }
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     let mut exports = export_table![
         GetLastError,
@@ -5930,6 +6838,35 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         _hwrite,
         _lclose,
         _llseek,
+    ]);
+    exports.extend(export_table![
+        GetEnabledXStateFeatures,
+        GetLargePageMinimum,
+        GetNumaProcessorNodeEx,
+        GetProcessGroupAffinity,
+        GetSystemTimeAdjustment,
+        GetThreadIdealProcessorEx,
+        SetThreadGroupAffinity,
+        SetThreadIdealProcessorEx,
+        InitializeContext,
+        LocateXStateFeature,
+        SetXStateFeaturesMask,
+        GetXStateFeaturesMask,
+        InterlockedPushListSListEx,
+        GlobalAddAtomW,
+        GlobalAddAtomA,
+        GlobalFindAtomW,
+        GlobalFindAtomA,
+        GlobalGetAtomNameW,
+        GlobalGetAtomNameA,
+        GlobalDeleteAtom,
+        ContinueDebugEvent,
+        WaitForDebugEvent,
+        RaiseFailFastException,
+        RtlInstallFunctionTableCallback,
+        ApiSetQueryApiSetPresence,
+        DelayLoadFailureHook,
+        ResolveDelayLoadedAPI,
     ]);
     exports.extend(crate::volumes::exports());
     exports.extend(crate::synch::exports());

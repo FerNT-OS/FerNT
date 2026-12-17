@@ -19,6 +19,8 @@ use os_std::sync::Mutex;
 
 mod encode;
 mod extra;
+#[allow(dead_code)] // exported by the wintrust.dll loader entry once wired
+pub(crate) mod wintrust;
 pub(crate) use encode::{der, der_oid, der_uint};
 
 /// rustls-rustcrypto (whose signature verifiers the chain checks use) is

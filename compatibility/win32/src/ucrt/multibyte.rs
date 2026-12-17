@@ -1593,6 +1593,153 @@ extern "win64" fn c32rtomb(s: *mut u8, c32: u32, ps: *mut u64) -> usize {
     }
 }
 
+// ---- string searches and comparisons -------------------------------------------------
+
+const NLSCMPERROR: i32 = 0x7FFF_FFFF;
+
+fn mbschr_loc(loc: Locale, s: *const u8, c: u32) -> *const u8 {
+    let mut q = s;
+    if !loc.utf8(LC_CTYPE) {
+        // The single-byte locale compares the byte value of c, as strchr does.
+        let target = c as u8;
+        loop {
+            // SAFETY: the caller supplies a NUL-terminated string.
+            let b = unsafe { *q };
+            if b == target {
+                return q;
+            }
+            if b == 0 {
+                return core::ptr::null();
+            }
+            // SAFETY: b was not the terminator.
+            q = unsafe { q.add(1) };
+        }
+    }
+    loop {
+        // SAFETY: the caller supplies a NUL-terminated string.
+        let b = unsafe { *q };
+        if b == 0 {
+            return if c == 0 { q } else { core::ptr::null() };
+        }
+        if b < 0x80 {
+            if c == b as u32 {
+                return q;
+            }
+            // SAFETY: b was not the terminator.
+            q = unsafe { q.add(1) };
+            continue;
+        }
+        match decode_loc_utf8(q) {
+            Some((cp, n)) => {
+                if c == cp || (c <= 0xff && c as u8 == b) {
+                    return q;
+                }
+                // SAFETY: n bytes belong to the character (at least one).
+                q = unsafe { q.add(n.max(1)) };
+            }
+            None => {
+                if c == b as u32 || (c <= 0xff && c as u8 == b) {
+                    return q;
+                }
+                // SAFETY: an invalid sequence advances one byte.
+                q = unsafe { q.add(1) };
+            }
+        }
+    }
+}
+
+extern "win64" fn _mbschr(s: *const u8, c: u32) -> *const u8 {
+    validate!(!s.is_null(), EINVAL, core::ptr::null());
+    mbschr_loc(locale::mb_locale(), s, c)
+}
+
+extern "win64" fn _mbschr_l(s: *const u8, c: u32, loc: u64) -> *const u8 {
+    validate!(!s.is_null(), EINVAL, core::ptr::null());
+    mbschr_loc(locale::from_ptr(loc), s, c)
+}
+
+fn mbs_lower(c: u8) -> u8 {
+    if c.is_ascii_uppercase() {
+        c + 32
+    } else {
+        c
+    }
+}
+
+extern "win64" fn _mbsnbicmp_l(a: *const u8, b: *const u8, count: usize, _loc: u64) -> i32 {
+    if count == 0 {
+        return 0;
+    }
+    validate!(!a.is_null() && !b.is_null(), EINVAL, NLSCMPERROR);
+    for i in 0..count {
+        // SAFETY: both strings are readable up to count bytes or their NUL.
+        let x = mbs_lower(unsafe { *a.add(i) });
+        let y = mbs_lower(unsafe { *b.add(i) });
+        if x != y {
+            return if x < y { -1 } else { 1 };
+        }
+        if x == 0 {
+            return 0;
+        }
+    }
+    0
+}
+
+extern "win64" fn _mbsnbicmp(a: *const u8, b: *const u8, count: usize) -> i32 {
+    _mbsnbicmp_l(a, b, count, 0)
+}
+
+fn mbsspn_loc(loc: Locale, s: *const u8, set: *const u8) -> usize {
+    let utf8 = loc.utf8(LC_CTYPE);
+    let mut q = s;
+    loop {
+        // SAFETY: the caller supplies a NUL-terminated string.
+        let b = unsafe { *q };
+        if b == 0 {
+            return (q as usize) - (s as usize);
+        }
+        let (cp, n) = if utf8 && b >= 0x80 { decode_loc_utf8(q).unwrap_or((b as u32, 1)) } else { (b as u32, 1) };
+        let mut p = set;
+        let mut found = false;
+        loop {
+            // SAFETY: the caller supplies a NUL-terminated set.
+            let pb = unsafe { *p };
+            if pb == 0 {
+                break;
+            }
+            let (pc, pn) = if utf8 && pb >= 0x80 {
+                match decode_loc_utf8(p) {
+                    Some(v) => v,
+                    None => (pb as u32, 1),
+                }
+            } else {
+                (pb as u32, 1)
+            };
+            if pc == cp && pn == n {
+                found = true;
+                break;
+            }
+            // SAFETY: pn bytes belong to the set character (at least one).
+            p = unsafe { p.add(pn.max(1)) };
+        }
+        if !found {
+            return (q as usize) - (s as usize);
+        }
+        // SAFETY: n bytes belong to the matched character (at least one).
+        q = unsafe { q.add(n.max(1)) };
+    }
+}
+
+extern "win64" fn _mbsspn(s: *const u8, set: *const u8) -> usize {
+    validate!(!s.is_null() && !set.is_null(), EINVAL, 0);
+    mbsspn_loc(locale::mb_locale(), s, set)
+}
+
+extern "win64" fn _mbsspn_l(s: *const u8, set: *const u8, loc: u64) -> usize {
+    validate!(!s.is_null() && !set.is_null(), EINVAL, 0);
+    mbsspn_loc(locale::from_ptr(loc), s, set)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1744,6 +1891,31 @@ mod tests {
         assert_eq!(_mbslen(s.as_ptr()), 2);
         assert_eq!(_mbsnextc(s.as_ptr()), 0xC5);
     }
+
+    #[test]
+    fn multibyte_search_span_and_compare() {
+        locale_is(false);
+        let s = b"abcabc\0";
+        assert_eq!(_mbschr(s.as_ptr(), b'b' as u32), unsafe { s.as_ptr().add(1) });
+        assert_eq!(_mbschr(s.as_ptr(), 0), unsafe { s.as_ptr().add(6) });
+        assert_eq!(_mbschr(s.as_ptr(), b'z' as u32), core::ptr::null());
+        assert_eq!(_mbsspn(s.as_ptr(), b"ab\0".as_ptr()), 2);
+        assert_eq!(_mbsnbicmp_l(b"AbC\0".as_ptr(), b"aBc\0".as_ptr(), 3, 0), 0);
+        assert_eq!(_mbsnbicmp_l(b"abc\0".as_ptr(), b"abd\0".as_ptr(), 3, 0) < 0, true);
+        assert_eq!(_mbsnbicmp_l(core::ptr::null(), core::ptr::null(), 0, 0), 0);
+        assert_eq!(_mbsnbicmp_l(core::ptr::null(), b"a\0".as_ptr(), 1, 0), NLSCMPERROR);
+
+        locale_is(true);
+        let u = "A\u{17C}\u{1F600}B\0".as_bytes();
+        assert_eq!(_mbschr(u.as_ptr(), 0x17C), unsafe { u.as_ptr().add(1) });
+        assert_eq!(_mbschr(u.as_ptr(), 0x1F600), unsafe { u.as_ptr().add(3) });
+        assert_eq!(_mbschr(u.as_ptr(), b'A' as u32), u.as_ptr());
+        assert_eq!(_mbschr(u.as_ptr(), 0), unsafe { u.as_ptr().add(8) });
+        let set = "\u{17C}A\0".as_bytes();
+        assert_eq!(_mbsspn(u.as_ptr(), set.as_ptr()), 3);
+        let set2 = "A\u{17C}\u{1F600}\0".as_bytes();
+        assert_eq!(_mbsspn(u.as_ptr(), set2.as_ptr()), 7);
+    }
 }
 
 pub fn exports() -> Vec<(&'static str, u64)> {
@@ -1764,6 +1936,12 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         _mbsnextc_l,
         _mbsninc,
         _mbsninc_l,
+        _mbschr,
+        _mbschr_l,
+        _mbsnbicmp,
+        _mbsnbicmp_l,
+        _mbsspn,
+        _mbsspn_l,
         mbsrtowcs,
         mbsrtowcs_s,
         mbstowcs,
