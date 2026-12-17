@@ -432,7 +432,7 @@ try {
     $rowY = $launcherY + 108 + 22
     Click 100 $rowY 'right'
     Click 125 ($rowY + 22)
-    $added = Wait-Log 'desktop: shortcut added: Settings -> /home/user/Desktop/50-settings.app'
+    $added = Wait-Log 'desktop: shortcut added: Settings -> /home/user/Desktop/50-settings.lnk'
     Record 'launcher context menu saves an application shortcut to Desktop' ($null -ne $added) ''
     Shot 'shortcut-added'
     Drag 68 262 184 162

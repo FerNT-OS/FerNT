@@ -249,7 +249,8 @@ pub fn become_user() {
 }
 
 /// An installed application (`/system/share/applications/*.app`):
-/// `key=value` lines with `Name`, `Exec`, `Icon` and `Comment`.
+/// `key=value` lines with `Name`, `Exec`, `Icon` and `Comment`
+/// (optionally `Args` and `WorkDir`).
 #[derive(Clone, Debug)]
 pub struct AppEntry {
     pub source: String,
@@ -338,6 +339,35 @@ pub fn icon_source(value: &str) -> (Icon, Option<String>) {
         }
     }
     (icon_by_name(value), None)
+}
+
+/// The generated .ico file that matches a built-in icon, when installed.
+pub fn icon_file_for(icon: Icon) -> Option<String> {
+    let name = match icon {
+        Icon::Terminal => "terminal",
+        Icon::Folder => "files",
+        Icon::Apps | Icon::Fernt => "appstore",
+        Icon::Info => "sysinfo",
+        Icon::TaskView => "taskmgr",
+        Icon::TextFile => "textedit",
+        Icon::Browser => "zen",
+        Icon::Settings => "settings",
+        Icon::Drive => "diskutil",
+        Icon::Device => "devmgr",
+        Icon::Network | Icon::Wifi => "netcenter",
+        _ => "program",
+    };
+    let path = format!("/FerNT/Share/Icons/{name}.ico");
+    is_icon_file(&path).then_some(path)
+}
+
+fn is_icon_file(path: &str) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.is_file())
+}
+
+fn program_icon_file() -> Option<String> {
+    let path = String::from("/FerNT/Share/Icons/program.ico");
+    is_icon_file(&path).then_some(path)
 }
 
 /// Programs larger than this are not read for their icon.
@@ -673,14 +703,51 @@ pub fn write_link_file(
     workdir: &str,
     icon_file: Option<&str>,
 ) -> os_std::error::Result<()> {
-    let data = fernt_filekit::lnk::encode(name, target, &join_arguments(args), workdir, icon_file.map(|f| (f, 0)))
+    // Every shortcut names an icon that exists: the caller's icon, else the
+    // icon embedded in a Windows program, else the generic program icon.
+    let icon = icon_file
+        .filter(|p| is_icon_file(p))
+        .map(String::from)
+        .or_else(|| {
+            (target.to_ascii_lowercase().ends_with(".exe") && is_icon_file(target)).then(|| String::from(target))
+        })
+        .or_else(program_icon_file)
+        .ok_or_else(|| os_std::error::Error::new(os_std::error::ErrorKind::NotFound, "no icon file for shortcut"))?;
+    let data = fernt_filekit::lnk::encode(name, target, &join_arguments(args), workdir, Some((&icon, 0)))
         .ok_or_else(|| os_std::error::Error::new(os_std::error::ErrorKind::InvalidInput, "cannot encode shortcut"))?;
     fs::write(path, data)
 }
 
 /// Writes a .lnk shortcut for an application entry.
 pub fn write_shortcut(path: &str, entry: &AppEntry) -> os_std::error::Result<()> {
-    write_link_file(path, &entry.name, &entry.exec, &entry.args, &entry.workdir, entry.icon_file.as_deref())
+    let icon =
+        entry.icon_file.as_deref().filter(|p| is_icon_file(p)).map(String::from).or_else(|| icon_file_for(entry.icon));
+    write_link_file(path, &entry.name, &entry.exec, &entry.args, &entry.workdir, icon.as_deref())
+}
+
+/// Migrates legacy .app shortcuts in the desktop folder to .lnk files.
+pub fn migrate_desktop_shortcuts() -> usize {
+    let Ok(entries) = fs::read_dir(DESKTOP_DIR) else { return 0 };
+    let mut names: Vec<String> =
+        entries.map(|e| String::from(e.file_name())).filter(|n| n.to_ascii_lowercase().ends_with(".app")).collect();
+    names.sort();
+    let mut migrated = 0;
+    for name in names {
+        let Some(stem) = name.get(..name.len().saturating_sub(4)) else { continue };
+        if stem.is_empty() {
+            continue;
+        }
+        let old = format!("{DESKTOP_DIR}/{name}");
+        let new = format!("{DESKTOP_DIR}/{stem}.lnk");
+        if let Some(app) = load_app(&old) {
+            if write_shortcut(&new, &app).is_ok() && fs::remove_file(&old).is_ok() {
+                migrated += 1;
+            }
+        } else if fs::metadata(&new).is_ok_and(|m| m.is_file()) && fs::remove_file(&old).is_ok() {
+            migrated += 1;
+        }
+    }
+    migrated
 }
 
 pub fn load_apps_from(path: &str) -> Vec<AppEntry> {
@@ -734,6 +801,8 @@ pub fn load_app(path: &str) -> Option<AppEntry> {
                 e.icon_file = file;
             }
             "Comment" => e.comment = String::from(v.trim()),
+            "Args" => e.args = split_arguments(v.trim()),
+            "WorkDir" => e.workdir = String::from(v.trim()),
             _ => {}
         }
     }

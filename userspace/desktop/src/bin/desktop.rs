@@ -738,6 +738,10 @@ fn main() -> i32 {
     };
     thread::spawn(reaper);
     let fonts = Fonts::load();
+    let migrated = common::migrate_desktop_shortcuts();
+    if migrated > 0 {
+        println!("desktop: migrated {migrated} legacy .app shortcut(s) to .lnk");
+    }
     let mut shell = Shell {
         conn,
         fonts,
@@ -2007,6 +2011,10 @@ impl Shell {
 
     fn refresh_shortcuts(&mut self) {
         self.shortcut_scan = self.now();
+        let migrated = common::migrate_desktop_shortcuts();
+        if migrated > 0 {
+            println!("desktop: migrated {migrated} legacy .app shortcut(s) to .lnk");
+        }
         let entries = common::load_apps_from(common::DESKTOP_DIR);
         if entries.len() != self.shortcuts.len()
             || entries
@@ -2041,6 +2049,7 @@ impl Shell {
         let result = os_std::fs::create_dir_all(common::DESKTOP_DIR).and_then(|_| common::write_shortcut(&target, app));
         match result {
             Ok(()) => {
+                let _ = os_std::fs::remove_file(format!("{}/{stem}.app", common::DESKTOP_DIR));
                 println!("desktop: shortcut added: {name} -> {target}");
                 self.refresh_shortcuts();
                 self.show_note("Desktop shortcut", &format!("{name} added to the desktop."));

@@ -42,6 +42,35 @@ const PWSH_DIR: &str = "/Program Files/PowerShell/7";
 const VCREDIST_URL: &str = "https://aka.ms/vs/17/release/vc_redist.x64.exe";
 const VCREDIST_CACHE: &str = "/ProgramData/FerNT/Cache/vc_redist.x64.exe";
 
+const DESKTOP_DIR: &str = "/Users/user/Desktop";
+const START_MENU_DIR: &str = "/ProgramData/Microsoft/Windows/Start Menu/Programs";
+
+/// The app's generated icon, or the generic program icon when absent.
+fn app_icon(preferred: &'static str) -> &'static str {
+    if fs::metadata(preferred).is_ok_and(|m| m.is_file()) {
+        preferred
+    } else if fs::metadata("/FerNT/Share/Icons/program.ico").is_ok_and(|m| m.is_file()) {
+        "/FerNT/Share/Icons/program.ico"
+    } else {
+        preferred
+    }
+}
+
+/// Writes the application's Windows .lnk shortcuts to the desktop and the
+/// Start Menu, replacing any legacy .app desktop entry.
+fn write_app_shortcuts(stem: &str, name: &str, target: &str, args: &[String], workdir: &str, icon: &str) {
+    let _ = fs::create_dir_all(DESKTOP_DIR);
+    let _ = fs::create_dir_all(START_MENU_DIR);
+    let desktop = format!("{DESKTOP_DIR}/{stem}.lnk");
+    let menu = format!("{START_MENU_DIR}/{stem}.lnk");
+    let _ = fs::remove_file(format!("{DESKTOP_DIR}/{stem}.app"));
+    let _ = fs::remove_file(format!("{START_MENU_DIR}/{stem}.app"));
+    let _ = fs::remove_file(&desktop);
+    let _ = fs::remove_file(&menu);
+    let _ = common::write_link_file(&desktop, name, target, args, workdir, Some(icon));
+    let _ = common::write_link_file(&menu, name, target, args, workdir, Some(icon));
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AppId {
     Zen,
@@ -484,29 +513,13 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter)
             }
             let _ = fs::set_permissions(ZEN_DIR, fs::Permissions::from_mode(0o755));
             let _ = fs::remove_file(ZEN_CACHE);
-            let entry =
-                "Name=Zen Browser\nExec=/FerNT/System32/zen\nIcon=/FerNT/Share/Icons/zen.ico\nComment=Browse the web with Zen (default browser)\n";
+            let icon = app_icon("/FerNT/Share/Icons/zen.ico");
+            let entry = format!(
+                "Name=Zen Browser\nExec=/FerNT/System32/zen\nIcon={icon}\nComment=Browse the web with Zen (default browser)\n"
+            );
             let _ = fs::write("/FerNT/Share/Applications/95-zen.app", entry.as_bytes());
             let _ = fs::write("/ProgramData/FerNT/default-browser", b"/FerNT/System32/zen\n");
-            let _ = fs::remove_file("/Users/user/Desktop/95-zen.app");
-            let _ = fs::remove_file("/Users/user/Desktop/95-zen.lnk");
-            let _ = common::write_link_file(
-                "/Users/user/Desktop/95-zen.lnk",
-                "Zen Browser",
-                "/FerNT/System32/zen",
-                &[],
-                "",
-                Some("/FerNT/Share/Icons/zen.ico"),
-            );
-            let _ = fs::create_dir_all("/ProgramData/Microsoft/Windows/Start Menu/Programs");
-            let _ = common::write_link_file(
-                "/ProgramData/Microsoft/Windows/Start Menu/Programs/95-zen.lnk",
-                "Zen Browser",
-                "/FerNT/System32/zen",
-                &[],
-                "",
-                Some("/FerNT/Share/Icons/zen.ico"),
-            );
+            write_app_shortcuts("95-zen", "Zen Browser", "/FerNT/System32/zen", &[], "", icon);
             let _ = fs::create_dir_all("/ProgramData/FerNT/Registry");
             if let Ok(mut f) =
                 fs::OpenOptions::new().append(true).create(true).open("/ProgramData/FerNT/Registry/machine.reg")
@@ -526,25 +539,18 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter)
         }) {
             Ok(n) => {
                 let _ = fs::remove_file(VSCODE_CACHE);
-                let entry = "Name=Visual Studio Code\nExec=/Program Files/VSCode/Code.exe\nIcon=/FerNT/Share/Icons/vscode.ico\nComment=Code editing. Redefined.\n";
-                let _ = fs::write("/FerNT/Share/Applications/96-vscode.app", entry.as_bytes());
-                let _ = fs::remove_file("/Users/user/Desktop/96-vscode.app");
-                let _ = fs::remove_file("/Users/user/Desktop/96-vscode.lnk");
-                let _ = common::write_link_file(
-                    "/Users/user/Desktop/96-vscode.lnk",
-                    "Visual Studio Code",
-                    "/Program Files/VSCode/Code.exe",
-                    &[],
-                    "/Program Files/VSCode",
-                    Some("/FerNT/Share/Icons/vscode.ico"),
+                let icon = app_icon("/FerNT/Share/Icons/vscode.ico");
+                let entry = format!(
+                    "Name=Visual Studio Code\nExec=/Program Files/VSCode/Code.exe\nIcon={icon}\nComment=Code editing. Redefined.\n"
                 );
-                let _ = common::write_link_file(
-                    "/ProgramData/Microsoft/Windows/Start Menu/Programs/96-vscode.lnk",
+                let _ = fs::write("/FerNT/Share/Applications/96-vscode.app", entry.as_bytes());
+                write_app_shortcuts(
+                    "96-vscode",
                     "Visual Studio Code",
                     "/Program Files/VSCode/Code.exe",
                     &[],
                     "/Program Files/VSCode",
-                    Some("/FerNT/Share/Icons/vscode.ico"),
+                    icon,
                 );
                 if let Ok(mut g) = shared.lock() {
                     g.files_unpacked = n;
@@ -565,27 +571,19 @@ fn run_install(id: AppId, shared: Arc<Mutex<Shared>>, mut notify_tx: PipeWriter)
         }) {
             Ok(n) => {
                 let _ = fs::remove_file(PWSH_CACHE);
-                let entry =
-                    "Name=PowerShell 7 (LTS)\nExec=/Program Files/PowerShell/7/pwsh.exe\nIcon=/FerNT/Share/Icons/powershell.ico\nComment=PowerShell 7.6.11 LTS\n";
-                let _ = fs::write("/FerNT/Share/Applications/97-pwsh.app", entry.as_bytes());
-                let _ = fs::remove_file("/Users/user/Desktop/97-pwsh.app");
-                let _ = fs::remove_file("/Users/user/Desktop/97-pwsh.lnk");
-                let args = vec![String::from("-NoLogo")];
-                let _ = common::write_link_file(
-                    "/Users/user/Desktop/97-pwsh.lnk",
-                    "PowerShell 7 (LTS)",
-                    "/Program Files/PowerShell/7/pwsh.exe",
-                    &args,
-                    "/Program Files/PowerShell/7",
-                    Some("/FerNT/Share/Icons/powershell.ico"),
+                let icon = app_icon("/FerNT/Share/Icons/powershell.ico");
+                let entry = format!(
+                    "Name=PowerShell 7 (LTS)\nExec=/Program Files/PowerShell/7/pwsh.exe\nIcon={icon}\nComment=PowerShell 7.6.11 LTS\n"
                 );
-                let _ = common::write_link_file(
-                    "/ProgramData/Microsoft/Windows/Start Menu/Programs/97-pwsh.lnk",
+                let _ = fs::write("/FerNT/Share/Applications/97-pwsh.app", entry.as_bytes());
+                let args = vec![String::from("-NoLogo")];
+                write_app_shortcuts(
+                    "97-pwsh",
                     "PowerShell 7 (LTS)",
                     "/Program Files/PowerShell/7/pwsh.exe",
                     &args,
                     "/Program Files/PowerShell/7",
-                    Some("/FerNT/Share/Icons/powershell.ico"),
+                    icon,
                 );
                 if let Ok(mut g) = shared.lock() {
                     g.files_unpacked = n;
@@ -713,6 +711,7 @@ impl App for AppStore {
             let _ = fs::remove_file("/Users/user/Desktop/95-zen.app");
             let _ = fs::remove_file("/Users/user/Desktop/95-zen.lnk");
             let _ = fs::remove_file("/ProgramData/Microsoft/Windows/Start Menu/Programs/95-zen.lnk");
+            let _ = fs::remove_file("/ProgramData/Microsoft/Windows/Start Menu/Programs/95-zen.app");
             return true;
         }
         if Self::is_vscode_installed() && matches!(self.uninstall_vscode.event(&ev, false), Response::Activated(_)) {
@@ -721,6 +720,7 @@ impl App for AppStore {
             let _ = fs::remove_file("/Users/user/Desktop/96-vscode.app");
             let _ = fs::remove_file("/Users/user/Desktop/96-vscode.lnk");
             let _ = fs::remove_file("/ProgramData/Microsoft/Windows/Start Menu/Programs/96-vscode.lnk");
+            let _ = fs::remove_file("/ProgramData/Microsoft/Windows/Start Menu/Programs/96-vscode.app");
             return true;
         }
         if Self::is_pwsh_installed() && matches!(self.uninstall_pwsh.event(&ev, false), Response::Activated(_)) {
@@ -729,6 +729,7 @@ impl App for AppStore {
             let _ = fs::remove_file("/Users/user/Desktop/97-pwsh.app");
             let _ = fs::remove_file("/Users/user/Desktop/97-pwsh.lnk");
             let _ = fs::remove_file("/ProgramData/Microsoft/Windows/Start Menu/Programs/97-pwsh.lnk");
+            let _ = fs::remove_file("/ProgramData/Microsoft/Windows/Start Menu/Programs/97-pwsh.app");
             return true;
         }
         if let Ui::Wheel { dy, .. } = ev {

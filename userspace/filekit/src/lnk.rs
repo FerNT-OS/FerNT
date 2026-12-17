@@ -67,8 +67,34 @@ pub fn read(data: &[u8]) -> Option<LinkData> {
                 let end = bytes.iter().position(|&b| b == 0)?;
                 Some(String::from_utf8_lossy(&bytes[..end]).into_owned())
             };
-            let mut path = ansi(base + u32_at(data, base + 0x10)?)?;
-            let tail = ansi(base + u32_at(data, base + 0x18)?).unwrap_or_default();
+            let wide = |from: usize| -> Option<String> {
+                let mut units = Vec::new();
+                let mut at = from;
+                loop {
+                    let lo = *data.get(at)?;
+                    let hi = *data.get(at + 1)?;
+                    let unit = u16::from_le_bytes([lo, hi]);
+                    if unit == 0 {
+                        break;
+                    }
+                    units.push(unit);
+                    at += 2;
+                }
+                Some(char::decode_utf16(units).map(|c| c.unwrap_or('\u{FFFD}')).collect())
+            };
+            let header_size = u32_at(data, base + 4)?;
+            let ansi_base = u32_at(data, base + 0x10)?;
+            let ansi_suffix = u32_at(data, base + 0x18)?;
+            let wide_base = if header_size >= 0x24 { u32_at(data, base + 0x1C)? } else { 0 };
+            let wide_suffix = if header_size >= 0x24 { u32_at(data, base + 0x20)? } else { 0 };
+            let mut path = if wide_base != 0 { wide(base + wide_base)? } else { ansi(base + ansi_base)? };
+            let tail = if wide_suffix != 0 {
+                wide(base + wide_suffix).unwrap_or_default()
+            } else if ansi_suffix != 0 {
+                ansi(base + ansi_suffix).unwrap_or_default()
+            } else {
+                String::new()
+            };
             if !tail.is_empty() {
                 if !path.ends_with('\\') {
                     path.push('\\');
@@ -243,7 +269,81 @@ pub fn encode(
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
+    use std::process::Command;
+
+    fn from_hex(text: &str) -> Vec<u8> {
+        let nibble = |b: u8| match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            b'A'..=b'F' => b - b'A' + 10,
+            _ => panic!("bad hex"),
+        };
+        let bytes = text.trim().as_bytes();
+        assert_eq!(bytes.len() % 2, 0);
+        bytes.chunks(2).map(|pair| nibble(pair[0]) << 4 | nibble(pair[1])).collect()
+    }
+
+    #[test]
+    fn python_generator_matches_encoder_and_decoder() {
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/gen-shortcuts.py");
+        let output = Command::new("python3")
+            .arg(&script)
+            .arg("--compat-hex")
+            .output()
+            .expect("python3 runs scripts/gen-shortcuts.py");
+        assert!(output.status.success(), "{}", std::string::String::from_utf8_lossy(&output.stderr));
+        let stdout = std::string::String::from_utf8(output.stdout).expect("UTF-8 hex output");
+        let lines: Vec<&str> = stdout.lines().collect();
+        let cases = [
+            (
+                "AXIS Terminal",
+                "/FerNT/System32/terminal",
+                "-l /FerNT",
+                "/FerNT/System32",
+                "/FerNT/Share/Icons/terminal.ico",
+                0,
+            ),
+            (
+                "PowerShell 7 (LTS)",
+                "/Program Files/PowerShell/7/pwsh.exe",
+                "-NoLogo",
+                "/Program Files/PowerShell/7",
+                "/FerNT/Share/Icons/powershell.ico",
+                0,
+            ),
+            (
+                "Visual Studio Code",
+                "/Program Files/VSCode/Code.exe",
+                "",
+                "/Program Files/VSCode",
+                "/Program Files/VSCode/Code.exe",
+                3,
+            ),
+            (
+                "Łódź — notatki",
+                "/Users/user/Documents/zażółć.txt",
+                "",
+                "/Users/user/Documents",
+                "/FerNT/Share/Icons/program.ico",
+                0,
+            ),
+        ];
+        assert_eq!(lines.len(), cases.len());
+        for (line, (name, target, arguments, working_dir, icon, index)) in lines.iter().zip(cases) {
+            let python = from_hex(line);
+            let rust = encode(name, target, arguments, working_dir, Some((icon, index))).unwrap();
+            assert_eq!(python, rust, "Python and Rust encoders differ for {name}");
+            let link = read(&python).expect("Rust decodes Python .lnk");
+            assert_eq!(link.name.as_deref(), Some(name));
+            assert_eq!(link.target, target);
+            assert_eq!(link.arguments, arguments);
+            assert_eq!(link.working_dir, working_dir);
+            assert_eq!(link.icon, Some((String::from(icon), index)));
+        }
+    }
 
     #[test]
     fn paths_convert_between_fernt_and_windows() {

@@ -665,6 +665,11 @@ user_pref("extensions.update.enabled", false);
 user_pref("extensions.getAddons.cache.enabled", false);
 user_pref("network.captive-portal-service.enabled", false);
 user_pref("network.connectivity-service.enabled", false);
+user_pref("network.process.enabled", false);
+user_pref("media.rdd-process.enabled", false);
+user_pref("media.utility-process.enabled", false);
+user_pref("extensions.webextensions.remote", false);
+user_pref("browser.tabs.crashReporting.sendReport", false);
 "#,
     );
     if network_trace {

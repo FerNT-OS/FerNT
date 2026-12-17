@@ -11,6 +11,49 @@ import sys
 
 DESKTOP_STEMS = ["05-setup", "10-terminal", "20-files", "25-appstore", "95-zen"]
 
+# Shared with the Rust encoder test in userspace/filekit/src/lnk.rs.
+COMPAT_CASES = [
+    ("AXIS Terminal", "/FerNT/System32/terminal", "-l /FerNT", "/FerNT/System32", "/FerNT/Share/Icons/terminal.ico", 0),
+    (
+        "PowerShell 7 (LTS)",
+        "/Program Files/PowerShell/7/pwsh.exe",
+        "-NoLogo",
+        "/Program Files/PowerShell/7",
+        "/FerNT/Share/Icons/powershell.ico",
+        0,
+    ),
+    (
+        "Visual Studio Code",
+        "/Program Files/VSCode/Code.exe",
+        "",
+        "/Program Files/VSCode",
+        "/Program Files/VSCode/Code.exe",
+        3,
+    ),
+    (
+        "Łódź — notatki",
+        "/Users/user/Documents/zażółć.txt",
+        "",
+        "/Users/user/Documents",
+        "/FerNT/Share/Icons/program.ico",
+        0,
+    ),
+]
+
+
+def compat_links() -> list:
+    return [
+        make_lnk(
+            fernt_to_windows(target),
+            args,
+            fernt_to_windows(workdir),
+            name,
+            fernt_to_windows(icon),
+            index,
+        )
+        for name, target, args, workdir, icon, index in COMPAT_CASES
+    ]
+
 
 def fernt_to_windows(path: str) -> str:
     if len(path) >= 2 and path[0] in "Cc" and path[1] == ":":
@@ -20,7 +63,9 @@ def fernt_to_windows(path: str) -> str:
     return path
 
 
-def make_lnk(target: str, args: str = "", workdir: str = "", name: str = "", icon: str = "") -> bytes:
+def make_lnk(
+    target: str, args: str = "", workdir: str = "", name: str = "", icon: str = "", icon_index: int = 0
+) -> bytes:
     flags = 0x02 | 0x80 | 0x00100000  # HasLinkInfo | IsUnicode | ForceNoLinkTrack
     if name:
         flags |= 0x04
@@ -36,14 +81,17 @@ def make_lnk(target: str, args: str = "", workdir: str = "", name: str = "", ico
     header = (
         struct.pack("<I", 76)
         + clsid
-        + struct.pack("<IIQQQIIIHHII", flags, 0x20, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0)
+        + struct.pack(
+            "<IIQQQIIIHHII", flags, 0x20, 0, 0, 0, 0, icon_index & 0xFFFFFFFF, 1, 0, 0, 0, 0
+        )
     )
     assert len(header) == 76, len(header)
 
     # LinkInfo: VolumeID + local base path (ANSI + Unicode) + empty suffix.
-    target_ansi = target.encode("latin-1", "replace") + b"\x00"
+    # The ANSI name is ASCII-only, matching the Rust encoder.
+    target_ansi = bytes(b if b < 0x80 else 0x3F for b in target.encode("utf-8")) + b"\x00"
     target_u16 = target.encode("utf-16-le") + b"\x00\x00"
-    vol_id = struct.pack("<IIIII", 17, 3, 0x12345678, 16, 0) + b"\x00"
+    vol_id = struct.pack("<IIII", 17, 3, 0x12345678, 16) + b"\x00"
     li_hdr_size = 36
     vol_off = li_hdr_size
     base_off = vol_off + len(vol_id)
@@ -89,6 +137,20 @@ def read_app(path: str):
     return fields
 
 
+def resolve_icon(root: str, fields) -> str:
+    icon_value = fields.get("Icon", "")
+    candidates = []
+    if icon_value.startswith("/"):
+        candidates.append(icon_value)
+    elif icon_value:
+        candidates.append("/FerNT/Share/Icons/" + icon_value + ".ico")
+    candidates.append("/FerNT/Share/Icons/program.ico")
+    for candidate in candidates:
+        if candidate and os.path.isfile(os.path.join(root, candidate.lstrip("/"))):
+            return candidate
+    raise SystemExit("no .ico for {} (run gen-icons.py first)".format(fields.get("Name", "shortcut")))
+
+
 def write_app_shortcut(root: str, app_path: str, out_dir: str, stem: str) -> bool:
     fields = read_app(app_path)
     if not fields:
@@ -96,19 +158,16 @@ def write_app_shortcut(root: str, app_path: str, out_dir: str, stem: str) -> boo
     exec_path = fields["Exec"]
     if not os.path.isfile(os.path.join(root, exec_path.lstrip("/"))):
         return False
-    icon_value = fields.get("Icon", "")
-    if icon_value.startswith("/"):
-        icon_fernt = icon_value
-    elif icon_value:
-        icon_fernt = "/FerNT/Share/Icons/" + icon_value + ".ico"
-    else:
-        icon_fernt = ""
-    if icon_fernt and not os.path.isfile(os.path.join(root, icon_fernt.lstrip("/"))):
-        icon_fernt = ""
+    icon_fernt = resolve_icon(root, fields)
     target = fernt_to_windows(exec_path)
-    workdir = target.rsplit("\\", 1)[0] if "\\" in target else ""
-    icon = fernt_to_windows(icon_fernt) if icon_fernt else ""
-    data = make_lnk(target, "", workdir, fields["Name"], icon)
+    workdir_path = fields.get("WorkDir", "")
+    if workdir_path:
+        workdir = fernt_to_windows(workdir_path)
+    else:
+        workdir = target.rsplit("\\", 1)[0] if "\\" in target else ""
+    args = fields.get("Args", "")
+    icon = fernt_to_windows(icon_fernt)
+    data = make_lnk(target, args, workdir, fields["Name"], icon)
     os.makedirs(out_dir, exist_ok=True)
     out = os.path.join(out_dir, stem + ".lnk")
     with open(out, "wb") as f:
@@ -118,6 +177,19 @@ def write_app_shortcut(root: str, app_path: str, out_dir: str, stem: str) -> boo
 
 def main() -> None:
     args = sys.argv[1:]
+    if args == ["--compat-hex"]:
+        for link in compat_links():
+            print(link.hex())
+        return
+    if args == ["--self-test"]:
+        assert fernt_to_windows("/FerNT/System32/terminal") == "C:\\FerNT\\System32\\terminal"
+        links = compat_links()
+        assert len(links) == len(COMPAT_CASES)
+        for link in links:
+            assert struct.unpack_from("<I", link, 0)[0] == 0x4C
+            assert struct.unpack_from("<I", link, len(link) - 4)[0] == 0
+        print("gen-shortcuts self-test ok")
+        return
     root = ""
     desktop = ""
     start_menu = ""
@@ -144,7 +216,7 @@ def main() -> None:
             if os.path.isfile(app_path) and write_app_shortcut(root, app_path, desktop, stem):
                 desktop_count += 1
     menu_count = 0
-    if start_menu:
+    if start_menu and os.path.isdir(apps_dir):
         for filename in sorted(os.listdir(apps_dir)):
             if not filename.endswith(".app"):
                 continue

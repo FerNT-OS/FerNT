@@ -49,6 +49,7 @@ pub enum Icon {
     Paste,
     ChevronRight,
     ChevronDown,
+    ChevronUp,
     Download,
     Picture,
     Music,
@@ -77,8 +78,8 @@ const DIRS: [(i32, i32); 13] = [
     (-100, 0),
 ];
 
-const FOLDER_BACK: Color = rgb(58, 104, 196);
-const FOLDER_FRONT: Color = rgb(86, 142, 240);
+const FOLDER_BACK: Color = rgb(196, 142, 38);
+const FOLDER_FRONT: Color = rgb(255, 202, 74);
 const PAPER: Color = rgb(196, 205, 222);
 const PAPER_FOLD: Color = rgb(140, 152, 176);
 
@@ -315,6 +316,10 @@ pub fn draw(p: &mut Painter, icon: Icon, r: Rect, c: Color) {
         Icon::ChevronDown => {
             p.segment(pt(24, 38), pt(50, 66), stroke, c, 255);
             p.segment(pt(50, 66), pt(76, 38), stroke, c, 255);
+        }
+        Icon::ChevronUp => {
+            p.segment(pt(24, 62), pt(50, 34), stroke, c, 255);
+            p.segment(pt(50, 34), pt(76, 62), stroke, c, 255);
         }
         Icon::Cut => {
             p.ring(x0 + px(30), y0 + px(30), px(15) as u32, (s / 14).max(1) as u32, c, 255, false);
