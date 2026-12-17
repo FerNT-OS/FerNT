@@ -256,6 +256,8 @@ pub struct AppEntry {
     pub name: String,
     pub exec: String,
     pub icon: Icon,
+    /// The .ico or .exe the icon came from, for new shortcuts.
+    pub icon_file: Option<String>,
     pub comment: String,
     /// Arguments and working directory of a Windows shortcut.
     pub args: Vec<String>,
@@ -297,14 +299,45 @@ pub fn configured_theme() -> Theme {
 }
 
 pub fn icon_by_name(name: &str) -> Icon {
-    match name {
-        "terminal" => Icon::Terminal,
+    match name.trim().to_ascii_lowercase().as_str() {
+        "terminal" | "powershell" | "pwsh" | "shell" => Icon::Terminal,
         "files" | "folder" => Icon::Folder,
+        "appstore" | "apps" | "installer" | "setup" => Icon::Apps,
         "info" | "sysinfo" => Icon::Info,
-        "text" | "edit" => Icon::TextFile,
+        "taskmgr" | "tasks" | "taskview" => Icon::TaskView,
+        "text" | "edit" | "textedit" | "vscode" | "code" => Icon::TextFile,
         "zen" | "browser" => Icon::Browser,
+        "settings" | "gear" => Icon::Settings,
+        "disk" | "diskutil" | "drive" => Icon::Drive,
+        "device" | "devmgr" => Icon::Device,
+        "network" | "netcenter" | "net" => Icon::Network,
+        "home" => Icon::Home,
+        "trash" => Icon::Trash,
+        "refresh" => Icon::Refresh,
+        "search" => Icon::Search,
+        "link" => Icon::Link,
+        "power" => Icon::Power,
+        "restart" => Icon::Restart,
+        "lock" => Icon::Lock,
         _ => Icon::Program,
     }
+}
+
+/// Resolves an Icon= value of an .app entry: a FerNT path to an .ico file,
+/// an icon name backed by /FerNT/Share/Icons/<name>.ico, or a built-in name.
+/// Returns the icon and the file a new shortcut should point its icon at.
+pub fn icon_source(value: &str) -> (Icon, Option<String>) {
+    let value = value.trim();
+    if value.is_empty() {
+        return (Icon::Program, None);
+    }
+    let path = if value.starts_with('/') { String::from(value) } else { format!("/FerNT/Share/Icons/{value}.ico") };
+    if fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+        if let Some(icon) = icon_from(&path, 0) {
+            return (icon, Some(path));
+        }
+    }
+    (icon_by_name(value), None)
 }
 
 /// Programs larger than this are not read for their icon.
@@ -447,8 +480,9 @@ pub fn windows_apps() -> Vec<AppEntry> {
             apps.push(AppEntry {
                 source: exe.clone(),
                 name,
-                exec: exe,
+                exec: exe.clone(),
                 icon,
+                icon_file: Some(exe),
                 comment: String::from("Windows program"),
                 args: Vec::new(),
                 workdir: String::new(),
@@ -508,25 +542,43 @@ fn collect_links(dir: &str, depth: u32, group: &str, apps: &mut Vec<AppEntry>) {
 /// started through its target.
 pub fn load_link(path: &str) -> Option<AppEntry> {
     let data = fs::read(path).ok()?;
-    let link = read_link(&data)?;
+    let link = fernt_filekit::lnk::read(&data)?;
     // Windows names are not case sensitive, the file system's are.
     let target = existing_path(&link.target)?;
-    if !target.to_ascii_lowercase().ends_with(".exe") || !fs::metadata(&target).is_ok_and(|m| m.is_file()) {
+    let is_exe = target.to_ascii_lowercase().ends_with(".exe");
+    let meta = fs::metadata(&target).ok()?;
+    let executable = meta.is_file() && (is_exe || meta.permissions().mode() & 0o111 != 0);
+    if !executable {
         return None;
     }
     let file = path.rsplit('/').next().unwrap_or(path);
-    let name = file.get(..file.len().saturating_sub(4)).unwrap_or(file);
-    // The shortcut's own icon, else the program's.
-    let icon = link
-        .icon
-        .as_ref()
-        .and_then(|(file, index)| existing_path(file).and_then(|f| icon_from(&f, *index)))
-        .unwrap_or_else(|| exe_icon(&target));
+    let stem = file.get(..file.len().saturating_sub(4)).unwrap_or(file);
+    let name = link.name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| String::from(stem));
+    let target_name = target.rsplit('/').next().unwrap_or(&target);
+    let target_stem = target_name.rsplit_once('.').map_or(target_name, |(s, _)| s);
+    // The shortcut's own icon, else the program's icon resource, else the
+    // built-in icon matching the target name.
+    let (icon, icon_file) = if let Some((file, index)) = &link.icon {
+        match existing_path(file) {
+            Some(path) => match icon_from(&path, *index) {
+                Some(icon) => (icon, Some(path)),
+                None if is_exe => (exe_icon(&target), Some(target.clone())),
+                None => icon_source(target_stem),
+            },
+            None if is_exe => (exe_icon(&target), Some(target.clone())),
+            None => icon_source(target_stem),
+        }
+    } else if is_exe {
+        (exe_icon(&target), Some(target.clone()))
+    } else {
+        icon_source(target_stem)
+    };
     Some(AppEntry {
         source: String::from(path),
-        name: String::from(name),
+        name,
         exec: target,
         icon,
+        icon_file,
         comment: String::from("Windows program"),
         args: split_arguments(&link.arguments),
         workdir: existing_path(&link.working_dir).unwrap_or_default(),
@@ -550,108 +602,6 @@ fn existing_path(path: &str) -> Option<String> {
         found = format!("{found}/{name}");
     }
     (!found.is_empty()).then_some(found)
-}
-
-/// What the shell uses of a Shell Link (MS-SHLLINK); paths are FerNT paths.
-pub struct LinkData {
-    pub target: String,
-    pub arguments: String,
-    pub working_dir: String,
-    /// Icon file and index, if the link names one.
-    pub icon: Option<(String, i32)>,
-}
-
-/// A Windows path (`C:\a\b`) as an FerNT path (`/a/b`); `None` for anything
-/// that is not on drive C.
-fn windows_to_fernt(win: &str) -> Option<String> {
-    let bytes = win.as_bytes();
-    if !matches!(bytes.first(), Some(b'C' | b'c')) || bytes.get(1) != Some(&b':') {
-        return None;
-    }
-    Some(win.get(2..)?.replace('\\', "/"))
-}
-
-/// Reads a Shell Link: the local base path of its LinkInfo (else its
-/// relative path string when that is a full path), the working directory,
-/// the arguments and the icon location. Network targets and shell items
-/// without a path have no target here.
-pub fn read_link(data: &[u8]) -> Option<LinkData> {
-    let u16_at = |at: usize| data.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize);
-    let u32_at = |at: usize| data.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
-    if u32_at(0)? != 0x4C {
-        return None;
-    }
-    let flags = u32_at(0x14)?;
-    let icon_index = u32_at(0x38)? as u32 as i32;
-    let unicode = flags & 0x80 != 0;
-    let mut at = 0x4C;
-    if flags & 0x01 != 0 {
-        at += 2 + u16_at(at)?; // LinkTargetIDList
-    }
-    let mut target = None;
-    if flags & 0x02 != 0 {
-        let base = at;
-        let size = u32_at(base)?;
-        if u32_at(base + 8)? & 1 != 0 {
-            let text = |from: usize| -> Option<String> {
-                let bytes = data.get(from..)?;
-                let end = bytes.iter().position(|&b| b == 0)?;
-                Some(String::from_utf8_lossy(&bytes[..end]).into_owned())
-            };
-            let mut path = text(base + u32_at(base + 0x10)?)?;
-            let tail = text(base + u32_at(base + 0x18)?).unwrap_or_default();
-            if !tail.is_empty() {
-                if !path.ends_with('\\') {
-                    path.push('\\');
-                }
-                path.push_str(&tail);
-            }
-            target = Some(path);
-        }
-        at = base + size;
-    }
-    // StringData in order: name, relative path, working directory, arguments, icon.
-    let (mut relative, mut working_dir, mut arguments, mut icon) = (None, String::new(), String::new(), String::new());
-    for (i, bit) in [0x04usize, 0x08, 0x10, 0x20, 0x40].into_iter().enumerate() {
-        if flags & bit == 0 {
-            continue;
-        }
-        let count = u16_at(at)?;
-        at += 2;
-        let bytes = if unicode { count * 2 } else { count };
-        let raw = data.get(at..at + bytes)?;
-        at += bytes;
-        let text = if unicode {
-            char::decode_utf16((0..raw.len() / 2).map(|i| u16::from_le_bytes([raw[2 * i], raw[2 * i + 1]])))
-                .map(|c| c.unwrap_or('\u{FFFD}'))
-                .collect::<String>()
-        } else {
-            String::from_utf8_lossy(raw).into_owned()
-        };
-        match i {
-            1 => relative = Some(text),
-            2 => working_dir = text,
-            3 => arguments = text,
-            4 => icon = text,
-            _ => {}
-        }
-    }
-    let win = target.or(relative.filter(|r| r.contains(":\\")))?;
-    Some(LinkData {
-        target: windows_to_fernt(&win)?,
-        arguments,
-        working_dir: windows_to_fernt(&working_dir).unwrap_or_default(),
-        // "C:\path\file.ico" or "C:\path\app.exe,3": the index may ride in the text.
-        icon: if icon.is_empty() {
-            None
-        } else {
-            let (file, index) = match icon.rsplit_once(',') {
-                Some((f, i)) if i.trim().parse::<i32>().is_ok() => (f, i.trim().parse().unwrap_or(0)),
-                _ => (icon.as_str(), icon_index),
-            };
-            windows_to_fernt(file.trim_matches('"')).map(|f| (f, index))
-        },
-    })
 }
 
 /// A command line split the way Windows programs read theirs: spaces
@@ -690,6 +640,49 @@ pub fn split_arguments(line: &str) -> Vec<String> {
     args
 }
 
+/// Joins program arguments for a Shell Link command line.
+pub fn join_arguments(args: &[String]) -> String {
+    let mut out = String::new();
+    for (i, arg) in args.iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        if arg.is_empty() || arg.chars().any(|c| c.is_whitespace() || c == '"') {
+            out.push('"');
+            for c in arg.chars() {
+                if c == '"' {
+                    out.push('\\');
+                }
+                out.push(c);
+            }
+            out.push('"');
+        } else {
+            out.push_str(arg);
+        }
+    }
+    out
+}
+
+/// Writes a Windows .lnk shortcut pointing at a FerNT program, optionally
+/// with an icon file location.
+pub fn write_link_file(
+    path: &str,
+    name: &str,
+    target: &str,
+    args: &[String],
+    workdir: &str,
+    icon_file: Option<&str>,
+) -> os_std::error::Result<()> {
+    let data = fernt_filekit::lnk::encode(name, target, &join_arguments(args), workdir, icon_file.map(|f| (f, 0)))
+        .ok_or_else(|| os_std::error::Error::new(os_std::error::ErrorKind::InvalidInput, "cannot encode shortcut"))?;
+    fs::write(path, data)
+}
+
+/// Writes a .lnk shortcut for an application entry.
+pub fn write_shortcut(path: &str, entry: &AppEntry) -> os_std::error::Result<()> {
+    write_link_file(path, &entry.name, &entry.exec, &entry.args, &entry.workdir, entry.icon_file.as_deref())
+}
+
 pub fn load_apps_from(path: &str) -> Vec<AppEntry> {
     let mut apps = Vec::new();
     let Ok(dir) = fs::read_dir(path) else { return apps };
@@ -724,6 +717,7 @@ pub fn load_app(path: &str) -> Option<AppEntry> {
         name: String::new(),
         exec: String::new(),
         icon: Icon::Program,
+        icon_file: None,
         comment: String::new(),
         args: Vec::new(),
         workdir: String::new(),
@@ -734,7 +728,11 @@ pub fn load_app(path: &str) -> Option<AppEntry> {
         match k.trim() {
             "Name" => e.name = String::from(v.trim()),
             "Exec" => e.exec = String::from(v.trim()),
-            "Icon" => e.icon = icon_by_name(v.trim()),
+            "Icon" => {
+                let (icon, file) = icon_source(v);
+                e.icon = icon;
+                e.icon_file = file;
+            }
             "Comment" => e.comment = String::from(v.trim()),
             _ => {}
         }
@@ -814,6 +812,7 @@ pub fn load_pinned(source: &str) -> Option<AppEntry> {
             name: String::from(name),
             exec: String::from(source),
             icon: exe_icon(source),
+            icon_file: Some(String::from(source)),
             comment: String::from("Windows program"),
             args: Vec::new(),
             workdir: String::new(),

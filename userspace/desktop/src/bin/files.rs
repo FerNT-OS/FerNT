@@ -57,9 +57,11 @@ use prism_client::WindowSpec;
 
 os_std::entry!(main);
 
-const TOOLBAR: u32 = 52;
-const SIDEBAR: u32 = 190;
-const STATUS: u32 = 30;
+const COMMAND_BAR: u32 = 48;
+const NAV_BAR: u32 = 40;
+const TOOLBAR: u32 = COMMAND_BAR + NAV_BAR;
+const SIDEBAR: u32 = 212;
+const STATUS: u32 = 28;
 const PREVIEW_LIMIT: usize = 256 * 1024;
 
 const D_NEW: u32 = 1;
@@ -70,12 +72,18 @@ const D_DELETE: u32 = 3;
 const TRASH: &str = "/Users/user/.local/share/Trash";
 const TRASH_FILES: &str = "/Users/user/.local/share/Trash/files";
 const D_INFO: u32 = 4;
-/// Home, Desktop, Trash and Root come before the mounted volumes.
-const BUILTIN_PLACES: usize = 4;
+#[derive(Clone)]
+struct Place {
+    label: String,
+    path: String,
+    icon: Icon,
+    heading: Option<&'static str>,
+    gap_before: bool,
+}
 
 /// Mounted volumes other than `/` for the side bar. USB sticks and disks
 /// the media manager mounted show their volume label.
-fn volume_places() -> Vec<(String, String, Icon)> {
+fn volume_places() -> Vec<Place> {
     let Ok(mounts) = system::mounts() else { return Vec::new() };
     let media = fernt_abi::media::parse(&fs::read_to_string(fernt_abi::media::STATUS_PATH).unwrap_or_default());
     mounts
@@ -88,17 +96,67 @@ fn volume_places() -> Vec<(String, String, Icon)> {
                 Some(v) => format!("{} ({})", v.name(), fernt_abi::media::fs_name(&v.fstype)),
                 None => format!("{path} ({fstype})"),
             };
-            (label, String::from(path), Icon::Drive)
+            Place { label, path: String::from(path), icon: Icon::Drive, heading: None, gap_before: false }
         })
         .collect()
+}
+
+fn builtin_places() -> Vec<Place> {
+    let home = USER_HOME;
+    let quick = |name: &str, label: &str, icon: Icon, heading: Option<&'static str>| Place {
+        label: String::from(label),
+        path: format!("{home}/{name}"),
+        icon,
+        heading,
+        gap_before: false,
+    };
+    let mut places = Vec::new();
+    places.push(Place {
+        label: String::from("Home"),
+        path: String::from(home),
+        icon: Icon::Home,
+        heading: None,
+        gap_before: false,
+    });
+    places.push(quick("Desktop", "Desktop", Icon::Program, Some("Quick access")));
+    places.push(quick("Downloads", "Downloads", Icon::Download, None));
+    places.push(quick("Documents", "Documents", Icon::TextFile, None));
+    places.push(quick("Pictures", "Pictures", Icon::Picture, None));
+    places.push(quick("Music", "Music", Icon::Music, None));
+    places.push(quick("Videos", "Videos", Icon::Video, None));
+    places.push(Place {
+        label: String::from("Root (NTFS)"),
+        path: String::from("/"),
+        icon: Icon::Computer,
+        heading: Some("This PC"),
+        gap_before: true,
+    });
+    places
+}
+
+fn load_places() -> Vec<Place> {
+    let mut places = builtin_places();
+    places.extend(volume_places());
+    places.push(Place {
+        label: String::from("Recycle Bin"),
+        path: String::from(TRASH_FILES),
+        icon: Icon::Trash,
+        heading: None,
+        gap_before: true,
+    });
+    places
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tool {
     Back,
+    Forward,
     Up,
     Home,
     NewFolder,
+    Cut,
+    Copy,
+    Paste,
     Rename,
     Delete,
     Restore,
@@ -106,27 +164,76 @@ enum Tool {
     Refresh,
 }
 
-const TOOLS: [(Tool, Icon, &str); 9] = [
-    (Tool::Back, Icon::Up, "Back"),
-    (Tool::Up, Icon::Up, "Up one level"),
-    (Tool::Home, Icon::Home, "Home folder"),
-    (Tool::NewFolder, Icon::NewFolder, "New folder"),
+const COMMAND_TOOLS: [(Tool, Icon, &str); 8] = [
+    (Tool::NewFolder, Icon::NewFolder, "New"),
+    (Tool::Cut, Icon::Cut, "Cut"),
+    (Tool::Copy, Icon::Copy, "Copy"),
+    (Tool::Paste, Icon::Paste, "Paste"),
     (Tool::Rename, Icon::Rename, "Rename"),
-    (Tool::Delete, Icon::Trash, "Move to Trash (in the Trash: delete permanently)"),
-    (Tool::Restore, Icon::Restart, "Restore from the Trash"),
+    (Tool::Delete, Icon::Trash, "Delete"),
     (Tool::Info, Icon::Info, "Properties"),
+    (Tool::Restore, Icon::Restart, "Restore"),
+];
+
+const NAV_TOOLS: [(Tool, Icon, &str); 4] = [
+    (Tool::Back, Icon::Back, "Back"),
+    (Tool::Forward, Icon::Forward, "Forward"),
+    (Tool::Up, Icon::Up, "Up"),
     (Tool::Refresh, Icon::Refresh, "Refresh"),
 ];
 
+const BUTTON_W: u32 = 34;
+const COMMAND_H: u32 = COMMAND_BAR - 12;
+
+fn tool_hint(t: Tool) -> &'static str {
+    match t {
+        Tool::Back => "Back (Alt+Left)",
+        Tool::Forward => "Forward (Alt+Right)",
+        Tool::Up => "Up one level (Backspace)",
+        Tool::Home => "Home",
+        Tool::NewFolder => "New folder (Ctrl+N)",
+        Tool::Cut => "Cut (Ctrl+X)",
+        Tool::Copy => "Copy (Ctrl+C)",
+        Tool::Paste => "Paste (Ctrl+V)",
+        Tool::Rename => "Rename (F2)",
+        Tool::Delete => "Delete (Del)",
+        Tool::Restore => "Restore from the Recycle Bin",
+        Tool::Info => "Properties (Ctrl+I)",
+        Tool::Refresh => "Refresh (F5)",
+    }
+}
+
+fn command_width(t: Tool) -> u32 {
+    match t {
+        Tool::NewFolder => 92,
+        Tool::Cut => 76,
+        Tool::Copy => 84,
+        Tool::Paste => 86,
+        Tool::Rename => 104,
+        Tool::Delete => 88,
+        Tool::Info => 114,
+        Tool::Restore => 102,
+        _ => 90,
+    }
+}
+
+#[derive(Clone)]
 struct Entry {
     name: String,
     meta: Option<Metadata>,
+    /// The icon of a .lnk or .app shortcut in this row.
+    shortcut_icon: Option<Icon>,
 }
 
 /// A Windows program (.exe): run by winrun even without the executable bit,
 /// which downloads and FAT32 volumes do not set.
 fn is_win_program(name: &str) -> bool {
     name.to_ascii_lowercase().ends_with(".exe")
+}
+
+/// A Windows shell link file.
+fn is_link(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".lnk")
 }
 
 impl Entry {
@@ -147,6 +254,8 @@ impl Entry {
             ("Symbolic link", Icon::Link)
         } else if ft.is_char_device() || ft.is_block_device() {
             ("Device", Icon::Device)
+        } else if let Some(icon) = self.shortcut_icon {
+            ("Shortcut", icon)
         } else if self.is_program() || is_win_program(&self.name) {
             ("Program", Icon::Program)
         } else {
@@ -178,12 +287,18 @@ struct FileDrag {
 struct Files {
     cwd: String,
     back: Vec<String>,
+    forward: Vec<String>,
     entries: Vec<Entry>,
+    all_entries: Vec<Entry>,
     list: ListView,
     path: TextField,
     path_focus: bool,
-    tools: Vec<(Tool, Button)>,
-    places: Vec<(String, String, Icon)>,
+    search: TextField,
+    search_focus: bool,
+    crumb_hits: Vec<(Rect, String)>,
+    commands: Vec<(Tool, Button)>,
+    nav: Vec<(Tool, Button)>,
+    places: Vec<Place>,
     place_hover: Option<usize>,
     hidden: Checkbox,
     status: String,
@@ -289,29 +404,36 @@ fn main() -> i32 {
     };
     let mut list = ListView::new(vec![
         Column::new("Name", 0, Align::Left),
-        Column::new("Size", 86, Align::Right),
-        Column::new("Type", 118, Align::Left),
-        Column::new("Modified", 140, Align::Left),
+        Column::new("Date modified", 154, Align::Left),
+        Column::new("Type", 122, Align::Left),
+        Column::new("Size", 90, Align::Right),
     ]);
-    list.row_height = 30;
-    let mut places = vec![
-        (String::from("Home"), String::from(USER_HOME), Icon::Home),
-        (String::from("Desktop"), String::from(common::DESKTOP_DIR), Icon::Apps),
-        (String::from("Trash"), String::from(TRASH_FILES), Icon::Trash),
-        (String::from("Root (NTFS)"), String::from("/"), Icon::Drive),
-    ];
+    list.row_height = 28;
     let _ = fs::create_dir_all(TRASH_FILES);
     let _ = fs::create_dir_all(format!("{TRASH}/info"));
-    places.extend(volume_places());
+    for name in ["Desktop", "Downloads", "Documents", "Pictures", "Music", "Videos"] {
+        let _ = fs::create_dir_all(join(USER_HOME, name));
+    }
+    let mut search = TextField::new("");
+    search.placeholder = String::from("Search");
     let mut f = Files {
         cwd: String::new(),
         back: Vec::new(),
+        forward: Vec::new(),
         entries: Vec::new(),
+        all_entries: Vec::new(),
         list,
         path: TextField::new(""),
         path_focus: false,
-        tools: TOOLS.iter().map(|(t, i, _)| (*t, Button::new(0, "", ButtonStyle::Flat).with_icon(*i))).collect(),
-        places,
+        search,
+        search_focus: false,
+        crumb_hits: Vec::new(),
+        commands: COMMAND_TOOLS
+            .iter()
+            .map(|(t, i, label)| (*t, Button::new(0, label, ButtonStyle::Flat).with_icon(*i)))
+            .collect(),
+        nav: NAV_TOOLS.iter().map(|(t, i, _)| (*t, Button::new(0, "", ButtonStyle::Flat).with_icon(*i))).collect(),
+        places: load_places(),
         place_hover: None,
         // A hidden file asked for with --open-with must be listed.
         hidden: Checkbox::new("Show hidden files", open_with.as_deref().is_some_and(|n| n.starts_with('.'))),
@@ -380,11 +502,30 @@ impl Files {
         self.status_error = error;
     }
 
-    /// Lists `path`; on success it becomes the current folder.
+    /// Lists path; on success it becomes the current folder.
     fn navigate(&mut self, path: &str, remember: bool) -> bool {
         let path = if path.is_empty() { "/" } else { path };
         let mut entries: Vec<Entry> = match fs::read_dir(path) {
-            Ok(d) => d.map(|e| Entry { meta: e.metadata().ok(), name: String::from(e.file_name()) }).collect(),
+            Ok(d) => d
+                .map(|e| {
+                    let name = String::from(e.file_name());
+                    let meta = e.metadata().ok();
+                    let shortcut_icon = if meta.as_ref().is_some_and(|m| m.is_file()) {
+                        let full = join(path, &name);
+                        let lower = name.to_ascii_lowercase();
+                        if lower.ends_with(".lnk") {
+                            common::load_link(&full).map(|a| a.icon)
+                        } else if lower.ends_with(".app") {
+                            common::load_app(&full).map(|a| a.icon)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    Entry { name, meta, shortcut_icon }
+                })
+                .collect(),
             Err(e) => {
                 self.set_status(format!("Cannot open {path}: {e}"), true);
                 return false;
@@ -396,30 +537,16 @@ impl Files {
         entries.sort_by(|a, b| {
             b.is_dir().cmp(&a.is_dir()).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
+        self.all_entries = entries;
+        self.search.set_text("");
+        self.search_focus = false;
         if remember && self.cwd != path {
             self.back.push(self.cwd.clone());
+            self.forward.clear();
         }
         let changed_dir = self.cwd != path;
         self.cwd = String::from(path);
-        self.entries = entries;
-        let items = self
-            .entries
-            .iter()
-            .map(|e| {
-                let (kind, ic) = e.kind();
-                let size = match &e.meta {
-                    Some(m) if !m.is_dir() => human_size(m.len()),
-                    _ => String::new(),
-                };
-                let modified = e.meta.as_ref().and_then(|m| m.modified().ok()).map_or(String::new(), |t| {
-                    let secs = t.duration_since(os_std::time::SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-                    let l = self.tz.local(secs);
-                    format!("{:04}-{:02}-{:02} {:02}:{:02}", l.year, l.month, l.day, l.hour, l.minute)
-                });
-                ListItem::new(Some(ic), &[&e.name, &size, kind, &modified])
-            })
-            .collect();
-        self.list.set_items(items);
+        self.rebuild_items();
         if changed_dir {
             self.list.select(if self.entries.is_empty() { None } else { Some(0) });
             self.list.scroll.offset = 0;
@@ -434,14 +561,54 @@ impl Files {
         true
     }
 
+    /// Rebuilds the visible rows from all_entries and the search filter.
+    fn rebuild_items(&mut self) {
+        let query = self.search.text().trim().to_ascii_lowercase();
+        self.entries = if query.is_empty() {
+            self.all_entries.clone()
+        } else {
+            self.all_entries.iter().filter(|e| e.name.to_ascii_lowercase().contains(&query)).cloned().collect()
+        };
+        let items = self
+            .entries
+            .iter()
+            .map(|e| {
+                let (kind, ic) = e.kind();
+                let size = match &e.meta {
+                    Some(m) if !m.is_dir() => human_size(m.len()),
+                    _ => String::new(),
+                };
+                let modified = e.meta.as_ref().and_then(|m| m.modified().ok()).map_or(String::new(), |t| {
+                    let secs = t.duration_since(os_std::time::SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+                    let l = self.tz.local(secs);
+                    format!("{:04}-{:02}-{:02} {:02}:{:02}", l.year, l.month, l.day, l.hour, l.minute)
+                });
+                ListItem::new(Some(ic), &[&e.name, &modified, kind, &size])
+            })
+            .collect();
+        self.list.set_items(items);
+    }
+
+    fn apply_search(&mut self) {
+        self.rebuild_items();
+        let folders = self.entries.iter().filter(|e| e.is_dir()).count();
+        self.set_status(
+            format!("{} items ({} folders, {} files)", self.entries.len(), folders, self.entries.len() - folders),
+            false,
+        );
+    }
+
+    fn typing(&self) -> bool {
+        self.path_focus || self.search_focus
+    }
+
     fn refresh(&mut self) {
         let cwd = self.cwd.clone();
         let sel = self.list.selected();
         self.navigate(&cwd, false);
         self.list.select(sel);
         // Volumes mounted meanwhile (a USB stick plugged in).
-        self.places.truncate(BUILTIN_PLACES);
-        self.places.extend(volume_places());
+        self.places = load_places();
     }
 
     fn selected(&self) -> Option<&Entry> {
@@ -460,11 +627,11 @@ impl Files {
             }
             return None;
         }
-        for (r, (label, path, _)) in self.place_rects().iter().zip(&self.places) {
+        for (r, place) in self.place_rects().iter().zip(&self.places) {
             if contains(r, x, y) {
-                let path = path.trim_end_matches('/');
+                let path = place.path.trim_end_matches('/');
                 if path != self.cwd.trim_end_matches('/') {
-                    return Some((String::from(path), label.clone()));
+                    return Some((String::from(path), place.label.clone()));
                 }
             }
         }
@@ -507,15 +674,30 @@ impl Files {
             if self.navigate(&path, true) {
                 cx.title = Some(format!("Files — {}", self.cwd));
             }
-        } else if e.is_program() || is_win_program(&e.name) || e.name.ends_with(".app") {
-            let shortcut = if e.name.ends_with(".app") { common::load_app(&path) } else { None };
+        } else if e.is_program() || is_win_program(&e.name) || e.name.ends_with(".app") || is_link(&e.name) {
+            let shortcut = if e.name.ends_with(".app") {
+                common::load_app(&path)
+            } else if is_link(&e.name) {
+                common::load_link(&path)
+            } else {
+                None
+            };
             let command = if let Some(app) = &shortcut {
-                let windows = is_win_program(&app.exec);
-                let mut c = Command::new(if windows { "/FerNT/System32/winrun" } else { &app.exec });
-                if windows {
-                    c.arg(&app.exec);
+                if is_link(&e.name) {
+                    let mut c = Command::new("/FerNT/System32/run-app");
+                    c.arg(&app.exec).args(&app.args);
+                    if !app.workdir.is_empty() {
+                        c.env("FERNT_WINRUN_CWD", &app.workdir);
+                    }
+                    c
+                } else {
+                    let windows = is_win_program(&app.exec);
+                    let mut c = Command::new(if windows { "/FerNT/System32/winrun" } else { &app.exec });
+                    if windows {
+                        c.arg(&app.exec);
+                    }
+                    c
                 }
-                c
             } else if e.is_program() || is_win_program(&e.name) {
                 let windows = is_win_program(&path);
                 let mut c = Command::new(if windows { "/FerNT/System32/winrun" } else { &path });
@@ -742,9 +924,19 @@ impl Files {
         match t {
             Tool::Back => {
                 if let Some(prev) = self.back.pop() {
+                    self.forward.push(self.cwd.clone());
                     self.navigate(&prev, false);
                 }
             }
+            Tool::Forward => {
+                if let Some(next) = self.forward.pop() {
+                    self.back.push(self.cwd.clone());
+                    self.navigate(&next, false);
+                }
+            }
+            Tool::Cut => self.copy_selection(true, cx),
+            Tool::Copy => self.copy_selection(false, cx),
+            Tool::Paste => self.paste(cx),
             Tool::Up => {
                 let p = parent(&self.cwd);
                 self.navigate(&p, true);
@@ -898,31 +1090,43 @@ impl Files {
 
     fn layout_inner(&mut self, w: u32, h: u32) {
         let full = Rect::new(0, 0, w, h);
-        let (bar, rest) = split_top(full, TOOLBAR);
+        let (command, rest) = split_top(full, COMMAND_BAR);
+        let (nav, rest) = split_top(rest, NAV_BAR);
         let (rest, _status) = split_bottom(rest, STATUS);
         let (side, main) = split_left(rest, SIDEBAR);
-        let mut x = 10;
-        let (in_trash, selected) = (self.in_trash(), self.list.selected().is_some());
-        for (i, (t, b)) in self.tools.iter_mut().enumerate() {
-            if i == 3 {
-                // Path field between navigation and file operations.
-                let right_tools = 6 * 40 + 10;
-                let pw = (w as i32 - x - right_tools - 10).max(80) as u32;
-                self.path.rect = Rect::new(x + 4, 9, pw, TOOLBAR - 18);
-                x += pw as i32 + 14;
-            }
-            b.rect = Rect::new(x, 8, 36, TOOLBAR - 16);
+        let _ = command;
+        let in_trash = self.in_trash();
+        let has_sel = self.list.selected().is_some() || !self.list.marked().is_empty();
+        let mut x = 8;
+        for (t, b) in &mut self.commands {
+            let width = command_width(*t);
+            b.rect = Rect::new(x, 6, width, COMMAND_H);
             b.enabled = match t {
-                Tool::Back => !self.back.is_empty(),
-                Tool::Up => self.cwd != "/",
-                Tool::Rename | Tool::Delete | Tool::Info => selected || !self.list.marked().is_empty(),
-                Tool::Restore => in_trash && selected,
+                Tool::Rename | Tool::Delete | Tool::Info | Tool::Cut | Tool::Copy => has_sel,
+                Tool::Paste => self.clipboard.is_some(),
+                Tool::Restore => in_trash && self.list.selected().is_some(),
                 _ => true,
             };
-            x += 40;
+            x += width as i32 + 4;
         }
-        let _ = bar;
-        self.hidden.rect = Rect::new(side.x + 14, side.bottom() as i32 - 40, side.w - 20, 28);
+        let mut nx = 8;
+        for (t, b) in &mut self.nav {
+            b.rect = Rect::new(nx, nav.y + 4, BUTTON_W, NAV_BAR - 8);
+            b.enabled = match t {
+                Tool::Back => !self.back.is_empty(),
+                Tool::Forward => !self.forward.is_empty(),
+                Tool::Up => self.cwd != "/",
+                _ => true,
+            };
+            nx += BUTTON_W as i32 + 4;
+        }
+        let search_w = 220u32.min(w.saturating_sub(260)).max(120);
+        let search_x = w as i32 - search_w as i32 - 10;
+        let addr_x = nx + 6;
+        let addr_w = (search_x - 8 - addr_x).max(120) as u32;
+        self.path.rect = Rect::new(addr_x, nav.y + 5, addr_w, NAV_BAR - 10);
+        self.search.rect = Rect::new(search_x, nav.y + 5, search_w, NAV_BAR - 10);
+        self.hidden.rect = Rect::new(side.x + 14, side.bottom() as i32 - 32, side.w.saturating_sub(20), 26);
         self.list.rect = inset(main, 0);
         if let Some(pl) = &mut self.player {
             pl.layout(main);
@@ -953,8 +1157,27 @@ impl Files {
         let full = Rect::new(0, 0, w, h);
         let rest = split_top(full, TOOLBAR).1;
         let side = split_left(split_bottom(rest, STATUS).0, SIDEBAR).0;
-        (0..self.places.len()).map(|i| Rect::new(side.x + 8, side.y + 40 + i as i32 * 34, side.w - 16, 32)).collect()
+        place_geometry(&self.places, side).into_iter().map(|(r, _)| r).collect()
     }
+}
+
+fn place_geometry(places: &[Place], side: Rect) -> Vec<(Rect, Option<(i32, &'static str)>)> {
+    let mut y = side.y + 10;
+    let mut out = Vec::with_capacity(places.len());
+    for place in places {
+        if place.gap_before {
+            y += 10;
+        }
+        let mut heading = None;
+        if let Some(text) = place.heading {
+            heading = Some((y, text));
+            y += 24;
+        }
+        let r = Rect::new(side.x + 6, y, side.w.saturating_sub(12), 30);
+        y += 32;
+        out.push((r, heading));
+    }
+    out
 }
 
 /// Selection, clipboard, pack and extract, and the context menu.
@@ -1576,27 +1799,45 @@ impl App for Files {
                 let tool = match k.key {
                     key::TAB => {
                         self.path_focus = !self.path_focus;
+                        self.search_focus = false;
                         return true;
                     }
-                    key::BACKSPACE if !self.path_focus => Some(Tool::Up),
+                    key::L if k.ctrl() => {
+                        self.path_focus = true;
+                        self.search_focus = false;
+                        let cwd = self.cwd.clone();
+                        self.path.set_text(&cwd);
+                        let (w, h) = self.size;
+                        self.layout_inner(w, h);
+                        return true;
+                    }
+                    key::F if k.ctrl() => {
+                        self.search_focus = true;
+                        self.path_focus = false;
+                        let (w, h) = self.size;
+                        self.layout_inner(w, h);
+                        return true;
+                    }
+                    key::BACKSPACE if !self.typing() => Some(Tool::Up),
                     key::LEFT if k.alt() => Some(Tool::Back),
-                    0x3B if !self.path_focus => Some(Tool::Rename), // F2
-                    0x3E => Some(Tool::Refresh),                    // F5
-                    key::DELETE if !self.path_focus => Some(Tool::Delete),
-                    key::A if k.ctrl() && !self.path_focus => {
+                    key::RIGHT if k.alt() => Some(Tool::Forward),
+                    0x3B if !self.typing() => Some(Tool::Rename), // F2
+                    0x3E => Some(Tool::Refresh),                  // F5
+                    key::DELETE if !self.typing() => Some(Tool::Delete),
+                    key::A if k.ctrl() && !self.typing() => {
                         self.list.mark_all();
                         self.describe_selection();
                         return true;
                     }
-                    key::C if k.ctrl() && !self.path_focus => {
+                    key::C if k.ctrl() && !self.typing() => {
                         self.copy_selection(false, cx);
                         return true;
                     }
-                    key::X if k.ctrl() && !self.path_focus => {
+                    key::X if k.ctrl() && !self.typing() => {
                         self.copy_selection(true, cx);
                         return true;
                     }
-                    key::V if k.ctrl() && !self.path_focus => {
+                    key::V if k.ctrl() && !self.typing() => {
                         self.paste(cx);
                         return true;
                     }
@@ -1608,9 +1849,9 @@ impl App for Files {
                         self.extract_selection();
                         return true;
                     }
-                    key::N if k.ctrl() => Some(Tool::NewFolder),
-                    key::I if k.ctrl() => Some(Tool::Info),
-                    key::H if k.ctrl() => {
+                    key::N if k.ctrl() && !self.typing() => Some(Tool::NewFolder),
+                    key::I if k.ctrl() && !self.typing() => Some(Tool::Info),
+                    key::H if k.ctrl() && !self.typing() => {
                         self.hidden.checked = !self.hidden.checked;
                         self.refresh();
                         return true;
@@ -1643,16 +1884,55 @@ impl App for Files {
             }
             r => redraw |= r.needs_redraw(),
         }
-        if let Ui::PointerDown { x, y, .. } = ev {
-            let in_path = contains(&self.path.rect, x, y);
-            if in_path != self.path_focus {
-                self.path_focus = in_path;
+        // Search field.
+        match self.search.event_with_clipboard(&ev, self.search_focus, &fonts, &mut cx.clipboard) {
+            Response::Changed => {
+                self.apply_search();
                 redraw = true;
             }
+            Response::Submitted => {
+                self.search_focus = false;
+                redraw = true;
+            }
+            Response::Cancelled => {
+                self.search.set_text("");
+                self.search_focus = false;
+                self.apply_search();
+                return true;
+            }
+            r => redraw |= r.needs_redraw(),
         }
-        // Tool bar.
+        if let Ui::PointerDown { x, y, button: b, .. } = ev {
+            if b == button::LEFT {
+                if !self.path_focus && contains(&self.path.rect, x, y) {
+                    let hit = self.crumb_hits.iter().find(|(r, _)| contains(r, x, y)).map(|(_, t)| t.clone());
+                    if let Some(target) = hit {
+                        self.close_viewers();
+                        if self.navigate(&target, true) {
+                            cx.title = Some(format!("Files — {}", self.cwd));
+                        }
+                        self.path_focus = false;
+                        let (w, h) = self.size;
+                        self.layout_inner(w, h);
+                        return true;
+                    }
+                }
+                let in_path = contains(&self.path.rect, x, y);
+                let in_search = contains(&self.search.rect, x, y);
+                if in_path != self.path_focus || in_search != self.search_focus {
+                    self.path_focus = in_path;
+                    self.search_focus = in_search;
+                    if in_path {
+                        let cwd = self.cwd.clone();
+                        self.path.set_text(&cwd);
+                    }
+                    redraw = true;
+                }
+            }
+        }
+        // Command and navigation bars.
         let mut pressed = None;
-        for (t, b) in &mut self.tools {
+        for (t, b) in self.nav.iter_mut().chain(self.commands.iter_mut()) {
             match b.event(&ev, false) {
                 Response::Activated(_) => pressed = Some(*t),
                 r => redraw |= r.needs_redraw(),
@@ -1660,11 +1940,11 @@ impl App for Files {
         }
         if let Ui::PointerMove { x, y } = ev {
             let hint = self
-                .tools
+                .nav
                 .iter()
+                .chain(self.commands.iter())
                 .find(|(_, b)| contains(&b.rect, x, y))
-                .and_then(|(t, _)| TOOLS.iter().find(|(tt, _, _)| tt == t))
-                .map(|(_, _, h)| *h);
+                .map(|(t, _)| tool_hint(*t));
             if hint != self.hint {
                 self.hint = hint;
                 redraw = true;
@@ -1686,7 +1966,7 @@ impl App for Files {
             }
             Ui::PointerDown { x, y, button: b, .. } if b == button::LEFT => {
                 if let Some(i) = rects.iter().position(|r| contains(r, x, y)) {
-                    let target = self.places[i].1.clone();
+                    let target = self.places[i].path.clone();
                     self.close_viewers();
                     if self.navigate(&target, true) {
                         cx.title = Some(format!("Files — {}", self.cwd));
@@ -1772,7 +2052,7 @@ impl App for Files {
             }
         }
         // The list.
-        match self.list.event(&ev, !self.path_focus) {
+        match self.list.event(&ev, !self.typing()) {
             Response::Activated(i) => {
                 self.open(i, cx);
                 let (w, h) = self.size;
@@ -1861,7 +2141,11 @@ impl App for Files {
             .filter(|e| e.is_dir())
             .map(|e| join(&self.cwd, &e.name))
             .or_else(|| {
-                self.place_rects().iter().zip(&self.places).find(|(r, _)| contains(r, x, y)).map(|(_, p)| p.1.clone())
+                self.place_rects()
+                    .iter()
+                    .zip(&self.places)
+                    .find(|(r, _)| contains(r, x, y))
+                    .map(|(_, p)| p.path.clone())
             })
             .or_else(|| contains(&self.list.rect, x, y).then(|| self.cwd.clone()));
         let Some(target) = target else { return false };
@@ -1891,30 +2175,88 @@ impl App for Files {
         let t = cx.theme;
         let full = Rect::new(0, 0, w, h);
         p.fill(full, t.window);
-        let (bar, rest) = split_top(full, TOOLBAR);
+        let (command, rest) = split_top(full, COMMAND_BAR);
+        let (nav, rest) = split_top(rest, NAV_BAR);
         let (rest, status) = split_bottom(rest, STATUS);
         let (side, main) = split_left(rest, SIDEBAR);
-        // Tool bar.
-        p.fill(bar, t.surface);
-        p.hline(0, bar.bottom() as i32 - 1, w, t.border);
-        for (_, b) in &self.tools {
+        // Command bar.
+        p.fill(command, t.window);
+        p.hline(0, command.bottom() as i32 - 1, w, t.border);
+        for (i, (_, b)) in self.commands.iter().enumerate() {
+            if matches!(i, 1 | 4 | 6) {
+                p.vline(b.rect.x - 4, command.y + 14, command.h.saturating_sub(28), t.border);
+            }
             b.draw(p, false);
         }
-        self.path.draw(p, self.path_focus);
-        // Side bar.
+        // Navigation bar: back/forward/up/refresh, breadcrumbs, search.
+        p.fill(nav, t.surface);
+        p.hline(0, nav.bottom() as i32 - 1, w, t.border);
+        for (_, b) in &self.nav {
+            b.draw(p, false);
+        }
+        self.crumb_hits.clear();
+        if self.path_focus {
+            self.path.draw(p, true);
+        } else {
+            let r = self.path.rect;
+            p.card(r, t.radius_small, t.field, t.field_border);
+            let old = p.push_clip(r);
+            let cwd = self.cwd.clone();
+            let mut x = r.x + 10;
+            let isz = 16;
+            icon::draw(p, Icon::Computer, Rect::new(x, r.y + (r.h as i32 - isz as i32) / 2, isz, isz), t.text_dim);
+            x += isz as i32 + 8;
+            let root_label = "This PC";
+            let tw = p.fonts.measure(FontKind::Ui, root_label);
+            let cr = Rect::new(x, r.y, tw + 4, r.h);
+            self.crumb_hits.push((cr, String::from("/")));
+            p.text_in(FontKind::Ui, cr, root_label, t.text, Align::Left);
+            x += tw as i32 + 2;
+            let mut acc = String::new();
+            for part in cwd.split('/').filter(|part| !part.is_empty()) {
+                acc.push('/');
+                acc.push_str(part);
+                if x + 18 > r.right() as i32 {
+                    break;
+                }
+                icon::draw(p, Icon::ChevronRight, Rect::new(x, r.y + (r.h as i32 - 14) / 2, 14, 14), t.text_faint);
+                x += 18;
+                let tw = p.fonts.measure(FontKind::Ui, part);
+                let cr = Rect::new(x, r.y, tw + 4, r.h);
+                if cr.x < r.right() as i32 {
+                    self.crumb_hits.push((cr, acc.clone()));
+                }
+                p.text_in(FontKind::Ui, cr, part, t.text, Align::Left);
+                x += tw as i32 + 2;
+            }
+            p.restore_clip(old);
+        }
+        self.search.draw(p, self.search_focus);
+        // Navigation pane.
         p.fill(side, t.surface);
         p.vline(side.right() as i32 - 1, side.y, side.h, t.border);
-        p.text(FontKind::Bold, side.x + 16, side.y + 14, "Places", t.text_dim);
-        for (i, (r, (label, path, ic))) in self.place_rects().iter().zip(&self.places).enumerate() {
-            let current = *path == self.cwd;
+        let geometry = place_geometry(&self.places, side);
+        for (i, ((r, heading), place)) in geometry.iter().zip(&self.places).enumerate() {
+            if let Some((hy, text)) = heading {
+                p.text(FontKind::Ui, side.x + 16, *hy + 4, text, t.text_faint);
+            }
+            let current = place.path == self.cwd;
             if current {
                 p.rounded(*r, t.radius_small, t.selection, 255);
+                p.rounded(Rect::new(r.x, r.y + 7, 3, r.h.saturating_sub(14)), 1, t.accent, 255);
             } else if self.place_hover == Some(i) {
                 p.rounded(*r, t.radius_small, t.raised, 255);
             }
-            icon::draw(p, *ic, Rect::new(r.x + 10, r.y + 7, 18, 18), if current { t.text } else { t.text_dim });
-            p.text_in(FontKind::Ui, Rect::new(r.x + 38, r.y, r.w - 44, r.h), label, t.text, Align::Left);
+            icon::draw(p, place.icon, Rect::new(r.x + 12, r.y + 6, 18, 18), if current { t.text } else { t.text_dim });
+            p.text_in(
+                FontKind::Ui,
+                Rect::new(r.x + 40, r.y, r.w.saturating_sub(44), r.h),
+                &place.label,
+                t.text,
+                Align::Left,
+            );
         }
+        p.hline(side.x + 12, self.hidden.rect.y - 8, side.w.saturating_sub(24), t.border);
         self.hidden.draw(p, false);
         // Main area.
         if let Some(pl) = &mut self.player {
@@ -1970,7 +2312,7 @@ impl App for Files {
                         self.list.draw(p, false);
                     }
                 } else {
-                    self.list.draw(p, !self.path_focus && cx.focused);
+                    self.list.draw(p, !self.typing() && cx.focused);
                 }
             }
         }

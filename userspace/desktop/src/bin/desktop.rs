@@ -2026,16 +2026,19 @@ impl Shell {
     fn add_shortcut(&mut self, i: usize) {
         let Some(app) = self.apps.get(i) else { return };
         let name = app.name.clone();
-        // An `.app` entry or a Windows shortcut is copied; a Windows program
-        // found in Program Files gets an `.app` entry of its own.
-        let (file, data) = if app.source.ends_with(".app") || app.source.to_ascii_lowercase().ends_with(".lnk") {
-            (String::from(app.source.rsplit('/').next().unwrap_or("application.app")), os_std::fs::read(&app.source))
+        // Always create a Windows .lnk on the desktop; keep the source
+        // entry's numeric prefix for .app launcher entries so the saved
+        // layout stays stable.
+        let source_file = app.source.rsplit('/').next().unwrap_or("");
+        let lower = app.source.to_ascii_lowercase();
+        let stem = if lower.ends_with(".app") || lower.ends_with(".lnk") {
+            source_file.rsplit_once('.').map_or(source_file, |(s, _)| s)
         } else {
-            (format!("{name}.app"), Ok(format!("Name={name}\nExec={}\nIcon=program\n", app.exec).into_bytes()))
+            &name
         };
-        let target = format!("{}/{file}", common::DESKTOP_DIR);
-        let result =
-            os_std::fs::create_dir_all(common::DESKTOP_DIR).and(data).and_then(|data| os_std::fs::write(&target, data));
+        let file = format!("{stem}.lnk");
+        let target = format!("{}/{}", common::DESKTOP_DIR, file);
+        let result = os_std::fs::create_dir_all(common::DESKTOP_DIR).and_then(|_| common::write_shortcut(&target, app));
         match result {
             Ok(()) => {
                 println!("desktop: shortcut added: {name} -> {target}");
@@ -3267,6 +3270,7 @@ fn find_more(file_index: &[String], q: &str) -> Vec<AppEntry> {
         name,
         exec: String::from(exec),
         icon,
+        icon_file: None,
         comment,
         args,
         workdir: String::new(),

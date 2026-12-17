@@ -316,12 +316,26 @@ fn register(log: &mut Log) -> Result<(), String> {
         return Err(String::from("the Zen launcher /system/bin/zen is missing"));
     }
     let entry =
-        "Name=Zen Browser\nExec=/FerNT/System32/zen\nIcon=zen\nComment=Browse the web with Zen (default browser)\n";
+        "Name=Zen Browser\nExec=/FerNT/System32/zen\nIcon=/FerNT/Share/Icons/zen.ico\nComment=Browse the web with Zen (default browser)\n";
     let w = |path: &str, data: &str| fs::write(path, data.as_bytes()).map_err(|e| format!("{path}: {e}"));
     w("/FerNT/Share/Applications/95-zen.app", entry)?;
     w("/ProgramData/FerNT/default-browser", "/FerNT/System32/zen\n")?;
-    let desktop = "/Users/user/Desktop/95-zen.app";
-    w(desktop, entry)?;
+    let link = fernt_filekit::lnk::encode(
+        "Zen Browser",
+        "/FerNT/System32/zen",
+        "",
+        "",
+        Some(("/FerNT/Share/Icons/zen.ico", 0)),
+    )
+    .ok_or_else(|| String::from("cannot encode Zen shortcut"))?;
+    let _ = fs::remove_file("/Users/user/Desktop/95-zen.app");
+    let link2 = link.clone();
+    let desktop = "/Users/user/Desktop/95-zen.lnk";
+    fs::write(desktop, link).map_err(|e| format!("{desktop}: {e}"))?;
+    let start_dir = "/ProgramData/Microsoft/Windows/Start Menu/Programs";
+    let _ = fs::create_dir_all(start_dir);
+    let start_menu = format!("{start_dir}/95-zen.lnk");
+    let _ = fs::write(&start_menu, link2);
     // Later lines of a hive replace earlier values of the same name.
     let hive = "/ProgramData/FerNT/Registry/machine.reg";
     let mut f = fs::OpenOptions::new().append(true).create(true).open(hive).map_err(|e| format!("{hive}: {e}"))?;

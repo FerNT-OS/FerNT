@@ -37,7 +37,12 @@ const SIDEBAR: u32 = 230;
 const PAYLOAD: &str = "/FerNT/Share/fernt-setup";
 const LOG: &str = "/Temp/fernt-install.log";
 /// The live system's "Install FerNT" entries (not part of the installed system).
-const LIVE_ENTRIES: [&str; 2] = ["/Users/user/Desktop/05-setup.app", "/FerNT/Share/Applications/05-setup.app"];
+const LIVE_ENTRIES: [&str; 4] = [
+    "/Users/user/Desktop/05-setup.lnk",
+    "/Users/user/Desktop/05-setup.app",
+    "/FerNT/Share/Applications/05-setup.app",
+    "/ProgramData/Microsoft/Windows/Start Menu/Programs/05-setup.lnk",
+];
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Step {

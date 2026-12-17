@@ -8,6 +8,7 @@ extern crate alloc;
 
 pub mod gzip;
 pub mod kind;
+pub mod lnk;
 pub mod openwith;
 pub mod search;
 pub mod select;
