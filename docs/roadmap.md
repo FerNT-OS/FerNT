@@ -240,5 +240,5 @@ NVMe, AHCI, physical Ethernet and Intel Wi-Fi drivers are present. The README li
   boot, but native GPU initialization and modesetting are not implemented.
 - **SMP**: user threads run in parallel; kernel entry uses a common lock.
 - **USB**: xHCI supports hubs; device and topology coverage remains limited.
-- **Laptop input**: PS/2 input is supported. HID over I2C (keyboards, mice, precision touchpads behind a DesignWare I2C controller, found through ACPI by `i2chidd`) is implemented but polled and not yet verified on real hardware; touchscreens, gestures (tap, scroll) and interrupt-driven input are not supported.
+- **Laptop input**: PS/2 input is supported (including keyboard lock LEDs). HID over I2C (keyboards, mice, precision touchpads, touchscreens behind a DesignWare I2C controller, found through ACPI by `i2chidd`) is implemented but polled and not yet verified on real hardware; gestures (tap, scroll), multi-touch and interrupt-driven input are not supported.
 - **Power**: shutdown requests ACPI S5 using FADT and the static DSDT _S5 package where available. Firmware behavior varies.

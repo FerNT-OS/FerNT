@@ -81,6 +81,7 @@ pub fn wifi_chip(vendor: u16, device: u16) -> Option<WifiChip> {
         (0x8086, 0x08b1 | 0x08b2) => w(Intel, Iwl8000, "Intel Wireless 7260"),
         (0x8086, 0x3165 | 0x3166) => w(Intel, Iwl8000, "Intel Wireless 3165"),
         (0x8086, 0x24fb) => w(Intel, Iwl8000, "Intel Wireless 3168"),
+        (0x8086, 0x08b3 | 0x08b4) => w(Intel, Iwl8000, "Intel Wireless 3160"),
         (0x10ec, 0xb822) => w(Realtek, Rtw88, "Realtek RTL8822BE"),
         (0x10ec, 0xc822) => w(Realtek, Rtw88, "Realtek RTL8822CE"),
         (0x10ec, 0xc821) => w(Realtek, Rtw88, "Realtek RTL8821CE"),
@@ -91,6 +92,8 @@ pub fn wifi_chip(vendor: u16, device: u16) -> Option<WifiChip> {
         (0x14c3, 0x7961) => w(MediaTek, Mt7921, "MediaTek MT7921"),
         (0x14c3, 0x0608) => w(MediaTek, Mt7921, "MediaTek MT7921K (RZ608)"),
         (0x14c3, 0x0616 | 0x7922) => w(MediaTek, Mt7921, "MediaTek MT7922 (RZ616)"),
+        (0x14c3, 0x7612) => w(MediaTek, Mt7921, "MediaTek MT7612"),
+        (0x168c, 0x003c) => w(Qualcomm, Ath, "Qualcomm Atheros QCA9880"),
         (0x168c, 0x003e) => w(Qualcomm, Ath, "Qualcomm Atheros QCA6174"),
         (0x168c, 0x0042) => w(Qualcomm, Ath, "Qualcomm Atheros QCA9377"),
         (0x168c, 0x0034) => w(Qualcomm, Ath, "Qualcomm Atheros AR9462"),
@@ -98,6 +101,8 @@ pub fn wifi_chip(vendor: u16, device: u16) -> Option<WifiChip> {
         (0x168c, 0x002b) => w(Qualcomm, Ath, "Qualcomm Atheros AR9285"),
         (0x17cb, 0x1101) => w(Qualcomm, Ath, "Qualcomm QCA6390"),
         (0x17cb, 0x1103) => w(Qualcomm, Ath, "Qualcomm WCN6855"),
+        (0x14e4, 0x4331) => w(Broadcom, Brcm, "Broadcom BCM4331"),
+        (0x14e4, 0x4365) => w(Broadcom, Brcm, "Broadcom BCM43142"),
         (0x14e4, 0x43a0) => w(Broadcom, Brcm, "Broadcom BCM4360"),
         (0x14e4, 0x43b1) => w(Broadcom, Brcm, "Broadcom BCM4352"),
         (0x14e4, 0x43ba) => w(Broadcom, Brcm, "Broadcom BCM43602"),
@@ -136,6 +141,8 @@ pub fn bt_chip(vid: u16, pid: u16, class: (u8, u8, u8)) -> Option<BtChip> {
         (0x8087, 0x0a2a) => Some((Intel, "Intel 7265 Bluetooth")),
         (0x8087, 0x07dc) => Some((Intel, "Intel 7260 Bluetooth")),
         (0x0bda, 0xb023) => Some((Realtek, "Realtek RTL8822BE Bluetooth")),
+        (0x0e8d, 0x0608) => Some((MediaTek, "MediaTek MT7921 Bluetooth")),
+        (0x0e8d, 0x0616) => Some((MediaTek, "MediaTek MT7922 Bluetooth")),
         _ => None,
     };
     if let Some((vendor, name)) = known {
@@ -153,4 +160,18 @@ pub fn bt_chip(vid: u16, pid: u16, class: (u8, u8, u8)) -> Option<BtChip> {
         _ => (Other, "Bluetooth controller"),
     };
     Some(BtChip { vendor, name })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn added_chips_are_identified() {
+        assert_eq!(wifi_chip(0x8086, 0x08b3).unwrap().family, Family::Iwl8000);
+        assert_eq!(wifi_chip(0x168c, 0x003c).unwrap().family, Family::Ath);
+        assert_eq!(wifi_chip(0x14e4, 0x4365).unwrap().name, "Broadcom BCM43142");
+        assert_eq!(bt_chip(0x0e8d, 0x0608, (0, 0, 0)).unwrap().name, "MediaTek MT7921 Bluetooth");
+        assert_eq!(wifi_chip(0xffff, 0xffff), None);
+    }
 }

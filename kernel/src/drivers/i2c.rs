@@ -353,6 +353,7 @@ pub fn apply(id: u32, a: &Action) {
         Action::Button { number, down } => input::button(id, number as u16, down),
         Action::Motion { dx, dy } => input::motion(id, dx, dy),
         Action::Wheel { vertical, horizontal } => input::wheel(id, vertical, horizontal),
+        Action::Absolute { x, y } => input::absolute(id, x, y),
     }
 }
 
@@ -380,7 +381,9 @@ fn run(t: &Task) -> bool {
         Ok(d) => d,
         Err(e) => {
             let why = match e {
-                DecodeError::Unsupported => String::from("no keyboard, mouse or precision touchpad in its report descriptor (touchscreens need absolute events, which the input core lacks)"),
+                DecodeError::Unsupported => {
+                    String::from("no keyboard, mouse, touchpad or touchscreen in its report descriptor")
+                }
                 DecodeError::Parse(p) => format!("bad report descriptor ({p:?})"),
             };
             kprintln!("i2c-hid {}: {vid:04x}:{pid:04x} not claimed: {why}", t.path);
@@ -398,7 +401,8 @@ fn run(t: &Task) -> bool {
         let _ = dev.set_power(&clock, false);
         return false;
     }
-    let (keyboard, mouse, touchpad) = decoder.kinds();
+    let (keyboard, mouse, touch) = decoder.kinds();
+    let touch_name = if decoder.touchscreen() { "touchscreen" } else { "touchpad" };
     let class = match decoder.class() {
         DeviceClass::Keyboard => input::class::KEYBOARD,
         DeviceClass::Pointer => input::class::MOUSE,
@@ -411,7 +415,7 @@ fn run(t: &Task) -> bool {
         t.speed.hz(),
         if keyboard { "keyboard " } else { "" },
         if mouse { "mouse " } else { "" },
-        if touchpad { "touchpad" } else { "" },
+        if touch { touch_name } else { "" },
         describe_interrupt(&t.interrupt)
     );
     ACTIVE.fetch_add(1, Ordering::AcqRel);

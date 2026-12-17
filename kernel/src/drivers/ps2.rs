@@ -43,6 +43,7 @@ fn thread(_: u64, _: u64) {
     let Some(mut c) = Controller::init() else { return };
     loop {
         c.poll();
+        c.update_leds();
         timer::sleep_ms(1);
     }
 }
@@ -151,6 +152,8 @@ struct Keyboard {
     extended: bool,
     /// Bytes left of the 6-byte Pause sequence (E1 1D 45 E1 9D C5).
     pause_left: u8,
+    /// HID LED byte last sent to the keyboard (Num/Caps/Scroll Lock).
+    leds: u8,
 }
 
 struct Mouse {
@@ -226,7 +229,7 @@ impl Controller {
         }
         device_cmd(false, 0xF4);
         let id = input::register("PS/2 keyboard", fernt_input::class::KEYBOARD);
-        Some(Keyboard { id, extended: false, pause_left: 0 })
+        Some(Keyboard { id, extended: false, pause_left: 0, leds: 0 })
     }
 
     fn init_mouse() -> Option<Mouse> {
@@ -259,6 +262,21 @@ impl Controller {
         }
         let id = input::register("PS/2 mouse", fernt_input::class::MOUSE);
         Some(Mouse { id, packet: [0; 4], len, have: 0 })
+    }
+
+    /// Applies the input core's lock LEDs (Caps/Num/Scroll Lock) to the
+    /// keyboard. The keyboard's ACK (or RESEND) bytes are ignored by
+    /// `Keyboard::byte`; a failed write is retried on the next tick.
+    fn update_leds(&mut self) {
+        let want = input::leds();
+        let Some(k) = self.keyboard.as_mut() else { return };
+        if k.leds == want {
+            return;
+        }
+        // PS/2 set-LEDs command (0xED) followed by its one-byte argument.
+        if write_data(0xED) && write_data(ps2_leds(want)) {
+            k.leds = want;
+        }
     }
 
     fn poll(&mut self) {
@@ -342,6 +360,15 @@ impl Mouse {
             input::wheel(self.id, -z, 0);
         }
     }
+}
+
+/// HID keyboard LED bits (Num Lock 1, Caps Lock 2, Scroll Lock 4) to the
+/// PS/2 set-LEDs byte (Scroll Lock bit 0, Num Lock bit 1, Caps Lock bit 2).
+fn ps2_leds(hid: u8) -> u8 {
+    let num = (hid & 1) << 1;
+    let caps = (hid & 2) << 1;
+    let scroll = (hid & 4) >> 2;
+    num | caps | scroll
 }
 
 /// Scan code set 1 (make codes 0x01..=0x58) to HID keyboard usages.

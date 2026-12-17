@@ -383,7 +383,10 @@ impl Xhci {
         }
         if data_len > 0 {
             let dci = if dir_in { dci_in } else { dci_out };
-            self.bulk(slot, dci, data_phys, data_len)?;
+            let moved = self.bulk(slot, dci, data_phys, data_len)?;
+            if !dir_in && moved != data_len {
+                return Err(XhciError::Transfer(CompletionCode::ShortPacket));
+            }
         }
         if self.bulk(slot, dci_in, csw_phys, 13)? != 13 {
             return Err(XhciError::Transfer(CompletionCode::ShortPacket));
