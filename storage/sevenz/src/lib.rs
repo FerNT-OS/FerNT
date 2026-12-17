@@ -652,25 +652,30 @@ fn read_streams(r: &mut Reader<'_>) -> Result<Streams> {
                     .zip(&s.sub_counts)
                     .map(|(f, &c)| if c == 1 && f.crc.is_some() { 0 } else { c })
                     .sum();
-                let mut crcs = Vec::new();
+                let mut digests: Option<Vec<Option<u32>>> = None;
                 while t != 0 {
                     if t == 10 {
-                        let d = r.digests(need)?;
-                        let mut it = d.into_iter();
-                        for (f, &c) in s.folders.iter().zip(&s.sub_counts) {
-                            if c == 1 && f.crc.is_some() {
-                                crcs.push(f.crc);
-                            } else {
-                                for _ in 0..c {
-                                    crcs.push(it.next().flatten());
-                                }
-                            }
-                        }
+                        digests = Some(r.digests(need)?);
                     } else {
                         let n = r.num()? as usize;
                         r.bytes(n)?;
                     }
                     t = r.byte()?;
+                }
+                let have_digests = digests.is_some();
+                let mut it = digests.unwrap_or_default().into_iter();
+                let mut crcs = Vec::with_capacity(sizes.len());
+                for (f, &c) in s.folders.iter().zip(&s.sub_counts) {
+                    if c == 0 {
+                        continue;
+                    }
+                    if c == 1 && f.crc.is_some() {
+                        crcs.push(f.crc);
+                    } else {
+                        for _ in 0..c {
+                            crcs.push(if have_digests { it.next().flatten() } else { None });
+                        }
+                    }
                 }
                 s.sub_sizes = sizes;
                 s.sub_crcs = crcs;
@@ -999,4 +1004,62 @@ pub fn extract<S: Source + 'static>(src: S, base: u64, sink: &mut dyn Sink) -> R
         left_in_folder -= 1;
     }
     Ok(total)
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use alloc::vec::Vec;
+
+    fn bytewise_crc_update(mut c: u32, data: &[u8]) -> u32 {
+        for &b in data {
+            c ^= b as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        c
+    }
+
+    fn test_data(len: usize) -> Vec<u8> {
+        let mut data = Vec::with_capacity(len);
+        let mut x = 0x9E37_79B9u32;
+        for _ in 0..len {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            data.push((x >> 24) as u8);
+        }
+        data
+    }
+
+    #[test]
+    fn crc_slice_by_8_matches_bytewise() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        let data = test_data(100_020);
+        for len in 0..=260 {
+            assert_eq!(crc32(&data[..len]), !bytewise_crc_update(!0, &data[..len]), "length {len}");
+        }
+        for len in [511, 512, 513, 1023, 1024, 1025, 4096, 65_535, 65_536, 100_003] {
+            assert_eq!(crc32(&data[..len]), !bytewise_crc_update(!0, &data[..len]), "length {len}");
+        }
+        for off in 0..8 {
+            for len in [0, 1, 7, 8, 9, 31, 32, 33, 257] {
+                let part = &data[off..off + len];
+                assert_eq!(crc32(part), !bytewise_crc_update(!0, part), "offset {off} length {len}");
+            }
+        }
+    }
+
+    #[test]
+    fn crc_update_handles_odd_chunks() {
+        let data = test_data(10_000);
+        let want = crc_update(!0, &data);
+        for chunk in [1usize, 3, 7, 8, 9, 64, 1024] {
+            let mut c = !0u32;
+            for part in data.chunks(chunk) {
+                c = crc_update(c, part);
+            }
+            assert_eq!(c, want, "chunk size {chunk}");
+        }
+    }
 }

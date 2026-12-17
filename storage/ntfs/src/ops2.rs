@@ -67,6 +67,22 @@ impl<D: BlockDevice> Ntfs<D> {
     }
 
     fn ensure_allocated_runs(&mut self, runs: &mut Vec<Run>, start_vcn: u64, end_vcn: u64) -> Result<()> {
+        let mut fresh = Vec::new();
+        self.ensure_allocated_runs_inner(runs, start_vcn, end_vcn, true, &mut fresh)
+    }
+
+    /// Allocates clusters in sparse holes covering `start_vcn..end_vcn`.
+    /// With `zero` false the new clusters are left uncleared and reported in
+    /// `fresh` as `(vcn, run)` so a full-overwrite write can clear only the
+    /// partial boundary clusters.
+    fn ensure_allocated_runs_inner(
+        &mut self,
+        runs: &mut Vec<Run>,
+        start_vcn: u64,
+        end_vcn: u64,
+        zero: bool,
+        fresh: &mut Vec<(u64, Run)>,
+    ) -> Result<()> {
         if start_vcn >= end_vcn {
             return Ok(());
         }
@@ -89,7 +105,18 @@ impl<D: BlockDevice> Ntfs<D> {
             if overlap_start > run_start {
                 append_runs(&mut out, &[Run { lcn: None, len: overlap_start - run_start }]);
             }
-            let extra = self.alloc_clusters(overlap_end - overlap_start)?;
+            let extra = if zero {
+                self.alloc_clusters(overlap_end - overlap_start)?
+            } else {
+                self.alloc_clusters_raw(overlap_end - overlap_start)?
+            };
+            if !zero {
+                let mut vcn = overlap_start;
+                for r in &extra {
+                    fresh.push((vcn, r.clone()));
+                    vcn += r.len;
+                }
+            }
             append_runs(&mut out, &extra);
             if overlap_end < run_end {
                 append_runs(&mut out, &[Run { lcn: None, len: run_end - overlap_end }]);
@@ -157,7 +184,8 @@ impl<D: BlockDevice> Ntfs<D> {
                 let mut new_runs = runs;
                 let start_vcn = offset / CLUSTER_SIZE as u64;
                 let end_vcn = ceil_div(end, CLUSTER_SIZE as u64);
-                self.ensure_allocated_runs(&mut new_runs, start_vcn, end_vcn)?;
+                let mut fresh: Vec<(u64, Run)> = Vec::new();
+                self.ensure_allocated_runs_inner(&mut new_runs, start_vcn, end_vcn, false, &mut fresh)?;
                 let new_size = core::cmp::max(old_size, end);
                 let mut new_attr = Attr {
                     type_code: AT_DATA,
@@ -172,6 +200,31 @@ impl<D: BlockDevice> Ntfs<D> {
                     if gap_end > old_size {
                         let zeros = vec![0u8; (gap_end - old_size) as usize];
                         self.attr_write_data(&new_attr, old_size, &zeros)?;
+                    }
+                }
+                // Clusters that this write fills completely are overwritten
+                // without a prior zeroing pass. Only newly allocated partial
+                // boundary clusters need clearing so stale freed-file bytes
+                // cannot show through a later extend.
+                let full_start_vcn = ceil_div(offset, CLUSTER_SIZE as u64);
+                let full_end_vcn = end / CLUSTER_SIZE as u64;
+                for (vcn_start, run) in &fresh {
+                    let Some(lcn) = run.lcn else { continue };
+                    let vcn_end = vcn_start + run.len;
+                    if full_start_vcn >= full_end_vcn {
+                        // The write covers no whole cluster: every new
+                        // cluster is a partial boundary and needs clearing.
+                        self.zero_clusters_at(lcn, run.len)?;
+                        continue;
+                    }
+                    if *vcn_start < full_start_vcn {
+                        let n = vcn_end.min(full_start_vcn) - *vcn_start;
+                        self.zero_clusters_at(lcn, n)?;
+                    }
+                    if vcn_end > full_end_vcn {
+                        let start = (*vcn_start).max(full_end_vcn);
+                        let n = vcn_end - start;
+                        self.zero_clusters_at(lcn + (start - *vcn_start), n)?;
                     }
                 }
                 self.attr_write_data(&new_attr, offset, data)?;

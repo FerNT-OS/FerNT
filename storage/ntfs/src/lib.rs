@@ -114,6 +114,12 @@ pub struct Ntfs<D: BlockDevice> {
     pub(crate) open_counts: BTreeMap<u64, u32>,
     pub(crate) volume_label: String,
     pub(crate) mounted_dirty: bool,
+    /// In-memory `$Bitmap` contents, loaded once and written through on every
+    /// allocation change. The volume mutex makes it coherent with the disk.
+    pub(crate) bitmap_cache: Option<Vec<u8>>,
+    /// `$Bitmap` `$DATA` attribute, kept with the cache so saving the bitmap
+    /// does not read and parse MFT record 6 again.
+    pub(crate) bitmap_attr: Option<Attr>,
 }
 
 /// Finds the run holding vcn and returns its starting LCN (None for a
@@ -123,7 +129,10 @@ fn run_extent_at(runs: &[Run], vcn: u64) -> Option<(Option<u64>, u64)> {
     for run in runs {
         let end = start.checked_add(run.len)?;
         if vcn >= start && vcn < end {
-            let lcn = run.lcn.map(|l| l + (vcn - start));
+            let lcn = match run.lcn {
+                Some(l) => Some(l.checked_add(vcn - start)?),
+                None => None,
+            };
             return Some((lcn, end - vcn));
         }
         start = end;
@@ -586,6 +595,8 @@ impl<D: BlockDevice> Ntfs<D> {
             open_counts: BTreeMap::new(),
             volume_label: String::new(),
             mounted_dirty: false,
+            bitmap_cache: None,
+            bitmap_attr: None,
         };
         let mft_rec = fs.read_record(0)?;
         let mft_attr = mft_rec.attr(AT_DATA, "").ok_or(FsError::Corrupt("$MFT has no $DATA"))?;
@@ -781,13 +792,26 @@ impl<D: BlockDevice> Ntfs<D> {
                             // Whole clusters from one run go to the disk in one request.
                             let whole = take / cluster_bytes;
                             let bytes = whole * cluster_bytes;
+                            if lcn.checked_add(whole as u64).map_or(true, |end| end > self.geo.total_clusters) {
+                                return Err(FsError::Corrupt("cluster out of range"));
+                            }
                             let lba = lcn * self.geo.sectors_per_cluster as u64;
                             self.disk.read_sectors(lba, &mut out[done..done + bytes])?;
                             done += bytes;
                         } else {
-                            let cluster = self.read_cluster(lcn)?;
+                            if lcn >= self.geo.total_clusters {
+                                return Err(FsError::Corrupt("cluster out of range"));
+                            }
                             let n = take.min(cluster_bytes - in_cluster);
-                            out[done..done + n].copy_from_slice(&cluster[in_cluster..in_cluster + n]);
+                            let end_in_cluster = in_cluster + n;
+                            let first_sector = in_cluster / SECTOR_SIZE;
+                            let last_sector = (end_in_cluster - 1) / SECTOR_SIZE + 1;
+                            let sector_bytes = (last_sector - first_sector) * SECTOR_SIZE;
+                            let lba = lcn * self.geo.sectors_per_cluster as u64 + first_sector as u64;
+                            let mut buf = vec![0u8; sector_bytes];
+                            self.disk.read_sectors(lba, &mut buf)?;
+                            let off = in_cluster % SECTOR_SIZE;
+                            out[done..done + n].copy_from_slice(&buf[off..off + n]);
                             done += n;
                         }
                     } else {
@@ -819,40 +843,126 @@ impl<D: BlockDevice> Ntfs<D> {
                 // Whole clusters inside one run: one write request, no read-modify-write.
                 let whole = take / cluster_bytes;
                 let bytes = whole * cluster_bytes;
+                if lcn.checked_add(whole as u64).map_or(true, |end| end > self.geo.total_clusters) {
+                    return Err(FsError::Corrupt("cluster out of range"));
+                }
                 let lba = lcn * self.geo.sectors_per_cluster as u64;
                 self.disk.write_sectors(lba, &data[done..done + bytes])?;
                 done += bytes;
             } else {
+                if lcn >= self.geo.total_clusters {
+                    return Err(FsError::Corrupt("cluster out of range"));
+                }
                 let n = take.min(cluster_bytes - in_cluster);
-                let mut cluster = self.read_cluster(lcn)?;
-                cluster[in_cluster..in_cluster + n].copy_from_slice(&data[done..done + n]);
-                self.write_cluster(lcn, &cluster)?;
+                let end_in_cluster = in_cluster + n;
+                let first_sector = in_cluster / SECTOR_SIZE;
+                let last_sector = (end_in_cluster - 1) / SECTOR_SIZE + 1;
+                let lba = lcn * self.geo.sectors_per_cluster as u64 + first_sector as u64;
+                if in_cluster % SECTOR_SIZE == 0 && n % SECTOR_SIZE == 0 {
+                    // Sector-aligned bytes replace whole disk sectors: no read needed.
+                    self.disk.write_sectors(lba, &data[done..done + n])?;
+                } else {
+                    let sector_bytes = (last_sector - first_sector) * SECTOR_SIZE;
+                    let mut buf = vec![0u8; sector_bytes];
+                    self.disk.read_sectors(lba, &mut buf)?;
+                    let off = in_cluster % SECTOR_SIZE;
+                    buf[off..off + n].copy_from_slice(&data[done..done + n]);
+                    self.disk.write_sectors(lba, &buf)?;
+                }
                 done += n;
             }
         }
         Ok(())
     }
 
-    pub(crate) fn bitmap_load(&mut self) -> Result<Vec<u8>> {
+    fn bitmap_read_disk(&mut self) -> Result<(Attr, Vec<u8>)> {
         let rec = self.read_record(6)?;
         let attr = rec.attr(AT_DATA, "").ok_or(FsError::Corrupt("$Bitmap $DATA missing"))?.clone();
         let len = attr.value_len() as usize;
         let mut bits = vec![0u8; len];
         self.attr_read_data(&attr, 0, &mut bits)?;
+        Ok((attr, bits))
+    }
+
+    pub(crate) fn bitmap_load(&mut self) -> Result<Vec<u8>> {
+        if let Some(bits) = &self.bitmap_cache {
+            return Ok(bits.clone());
+        }
+        let (attr, bits) = self.bitmap_read_disk()?;
+        self.bitmap_attr = Some(attr);
+        self.bitmap_cache = Some(bits.clone());
         Ok(bits)
     }
 
-    pub(crate) fn bitmap_save(&mut self, bits: &[u8]) -> Result<()> {
-        let rec = self.read_record(6)?;
-        let attr = rec.attr(AT_DATA, "").ok_or(FsError::Corrupt("$Bitmap $DATA missing"))?.clone();
-        self.attr_write_data(&attr, 0, bits)
+    fn bitmap_take(&mut self) -> Result<Vec<u8>> {
+        if let Some(bits) = self.bitmap_cache.take() {
+            return Ok(bits);
+        }
+        let (attr, bits) = self.bitmap_read_disk()?;
+        self.bitmap_attr = Some(attr);
+        Ok(bits)
     }
 
-    pub(crate) fn alloc_clusters(&mut self, n: u64) -> Result<Vec<Run>> {
+    fn bitmap_store(&mut self, bits: Vec<u8>) -> Result<()> {
+        if self.bitmap_attr.is_none() {
+            let rec = self.read_record(6)?;
+            let attr = rec.attr(AT_DATA, "").ok_or(FsError::Corrupt("$Bitmap $DATA missing"))?.clone();
+            self.bitmap_attr = Some(attr);
+        }
+        let attr = self.bitmap_attr.clone().expect("bitmap attribute cached just above");
+        self.attr_write_data(&attr, 0, &bits)?;
+        self.bitmap_cache = Some(bits);
+        Ok(())
+    }
+
+    fn write_zero_span(&mut self, mut lcn: u64, count: u64, zeros: &[u8]) -> Result<()> {
+        if count == 0 {
+            return Ok(());
+        }
+        let end = lcn.checked_add(count).ok_or(FsError::Corrupt("cluster out of range"))?;
+        if end > self.geo.total_clusters {
+            return Err(FsError::Corrupt("cluster out of range"));
+        }
+        const ZERO_CLUSTERS: u64 = 16;
+        while lcn < end {
+            let n = (end - lcn).min(ZERO_CLUSTERS) as usize;
+            let bytes = n * CLUSTER_SIZE as usize;
+            let lba = lcn * self.geo.sectors_per_cluster as u64;
+            self.disk.write_sectors(lba, &zeros[..bytes])?;
+            lcn += n as u64;
+        }
+        Ok(())
+    }
+
+    /// Clears `count` clusters starting at `lcn`, in 64 KiB batches.
+    pub(crate) fn zero_clusters_at(&mut self, lcn: u64, count: u64) -> Result<()> {
+        if count == 0 {
+            return Ok(());
+        }
+        const ZERO_CLUSTERS: u64 = 16;
+        let zeros = vec![0u8; (count.min(ZERO_CLUSTERS) * CLUSTER_SIZE as u64) as usize];
+        self.write_zero_span(lcn, count, &zeros)
+    }
+
+    pub(crate) fn zero_runs(&mut self, runs: &[Run]) -> Result<()> {
+        const ZERO_CLUSTERS: u64 = 16;
+        let zeros = vec![0u8; (ZERO_CLUSTERS * CLUSTER_SIZE as u64) as usize];
+        for run in runs {
+            if let Some(lcn) = run.lcn {
+                self.write_zero_span(lcn, run.len, &zeros)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Allocates clusters and updates the on-disk bitmap without clearing the
+    /// new clusters. Callers that overwrite every byte of a new cluster skip
+    /// the duplicate zero write; cold paths use [`alloc_clusters`].
+    pub(crate) fn alloc_clusters_raw(&mut self, n: u64) -> Result<Vec<Run>> {
         if n == 0 {
             return Ok(Vec::new());
         }
-        let mut bits = self.bitmap_load()?;
+        let mut bits = self.bitmap_take()?;
         let total = self.geo.total_clusters;
         let mut runs = Vec::new();
         let mut need = n;
@@ -862,6 +972,7 @@ impl<D: BlockDevice> Ntfs<D> {
                 cursor += 1;
             }
             if cursor >= total {
+                self.bitmap_cache = Some(bits);
                 return Err(FsError::NoSpace);
             }
             let start = cursor;
@@ -880,23 +991,13 @@ impl<D: BlockDevice> Ntfs<D> {
                 }
             }
         }
-        self.bitmap_save(&bits)?;
-        // Clear whole runs in 64 KiB batches instead of one 4 KiB request per cluster.
-        const ZERO_CLUSTERS: u64 = 16;
-        let zeros = vec![0u8; (ZERO_CLUSTERS * CLUSTER_SIZE as u64) as usize];
-        for run in &runs {
-            if let Some(l) = run.lcn {
-                let mut c = l;
-                let end = l + run.len;
-                while c < end {
-                    let n = (end - c).min(ZERO_CLUSTERS) as usize;
-                    let bytes = n * CLUSTER_SIZE as usize;
-                    let lba = c * self.geo.sectors_per_cluster as u64;
-                    self.disk.write_sectors(lba, &zeros[..bytes])?;
-                    c += n as u64;
-                }
-            }
-        }
+        self.bitmap_store(bits)?;
+        Ok(runs)
+    }
+
+    pub(crate) fn alloc_clusters(&mut self, n: u64) -> Result<Vec<Run>> {
+        let runs = self.alloc_clusters_raw(n)?;
+        self.zero_runs(&runs)?;
         Ok(runs)
     }
 
@@ -904,7 +1005,7 @@ impl<D: BlockDevice> Ntfs<D> {
         if runs.is_empty() {
             return Ok(());
         }
-        let mut bits = self.bitmap_load()?;
+        let mut bits = self.bitmap_take()?;
         for run in runs {
             if let Some(l) = run.lcn {
                 for c in l..l + run.len {
@@ -912,7 +1013,7 @@ impl<D: BlockDevice> Ntfs<D> {
                 }
             }
         }
-        self.bitmap_save(&bits)
+        self.bitmap_store(bits)
     }
 
     pub(crate) fn mft_bitmap_set(&mut self, ino: u32, used: bool) -> Result<()> {
@@ -932,15 +1033,18 @@ impl<D: BlockDevice> Ntfs<D> {
         }
         if matches!(&rec0.attrs[i].data, AttrData::Resident(_)) {
             rec0.attrs[i].data = AttrData::Resident(bits);
+            self.write_record(&rec0)
         } else {
-            self.attr_write_data(&attr, 0, &bits)?;
+            // The non-resident $MFT bitmap lives in its own clusters; record 0
+            // itself is unchanged, so writing it back would only bump its USN.
+            self.attr_write_data(&attr, 0, &bits)
         }
-        self.write_record(&rec0)
     }
 
     pub(crate) fn alloc_mft_record(&mut self) -> Result<(u32, u16)> {
-        let rec0 = self.read_record(0)?;
-        let attr = rec0.attr(AT_BITMAP, "").ok_or(FsError::Corrupt("$MFT bitmap missing"))?.clone();
+        let mut rec0 = self.read_record(0)?;
+        let i = rec0.find_attr(AT_BITMAP, "").ok_or(FsError::Corrupt("$MFT bitmap missing"))?;
+        let attr = rec0.attrs[i].clone();
         let mut bits = vec![0u8; attr.value_len() as usize];
         self.attr_read_data(&attr, 0, &mut bits)?;
         let max = self.geo.mft_records;
@@ -952,7 +1056,16 @@ impl<D: BlockDevice> Ntfs<D> {
             }
         }
         let ino = found.ok_or(FsError::NoSpace)?;
-        self.mft_bitmap_set(ino, true)?;
+        if bits.len() < (ino as usize / 8) + 1 {
+            bits.resize((ino as usize / 8) + 1, 0);
+        }
+        set_bit(&mut bits, ino as u64);
+        if matches!(&rec0.attrs[i].data, AttrData::Resident(_)) {
+            rec0.attrs[i].data = AttrData::Resident(bits);
+            self.write_record(&rec0)?;
+        } else {
+            self.attr_write_data(&attr, 0, &bits)?;
+        }
         Ok((ino, 1))
     }
 

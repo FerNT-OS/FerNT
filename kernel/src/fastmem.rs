@@ -74,6 +74,23 @@ memmove:
     mov rcx, rdx
     lea rdi, [rdi + rcx]
     lea rsi, [rsi + rcx]
+.Lmemmove_back32:
+    cmp rcx, 32
+    jb .Lmemmove_back8
+    sub rdi, 32
+    sub rsi, 32
+    // Load all 32 bytes before storing any: with an overlap smaller than 32
+    // bytes the stores would otherwise clobber source this block still needs.
+    mov r8, [rsi]
+    mov r9, [rsi + 8]
+    mov r10, [rsi + 16]
+    mov r11, [rsi + 24]
+    mov [rdi], r8
+    mov [rdi + 8], r9
+    mov [rdi + 16], r10
+    mov [rdi + 24], r11
+    sub rcx, 32
+    jmp .Lmemmove_back32
 .Lmemmove_back8:
     cmp rcx, 8
     jb .Lmemmove_back1
@@ -177,5 +194,16 @@ memcmp:
 
     .globl bcmp
     .set bcmp, memcmp
+
+    // Distinct names for the in-kernel self-test, which cannot call the
+    // compiler-recognised names without risking builtin substitution.
+    .globl fernt_kernel_memcpy
+    .set fernt_kernel_memcpy, memcpy
+    .globl fernt_kernel_memmove
+    .set fernt_kernel_memmove, memmove
+    .globl fernt_kernel_memset
+    .set fernt_kernel_memset, memset
+    .globl fernt_kernel_memcmp
+    .set fernt_kernel_memcmp, memcmp
     "#
 );

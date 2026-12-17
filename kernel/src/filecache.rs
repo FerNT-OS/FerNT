@@ -179,6 +179,19 @@ pub fn update_write(key: Key, offset: u64, data: &[u8]) {
         e.used = clock;
         at += n;
     }
+    // A short cached page is only valid while it is the last page of the
+    // file. A write that lands past it extends the file and makes that page
+    // an interior page with a stale cached length; drop it so a read does
+    // not return a short count before the real end of the file.
+    let new_end = offset.saturating_add(data.len() as u64);
+    e.pages.retain(|&index, (_, len)| {
+        if *len < page as usize && index.saturating_mul(page) + (*len as u64) < new_end {
+            dropped += page as usize;
+            false
+        } else {
+            true
+        }
+    });
     c.bytes -= dropped;
 }
 
@@ -219,6 +232,59 @@ pub fn note_write(key: Key, offset: u64, data: &[u8]) {
     recent_evict_extra(&mut r, key);
 }
 
+/// Streams the remaining bytes directly from the file system through a
+/// small kernel buffer, for EOF or when the cache has no memory.
+fn fill_to_user(
+    offset: u64,
+    dst: u64,
+    mut done: usize,
+    len: usize,
+    fill: &impl Fn(u64, &mut [u8]) -> Result<usize, Errno>,
+) -> Result<usize, Errno> {
+    let mut tmp = [0u8; mem::PAGE_SIZE as usize];
+    while done < len {
+        let want = (len - done).min(tmp.len());
+        let n = match fill(offset + done as u64, &mut tmp[..want]) {
+            Ok(n) => n,
+            Err(e) => return if done == 0 { Err(e) } else { Ok(done) },
+        };
+        if n == 0 {
+            break;
+        }
+        if let Err(e) = crate::fixup::copy_to_user(dst + done as u64, &tmp[..n]) {
+            return if done == 0 { Err(e) } else { Ok(done) };
+        }
+        done += n;
+        if n < want {
+            break;
+        }
+    }
+    Ok(done)
+}
+
+/// Clones up to `max` contiguous cached pages starting at `first` under one
+/// cache lock, so a large cached read does not contend on the cache once per
+/// 4 KiB page.
+fn cached_run(key: Key, first: u64, max: u64) -> Vec<(Arc<SharedMemory>, usize)> {
+    if max == 0 {
+        return Vec::new();
+    }
+    let mut c = CACHE.lock();
+    c.clock += 1;
+    let clock = c.clock;
+    let Some(e) = c.entries.get_mut(&key) else { return Vec::new() };
+    let mut out = Vec::new();
+    for i in 0..max {
+        let Some(p) = e.pages.get(&(first + i)) else { break };
+        out.push(p.clone());
+    }
+    if !out.is_empty() {
+        e.used = clock;
+        FC_HITS.fetch_add(out.len() as u64, core::sync::atomic::Ordering::Relaxed);
+    }
+    out
+}
+
 /// Reads at offset through the cache directly into user memory at dst,
 /// avoiding a bounce buffer and an extra copy for large sequential reads.
 /// The caller must have checked that dst is mapped writable for len bytes;
@@ -245,36 +311,52 @@ pub fn read_to_user(
         }
     }
     let mut done = 0usize;
-    let mut tmp = [0u8; mem::PAGE_SIZE as usize];
     while done < len {
         let at = offset + done as u64;
         let index = at / mem::PAGE_SIZE;
         let within = (at % mem::PAGE_SIZE) as usize;
+        let max_pages = (within.saturating_add(len - done).div_ceil(mem::PAGE_SIZE as usize) as u64).min(16);
+        let run = cached_run(key, index, max_pages);
+        if !run.is_empty() {
+            let mut eof = false;
+            for (i, (page, page_len)) in run.iter().enumerate() {
+                let page_within = if i == 0 { within } else { 0 };
+                if page_within >= *page_len {
+                    eof = true;
+                    break;
+                }
+                let n = (*page_len - page_within).min(len - done);
+                // SAFETY: the SharedMemory keeps this RAM page mapped and alive
+                // while the reference counted page is held here.
+                let src = unsafe {
+                    core::slice::from_raw_parts((mem::phys_to_virt(page.frames()[0]) as *const u8).add(page_within), n)
+                };
+                if let Err(e) = crate::fixup::copy_to_user(dst + done as u64, src) {
+                    return if done == 0 { Err(e) } else { Ok(done) };
+                }
+                done += n;
+                if done == len {
+                    return Ok(done);
+                }
+                if *page_len < mem::PAGE_SIZE as usize {
+                    eof = true;
+                    break;
+                }
+            }
+            if eof || done == len {
+                return Ok(done);
+            }
+            continue;
+        }
         let cached = match page(key, index, &fill, source) {
             Ok(p) => p,
+            Err(Errno::NoMemory) => None,
             Err(e) => return if done == 0 { Err(e) } else { Ok(done) },
         };
         let Some((page, page_len)) = cached else {
             // Cache refused (no memory) or the file ended: stream the rest
             // directly through a small kernel buffer.
-            while done < len {
-                let want = (len - done).min(tmp.len());
-                let n = match fill(offset + done as u64, &mut tmp[..want]) {
-                    Ok(n) => n,
-                    Err(e) => return if done == 0 { Err(e) } else { Ok(done) },
-                };
-                if n == 0 {
-                    break;
-                }
-                if let Err(e) = crate::fixup::copy_to_user(dst + done as u64, &tmp[..n]) {
-                    return if done == 0 { Err(e) } else { Ok(done) };
-                }
-                done += n;
-                if n < want {
-                    break;
-                }
-            }
-            return Ok(done);
+            return fill_to_user(offset, dst, done, len, &fill);
         };
         if within >= page_len {
             break;
@@ -428,21 +510,21 @@ const READAHEAD_SYNC: u64 = 64;
 const READAHEAD_RUN: u64 = 128;
 
 /// Missing pages of `first..first + count` as a bitmask; touches the entry
-/// once if any page is cached. `count` is at most `READAHEAD_RUN` (64), so
-/// the mask fits in a `u64`.
-fn missing_pages(key: Key, first: u64, count: u64) -> u64 {
+/// once if any page is cached. `count` is at most `READAHEAD_RUN` (128), so
+/// the mask fits in a `u128`.
+fn missing_pages(key: Key, first: u64, count: u64) -> u128 {
     if count == 0 {
         return 0;
     }
-    debug_assert!(count <= u64::BITS as u64);
-    let all = if count == u64::BITS as u64 { u64::MAX } else { (1u64 << count) - 1 };
+    debug_assert!(count <= u128::BITS as u64);
+    let all = if count == u128::BITS as u64 { u128::MAX } else { (1u128 << count) - 1 };
     let mut c = CACHE.lock();
     let clock = c.clock + 1;
     let Some(e) = c.entries.get_mut(&key) else { return all };
     let mut mask = all;
     let mut hit = false;
     for (&index, _) in e.pages.range(first..first.saturating_add(count)) {
-        mask &= !(1u64 << (index - first));
+        mask &= !(1u128 << (index - first));
         hit = true;
     }
     if hit {
@@ -519,12 +601,12 @@ fn readahead(job: Job, scratch: &mut [u8]) {
         }
         let mut bit = 0;
         while bit < count {
-            if missing & (1u64 << bit) == 0 {
+            if missing & (1u128 << bit) == 0 {
                 bit += 1;
                 continue;
             }
             let first = bit;
-            while bit < count && missing & (1u64 << bit) != 0 {
+            while bit < count && missing & (1u128 << bit) != 0 {
                 bit += 1;
             }
             let page = index + first;
@@ -679,16 +761,17 @@ pub(crate) fn page(
         fresh.push((index + k as u64, shm, n));
     }
     let page = insert(key, index, generation, &fresh);
-    if want > sync {
-        if let Some(source) = source {
-            queue_readahead(key, source, index + count as u64, want - count as u64, generation);
-        }
-    }
     if let Some(page) = page {
+        if want > sync {
+            if let Some(source) = source {
+                queue_readahead(key, source, index + count as u64, want - count as u64, generation);
+            }
+        }
         return Ok(Some(page));
     }
     // The cache was invalidated while reading: return the bytes without
-    // inserting them. `fresh` starts at `index`.
+    // inserting them. Do not queue read-ahead for the stale generation.
+    // `fresh` starts at `index`.
     let (_, shm, n) = fresh.into_iter().next().expect("at least one page");
     Ok(Some((shm, n)))
 }

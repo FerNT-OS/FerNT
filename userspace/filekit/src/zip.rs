@@ -218,4 +218,37 @@ mod tests {
     fn crc_vector() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
     }
+
+    fn bytewise_crc32(data: &[u8]) -> u32 {
+        let mut c = 0xFFFF_FFFFu32;
+        for &b in data {
+            c ^= b as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        !c
+    }
+
+    #[test]
+    fn crc_slice_by_8_matches_bytewise() {
+        let mut data = Vec::with_capacity(100_020);
+        let mut x = 0x1234_5678u32;
+        for _ in 0..100_020 {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            data.push((x >> 24) as u8);
+        }
+        for len in 0..=260 {
+            assert_eq!(crc32(&data[..len]), bytewise_crc32(&data[..len]), "length {len}");
+        }
+        for len in [511, 512, 513, 1023, 1024, 1025, 4096, 65_535, 65_536, 100_003] {
+            assert_eq!(crc32(&data[..len]), bytewise_crc32(&data[..len]), "length {len}");
+        }
+        for off in 0..8 {
+            for len in [0, 1, 7, 8, 9, 31, 32, 33, 257] {
+                let part = &data[off..off + len];
+                assert_eq!(crc32(part), bytewise_crc32(part), "offset {off} length {len}");
+            }
+        }
+    }
 }
