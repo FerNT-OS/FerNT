@@ -5,12 +5,23 @@
 **A new x86-64 operating system, written from scratch in Rust.**
 
 [![CI](https://github.com/FerNT-OS/FerNT/actions/workflows/ci.yml/badge.svg)](https://github.com/FerNT-OS/FerNT/actions/workflows/ci.yml)
+[![License: MPL-2.0](https://img.shields.io/badge/License-MPL--2.0-orange.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/Rust-stable-000000.svg)](https://www.rust-lang.org/)
 
 Its own UEFI boot manager, kernel, file systems, network stack, compositor
-and desktop, and a compatibility layer that runs Windows PE32+ programs.
+and desktop — plus a compatibility layer that runs Windows PE32+ and PE32
+programs natively fast, with kernel-backed synchronization objects.
+
+Boot it live, install it, or open a Windows program on it. Everything in
+this tree was written for FerNT, in the open — and a good part of it with
+an AI assistant in the loop (see [Contributing](#ai-assisted-contributors-welcome)).
 
 **Status:** under active development and not abandoned — see
 [STATUS.md](STATUS.md) for what is being worked on.
+
+**[Website](https://fernt-os.github.io/FerNT/) · [Documentation](https://fernt-os.github.io/FerNT/docs/)
+· [Download ISO](https://fernt-os.github.io/FerNT/#download) · [Roadmap](https://fernt-os.github.io/FerNT/docs/roadmap.html)
+· [Contributing](#contributing)**
 
 [![FerNT desktop](site/assets/desktop.jpg)](https://fernt-os.github.io/FerNT/)
 
@@ -35,7 +46,8 @@ and desktop, and a compatibility layer that runs Windows PE32+ programs.
   and starts the kernel.
 - **Kernel**: SMP (ACPI MADT, APIC), 4-level paging with W^X, preemptive
   scheduler, ring 3 processes and threads, futexes, a system call ABI with
-  pointer validation; 26 in-kernel self-tests.
+  pointer validation (v14, incl. native Windows synchronization objects),
+  and in-kernel self-tests on every test boot.
 - **Storage**: a native **NTFS** driver as the system drive (`C:\`, mounted
   at `/`), FAT32, tmpfs, devfs, GPT, NVMe, AHCI, VirtIO and USB mass storage.
   ext4 is legacy and feature-gated read-only (`legacy-ext4`).
@@ -45,9 +57,11 @@ and desktop, and a compatibility layer that runs Windows PE32+ programs.
   panel, launcher, quick settings, notifications, desktop shortcuts and
   native applications (Files, AXIS Terminal, Text Editor, Settings, Task Manager, System
   Information, FerNT Setup).
-- **Windows programs**: `winrun` loads PE32+ programs and DLLs with
-  original implementations of a subset of ntdll, kernel32, user32/gdi32,
-  comdlg32, Winsock and more. The Zen Browser (Windows build) runs on it.
+- **Windows programs**: `winrun` loads PE32+ and PE32 programs and DLLs
+  with original implementations of ntdll, kernel32, user32/gdi32, comdlg32,
+  Winsock and more — events, mutants, semaphores and timers are native
+  kernel objects, so waits block in the kernel instead of polling in
+  userspace. The Zen Browser (Windows build) runs and plays YouTube on it.
 - **Drivers** written for FerNT, plus OpenBSD drivers through a small
   compatibility layer: `re(4)` (Realtek Ethernet), `iwm(4)` (Intel Wi-Fi)
   with net80211, `azalia(4)` (HD Audio). Input from USB (xHCI and EHCI) keyboards, mice,
@@ -61,6 +75,10 @@ Wireless-AC 9260, Realtek Ethernet, Realtek ALC257). Everything else runs
 in QEMU with OVMF in the automated tests.
 
 ## Try it
+
+Fastest path: grab the live ISO or USB image straight from
+**[the website download section](https://fernt-os.github.io/FerNT/#download)**,
+or from [Releases](https://github.com/FerNT-OS/FerNT/releases) below.
 
 1. Download the live USB image from
    [Releases](https://github.com/FerNT-OS/FerNT/releases)
@@ -181,3 +199,30 @@ request.
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development, testing and pull requests. Report security issues as described in [SECURITY.md](SECURITY.md).
+
+### AI-assisted contributors welcome
+
+FerNT is built in the open, and a growing part of it is written
+human-plus-AI side by side. If you code with an assistant — Claude,
+ChatGPT, Copilot, a local model, whatever sits next to your editor —
+you are genuinely welcome here. Same rules as any contributor:
+
+- **Read [`AGENTS.md`](AGENTS.md) first.** It is the repo's instruction
+  file for coding agents (and handy for humans): how to build and test
+  on Linux and Windows, which check commands to run, target crates,
+  PR labels, and the project's hard rules.
+- **Small, focused pull requests.** One topic per PR (a driver, the
+  Win32 layer, the site, docs). Run the checks listed in
+  [docs/testing.md](docs/testing.md) and say in the PR what you ran —
+  and what you did not.
+- **No fake success.** Unsupported behaviour returns an explicit error;
+  a stub that pretends to work is worse than a missing feature. When in
+  doubt, ask in an issue before opening a large PR.
+- **Docs and tests count as much as code.** A rendered docs page, a
+  regression fixture, or a serial log from real hardware is a real
+  contribution — with or without an AI next to you.
+
+New to OS development? Boot the live image, read the
+[overview](docs/overview.md), and pick something small: a driver quirk,
+a missing Win32 function, a flaky test. Bring your assistant; we will
+review it like any other pull request.
