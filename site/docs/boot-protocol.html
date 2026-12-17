@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#07111f">
+  <meta name="description" content="Boot protocol (BootInfo v3) — FerNT documentation">
+  <title>Boot protocol (BootInfo v3) · FerNT documentation</title>
+  <link rel="icon" type="image/png" href="../assets/mark.png">
+  <script>
+    (() => {
+      const choice = localStorage.getItem('fernt.theme') || 'system';
+      document.documentElement.dataset.theme = choice === 'dark' || (choice === 'system' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+      document.documentElement.dataset.bsTheme = document.documentElement.dataset.theme;
+      const storedLang = localStorage.getItem('fernt.lang');
+      const lang = storedLang || ((navigator.language || '').toLowerCase().startsWith('pl') ? 'pl' : 'en');
+      document.documentElement.lang = lang;
+    })();
+  </script>
+  <link rel="stylesheet" href="../style.css?v=fernt-7">
+  <script src="../script.js?v=fernt-7" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="a11y.skip">Skip to content</a>
+<header class="topbar-wrap">
+    <div class="topbar">
+      <a class="topbar-brand" href="../index.html" aria-label="FerNT home">
+        <img src="../assets/mark.png" alt="" width="26" height="26">
+        <span>FerNT</span>
+      </a>
+      <button class="nav-toggle" id="nav-toggle" type="button" aria-controls="site-nav" aria-expanded="false" data-i18n="nav.menu">Menu</button>
+      <nav id="site-nav" class="site-nav" aria-label="Main navigation" data-i18n-aria="a11y.nav">
+        <div class="nav-primary">
+          <a href="../index.html#about" data-i18n="nav.system">System</a>
+          <a href="../index.html#winparity" data-i18n="nav.parity">Win Parity</a>
+          <a href="../index.html#showcase" data-i18n="nav.showcase">Showcase</a>
+          <a href="../index.html#download" data-i18n="nav.download">Download</a>
+          <a href="../index.html#get-started" data-i18n="nav.start">Get started</a>
+        </div>
+        <div class="nav-secondary">
+          <a href="../docs/roadmap.html" data-i18n="nav.roadmap">Roadmap</a>
+          <a href="index.html" aria-current="page" data-i18n="nav.docs">Docs</a>
+        </div>
+      </nav>
+      <div class="topbar-controls">
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.theme">Theme</span>
+          <select id="theme-choice" aria-label="Theme">
+            <option value="system" data-i18n="theme.system">System</option>
+            <option value="light" data-i18n="theme.light">Light</option>
+            <option value="dark" data-i18n="theme.dark">Dark</option>
+          </select>
+        </label>
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.language">Language</span>
+          <select id="language-choice" aria-label="Language">
+            <option value="en" lang="en">EN</option>
+            <option value="pl" lang="pl">PL</option>
+          </select>
+        </label>
+      </div>
+      <a class="btn topbar-cta" href="https://github.com/sponsors/v3nn7" data-i18n="nav.support">Support</a>
+    </div>
+  </header>
+  <main id="main">
+<div class="site-width docs-layout">
+      <aside class="docs-sidebar" aria-label="Documentation">
+        <p class="docs-crumb"><a href="../index.html">FerNT</a> · <a href="index.html" data-i18n="nav.docs">Docs</a></p>
+        <h2 class="docs-side-title" data-i18n="docs.contents">Documentation</h2><ul class="docs-side-list"><li><a href="overview.html">FerNT: detailed overview</a></li><li><a href="architecture.html">Architecture</a></li><li><a href="kernel.html">Kernel</a></li><li><a href="boot-protocol.html" aria-current="page">Boot protocol (BootInfo v3)</a></li><li><a href="storage.html">Storage and file systems</a></li><li><a href="memory.html">Memory management</a></li><li><a href="process-memory-locks.html">Per-process mapping locks</a></li><li><a href="syscall-abi.html">System call ABI (version 14)</a></li><li><a href="user-exceptions.html">Resumable user exceptions</a></li><li><a href="graphics.html">Graphics, input and the desktop</a></li><li><a href="installer.html">FerNT Setup (installer)</a></li><li><a href="packages.html">Packages</a></li><li><a href="windows-compatibility.html">Windows compatibility</a></li><li><a href="win-parity.html">Win Parity Check</a></li><li><a href="pe-loader.html">PE32+ parser and loader</a></li><li><a href="wow64.html">32-bit (PE32) Windows programs: plan and status</a></li><li><a href="interrupts.html">Wired interrupts through the I/O APIC</a></li><li><a href="i2c-hid.html">HID over I2C</a></li><li><a href="lan-sharing.html">Local names and file sharing</a></li><li><a href="rust-std.html">FerNT Std and Rust std</a></li><li><a href="cpp-interop.html">C++23 interoperability</a></li><li><a href="testing.html">Testing</a></li><li><a href="roadmap.html">Roadmap</a></li></ul><h2 class="docs-side-title" data-i18n="docs.research">Research notes</h2><ul class="docs-side-list"><li><a href="research/amd-display.html">Native AMD DCN modesetting</a></li><li><a href="research/browser-sandbox-design.html">Browser content sandbox: implementation notes</a></li><li><a href="research/gpu-drivers.html">AMD and NVIDIA GPU drivers (firmware and bring-up status)</a></li><li><a href="research/performance-profile.html">Zen performance profile (2026-10-30)</a></li><li><a href="research/windows11-apiset-and-forwarding.html">Windows 11: API set schema and export forwarding (loader inputs)</a></li><li><a href="research/zen-bringup.html">Zen Browser Windows x64 bring-up</a></li><li><a href="research/zen-ucrt-completion.html">Zen: extended UCRT imports</a></li></ul>
+      </aside>
+      <article class="doc-prose">
+        <p class="stack-step">Documentation</p>
+        <h1>Boot protocol (BootInfo v3)</h1>
+        <p class="doc-meta"><span data-i18n="docs.updated">Updated</span> 2026-12-16 · <a href="https://github.com/FerNT-OS/FerNT/blob/main/docs/boot-protocol.md"><span data-i18n="docs.source">Source on GitHub</span></a></p>
+        <nav class="doc-toc" aria-label="On this page" data-i18n-aria="docs.onThisPage"><h2 data-i18n="docs.onThisPage">On this page</h2><ul><li><a href="#boot-volume-layout-efi-system-partition">Boot volume layout (EFI System Partition)</a></li><li><a href="#boot-manager-stages">Boot manager stages</a></li><li><a href="#machine-state-at-kernel-entry">Machine state at kernel entry</a></li><li><a href="#bootinfo-fields">BootInfo fields</a></li><li><a href="#memory-ownership">Memory ownership</a></li><li><a href="#command-line-options">Command line options</a></li></ul></nav>
+        <p>Defined in <code>shared/bootinfo</code> (<code>repr(C)</code>, layout checked by unit tests: <code>BootInfo</code> is 168 bytes, <code>MemoryDescriptor</code> 24 bytes, <code>ModuleInfo</code> 48 bytes).</p><h2 id="boot-volume-layout-efi-system-partition">Boot volume layout (EFI System Partition)</h2><div class="table-wrap"><table><thead><tr><th style="text-align:left">Path</th><th style="text-align:left">Required</th><th style="text-align:left">Purpose</th></tr></thead><tbody><tr><td style="text-align:left"><code>\EFI\BOOT\BOOTX64.EFI</code></td><td style="text-align:left">yes</td><td style="text-align:left">FerNT Boot Manager</td></tr><tr><td style="text-align:left"><code>\EFI\FERNT\KERNEL.ELF</code></td><td style="text-align:left">yes</td><td style="text-align:left">kernel, static ELF64 <code>ET_EXEC</code></td></tr><tr><td style="text-align:left"><code>\EFI\FERNT\BIN\*</code></td><td style="text-align:left">no</td><td style="text-align:left">boot modules: user programs the kernel installs as <code>/bin/*</code> when it has no usable root partition (normally programs come from the NTFS root)</td></tr><tr><td style="text-align:left"><code>\EFI\FERNT\CMDLINE.TXT</code></td><td style="text-align:left">no</td><td style="text-align:left">command line (≤ 4096 bytes)</td></tr></tbody></table></div><h2 id="boot-manager-stages">Boot manager stages</h2><p>The progress bar advances only when a stage has completed:</p><ol><li>firmware services, command line, GOP mode selection, splash</li><li>kernel located</li><li>kernel read</li><li>kernel validated (<code>fernt-elf</code>, kernel policy) and segments loaded; <code>BIN</code> files read</li><li>page tables, stack, BootInfo, memory map prepared</li><li><code>ExitBootServices</code>, final frame drawn, jump to kernel</li></ol><p>Any failure shows a red error state with a description on screen and on COM1, waits up to 30 s for a key, then returns the error to the firmware.</p><h2 id="machine-state-at-kernel-entry">Machine state at kernel entry</h2><ul><li>Long mode, interrupts disabled, <code>CR3</code> = boot-built PML4, <code>EFER.NXE</code> set when the CPU supports NX.</li><li>Page tables:<ul><li>identity map of <code>[0, hhdm_size)</code> (2 MiB pages; removed by the kernel),</li><li>HHDM: the same range at <code>hhdm_offset = 0xFFFF_8000_0000_0000</code>, non-executable,</li><li>kernel segments in the top 2 GiB with 4 KiB pages and their ELF permissions.</li></ul></li><li><code>hhdm_size</code> = highest RAM address (RAM-backed memory types only), at least 4 GiB, rounded to 1 GiB, extended to cover the framebuffer.</li><li><code>RDI</code> = HHDM address of <code>BootInfo</code>; <code>RSP</code> = top of a 128 KiB stack (<code>KernelData</code>), with a zero return address pushed (System V entry alignment).</li><li>The firmware's GDT/IDT are still loaded; the kernel replaces them before it allocates memory.</li></ul><h2 id="bootinfo-fields">BootInfo fields</h2><div class="table-wrap"><table><thead><tr><th style="text-align:left">Field</th><th style="text-align:left">Meaning</th></tr></thead><tbody><tr><td style="text-align:left"><code>magic</code>, <code>version</code>, <code>size</code></td><td style="text-align:left"><code>&quot;FERNTBOOT&quot;</code>, 3, <code>size_of::&lt;BootInfo&gt;()</code> (checked by <code>validate()</code>)</td></tr><tr><td style="text-align:left"><code>bootloader_version</code></td><td style="text-align:left"><code>major &lt;&lt; 16 | minor &lt;&lt; 8 | patch</code></td></tr><tr><td style="text-align:left"><code>flags</code></td><td style="text-align:left"><code>FLAG_FRAMEBUFFER</code>, <code>FLAG_ACPI</code>, <code>FLAG_MODULES</code></td></tr><tr><td style="text-align:left"><code>framebuffer</code></td><td style="text-align:left">physical base, size, width, height, stride (pixels), RGB/BGR</td></tr><tr><td style="text-align:left"><code>memory_map</code></td><td style="text-align:left">HHDM pointer to sorted, merged, non-overlapping descriptors</td></tr><tr><td style="text-align:left"><code>kernel</code></td><td style="text-align:left">physical base/size, virtual base, entry point</td></tr><tr><td style="text-align:left"><code>acpi_rsdp</code></td><td style="text-align:left">physical RSDP address (ACPI 2.0 preferred)</td></tr><tr><td style="text-align:left"><code>cmdline_ptr/len</code></td><td style="text-align:left">HHDM pointer to UTF-8 command line</td></tr><tr><td style="text-align:left"><code>hhdm_offset/size</code></td><td style="text-align:left">direct map description</td></tr><tr><td style="text-align:left"><code>modules/module_count</code></td><td style="text-align:left">HHDM pointer to up to 32 <code>ModuleInfo { name[32], addr, size }</code>: one per regular file in <code>\EFI\FERNT\BIN\</code> (lower-case ASCII names, contents unvalidated)</td></tr></tbody></table></div><h2 id="memory-ownership">Memory ownership</h2><div class="table-wrap"><table><thead><tr><th style="text-align:left"><code>MemoryKind</code></th><th style="text-align:left">Owner after hand-off</th></tr></thead><tbody><tr><td style="text-align:left"><code>Usable</code></td><td style="text-align:left">free RAM (includes former boot-services memory)</td></tr><tr><td style="text-align:left"><code>BootloaderReclaimable</code></td><td style="text-align:left">BootInfo, memory map, command line, boot modules, loader image and buffers; the kernel copies what it needs, then frees it</td></tr><tr><td style="text-align:left"><code>KernelImage</code></td><td style="text-align:left">kernel segments</td></tr><tr><td style="text-align:left"><code>KernelData</code></td><td style="text-align:left">boot page tables and boot stack (still in use)</td></tr><tr><td style="text-align:left"><code>AcpiReclaimable</code>, <code>AcpiNvs</code>, <code>Mmio</code>, <code>Reserved</code>, <code>Unusable</code></td><td style="text-align:left">never allocated</td></tr></tbody></table></div><h2 id="command-line-options">Command line options</h2><div class="table-wrap"><table><thead><tr><th style="text-align:left">Option</th><th style="text-align:left">Effect</th></tr></thead><tbody><tr><td style="text-align:left"><code>boot.fast</code></td><td style="text-align:left">skip boot animations</td></tr><tr><td style="text-align:left"><code>boot.mode=WxH</code></td><td style="text-align:left">preferred GOP resolution (default: largest ≤ 1920×1080)</td></tr><tr><td style="text-align:left"><code>init=NAME</code></td><td style="text-align:left">program to start first (default <code>init</code>): a name is searched in <code>/bin</code> and <code>/usr/bin</code>, a path with <code>/</code> is used as it is</td></tr><tr><td style="text-align:left"><code>init.args=a,b</code></td><td style="text-align:left">extra arguments for init (<code>argv[0]</code> is the program name)</td></tr><tr><td style="text-align:left"><code>init.expect=N</code></td><td style="text-align:left">expected init exit status for <code>test.exit</code> (default 0)</td></tr><tr><td style="text-align:left"><code>test.exit</code></td><td style="text-align:left">leave QEMU after boot checks (status 33 ok, 35 failure, 37 panic)</td></tr><tr><td style="text-align:left"><code>test.fault=pf|gp|ud|de</code></td><td style="text-align:left">trigger a kernel CPU exception to test diagnostics</td></tr></tbody></table></div>
+      </article>
+    </div>
+  </main>
+<footer class="site-footer">
+    <div class="site-width footer-grid">
+      <div class="footer-about">
+        <a class="footer-brand" href="../index.html"><img src="../assets/mark.png" alt="" width="22" height="22"><span>FerNT</span></a>
+        <p data-i18n="footer.tagline">An independent operating system.<br>Made for the curious.</p>
+      </div>
+      <div>
+        <h2 data-i18n="footer.explore">Explore</h2>
+        <a href="../index.html">FerNT</a>
+        <a href="../index.html#download" data-i18n="footer.releases">Downloads</a>
+        <a href="../docs/roadmap.html" data-i18n="footer.roadmap">Roadmap</a>
+        <a href="index.html" data-i18n="footer.docs">Documentation</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.project">Project</h2>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/CONTRIBUTING.md" data-i18n="footer.contribute">Contribute</a>
+        <a href="https://github.com/FerNT-OS/FerNT/issues" data-i18n="footer.issues">Issues</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE" data-i18n="footer.license">MPL-2.0 license</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/TRADEMARK.md" data-i18n="footer.trademark">Trademark &amp; assets</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.support">Support</h2>
+        <a href="https://github.com/sponsors/v3nn7">GitHub Sponsors</a>
+        <a href="https://ko-fi.com/v3nn7">Ko-fi</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/STATUS.md" data-i18n="footer.status">Project status</a>
+      </div>
+    </div>
+    <div class="site-width footer-bottom">
+      <span data-i18n="footer.copyright">© FerNT contributors · Assets All Rights Reserved</span>
+      <nav class="footer-legal" aria-label="Legal">
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE">MPL-2.0</a>
+        <a href="../index.html" data-i18n="footer.top">Back to top</a>
+      </nav>
+    </div>
+    <div class="site-width footer-note">
+      <p data-i18n="footer.microsoft">Windows is a trademark of the Microsoft group of companies. FerNT is independent and is not affiliated with or endorsed by Microsoft.</p>
+    </div>
+  </footer>
+</body>
+</html>

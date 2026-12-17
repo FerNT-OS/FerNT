@@ -2,243 +2,207 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # Roadmap
 
-Status of the milestones from the project brief. Audited against the code
-on 2026-10-30.
+Where FerNT is today, what comes next, and how we will know it is done.
+Rewritten on 2026-12-17 against the code in this tree; the previous
+milestone list (audited 2026-10-30) is replaced by this horizon plan.
 
-| # | Milestone | Status |
-|---|---|---|
-| 1 | Repository, toolchain, scripts, docs | Done |
-| 2 | Graphical UEFI boot loader | Done |
-| 3 | Kernel boot (serial, panic, CPU init, exceptions) | Done |
-| 4 | Memory subsystem (frames, paging, heap) | Done |
-| 5 | Initial FerNT Std | Done (convenience std; real `std` port planned) |
-| 6 | PE32+ parser | Done (host tested) |
-| 7 | User-space foundations (ring 3, syscalls, exit, console) | Done |
-| 7b | Scheduler, kernel threads, preemption, FPU state, spawn/wait | Done (SMP) |
-| 7c | Threads per process, futexes, FS-base TLS, FerNT Std `thread`/`Mutex`/`Condvar` | Done (SMP) |
-| 7d | Storage: PCI, virtio-blk, block layer, FAT32, VFS, file handles, FerNT Std `fs` | Done (completion interrupts with a polling fallback; SMP) |
-| 7e | File system architecture: NTFS system root, FAT32 `/boot`, tmpfs, devfs, GPT, permissions, cwd, symlinks, mount/umount | Done (see storage.md for limits; legacy ext4 feature-gated) |
-| 7f | Native executable loader: ELF64 from the VFS (`/bin`, `/usr/bin`), `execve`, argv/envp/auxv, FerNT Std environment | Done (static `ET_EXEC` only; see kernel.md) |
-| 7g | Kernel objects and IPC: pipes, channels, shared memory, wait_handles (ABI v7) | Done |
-| 7h | Native xHCI driver, USB enumeration, HID keyboard/mouse, input core | Done (root ports, boot keyboards; see graphics.md) |
-| 7i | PRISM compositor, protocol v1, UI toolkit, desktop shell, AXIS Terminal, Files, System Information | Done (software composition; see graphics.md) |
-| 8 | Native Windows PE execution | Initial subset implemented (console, files, threads, DLLs, GUI, Winsock; see windows-compatibility.md). Every Steam and Zen import the scanner scores is usable in source scan: Steam 265 implemented and 2 partial of 267, Zen 1476 implemented and 69 partial of 2644 (see Steam and Zen API gaps) |
-| 9 | Native networking | Implemented (VirtIO-Net and IPv4 stack; see network/net) |
-| 10 | VirtIO-GPU display backend | Implemented (2D scanout/damage/cursor; software composition) |
-| 11 | Task Manager, Settings and four PE32+ desktop utilities | Implemented initial versions |
-| 12 | Unmodified Windows browser (Zen) on FerNT | Runs and plays YouTube in QEMU; software rendering, FerNT kernel content-process sandbox enabled, Gecko Windows broker off (QEMU validation pending; see research/zen-bringup.md, research/browser-sandbox-design.md) |
-| 13 | Signed system updates and live image | Done (`/bin/fernt-update`, GitHub releases, `scripts/release.ps1`) |
-| 14 | Battery indicator (ACPI/EC) | Done in code (multi-battery, hotplug, EC tolerance, AML tests); unverified on most hardware |
-| 15 | Kernel profiler and flame graphs | Done (`prof=N`, `scripts/flamegraph.py`) |
+How to read it:
 
-## Next steps (in order)
+- **Done** — implemented and exercised by the host tests, the in-kernel
+  self-tests or the QEMU suites in [testing.md](testing.md).
+- **Now / Next / Later** — horizons in dependency order, not promises with
+  dates. An item leaves a horizon only when its exit criteria are met and
+  the suites pass.
+- Every claim below links to the doc or measurement that backs it. Where
+  something is unverified, it says so.
 
-Planned work, roughly by priority. Items marked (in progress) have a branch.
+## Where we are today
 
-### Near term
+- **Boot & kernel.** Own graphical UEFI boot manager and a Rust kernel:
+  SMP scheduling, 4-level paging with W^X, preemptive threads, futexes,
+  validated SYSCALL ABI (v14), resumable user faults, and in-kernel
+  self-tests on every test boot. One kernel entry lock still serialises
+  the non-fast-path system calls.
+- **Storage.** Native NTFS system drive (`C:\` is `/`), FAT32 `/boot`,
+  tmpfs, devfs, GPT, NVMe/AHCI/VirtIO/USB mass storage. Removable volumes
+  mount at `/media/<label>`. Legacy ext4 is feature-gated and read-only.
+- **Desktop.** PRISM compositor (software composition, damage-based
+  presents), panel, launcher, AXIS Terminal, Files, Settings, Task
+  Manager, System Information, FerNT Setup installer, and `.lnk` Start
+  Menu integration for installed Windows programs.
+- **Networking.** Native VirtIO-Net stack: Ethernet/ARP/IPv4/ICMP, DHCP,
+  DNS, UDP/TCP, ring-3 sockets, HTTPS downloads, Wi-Fi with WPA2.
+- **Windows programs.** `winrun` loads PE32+ and 32-bit PE32 programs
+  through the PE loader (relocations, imports, forwarders, API sets,
+  PEB/TEB/TLS) with original implementations of ntdll, kernel32,
+  user32/gdi32, Winsock and dozens more DLLs. Events, mutants, semaphores
+  and waitable timers are now native kernel objects (ABI v14, syscalls
+  115–118) with kernel wait queues instead of user-space polling.
+  Latest published Win Parity scan (2026-12-17, commit `b2d6c60`, Windows
+  11 10.0.26100): **x64 31.8%**, **x86/WoW64 28.5%** of reference exports
+  ([win-parity.md](win-parity.md), [windows-compatibility.md](windows-compatibility.md)).
+- **Real applications.** The Zen Browser Windows build runs and plays
+  YouTube in QEMU (software WebRender, FerNT kernel content-process
+  sandbox, Gecko's own Windows broker off). The Steam client installs,
+  loads its UI and CEF browser process; its GPU process is still blocked
+  (see Now §2). Four small Win32 utilities ship in `/opt/apps`.
+- **Releases.** Signed live ISO/USB images and system updates are built
+  from channel branches and clean `v*` tags. Today only the rolling
+  `canary-latest` pre-release is published; there is no stable release
+  yet — closing that gap is Now §1.
+- **Hardware.** Tested on a Lenovo ThinkPad T495. Drivers exist for much
+  more (NVMe, AHCI, wired NICs, Intel Wi-Fi, AMD/NVIDIA identification),
+  but most of it is unverified off QEMU and the T495.
 
-1. **USB storage for users**: done. Removable disks are mounted under
-   `/media/<label>` on hot-plug (`kernel/src/media.rs`), eject flushes and
-   unmounts and refuses when busy, surprise removal keeps the kernel alive,
-   and the desktop panel lists disks with size, file system, usage and an
-   Eject button (`userspace/desktop/src/drives.rs`).
-2. **Settings that work**: done. Accent, wallpaper, keyboard layout, time
-   zone, host name and IPv4 configuration are written and read back by the
-   applications; About has Check for updates and Install update on top of
-   `/bin/fernt-update` (`userspace/desktop/src/bin/settings.rs`).
-3. **Battery detection**: done in code. Multiple batteries are aggregated,
-   ACPI hotplug is followed, unknown or implausible EC values are filtered,
-   and the AML tests cover two batteries, a missing battery and wild values
-   (`userspace/battery/`, `tests/acpi.rs`). Batteries are found by `_HID`,
-   `_CID` or (when the table is only partly readable) by name and `_BST`;
-   `batteryd` stays resident and rescans the namespace every 30 s until a
-   battery device appears. Still open: verification on real ThinkPads.
-4. **File formats and multiple files in Files**: done. Multi-selection
-   (copy, move, delete, pack into tar), Extract here for tar/tar.gz/zip/7z/gz,
-   a viewer and hex viewer, and "Open with" with per-extension choices are
-   implemented (`userspace/desktop/src/bin/files.rs`,
-   `userspace/filekit/src/openwith.rs`). Files plays WAV, FLAC, MP3, AAC/M4A,
-   Ogg Vorbis and Opus (`userspace/desktop/src/audio_view.rs`), WebM and
-   Matroska video with VP8 (`userspace/desktop/src/video_view.rs`), shows
-   PNG, JPEG, GIF, BMP, ICO, TIFF, WebP, JPEG 2000 and JBIG2 pictures and PDF
-   documents with CCITT, JBIG2 and JPEG 2000 images, all decoded by
-   `userspace/media`. Still open: H.264/MP4, VP9 and AV1 video (those files
-   still need a registered application), JPEG-compressed and BigTIFF files,
-   and thumbnails.
-5. **Release hygiene**: partly done. CodSpeed benchmarks run on every pull
-   request. Still open: the release workflow builds and signs only; it runs
-   neither the host tests nor the Win32, SMP, desktop and Zen QEMU suites.
+| Area | State |
+|---|---|
+| UEFI boot manager, kernel, SMP, memory | Done |
+| NTFS/FAT32/tmpfs/devfs, GPT, VFS | Done (ext4 legacy, read-only) |
+| PRISM desktop, shell apps, installer | Done (software rendering) |
+| Native networking (IPv4 stack, Wi-Fi WPA2) | Done |
+| Rust user programs via FerNT Std | Done (genuine `std` port: see Next) |
+| PE32+/PE32 loader + winrun runtime | Initial subset, growing weekly |
+| Native Windows sync objects (ABI v14) | Done (this change) |
+| Zen Browser on FerNT | Runs in QEMU; sandbox validation pending |
+| Steam client on FerNT | Installs and starts; GPU process blocked |
+| Signed updates & channel releases | Done; first stable release pending |
+| GPU 3D acceleration | Planned (2D scan-out today) |
+| Documentation & downloads on the website | Done (this change) |
 
-### Steam and Zen API gaps
+## Now — one stable release, and unblocking the big programs
 
-Measured with `scripts/winparity.py scan` against the binaries in `build/steam`
-(32-bit `SteamSetup.exe` and its NSIS plug-ins) and `build/zen/1.23.4b`
-(`zen.exe`, `xul.dll`, `mozglue.dll`, `nss3.dll`) on 2026-10-31. The scan
-scores every Steam import as usable (265 implemented, 2 partial of 267) and
-every Zen one too (1476 implemented, 69 partial of 2644; 851 imports ship
-with the application, 248 belong to external DLLs). No import is missing or
-unsupported. These are source-scan measurements of exports, not proof of
-behaviour.
+### 1. First stable release
 
-The latest batch closes the gaps listed before it: `user32!TrackPopupMenu`
-(tracked popup menus with owner-drawn bitmaps, `TPM_RETURNCMD`,
-keyboard and mouse selection), `CreateSyntheticPointerDevice` with
-`InjectSyntheticPointerInput` for touch and pen records,
-`gdi32!ChoosePixelFormat`, `SetPixelFormat`, `SwapBuffers`, `GetFontData`
-and `GetOutlineTextMetricsA`, the `msi.dll` database/view/record
-functions, `winspool.drv` ordinal 203, the `wsock32` legacy ordinals (the
-scanner now follows an ordinal table that delegates to another), plus
-`SetFileTime` (new `futimes` system call and NTFS/tmpfs support),
-`TerminateThread` (per-thread kill status), `OpenProcess` with handle
-inheritance, `RegCreateKeyExW` with `REG_OPTION_CREATE_LINK` and link
-following, `ExitWindowsEx` logoff, and the remaining constant stubs.
+Publish a signed stable release from a clean `v*` tag. Exit criteria:
 
-A second batch takes on the partial rows: named events, mutexes, sections,
-threads and timers honour handle inheritance; `DuplicateHandle` works
-between two other processes; `HANDLE_FLAG_PROTECT_FROM_CLOSE` keeps
-`CloseHandle` from releasing a handle; `CopyFileExW` takes its documented
-flags and copies symbolic links; `FindFirstFileExW` matches case
-sensitively when asked; `SetFileInformationByHandle` sets access and write
-times, renames relative to a root directory handle and deletes with POSIX
-semantics; `CreateIoCompletionPort` associates any open handle;
-`GetProcessMitigationPolicy` answers for any process handle; timer security
-attributes, access masks and resume hints are accepted.
+- [ ] Host tests, freestanding checks and the QEMU suites (boot/user,
+      Windows, desktop, network, sandbox) pass on the release commit.
+- [ ] The release workflow runs those gates before signing, not only
+      after (today it builds and signs; suites are run locally).
+- [ ] `fernt--live.iso` / `fernt--live-usb.img` from that tag are the
+      site's stable download, with the canary/dev/beta/preview rolling
+      tags published alongside.
 
-What is left, in the order it blocks the applications:
+### 2. Windows compatibility: the remaining application blockers
 
-| Application | API | State | Why it matters |
-|---|---|---|---|
-| Steam, `SteamSetup.exe` | `kernel32!CreateProcessW` with `DEBUG_PROCESS`, `DEBUG_ONLY_THIS_PROCESS` | partial | those flags need a debug-event API (`WaitForDebugEvent`, `ContinueDebugEvent`); the rest of `CreateProcessW` works |
-| Steam, `msvcrt.dll` | `??2@YAPAXI@Z` | partial | allocation works, but `operator new` returns NULL instead of throwing `std::bad_alloc`: winrun has no MSVC C++ exception objects, the throw lives in the application's `vcruntime140`/`msvcp140` |
-| Zen, many DLLs | 69 rows | partial | job objects and tokens, service control, event log, crypt32 stores, hooks and window stations, D3D11/DXGI, the GDI path calls, pointer confinement, and queries of other processes |
+Measured gaps, in the order they block real programs
+([windows-compatibility.md](windows-compatibility.md),
+[research/zen-bringup.md](research/zen-bringup.md)):
 
-Zen's partial rows are capabilities FerNT does not model (Windows jobs,
-logon sessions, the service database, certificate stores); none of them stops
-the browser from starting.
+- **CEF/Steam GPU process.** Chromium's sandbox broker writes into a
+  suspended child (`VirtualAllocEx`, `WriteProcessMemory`, ntdll
+  interceptions), but winrun's cross-process memory calls work only on
+  the calling process. Design a kernel-checked cross-process memory
+  broker (explicit grants, no direct foreign address-space access) or a
+  supported sandbox-off path that reaches a Steam window. Exit
+  criterion: `steam.exe` opens its window in QEMU.
+- **Delay-load remainder.** About 150 CEF delay-loaded imports sit in
+  paths not reached yet, plus `WSALookupServiceBegin` (NS_NLA) and
+  loading the 32-bit `steamservice.dll` into the 64-bit client.
+- **Debug-event API.** `CreateProcessW` with `DEBUG_PROCESS` /
+  `DEBUG_ONLY_THIS_PROCESS` needs `WaitForDebugEvent` /
+  `ContinueDebugEvent`; everything else works today.
+- **MSVC C++ exception objects.** `operator new` returns NULL instead of
+  throwing `std::bad_alloc` because the throw lives in the application's
+  `vcruntime140`/`msvcp140` and winrun has no MSVC exception objects.
+- **Zen sandbox validation.** Run a real Gecko content process under the
+  FerNT kernel sandbox in QEMU end-to-end (policy exists and is enabled
+  by the launcher; validation is still pending), then extend the same
+  restrictions to other browser process types.
+- Keep raising measured coverage: Win Parity x64 from 31.8% and x86 from
+  28.5% (2026-12-17 scan), prioritised by what Zen/Steam/Office-class
+  programs actually import, not by export count.
 
-#### The updated Steam client (2026-11-02)
+### 3. Performance: remove the remaining global locks and copies
 
-The scan above covers the installer. The client it installs is a different
-program: the 32-bit bootstrapper updates itself, installs the 64-bit client
-and starts its `steam.exe`, which loads `steamui.dll`, `steamclient64.dll`,
-`vgui2_s.dll`, `chromehtml.dll` and finally the CEF browser
-(`steamwebhelper.exe`, `libcef.dll`). Measured by running it in QEMU:
+From [research/performance-profile.md](research/performance-profile.md):
 
-- The bootstrapper update and the client install work.
-- `steamui.dll` and `steamclient64.dll` load: their imports are complete
-  (`ncrypt.dll`, the crypt32 encoders and self-signed certificates, SSPI,
-  `getnameinfo`, `WSAEventSelect`, `AcceptEx`, APCs with `ReadFileEx`, the
-  winmm mixer, `imagehlp.dll`, `GetIfEntry2` and others).
-- `vgui2_s.dll` has `msimg32.dll` (`AlphaBlend`, `GradientFill`,
-  `TransparentBlt`) and `opengl32.dll` (OpenGL 1.1 in software with WGL)
-  now. Next it needs about 30 more GDI/user32/imm32/shell32 functions
-  (font enumeration and loading, `Polyline`, viewport origins,
-  `SetDIBitsToDevice`, icon copies and drawing); `crashhandler64.dll`
-  needs the WinINet HTTP client (`InternetOpenW` to `InternetReadFile`).
-- After that, CEF: about 100 more imports plus `winhttp.dll` and
-  `dhcpcsvc.dll`, then Chromium's multi-process model on winrun.
-- SSPI has no security package yet: `AcquireCredentialsHandle` reports
-  `SEC_E_SECPKG_NOT_FOUND`. SChannel over rustls is the candidate if a
-  Steam component turns out to call it.
+- Split `TABLE` so mappings and page faults stop sharing one lock with
+  process records; keep shrinking what runs under `smp::enter_kernel`
+  (the Dec-2026 pass already moved file I/O, futexes, waits and the
+  native Win32 objects to lock-free paths).
+- Damage-based presents on the Win32 path: PRISM already presents only
+  damaged rectangles, but winrun/`vcruntime140` still copy whole frames
+  on the way there.
+- Re-profile Zen after each change with `prof=N` + flame graphs; a
+  change lands only with a before/after number, not an impression.
 
-Status on 2026-11-04 (`fix/steam-vgui2`):
+### 4. Real-hardware verification round
 
-- The GDI/user32 functions of `vgui2_s.dll`, the WinINet HTTP client of
-  `crashhandler64.dll`, and CEF's imports (`winhttp.dll`, `dhcpcsvc.dll`,
-  oleaut32 ordinals, the startup set of its delay-loaded imports) are in.
-  `steamwebhelper.exe` loads, runs Chromium's browser process and starts
-  the network service, which stays up.
-- Fixed on the way: 64 GiB per-process reservation cap (now 32 TiB) and a
-  word of state per reserved page in winrun; DuplicateHandle of the
-  current process and per-handle section rights; process queries on real
-  and ended process handles; a DLL that LoadLibrary loaded and the last
-  FreeLibrary detached restarts from its original data when loaded again
-  (DLLs linked at start-up are never detached, as on Windows);
-  IInitializeSpy; overlapped sockets on completion ports.
-- Open: the GPU process does not start (`GPU process launch failed:
-  error_code=49`). It runs in Chromium's sandbox, whose broker writes into
-  the suspended child (VirtualAllocEx, WriteProcessMemory, ntdll
-  interceptions); winrun's cross-process memory calls work only on the
-  calling process. Without a GPU process there is no window. With
-  `-no-cef-sandbox`, `steam.exe` stops on "fatal stalled cross-thread
-  pipe" after 180 s instead.
-- Also open: `WSALookupServiceBegin` for NS_NLA (network change
-  notifications), the rest of CEF's delay-loaded imports (about 150, most
-  in paths not reached yet), `steamservice.dll` (32-bit, loaded into the
-  64-bit client).
+- Boot the live USB image on the T495 and at least one machine with a
+  different storage/NIC combination; file bugs from serial logs as
+  fixes, not notes.
+- Verify the paths that are code-complete but hardware-unproven: Intel
+  Wi-Fi (`iwm`), battery/EC reporting, I2C-HID keyboards/touchpads,
+  NVMe and AHCI interrupt completion (MSI-X with polling fallback).
 
-### Performance (see research/performance-profile.md)
+## Next — depth: GPU, media, platform maturity
 
-6. Split the global process table lock (handle tables, mappings, page
-   faults) and the kernel entry lock. Done: handle tables have their own
-   lock (`HANDLES`), so channel, wait and futex lookups no longer queue
-   behind mappings and page faults. Still open: mappings and page faults
-   share `TABLE`, and `smp::enter_kernel` serialises all system calls.
-7. Demand-paged file views, virtio-blk with several requests in flight,
-   async readahead. Done: a read-only section loads 256 KiB runs on the
-   first touch instead of reading the whole 177 MiB archive at map time;
-   writable sections stay eagerly loaded for coherent write-back; virtio-blk
-   keeps up to four chains in flight; read-ahead windows run on a background
-   kernel thread while the reader gets the first pages immediately.
-8. Software WebRender: fewer full-frame copies, damage-based presents in
-   PRISM. Done: PRISM renders and presents only damaged rectangles; Gecko
-   already runs it with software WebRender. Still open: the Win32
-   compatibility path (`winrun`, `vcruntime140`) still copies whole frames.
-9. **GPU acceleration**: 2D scan-out (VirtIO-GPU) only. Done: full
-   XSAVE/AVX state (XCR0, per-thread AVX state, TCG boot path). Still open:
-   a 3D path (VirtIO-GPU virgl or a native driver) behind a
-   Direct3D/OpenGL layer for the Windows compatibility code.
+- **GPU 3D path.** A 3D route (VirtIO-GPU virgl or a native driver)
+  behind the Direct3D/OpenGL compatibility surface, so Gecko/CEF can
+  leave the software renderer. The 2D present path (damage flushing,
+  native render backend) is the foundation; AMD/NVIDIA modesetting on
+  real hardware stays identified-but-not-initialised until this lands.
+- **PRISM per-pixel alpha** (ARGB8888 windows) so window shapes and
+  shadows stop being rectangular.
+- **Media in Files:** H.264, VP9 and AV1 playback (a registered viewer
+  application), JPEG thumbnails, and BigTIFF/JPEG-compressed TIFF
+  reading. WAV/FLAC/MP3/AAC/M4A/Opus/WebM(VP8) already play back.
+- **Genuine Rust `std` port** milestones ([rust-std.md](rust-std.md)):
+  FerNT Std covers `thread`, `Mutex`/`Condvar`, `fs`, `process`, time
+  and TLS today; the port replaces it incrementally, program by program.
+- **AXIS job control** (background jobs, `fg`/`bg`) — the last shell
+  feature on the graphics doc's list.
+- **CI that proves releases:** run the Linux-portable gates (host tests,
+  freestanding checks, `scripts/build-linux.sh`) in the release workflow
+  before signing; keep the Windows-host QEMU suites as the deep check.
+- **Installer breadth:** install/boot verification across more firmware
+  (the live ISO boots from CD/DVD; the USB image from UEFI media), and
+  keep the "Setup erases the selected disk" warning impossible to miss.
 
-### Security
+## Later — exploratory, only when the above is proven
 
-10. Enable a sandbox for browser content processes: Zen content processes
-    now get FerNT-native read-only filesystem views, a syscall filter and a
-    brokered IPC channel, and the installed launcher enables remote content.
-    Still open: validate a real Gecko content process under the policy in
-    QEMU, extend restrictions to other browser process types, and decide
-    whether Gecko's own token/job broker can be supported.
+- **Cross-process Windows model:** job objects, tokens/logon sessions,
+  service control and certificate stores modelled honestly (today they
+  are query-only or explicitly unsupported), so Gecko's own broker and
+  service-style programs have something real to bind to.
+- **More Windows surface:** general child-window controls, richer
+  DirectX/D3D11 object coverage, SSPI security packages (SChannel over
+  rustls is the candidate), and kernel-driver hosting beyond the current
+  foundation (no asynchronous IRPs, no real devices yet).
+- **.NET and managed PE32+** execution — currently refused by the loader.
+- **Secure Boot:** the loader is unsigned, so Secure Boot must be off.
+  A signing story is a project decision, not a quiet change.
+- **Legacy ext4:** decide keep-or-remove once the NTFS system drive has
+  proven itself on more hardware; today it is feature-gated, read-only.
+- **C++ components:** still none. Rust-first stands until a component
+  genuinely needs otherwise ([cpp-interop.md](cpp-interop.md)).
 
-### Longer term
+## Real hardware today (scope and limits)
 
-11. **Real-hardware coverage**: NVMe, AHCI, wired NICs (`e1000`, `rtl8168`)
-    and Intel Wi-Fi (`iwm` through the BSD layer) drivers exist; the open
-    work is verification and fixes on more machines and firmware. I2C-HID
-    touchpads and keyboards have a polled driver (DesignWare controllers,
-    `kernel/src/drivers/i2c.rs`) that is untested on real hardware; interrupts
-    need an I/O APIC driver and GPIO controller drivers.
-12. **Windows compatibility expansion**: cross-process sharing and object
-    names, child controls, SEH, delay imports, process creation and the
-    runtime dependencies of larger applications; the measured remaining
-    imports of Steam and Zen are listed under
-    [Steam and Zen API gaps](#steam-and-zen-api-gaps). Windows 11 API-set
-    research with REA (`research/windows11-apiset-and-forwarding.md`).
-13. **Storage**: page cache with delayed writes. Done: legacy ext4 htree insertion
-    (splitting leaves and index nodes, hash collisions across nodes),
-    deeper extent trees, completion interrupts for virtio-blk, AHCI and NVMe
-    (MSI-X or MSI, polling fallback); FAT entries are stamped with the wall
-    clock on create and write, and `stat` reports the stored time (2-second
-    DOS resolution); the write-back thread flushes legacy ext4 after 5 s and exFAT
-    and FAT32 after 2 s of quiet (FAT32 keeps dirty FAT sectors and FSInfo in
-    memory until then).
-14. **SMP**: finer-grained kernel locking (still one kernel entry lock and
-    `TABLE` for mappings and page faults) and load balancing policies.
-15. **FerNT Std**: `thread`, futex-based `Mutex`, `Condvar`, `RwLock`,
-    `Once`/`OnceLock` and `mpsc` are implemented; next is the genuine `std`
-    port ([rust-std.md](rust-std.md)).
-16. **Desktop**: per-pixel alpha (ARGB8888 windows), raw-report keyboards,
-    AXIS redirection (`<`, `>`, `>>`, built-ins included), pipelines with at
-    most one built-in stage and `if`/`for` blocks are implemented; still
-    open: job control (see [graphics.md](graphics.md)).
+- **Display:** GOP on physical hardware; VirtIO-GPU under QEMU with EDID
+  preferred-mode selection. AMD display/VBIOS and NVIDIA boot registers
+  are identified at boot; native modesetting is not implemented.
+- **SMP:** user threads run in parallel; kernel entry uses a common lock
+  (Now §3).
+- **USB:** xHCI with hub support; device/topology coverage is limited.
+- **Laptop input:** PS/2 (with lock LEDs) works. HID over I2C (pointer
+  devices and touchpads via DesignWare, found through ACPI by `i2chidd`)
+  is implemented but polled and unverified on real hardware; gestures,
+  multi-touch and interrupt-driven input are not supported.
+- **Power:** shutdown uses ACPI S5 via FADT/`_S5` where available;
+  firmware behaviour varies.
 
-## Real hardware: current scope and limits
+## Principles (unchanged)
 
-NVMe, AHCI, physical Ethernet and Intel Wi-Fi drivers are present. The README lists the ThinkPad T495 as tested hardware; support on other machines and firmware varies. NVMe and AHCI complete requests by interrupt (MSI-X or MSI) and fall back to polling.
-
-- **Display**: GOP on physical hardware; VirtIO-GPU under QEMU with EDID
-  preferred-mode selection. AMD display functions and their VBIOS, and NVIDIA
-  GPUs (nvdriver admission table and BAR0 boot registers), are identified at
-  boot, but native GPU initialization and modesetting are not implemented.
-- **SMP**: user threads run in parallel; kernel entry uses a common lock.
-- **USB**: xHCI supports hubs; device and topology coverage remains limited.
-- **Laptop input**: PS/2 input is supported (including keyboard lock LEDs). HID over I2C (keyboards, mice, precision touchpads, touchscreens behind a DesignWare I2C controller, found through ACPI by `i2chidd`) is implemented but polled and not yet verified on real hardware; gestures (tap, scroll), multi-touch and interrupt-driven input are not supported.
-- **Power**: shutdown requests ACPI S5 using FADT and the static DSDT _S5 package where available. Firmware behavior varies.
+- Independent implementation: no Microsoft code, no Wine/Proton/ReactOS
+  code, no redistributed Windows binaries. Unsupported behaviour returns
+  explicit NTSTATUS/Win32 errors — never a stub that pretends to work.
+- W^X everywhere; user pointers validated; the setuid bits are not
+  honoured; sandbox policy is installed by the kernel before a
+  restricted child runs.
+- Stable Rust toolchain only (`rust-toolchain.toml`); host-testable
+  cores where possible; MPL-2.0 for code, trademark terms for assets.
+- Progress is measured, not narrated: Win Parity scans, QEMU suites,
+  `prof=` flame graphs and release artefacts are the evidence. This
+  roadmap is updated when a horizon item lands, not on a schedule.

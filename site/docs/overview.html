@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#07111f">
+  <meta name="description" content="FerNT: detailed overview — FerNT documentation">
+  <title>FerNT: detailed overview · FerNT documentation</title>
+  <link rel="icon" type="image/png" href="../assets/mark.png">
+  <script>
+    (() => {
+      const choice = localStorage.getItem('fernt.theme') || 'system';
+      document.documentElement.dataset.theme = choice === 'dark' || (choice === 'system' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+      document.documentElement.dataset.bsTheme = document.documentElement.dataset.theme;
+      const storedLang = localStorage.getItem('fernt.lang');
+      const lang = storedLang || ((navigator.language || '').toLowerCase().startsWith('pl') ? 'pl' : 'en');
+      document.documentElement.lang = lang;
+    })();
+  </script>
+  <link rel="stylesheet" href="../style.css?v=fernt-7">
+  <script src="../script.js?v=fernt-7" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="a11y.skip">Skip to content</a>
+<header class="topbar-wrap">
+    <div class="topbar">
+      <a class="topbar-brand" href="../index.html" aria-label="FerNT home">
+        <img src="../assets/mark.png" alt="" width="26" height="26">
+        <span>FerNT</span>
+      </a>
+      <button class="nav-toggle" id="nav-toggle" type="button" aria-controls="site-nav" aria-expanded="false" data-i18n="nav.menu">Menu</button>
+      <nav id="site-nav" class="site-nav" aria-label="Main navigation" data-i18n-aria="a11y.nav">
+        <div class="nav-primary">
+          <a href="../index.html#about" data-i18n="nav.system">System</a>
+          <a href="../index.html#winparity" data-i18n="nav.parity">Win Parity</a>
+          <a href="../index.html#showcase" data-i18n="nav.showcase">Showcase</a>
+          <a href="../index.html#download" data-i18n="nav.download">Download</a>
+          <a href="../index.html#get-started" data-i18n="nav.start">Get started</a>
+        </div>
+        <div class="nav-secondary">
+          <a href="../docs/roadmap.html" data-i18n="nav.roadmap">Roadmap</a>
+          <a href="index.html" aria-current="page" data-i18n="nav.docs">Docs</a>
+        </div>
+      </nav>
+      <div class="topbar-controls">
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.theme">Theme</span>
+          <select id="theme-choice" aria-label="Theme">
+            <option value="system" data-i18n="theme.system">System</option>
+            <option value="light" data-i18n="theme.light">Light</option>
+            <option value="dark" data-i18n="theme.dark">Dark</option>
+          </select>
+        </label>
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.language">Language</span>
+          <select id="language-choice" aria-label="Language">
+            <option value="en" lang="en">EN</option>
+            <option value="pl" lang="pl">PL</option>
+          </select>
+        </label>
+      </div>
+      <a class="btn topbar-cta" href="https://github.com/sponsors/v3nn7" data-i18n="nav.support">Support</a>
+    </div>
+  </header>
+  <main id="main">
+<div class="site-width docs-layout">
+      <aside class="docs-sidebar" aria-label="Documentation">
+        <p class="docs-crumb"><a href="../index.html">FerNT</a> · <a href="index.html" data-i18n="nav.docs">Docs</a></p>
+        <h2 class="docs-side-title" data-i18n="docs.contents">Documentation</h2><ul class="docs-side-list"><li><a href="overview.html" aria-current="page">FerNT: detailed overview</a></li><li><a href="architecture.html">Architecture</a></li><li><a href="kernel.html">Kernel</a></li><li><a href="boot-protocol.html">Boot protocol (BootInfo v3)</a></li><li><a href="storage.html">Storage and file systems</a></li><li><a href="memory.html">Memory management</a></li><li><a href="process-memory-locks.html">Per-process mapping locks</a></li><li><a href="syscall-abi.html">System call ABI (version 14)</a></li><li><a href="user-exceptions.html">Resumable user exceptions</a></li><li><a href="graphics.html">Graphics, input and the desktop</a></li><li><a href="installer.html">FerNT Setup (installer)</a></li><li><a href="packages.html">Packages</a></li><li><a href="windows-compatibility.html">Windows compatibility</a></li><li><a href="win-parity.html">Win Parity Check</a></li><li><a href="pe-loader.html">PE32+ parser and loader</a></li><li><a href="wow64.html">32-bit (PE32) Windows programs: plan and status</a></li><li><a href="interrupts.html">Wired interrupts through the I/O APIC</a></li><li><a href="i2c-hid.html">HID over I2C</a></li><li><a href="lan-sharing.html">Local names and file sharing</a></li><li><a href="rust-std.html">FerNT Std and Rust std</a></li><li><a href="cpp-interop.html">C++23 interoperability</a></li><li><a href="testing.html">Testing</a></li><li><a href="roadmap.html">Roadmap</a></li></ul><h2 class="docs-side-title" data-i18n="docs.research">Research notes</h2><ul class="docs-side-list"><li><a href="research/amd-display.html">Native AMD DCN modesetting</a></li><li><a href="research/browser-sandbox-design.html">Browser content sandbox: implementation notes</a></li><li><a href="research/gpu-drivers.html">AMD and NVIDIA GPU drivers (firmware and bring-up status)</a></li><li><a href="research/performance-profile.html">Zen performance profile (2026-10-30)</a></li><li><a href="research/windows11-apiset-and-forwarding.html">Windows 11: API set schema and export forwarding (loader inputs)</a></li><li><a href="research/zen-bringup.html">Zen Browser Windows x64 bring-up</a></li><li><a href="research/zen-ucrt-completion.html">Zen: extended UCRT imports</a></li></ul>
+      </aside>
+      <article class="doc-prose">
+        <p class="stack-step">Documentation</p>
+        <h1>FerNT: detailed overview</h1>
+        <p class="doc-meta"><span data-i18n="docs.updated">Updated</span> 2026-12-16 · <a href="https://github.com/FerNT-OS/FerNT/blob/main/docs/overview.md"><span data-i18n="docs.source">Source on GitHub</span></a></p>
+        <nav class="doc-toc" aria-label="On this page" data-i18n-aria="docs.onThisPage"><h2 data-i18n="docs.onThisPage">On this page</h2><ul><li><a href="#what-works-today-tested-in-qemu-ovmf">What works today (tested in QEMU + OVMF)</a></li><li><a href="#quick-start-windows-11-host">Quick start (Windows 11 host)</a></li><li><a href="#layout">Layout</a></li><li><a href="#license">License</a></li></ul></nav>
+        <p>FerNT is a new x86-64 operating system written from scratch, primarily in Rust: its own graphical UEFI boot manager, its own kernel, and its own user-space standard library (FerNT Std). The long-term goal is native execution of unmodified Windows PE32+ applications through an independently developed NT compatibility layer; an initial tested subset is implemented (see <a href="roadmap.html">docs/roadmap.md</a>).</p><h2 id="what-works-today-tested-in-qemu-ovmf">What works today (tested in QEMU + OVMF)</h2><ul><li><code>BOOTX64.EFI</code>: graphical boot screen (logo, progress bar tied to real boot stages, animated spinner), ELF64 kernel validation, page tables, BootInfo, ExitBootServices, kernel hand-off; clear error screen for bad kernels.</li><li>Kernel: GDT/TSS/IDT, exception diagnostics, bitmap frame allocator, 4-level paging with W^X/NX, growable heap, preemptive round-robin scheduler with kernel threads and per-thread FPU/SSE and FS state, framebuffer status screen, 25 in-kernel self-tests.</li><li>Storage (<a href="storage.html">docs/storage.md</a>): GPT boot disk; a native <strong>NTFS</strong> driver as the system drive (<code>C:\</code>, mounted at <code>/</code>) with MFT records, resident/non-resident/sparse runs, <code>$Bitmap</code> allocation, directory B-trees, reparse-point symlinks, Windows attributes and dirty-bit mount/unmount handling; the EFI partition as FAT32 <code>/boot</code>, tmpfs <code>/tmp</code> and <code>/run</code>, devfs <code>/dev</code> (null, zero, a ChaCha20-based <code>random</code>, console, root-only disks); a VFS with mounts, symbolic links, current directories, Unix permissions and per-process handles. Legacy ext4 is feature-gated (<code>legacy-ext4</code>) and read-only. What FerNT writes is verified on the host with the native <code>ntfscheck</code>, mtools and <code>fatcheck</code>.</li><li>User space: static ELF64 programs loaded from the file system (<code>/bin/init</code> starts the system; names are searched in <code>/bin</code> and <code>/usr/bin</code>), <code>spawn</code> and <code>execve</code> with argv, environment and a System V auxiliary vector; multi-threaded ring 3 processes with wait, zombies and orphans, futexes and FS-base TLS, SYSCALL/SYSRET ABI v6 with pointer validation, and Rust programs built on FerNT Std (<code>println!</code>, collections, heap, time, args, environment variables, <code>process::Command</code> incl. <code>exec</code>, <code>thread::spawn</code>, <code>thread_local!</code>, <code>Mutex</code>, <code>Condvar</code>, <code>fs</code>, <code>env::current_dir</code>, <code>SystemTime</code>, panics): <code>init</code> runs 69 checks using <code>worker</code> and <code>probe</code> children.</li><li>Windows compatibility: <code>/bin/winrun</code> loads PE32+ programs and DLLs with relocations, imports, forwarding, API sets, PEB/TEB and TLS. Original implementations of a subset of ntdll, kernel32, user32/gdi32, Winsock, SetupAPI and IP Helper run console, file, thread and GUI tests on FerNT. The built-in Win32 DLLs are real PE32+ forwarder DLLs in <code>C:\FerNT\System32</code> that forward to hidden in-process backends; <code>C:</code> maps to <code>/</code> and mounted volumes get <code>D:</code>..<code>Z:</code>. Four small applications (<code>textedit.exe</code>, <code>diskutil.exe</code>, <code>devmgr.exe</code>, <code>netcenter.exe</code>) are installed in <code>/opt/apps</code>; the launcher runs them through winrun. See <a href="windows-compatibility.html">docs/windows-compatibility.md</a>.</li><li>Native networking: VirtIO-Net, Ethernet/ARP/IPv4/ICMP, DHCP, DNS, UDP/TCP, ring-3 sockets and tools (<code>net</code>, <code>netstat</code>, <code>ping</code>, <code>dns</code>, <code>nc</code>).</li><li>Native graphics: VirtIO-GPU 2D scanout and damage flushing through PRISM, with GOP framebuffer fallback; native Task Manager and Settings alongside the existing desktop applications. Composition remains in software.</li><li>Windows 11 research (<a href="research/windows11-apiset-and-forwarding.html">API sets and forwarding</a>); a bounds-checked, zero-copy PE32+ parser (headers, sections, imports, exports with forwarders, relocations, TLS, exception data), tested on local fixtures, malformed and mutated inputs, and swept without a single panic over the 4 372 files of <code>System32</code>.</li></ul><h2 id="quick-start-windows-11-host">Quick start (Windows 11 host)</h2><pre><code class="language-powershell">.\scripts\check-env.ps1   # verify Rust targets, QEMU, OVMF
+.\scripts\build.ps1       # build loader, kernel, programs; GPT disk build\fernt.img (ESP + NTFS root)
+.\scripts\build.ps1 -Live # build\fernt-&lt;channel&gt;--live.iso: compressed live system image (CD/DVD, runs in RAM)
+.\scripts\run-qemu.ps1    # boot in a QEMU window (serial log: build\serial.log)
+.\scripts\test.ps1        # host unit tests, clippy, QEMU boot/fault/user tests</code></pre><p>The default image boots directly to the desktop and includes the pinned, unmodified Zen Browser Windows payload (downloaded and verified on the first build). Zen is installed under <code>/opt/zen</code>, launched through <code>/system/bin/zen</code>, and registered as the default web/HTML browser. Its persistent profile is in <code>/home/user/.config/zen/profile</code>. Interactive images default to an 8 GiB root partition (<code>-RootMiB</code> overrides it); QEMU runs default to 8196 MiB RAM. Use <code>-NoZen</code> for a small development image. The launcher disables speculative content-process prelaunch and limits the content-process pools (two general workers, one per isolated site). The default boot artifact is the GPT disk <code>build/fernt.img</code>. <code>-Live</code> instead builds <code>build/fernt-&lt;channel&gt;--live.iso</code> (about 10 MiB): the stripped kernel and userland as a zlib-compressed cpio root (<code>rootfs.z</code> boot module) in a FAT16 El Torito image. It is a plain optical-disc image — ISO9660 with a zeroed system area and no hybrid MBR — so it boots from CD/DVD or as a QEMU <code>-cdrom</code>, not from a USB stick written byte-for-byte. The live session runs entirely in RAM and touches no disk. The loader is unsigned, so Secure Boot must be off; firmware needs x86-64 UEFI and 512 MiB of RAM.</p><p>Interactive QEMU runs use four physical cores by default (four logical CPUs, one thread per core; <code>-CpuCount 1..16</code>). The kernel discovers enabled CPUs through ACPI MADT, starts them with INIT/SIPI, schedules user threads across them and supports thread affinity. Each CPU has its own GDT/TSS, kernel stack pointers and APIC timer. Kernel entries currently use a coarse lock; user code runs in parallel, and NMI shootdowns invalidate remote TLBs before physical frames are reused. Use <code>smp=off</code> on the kernel command line to keep only the boot CPU.</p><p>Desktop shortcuts live in <code>/home/user/Desktop</code>: right-click an application in the launcher and choose <strong>Add to desktop</strong>, double-click its icon to open it, and drag it to move it on the grid. Positions are saved across boots; dropping on an occupied cell swaps the icons. <strong>Remove shortcut</strong> removes only the link.</p><p>The Text Editor uses FerNT system file dialogs through <code>GetOpenFileNameW</code> and <code>GetSaveFileNameW</code> (Ctrl+O, Ctrl+S and Ctrl+Shift+S). The common-dialog DLL also exports the ANSI variants and <code>CommDlgExtendedError</code>; folder selection uses <code>SHBrowseForFolderA/W</code> and <code>SHGetPathFromIDListA/W/Ex</code>. These are filesystem dialogs with filters, filename validation, default extensions, new folders, overwrite confirmation and cancellation. Custom hooks/templates, multiple selection and modern COM <code>IFileDialog</code> are not implemented.</p><p>Kernel and userspace checks run only with <code>init.args=tests</code> (submodes such as <code>init.args=tests,win,7111,7112</code> select a suite). Without that gate, even <code>test.exit</code> / <code>test.fault</code> do not run diagnostics. Test images explicitly use <code>-NoZen</code> and omit the browser; release images omit the Windows test fixtures.</p><p>For the interactive desktop, run <code>powershell -ExecutionPolicy Bypass -File scripts/run-qemu.ps1</code>. Each interactive run uses its own image under <code>build/run/</code>; builds and tests can replace <code>build/fernt.img</code> without invalidating a running VM's filesystem. Builds in the same workspace wait for each other and use separate temporary root filesystem directories, so a test build cannot remove a Zen build's files. The session image is kept after exit. <code>-NoBuild</code> boots a private copy of the current base image, including that image's saved boot command line.</p><p>Building the root image stages the tree and its Unix metadata with WSL (Ubuntu 24.04) and formats NTFS with the native Rust <code>mkntfs</code> builder; the host checks use <code>ntfscheck</code>. MSYS2 provides QEMU, OVMF and mtools. Only image files under <code>build/</code> are written; no host disk or partition is touched.</p><h2 id="layout">Layout</h2><div class="table-wrap"><table><thead><tr><th style="text-align:left">Path</th><th style="text-align:left">Contents</th></tr></thead><tbody><tr><td style="text-align:left"><code>boot/uefi-loader</code></td><td style="text-align:left">FerNT Boot Manager (UEFI application)</td></tr><tr><td style="text-align:left"><code>boot/gfx</code></td><td style="text-align:left">integer-only 2D renderer, fonts, splash layers (shared with kernel)</td></tr><tr><td style="text-align:left"><code>boot/elf</code></td><td style="text-align:left">bounds-checked ELF64 validation (kernel and user policies)</td></tr><tr><td style="text-align:left"><code>boot/assets</code></td><td style="text-align:left">generated logo/font assets (<code>scripts/gen-assets.py</code>)</td></tr><tr><td style="text-align:left"><code>kernel</code></td><td style="text-align:left">the kernel; <code>kernel/mm</code> holds host-tested memory algorithms</td></tr><tr><td style="text-align:left"><code>compatibility/pe-parser</code>, <code>compatibility/pe-loader</code>, <code>compatibility/win32</code></td><td style="text-align:left">PE parser/linker and winrun; tests and Windows application sources</td></tr><tr><td style="text-align:left"><code>storage/ntfs</code></td><td style="text-align:left">NTFS driver (<code>fernt-ntfs</code>), native <code>mkntfs</code> and <code>ntfscheck</code> tools</td></tr><tr><td style="text-align:left"><code>storage/ext4</code></td><td style="text-align:left">legacy ext4 driver (<code>fernt-ext4</code>), feature-gated read-only on external drives</td></tr><tr><td style="text-align:left"><code>storage/fat</code></td><td style="text-align:left">FAT32 driver (<code>fernt-fat</code>), <code>mkfat32</code> / <code>fatcheck</code> tools</td></tr><tr><td style="text-align:left"><code>storage/vfs</code>, <code>storage/tmpfs</code>, <code>storage/part</code></td><td style="text-align:left">VFS building blocks, tmpfs, GPT (<code>mkdisk</code>)</td></tr><tr><td style="text-align:left"><code>shared/crypto</code></td><td style="text-align:left">ChaCha20 DRBG and SHA-256 for <code>/dev/random</code></td></tr><tr><td style="text-align:left"><code>shared/bootinfo</code>, <code>shared/abi</code></td><td style="text-align:left">boot protocol and system call ABI</td></tr><tr><td style="text-align:left"><code>runtime/os-sys</code>, <code>runtime/os-std</code></td><td style="text-align:left">raw system calls, FerNT Std</td></tr><tr><td style="text-align:left"><code>userspace/apps</code></td><td style="text-align:left">user programs <code>init</code>, <code>worker</code> (<code>/bin</code>) and <code>probe</code> (<code>/usr/bin</code>)</td></tr><tr><td style="text-align:left"><code>docs</code></td><td style="text-align:left">design and status documentation</td></tr></tbody></table></div><p>Documentation starts at <a href="architecture.html">docs/architecture.md</a>.</p><h2 id="license">License</h2><p>FerNT is licensed under the Mozilla Public License, version 2.0 (<code>MPL-2.0</code>, see <code>LICENSE</code>). The FerNT name, logos and original visual assets are All Rights Reserved and not licensed under MPL-2.0; see <code>TRADEMARK.md</code>.</p><p>Third-party parts keep their own licences: the OpenBSD and NetBSD sources under <code>drivers/bsd/openbsd</code> and <code>drivers/bsd/netbsd</code> (ISC and BSD, notices in each file), device firmware under <code>drivers/bsd/firmware</code> (Intel redistributable licence, <code>LICENCE.iwlwifi_firmware</code>), bundled fonts (OFL), Rust crates from crates.io (each under its own licence), and ported GPU driver material (<code>drivers/amdgpu</code> Apache-2.0, <code>drivers/nvidia</code> MIT).</p>
+      </article>
+    </div>
+  </main>
+<footer class="site-footer">
+    <div class="site-width footer-grid">
+      <div class="footer-about">
+        <a class="footer-brand" href="../index.html"><img src="../assets/mark.png" alt="" width="22" height="22"><span>FerNT</span></a>
+        <p data-i18n="footer.tagline">An independent operating system.<br>Made for the curious.</p>
+      </div>
+      <div>
+        <h2 data-i18n="footer.explore">Explore</h2>
+        <a href="../index.html">FerNT</a>
+        <a href="../index.html#download" data-i18n="footer.releases">Downloads</a>
+        <a href="../docs/roadmap.html" data-i18n="footer.roadmap">Roadmap</a>
+        <a href="index.html" data-i18n="footer.docs">Documentation</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.project">Project</h2>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/CONTRIBUTING.md" data-i18n="footer.contribute">Contribute</a>
+        <a href="https://github.com/FerNT-OS/FerNT/issues" data-i18n="footer.issues">Issues</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE" data-i18n="footer.license">MPL-2.0 license</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/TRADEMARK.md" data-i18n="footer.trademark">Trademark &amp; assets</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.support">Support</h2>
+        <a href="https://github.com/sponsors/v3nn7">GitHub Sponsors</a>
+        <a href="https://ko-fi.com/v3nn7">Ko-fi</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/STATUS.md" data-i18n="footer.status">Project status</a>
+      </div>
+    </div>
+    <div class="site-width footer-bottom">
+      <span data-i18n="footer.copyright">© FerNT contributors · Assets All Rights Reserved</span>
+      <nav class="footer-legal" aria-label="Legal">
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE">MPL-2.0</a>
+        <a href="../index.html" data-i18n="footer.top">Back to top</a>
+      </nav>
+    </div>
+    <div class="site-width footer-note">
+      <p data-i18n="footer.microsoft">Windows is a trademark of the Microsoft group of companies. FerNT is independent and is not affiliated with or endorsed by Microsoft.</p>
+    </div>
+  </footer>
+</body>
+</html>

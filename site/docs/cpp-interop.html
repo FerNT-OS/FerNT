@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#07111f">
+  <meta name="description" content="C++23 interoperability — FerNT documentation">
+  <title>C++23 interoperability · FerNT documentation</title>
+  <link rel="icon" type="image/png" href="../assets/mark.png">
+  <script>
+    (() => {
+      const choice = localStorage.getItem('fernt.theme') || 'system';
+      document.documentElement.dataset.theme = choice === 'dark' || (choice === 'system' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+      document.documentElement.dataset.bsTheme = document.documentElement.dataset.theme;
+      const storedLang = localStorage.getItem('fernt.lang');
+      const lang = storedLang || ((navigator.language || '').toLowerCase().startsWith('pl') ? 'pl' : 'en');
+      document.documentElement.lang = lang;
+    })();
+  </script>
+  <link rel="stylesheet" href="../style.css?v=fernt-7">
+  <script src="../script.js?v=fernt-7" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="a11y.skip">Skip to content</a>
+<header class="topbar-wrap">
+    <div class="topbar">
+      <a class="topbar-brand" href="../index.html" aria-label="FerNT home">
+        <img src="../assets/mark.png" alt="" width="26" height="26">
+        <span>FerNT</span>
+      </a>
+      <button class="nav-toggle" id="nav-toggle" type="button" aria-controls="site-nav" aria-expanded="false" data-i18n="nav.menu">Menu</button>
+      <nav id="site-nav" class="site-nav" aria-label="Main navigation" data-i18n-aria="a11y.nav">
+        <div class="nav-primary">
+          <a href="../index.html#about" data-i18n="nav.system">System</a>
+          <a href="../index.html#winparity" data-i18n="nav.parity">Win Parity</a>
+          <a href="../index.html#showcase" data-i18n="nav.showcase">Showcase</a>
+          <a href="../index.html#download" data-i18n="nav.download">Download</a>
+          <a href="../index.html#get-started" data-i18n="nav.start">Get started</a>
+        </div>
+        <div class="nav-secondary">
+          <a href="../docs/roadmap.html" data-i18n="nav.roadmap">Roadmap</a>
+          <a href="index.html" aria-current="page" data-i18n="nav.docs">Docs</a>
+        </div>
+      </nav>
+      <div class="topbar-controls">
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.theme">Theme</span>
+          <select id="theme-choice" aria-label="Theme">
+            <option value="system" data-i18n="theme.system">System</option>
+            <option value="light" data-i18n="theme.light">Light</option>
+            <option value="dark" data-i18n="theme.dark">Dark</option>
+          </select>
+        </label>
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.language">Language</span>
+          <select id="language-choice" aria-label="Language">
+            <option value="en" lang="en">EN</option>
+            <option value="pl" lang="pl">PL</option>
+          </select>
+        </label>
+      </div>
+      <a class="btn topbar-cta" href="https://github.com/sponsors/v3nn7" data-i18n="nav.support">Support</a>
+    </div>
+  </header>
+  <main id="main">
+<div class="site-width docs-layout">
+      <aside class="docs-sidebar" aria-label="Documentation">
+        <p class="docs-crumb"><a href="../index.html">FerNT</a> · <a href="index.html" data-i18n="nav.docs">Docs</a></p>
+        <h2 class="docs-side-title" data-i18n="docs.contents">Documentation</h2><ul class="docs-side-list"><li><a href="overview.html">FerNT: detailed overview</a></li><li><a href="architecture.html">Architecture</a></li><li><a href="kernel.html">Kernel</a></li><li><a href="boot-protocol.html">Boot protocol (BootInfo v3)</a></li><li><a href="storage.html">Storage and file systems</a></li><li><a href="memory.html">Memory management</a></li><li><a href="process-memory-locks.html">Per-process mapping locks</a></li><li><a href="syscall-abi.html">System call ABI (version 14)</a></li><li><a href="user-exceptions.html">Resumable user exceptions</a></li><li><a href="graphics.html">Graphics, input and the desktop</a></li><li><a href="installer.html">FerNT Setup (installer)</a></li><li><a href="packages.html">Packages</a></li><li><a href="windows-compatibility.html">Windows compatibility</a></li><li><a href="win-parity.html">Win Parity Check</a></li><li><a href="pe-loader.html">PE32+ parser and loader</a></li><li><a href="wow64.html">32-bit (PE32) Windows programs: plan and status</a></li><li><a href="interrupts.html">Wired interrupts through the I/O APIC</a></li><li><a href="i2c-hid.html">HID over I2C</a></li><li><a href="lan-sharing.html">Local names and file sharing</a></li><li><a href="rust-std.html">FerNT Std and Rust std</a></li><li><a href="cpp-interop.html" aria-current="page">C++23 interoperability</a></li><li><a href="testing.html">Testing</a></li><li><a href="roadmap.html">Roadmap</a></li></ul><h2 class="docs-side-title" data-i18n="docs.research">Research notes</h2><ul class="docs-side-list"><li><a href="research/amd-display.html">Native AMD DCN modesetting</a></li><li><a href="research/browser-sandbox-design.html">Browser content sandbox: implementation notes</a></li><li><a href="research/gpu-drivers.html">AMD and NVIDIA GPU drivers (firmware and bring-up status)</a></li><li><a href="research/performance-profile.html">Zen performance profile (2026-10-30)</a></li><li><a href="research/windows11-apiset-and-forwarding.html">Windows 11: API set schema and export forwarding (loader inputs)</a></li><li><a href="research/zen-bringup.html">Zen Browser Windows x64 bring-up</a></li><li><a href="research/zen-ucrt-completion.html">Zen: extended UCRT imports</a></li></ul>
+      </aside>
+      <article class="doc-prose">
+        <p class="stack-step">Documentation</p>
+        <h1>C++23 interoperability</h1>
+        <p class="doc-meta"><span data-i18n="docs.updated">Updated</span> 2026-12-15 · <a href="https://github.com/FerNT-OS/FerNT/blob/main/docs/cpp-interop.md"><span data-i18n="docs.source">Source on GitHub</span></a></p>
+        <nav class="doc-toc" aria-label="On this page" data-i18n-aria="docs.onThisPage"><h2 data-i18n="docs.onThisPage">On this page</h2><ul><li><a href="#rules-for-when-c-is-introduced">Rules for when C++ is introduced</a></li></ul></nav>
+        <p><strong>Status: planned, not implemented.</strong> No component written so far had a concrete engineering reason to use C++, so the project contains no C++ code and no C++ runtime.</p><p>Tooling is available on the development host: clang 23.1.3 and LLD 23.1.3 (MSYS2 UCRT64), detected by <code>scripts/check-env.ps1</code>.</p><h2 id="rules-for-when-c-is-introduced">Rules for when C++ is introduced</h2><ul><li>Only with a documented reason (an established C++ interface, a library that is impractical to port, a measured performance need).</li><li>Freestanding: <code>-ffreestanding -fno-exceptions -fno-rtti</code>, no host C++ runtime, cross-compiled for the FerNT target (ELF, kernel or user code model as appropriate, no red zone in kernel code, soft-float until the kernel saves FPU state).</li><li>Boundary: <code>extern &quot;C&quot;</code> functions with <code>noexcept</code>, <code>repr(C)</code> / standard-layout structs only; no Rust <code>Vec</code>, <code>String</code> or trait objects across it.</li><li>No C++ exception may unwind into Rust frames.</li><li>Static constructors run only through an explicit, Rust-controlled init call.</li><li>Allocation goes through functions the Rust side exports.</li></ul><p>The first planned step is a tiny <code>os_add</code> component linked into a QEMU-tested user program, to validate the toolchain path end to end (host linking alone does not count as evidence).</p>
+      </article>
+    </div>
+  </main>
+<footer class="site-footer">
+    <div class="site-width footer-grid">
+      <div class="footer-about">
+        <a class="footer-brand" href="../index.html"><img src="../assets/mark.png" alt="" width="22" height="22"><span>FerNT</span></a>
+        <p data-i18n="footer.tagline">An independent operating system.<br>Made for the curious.</p>
+      </div>
+      <div>
+        <h2 data-i18n="footer.explore">Explore</h2>
+        <a href="../index.html">FerNT</a>
+        <a href="../index.html#download" data-i18n="footer.releases">Downloads</a>
+        <a href="../docs/roadmap.html" data-i18n="footer.roadmap">Roadmap</a>
+        <a href="index.html" data-i18n="footer.docs">Documentation</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.project">Project</h2>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/CONTRIBUTING.md" data-i18n="footer.contribute">Contribute</a>
+        <a href="https://github.com/FerNT-OS/FerNT/issues" data-i18n="footer.issues">Issues</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE" data-i18n="footer.license">MPL-2.0 license</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/TRADEMARK.md" data-i18n="footer.trademark">Trademark &amp; assets</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.support">Support</h2>
+        <a href="https://github.com/sponsors/v3nn7">GitHub Sponsors</a>
+        <a href="https://ko-fi.com/v3nn7">Ko-fi</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/STATUS.md" data-i18n="footer.status">Project status</a>
+      </div>
+    </div>
+    <div class="site-width footer-bottom">
+      <span data-i18n="footer.copyright">© FerNT contributors · Assets All Rights Reserved</span>
+      <nav class="footer-legal" aria-label="Legal">
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE">MPL-2.0</a>
+        <a href="../index.html" data-i18n="footer.top">Back to top</a>
+      </nav>
+    </div>
+    <div class="site-width footer-note">
+      <p data-i18n="footer.microsoft">Windows is a trademark of the Microsoft group of companies. FerNT is independent and is not affiliated with or endorsed by Microsoft.</p>
+    </div>
+  </footer>
+</body>
+</html>

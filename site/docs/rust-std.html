@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#07111f">
+  <meta name="description" content="FerNT Std and Rust std — FerNT documentation">
+  <title>FerNT Std and Rust std · FerNT documentation</title>
+  <link rel="icon" type="image/png" href="../assets/mark.png">
+  <script>
+    (() => {
+      const choice = localStorage.getItem('fernt.theme') || 'system';
+      document.documentElement.dataset.theme = choice === 'dark' || (choice === 'system' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+      document.documentElement.dataset.bsTheme = document.documentElement.dataset.theme;
+      const storedLang = localStorage.getItem('fernt.lang');
+      const lang = storedLang || ((navigator.language || '').toLowerCase().startsWith('pl') ? 'pl' : 'en');
+      document.documentElement.lang = lang;
+    })();
+  </script>
+  <link rel="stylesheet" href="../style.css?v=fernt-7">
+  <script src="../script.js?v=fernt-7" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="a11y.skip">Skip to content</a>
+<header class="topbar-wrap">
+    <div class="topbar">
+      <a class="topbar-brand" href="../index.html" aria-label="FerNT home">
+        <img src="../assets/mark.png" alt="" width="26" height="26">
+        <span>FerNT</span>
+      </a>
+      <button class="nav-toggle" id="nav-toggle" type="button" aria-controls="site-nav" aria-expanded="false" data-i18n="nav.menu">Menu</button>
+      <nav id="site-nav" class="site-nav" aria-label="Main navigation" data-i18n-aria="a11y.nav">
+        <div class="nav-primary">
+          <a href="../index.html#about" data-i18n="nav.system">System</a>
+          <a href="../index.html#winparity" data-i18n="nav.parity">Win Parity</a>
+          <a href="../index.html#showcase" data-i18n="nav.showcase">Showcase</a>
+          <a href="../index.html#download" data-i18n="nav.download">Download</a>
+          <a href="../index.html#get-started" data-i18n="nav.start">Get started</a>
+        </div>
+        <div class="nav-secondary">
+          <a href="../docs/roadmap.html" data-i18n="nav.roadmap">Roadmap</a>
+          <a href="index.html" aria-current="page" data-i18n="nav.docs">Docs</a>
+        </div>
+      </nav>
+      <div class="topbar-controls">
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.theme">Theme</span>
+          <select id="theme-choice" aria-label="Theme">
+            <option value="system" data-i18n="theme.system">System</option>
+            <option value="light" data-i18n="theme.light">Light</option>
+            <option value="dark" data-i18n="theme.dark">Dark</option>
+          </select>
+        </label>
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.language">Language</span>
+          <select id="language-choice" aria-label="Language">
+            <option value="en" lang="en">EN</option>
+            <option value="pl" lang="pl">PL</option>
+          </select>
+        </label>
+      </div>
+      <a class="btn topbar-cta" href="https://github.com/sponsors/v3nn7" data-i18n="nav.support">Support</a>
+    </div>
+  </header>
+  <main id="main">
+<div class="site-width docs-layout">
+      <aside class="docs-sidebar" aria-label="Documentation">
+        <p class="docs-crumb"><a href="../index.html">FerNT</a> · <a href="index.html" data-i18n="nav.docs">Docs</a></p>
+        <h2 class="docs-side-title" data-i18n="docs.contents">Documentation</h2><ul class="docs-side-list"><li><a href="overview.html">FerNT: detailed overview</a></li><li><a href="architecture.html">Architecture</a></li><li><a href="kernel.html">Kernel</a></li><li><a href="boot-protocol.html">Boot protocol (BootInfo v3)</a></li><li><a href="storage.html">Storage and file systems</a></li><li><a href="memory.html">Memory management</a></li><li><a href="process-memory-locks.html">Per-process mapping locks</a></li><li><a href="syscall-abi.html">System call ABI (version 14)</a></li><li><a href="user-exceptions.html">Resumable user exceptions</a></li><li><a href="graphics.html">Graphics, input and the desktop</a></li><li><a href="installer.html">FerNT Setup (installer)</a></li><li><a href="packages.html">Packages</a></li><li><a href="windows-compatibility.html">Windows compatibility</a></li><li><a href="win-parity.html">Win Parity Check</a></li><li><a href="pe-loader.html">PE32+ parser and loader</a></li><li><a href="wow64.html">32-bit (PE32) Windows programs: plan and status</a></li><li><a href="interrupts.html">Wired interrupts through the I/O APIC</a></li><li><a href="i2c-hid.html">HID over I2C</a></li><li><a href="lan-sharing.html">Local names and file sharing</a></li><li><a href="rust-std.html" aria-current="page">FerNT Std and Rust std</a></li><li><a href="cpp-interop.html">C++23 interoperability</a></li><li><a href="testing.html">Testing</a></li><li><a href="roadmap.html">Roadmap</a></li></ul><h2 class="docs-side-title" data-i18n="docs.research">Research notes</h2><ul class="docs-side-list"><li><a href="research/amd-display.html">Native AMD DCN modesetting</a></li><li><a href="research/browser-sandbox-design.html">Browser content sandbox: implementation notes</a></li><li><a href="research/gpu-drivers.html">AMD and NVIDIA GPU drivers (firmware and bring-up status)</a></li><li><a href="research/performance-profile.html">Zen performance profile (2026-10-30)</a></li><li><a href="research/windows11-apiset-and-forwarding.html">Windows 11: API set schema and export forwarding (loader inputs)</a></li><li><a href="research/zen-bringup.html">Zen Browser Windows x64 bring-up</a></li><li><a href="research/zen-ucrt-completion.html">Zen: extended UCRT imports</a></li></ul>
+      </aside>
+      <article class="doc-prose">
+        <p class="stack-step">Documentation</p>
+        <h1>FerNT Std and Rust std</h1>
+        <p class="doc-meta"><span data-i18n="docs.updated">Updated</span> 2026-12-16 · <a href="https://github.com/FerNT-OS/FerNT/blob/main/docs/rust-std.md"><span data-i18n="docs.source">Source on GitHub</span></a></p>
+        <nav class="doc-toc" aria-label="On this page" data-i18n-aria="docs.onThisPage"><h2 data-i18n="docs.onThisPage">On this page</h2><ul><li><a href="#fernt-std-today">FerNT Std today</a></li><li><a href="#build-notes">Build notes</a></li><li><a href="#path-to-a-genuine-std">Path to a genuine std</a></li></ul></nav>
+        <p>There are two different milestones:</p><ol><li><strong>FerNT Std (<code>runtime/os-std</code>)</strong>: a convenience standard library crate. <em>Partially implemented and running on FerNT.</em></li><li><strong>A genuine target-specific <code>std</code></strong> (so that unmodified <code>fn main</code> programs compile with plain <code>std</code>). <em>Planned; not started.</em></li></ol><h2 id="fernt-std-today">FerNT Std today</h2><p>Programs look like this (see <code>userspace/apps</code>):</p><pre><code class="language-rust">#![no_std]
+#![no_main]
+use os_std::prelude::*;
+os_std::entry!(main);
+
+fn main() {
+    println!(&quot;Hello from our OS!&quot;);
+    let mut values = Vec::new();
+    values.push(10);
+    values.push(20);
+    println!(&quot;Values: {:?}&quot;, values);
+}</code></pre><p><code>Vec</code>, <code>String</code>, <code>Box</code>, <code>BTreeMap</code>, <code>format!</code> are upstream <code>alloc</code>; FerNT Std supplies the platform parts:</p><div class="table-wrap"><table><thead><tr><th style="text-align:left">Module</th><th style="text-align:left">Status</th><th style="text-align:left">Where it runs</th></tr></thead><tbody><tr><td style="text-align:left"><code>print!</code>/<code>println!</code>/<code>eprint!</code>/<code>eprintln!</code>, <code>io::Write</code>, <code>stdout</code>/<code>stderr</code></td><td style="text-align:left">Implemented</td><td style="text-align:left">FerNT (tested), host back end (tested)</td></tr><tr><td style="text-align:left"><code>io::{Read, Seek, SeekFrom}</code> (<code>read_exact</code>, <code>read_to_end</code>, <code>read_to_string</code>, <code>rewind</code>)</td><td style="text-align:left">Implemented</td><td style="text-align:left">FerNT (through <code>fs</code>) + host</td></tr><tr><td style="text-align:left"><code>io::{BufRead, BufReader}</code> (<code>fill_buf</code>, <code>consume</code>, <code>read_until</code>, <code>read_line</code>)</td><td style="text-align:left">Implemented</td><td style="text-align:left">FerNT + host</td></tr><tr><td style="text-align:left"><code>fs::{File, OpenOptions, Metadata, FileType, Permissions, DirEntry, ReadDir}</code>, <code>read</code>, <code>read_to_string</code>, <code>write</code>, <code>copy</code>, <code>read_dir</code>, <code>metadata</code>, <code>symlink_metadata</code>, <code>exists</code>, <code>create_dir(_all)</code>, <code>remove_file</code>, <code>remove_dir(_all)</code>, <code>rename</code>, <code>symlink</code>, <code>read_link</code>, <code>set_permissions</code>; <code>OpenOptions::mode</code>, <code>case_insensitive</code></td><td style="text-align:left">Implemented on NTFS <code>/</code>, FAT32 <code>/boot</code>, tmpfs <code>/tmp</code> <code>/run</code>, devfs <code>/dev</code></td><td style="text-align:left">FerNT (19 checks in <code>init</code>; files verified on the host with mtools, <code>fatcheck</code> and <code>ntfscheck</code>) + host (mapped below a temp directory; no symlinks or owners there)</td></tr><tr><td style="text-align:left"><code>env::{current_dir, set_current_dir}</code> (relative paths everywhere)</td><td style="text-align:left">Implemented; children inherit the directory</td><td style="text-align:left">FerNT + host</td></tr><tr><td style="text-align:left"><code>time::SystemTime</code>, <code>UNIX_EPOCH</code>, <code>Metadata::{modified, accessed, changed}</code></td><td style="text-align:left">Implemented (RTC wall clock)</td><td style="text-align:left">FerNT + host</td></tr><tr><td style="text-align:left"><code>os::{getuid, setuid, statfs, mount, unmount}</code></td><td style="text-align:left">Implemented (root-only where it matters)</td><td style="text-align:left">FerNT</td></tr><tr><td style="text-align:left"><code>path::{Path, PathBuf}</code> (UTF-8 only: <code>join</code>, <code>parent</code>, <code>file_name</code>, <code>extension</code>, <code>components</code>, <code>exists</code>)</td><td style="text-align:left">Implemented</td><td style="text-align:left">host tests + FerNT</td></tr><tr><td style="text-align:left">global allocator</td><td style="text-align:left">Implemented (heap on <code>map</code>)</td><td style="text-align:left">FerNT (tested with 2 MiB + 10 000 allocations)</td></tr><tr><td style="text-align:left"><code>error::{Error, ErrorKind}</code>, errno mapping</td><td style="text-align:left">Implemented</td><td style="text-align:left">host tests</td></tr><tr><td style="text-align:left"><code>process::{exit, abort, id}</code></td><td style="text-align:left">Implemented</td><td style="text-align:left">FerNT (tested)</td></tr><tr><td style="text-align:left"><code>process::{Command, Child, ExitStatus, wait_any}</code>; <code>Command::{env, envs, env_remove, env_clear, arg0, get_envs, exec}</code></td><td style="text-align:left">Implemented: programs are ELF files found in <code>/bin</code>, <code>/usr/bin</code> or by path; <code>exec</code> replaces the running program</td><td style="text-align:left">FerNT (spawn, wait, exit codes, exceptions, nested, orphans, 13 loader checks incl. <code>exec</code> chains and refusals); host returns <code>Unsupported</code></td></tr><tr><td style="text-align:left"><code>thread::{sleep, yield_now}</code></td><td style="text-align:left">Implemented</td><td style="text-align:left">FerNT + host</td></tr><tr><td style="text-align:left"><code>thread::{spawn, Builder, JoinHandle, current, Thread, ThreadId}</code></td><td style="text-align:left">Implemented; a panicking thread ends the process (panic = abort)</td><td style="text-align:left">FerNT (join values, ids/names, detached reaping, faults and panics in threads) + host</td></tr><tr><td style="text-align:left"><code>thread_local!</code>, <code>thread::LocalKey</code></td><td style="text-align:left">Implemented on the FS base (own TLS, not ELF TLS) with per-thread destructors</td><td style="text-align:left">FerNT + host</td></tr><tr><td style="text-align:left"><code>sync::{Mutex, Condvar, RwLock, Once, OnceLock}</code> (futex based), <code>mpsc</code>, <code>Arc</code>, <code>Weak</code>, <code>atomic</code></td><td style="text-align:left">Implemented; never poisoned; the mutex is not fair; a queued writer keeps new readers out</td><td style="text-align:left">FerNT (contention under preemption, producer/consumer, timeouts, readers/writers, once across threads, mpsc senders/bounded/timeout) + host (8 parallel threads)</td></tr><tr><td style="text-align:left"><code>time::{Instant, Duration}</code></td><td style="text-align:left">Implemented (1 ms resolution)</td><td style="text-align:left">FerNT + host</td></tr><tr><td style="text-align:left"><code>env::args</code></td><td style="text-align:left">Implemented</td><td style="text-align:left">FerNT (tested with <code>init.args</code>) + host</td></tr><tr><td style="text-align:left"><code>env::{var, vars, set_var, remove_var}</code></td><td style="text-align:left">Implemented: the <code>envp</code> block from the start-up stack, kept in a locked process-wide copy that children inherit</td><td style="text-align:left">FerNT (inheritance, <code>env_clear</code>, exact <code>envp</code> in children) + host</td></tr><tr><td style="text-align:left"><code>env::current_exe</code></td><td style="text-align:left">Implemented (<code>AT_EXECFN</code>: canonical path the kernel loaded)</td><td style="text-align:left">FerNT + host</td></tr><tr><td style="text-align:left"><code>os::{sysinfo, kernel_version, heap_stats, aux_value, raw}</code></td><td style="text-align:left">Implemented</td><td style="text-align:left">FerNT</td></tr><tr><td style="text-align:left"><code>rt</code>: <code>_start</code> (argv, envp and auxv located with <code>fernt_abi::startup</code>), <code>entry!</code>, <code>Termination</code>, panic → status 101</td><td style="text-align:left">Implemented</td><td style="text-align:left">FerNT (tested)</td></tr><tr><td style="text-align:left"><code>fs::canonicalize</code></td><td style="text-align:left">Implemented: symbolic links, <code>.</code> and <code>..</code>, at most 40 links</td><td style="text-align:left">FerNT + host (lexical cases; the host has no symbolic links)</td></tr><tr><td style="text-align:left"><code>net</code>: <code>TcpStream</code>, <code>TcpListener</code>, <code>UdpSocket</code>, <code>PingSocket</code>, <code>lookup_host</code>, interfaces</td><td style="text-align:left">Implemented on the native TCP/IP stack</td><td style="text-align:left">FerNT (<code>net_checks</code> in <code>init</code>); no host tests</td></tr><tr><td style="text-align:left"><code>fs::hard_link</code></td><td style="text-align:left">Planned: needs a link system call</td><td style="text-align:left">—</td></tr></tbody></table></div><p>On the host back end, futexes are emulated (per-address wake generations on a global <code>std</code> condition variable) and threads are real host threads, so the FerNT Std <code>Mutex</code>, <code>Condvar</code>, <code>thread</code> and TLS code is unit-tested under true parallelism; the kernel side is tested by <code>init</code> on FerNT.</p><p>Back ends are selected at compile time: <code>sys/fernt.rs</code> on <code>x86_64-unknown-none</code>, <code>sys/host.rs</code> elsewhere. The host back end exists only for unit tests and is built on the host's std; host test results are not evidence about FerNT.</p><h2 id="build-notes">Build notes</h2><p>User programs are built for <code>x86_64-unknown-none</code> with <code>-C relocation-model=static -C code-model=small</code> (set by <code>scripts/build.ps1</code>) and linked with <code>userspace/user.ld</code>. That target is soft-float. The kernel does enable SSE and save x87/SSE state per thread (verified by <code>init</code> with inline-assembly XMM patterns), so a hard-float user target is now possible; switching requires a custom target spec (see below).</p><h2 id="path-to-a-genuine-std">Path to a genuine <code>std</code></h2><p>Requirements identified so far (not yet attempted):</p><ul><li>a custom target (<code>x86_64-unknown-fernt</code>) with <code>target_os = &quot;fernt&quot;</code>, which needs nightly <code>-Zbuild-std</code> until the target is upstream;</li><li>a <code>std::sys::pal::fernt</code> implementation (stdio, alloc, args, exit, time, thread-local storage, thread spawn, synchronisation, fs, net);</li><li>TLS: the kernel must set up FS base per thread;</li><li>unwinding: start with <code>panic=abort</code>; unwinding needs <code>.eh_frame</code> handling;</li><li>kernel prerequisites: threads per process, futexes, FS-base TLS, preemption, FPU state, file handles, a current directory, file permissions, <code>execve</code> and an environment block exist; sockets are still missing.</li></ul><p>No claim of <code>std</code> compatibility will be made before real <code>std</code> programs compile and run on FerNT.</p>
+      </article>
+    </div>
+  </main>
+<footer class="site-footer">
+    <div class="site-width footer-grid">
+      <div class="footer-about">
+        <a class="footer-brand" href="../index.html"><img src="../assets/mark.png" alt="" width="22" height="22"><span>FerNT</span></a>
+        <p data-i18n="footer.tagline">An independent operating system.<br>Made for the curious.</p>
+      </div>
+      <div>
+        <h2 data-i18n="footer.explore">Explore</h2>
+        <a href="../index.html">FerNT</a>
+        <a href="../index.html#download" data-i18n="footer.releases">Downloads</a>
+        <a href="../docs/roadmap.html" data-i18n="footer.roadmap">Roadmap</a>
+        <a href="index.html" data-i18n="footer.docs">Documentation</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.project">Project</h2>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/CONTRIBUTING.md" data-i18n="footer.contribute">Contribute</a>
+        <a href="https://github.com/FerNT-OS/FerNT/issues" data-i18n="footer.issues">Issues</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE" data-i18n="footer.license">MPL-2.0 license</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/TRADEMARK.md" data-i18n="footer.trademark">Trademark &amp; assets</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.support">Support</h2>
+        <a href="https://github.com/sponsors/v3nn7">GitHub Sponsors</a>
+        <a href="https://ko-fi.com/v3nn7">Ko-fi</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/STATUS.md" data-i18n="footer.status">Project status</a>
+      </div>
+    </div>
+    <div class="site-width footer-bottom">
+      <span data-i18n="footer.copyright">© FerNT contributors · Assets All Rights Reserved</span>
+      <nav class="footer-legal" aria-label="Legal">
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE">MPL-2.0</a>
+        <a href="../index.html" data-i18n="footer.top">Back to top</a>
+      </nav>
+    </div>
+    <div class="site-width footer-note">
+      <p data-i18n="footer.microsoft">Windows is a trademark of the Microsoft group of companies. FerNT is independent and is not affiliated with or endorsed by Microsoft.</p>
+    </div>
+  </footer>
+</body>
+</html>

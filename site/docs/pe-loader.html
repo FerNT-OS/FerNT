@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#07111f">
+  <meta name="description" content="PE32+ parser and loader — FerNT documentation">
+  <title>PE32+ parser and loader · FerNT documentation</title>
+  <link rel="icon" type="image/png" href="../assets/mark.png">
+  <script>
+    (() => {
+      const choice = localStorage.getItem('fernt.theme') || 'system';
+      document.documentElement.dataset.theme = choice === 'dark' || (choice === 'system' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+      document.documentElement.dataset.bsTheme = document.documentElement.dataset.theme;
+      const storedLang = localStorage.getItem('fernt.lang');
+      const lang = storedLang || ((navigator.language || '').toLowerCase().startsWith('pl') ? 'pl' : 'en');
+      document.documentElement.lang = lang;
+    })();
+  </script>
+  <link rel="stylesheet" href="../style.css?v=fernt-7">
+  <script src="../script.js?v=fernt-7" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="a11y.skip">Skip to content</a>
+<header class="topbar-wrap">
+    <div class="topbar">
+      <a class="topbar-brand" href="../index.html" aria-label="FerNT home">
+        <img src="../assets/mark.png" alt="" width="26" height="26">
+        <span>FerNT</span>
+      </a>
+      <button class="nav-toggle" id="nav-toggle" type="button" aria-controls="site-nav" aria-expanded="false" data-i18n="nav.menu">Menu</button>
+      <nav id="site-nav" class="site-nav" aria-label="Main navigation" data-i18n-aria="a11y.nav">
+        <div class="nav-primary">
+          <a href="../index.html#about" data-i18n="nav.system">System</a>
+          <a href="../index.html#winparity" data-i18n="nav.parity">Win Parity</a>
+          <a href="../index.html#showcase" data-i18n="nav.showcase">Showcase</a>
+          <a href="../index.html#download" data-i18n="nav.download">Download</a>
+          <a href="../index.html#get-started" data-i18n="nav.start">Get started</a>
+        </div>
+        <div class="nav-secondary">
+          <a href="../docs/roadmap.html" data-i18n="nav.roadmap">Roadmap</a>
+          <a href="index.html" aria-current="page" data-i18n="nav.docs">Docs</a>
+        </div>
+      </nav>
+      <div class="topbar-controls">
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.theme">Theme</span>
+          <select id="theme-choice" aria-label="Theme">
+            <option value="system" data-i18n="theme.system">System</option>
+            <option value="light" data-i18n="theme.light">Light</option>
+            <option value="dark" data-i18n="theme.dark">Dark</option>
+          </select>
+        </label>
+        <label class="picker">
+          <span class="visually-hidden" data-i18n="controls.language">Language</span>
+          <select id="language-choice" aria-label="Language">
+            <option value="en" lang="en">EN</option>
+            <option value="pl" lang="pl">PL</option>
+          </select>
+        </label>
+      </div>
+      <a class="btn topbar-cta" href="https://github.com/sponsors/v3nn7" data-i18n="nav.support">Support</a>
+    </div>
+  </header>
+  <main id="main">
+<div class="site-width docs-layout">
+      <aside class="docs-sidebar" aria-label="Documentation">
+        <p class="docs-crumb"><a href="../index.html">FerNT</a> · <a href="index.html" data-i18n="nav.docs">Docs</a></p>
+        <h2 class="docs-side-title" data-i18n="docs.contents">Documentation</h2><ul class="docs-side-list"><li><a href="overview.html">FerNT: detailed overview</a></li><li><a href="architecture.html">Architecture</a></li><li><a href="kernel.html">Kernel</a></li><li><a href="boot-protocol.html">Boot protocol (BootInfo v3)</a></li><li><a href="storage.html">Storage and file systems</a></li><li><a href="memory.html">Memory management</a></li><li><a href="process-memory-locks.html">Per-process mapping locks</a></li><li><a href="syscall-abi.html">System call ABI (version 14)</a></li><li><a href="user-exceptions.html">Resumable user exceptions</a></li><li><a href="graphics.html">Graphics, input and the desktop</a></li><li><a href="installer.html">FerNT Setup (installer)</a></li><li><a href="packages.html">Packages</a></li><li><a href="windows-compatibility.html">Windows compatibility</a></li><li><a href="win-parity.html">Win Parity Check</a></li><li><a href="pe-loader.html" aria-current="page">PE32+ parser and loader</a></li><li><a href="wow64.html">32-bit (PE32) Windows programs: plan and status</a></li><li><a href="interrupts.html">Wired interrupts through the I/O APIC</a></li><li><a href="i2c-hid.html">HID over I2C</a></li><li><a href="lan-sharing.html">Local names and file sharing</a></li><li><a href="rust-std.html">FerNT Std and Rust std</a></li><li><a href="cpp-interop.html">C++23 interoperability</a></li><li><a href="testing.html">Testing</a></li><li><a href="roadmap.html">Roadmap</a></li></ul><h2 class="docs-side-title" data-i18n="docs.research">Research notes</h2><ul class="docs-side-list"><li><a href="research/amd-display.html">Native AMD DCN modesetting</a></li><li><a href="research/browser-sandbox-design.html">Browser content sandbox: implementation notes</a></li><li><a href="research/gpu-drivers.html">AMD and NVIDIA GPU drivers (firmware and bring-up status)</a></li><li><a href="research/performance-profile.html">Zen performance profile (2026-10-30)</a></li><li><a href="research/windows11-apiset-and-forwarding.html">Windows 11: API set schema and export forwarding (loader inputs)</a></li><li><a href="research/zen-bringup.html">Zen Browser Windows x64 bring-up</a></li><li><a href="research/zen-ucrt-completion.html">Zen: extended UCRT imports</a></li></ul>
+      </aside>
+      <article class="doc-prose">
+        <p class="stack-step">Documentation</p>
+        <h1>PE32+ parser and loader</h1>
+        <p class="doc-meta"><span data-i18n="docs.updated">Updated</span> 2026-12-15 · <a href="https://github.com/FerNT-OS/FerNT/blob/main/docs/pe-loader.md"><span data-i18n="docs.source">Source on GitHub</span></a></p>
+        <nav class="doc-toc" aria-label="On this page" data-i18n-aria="docs.onThisPage"><h2 data-i18n="docs.onThisPage">On this page</h2><ul><li><a href="#parser-compatibilitype-parser-crate-fernt-pe-implemented">Parser (compatibility/pe-parser, crate fernt-pe) — implemented</a></li><li><a href="#loader-implemented-initial-subset">Loader — implemented initial subset</a></li></ul></nav>
+        <h2 id="parser-compatibilitype-parser-crate-fernt-pe-implemented">Parser (<code>compatibility/pe-parser</code>, crate <code>fernt-pe</code>) — implemented</h2><p>A bounds-checked, zero-copy parser for PE32+ (Windows x64) images, written from the published PE/COFF specification. <code>no_std</code> without <code>alloc</code>, so the kernel can use it for the future loader. It only reads bytes; nothing is ever executed.</p><div class="table-wrap"><table><thead><tr><th style="text-align:left">Area</th><th style="text-align:left">What is parsed / validated</th></tr></thead><tbody><tr><td style="text-align:left">DOS header</td><td style="text-align:left"><code>MZ</code>, <code>e_lfanew</code> in range (overflow-safe)</td></tr><tr><td style="text-align:left">PE / COFF headers</td><td style="text-align:left"><code>PE\0\0</code>, machine, section count (1..=96), characteristics</td></tr><tr><td style="text-align:left">Optional header</td><td style="text-align:left">PE32+ magic only (PE32 is rejected), declared size vs. 16 data directories, file/section alignment rules, <code>SizeOfImage</code> multiple of the section alignment, <code>SizeOfHeaders</code> covers the section table and fits file and image, entry point inside the image</td></tr><tr><td style="text-align:left">Data directories</td><td style="text-align:left">every present directory inside the image; the certificate table (index 4) inside the <em>file</em></td></tr><tr><td style="text-align:left">Section table</td><td style="text-align:left">names, flags; virtual addresses section-aligned, ascending, not overlapping the headers or each other, inside <code>SizeOfImage</code>; raw data inside the file; overflow-checked</td></tr><tr><td style="text-align:left">RVA translation</td><td style="text-align:left"><code>rva_to_offset</code> (file-backed bytes only), <code>slice_at_rva</code> (one section), <code>read_mapped</code> (loader view: zero-filled section tails read as 0), <code>va_to_rva</code>, bounded NUL-terminated names (≤ 512 bytes, UTF-8)</td></tr><tr><td style="text-align:left">Imports</td><td style="text-align:left">descriptors until the null entry (≤ 4096), DLL names, ILT/IAT (falls back to the IAT without an ILT), by-name (hint + name) and by-ordinal thunks, reserved-bit checks, ≤ 65536 thunks</td></tr><tr><td style="text-align:left">Delay imports</td><td style="text-align:left">Bounded RVA-form descriptors, DLL names, name/ordinal thunks and module/bound/unload table RVAs; legacy VA-form descriptors are rejected</td></tr><tr><td style="text-align:left">Resources</td><td style="text-align:left">Numeric type/name/language tree with bounded offsets and file-backed payloads; checked VS_VERSIONINFO binary and UTF-16 value queries</td></tr><tr><td style="text-align:left">Exports</td><td style="text-align:left">directory, address/name/ordinal tables file-backed, ordinals within 16 bits, forwarders (<code>DLL.Name</code>, <code>DLL.#ordinal</code>) detected by RVA-inside-directory, binary search by name, lookup by ordinal, sorted-name check, linear <code>functions()</code>/<code>names()</code> iterators</td></tr><tr><td style="text-align:left">Base relocations</td><td style="text-align:left">block headers (size ≥ 8, even, inside the directory, page aligned inside the image), entry types (ABSOLUTE, DIR64, HIGHLOW, others reported for loader policy), target inside the image</td></tr><tr><td style="text-align:left">TLS</td><td style="text-align:left"><code>IMAGE_TLS_DIRECTORY64</code> VAs converted to RVAs inside the image, callback array (≤ 1024, null-terminated), template data</td></tr><tr><td style="text-align:left">Exception data</td><td style="text-align:left"><code>RUNTIME_FUNCTION</code> table size, begin &lt; end, sorted and non-overlapping, inside the image; binary-search <code>lookup</code>; <code>UNWIND_INFO</code> header (version 1/2, flags, prolog, codes file-backed)</td></tr></tbody></table></div><p>Not parsed yet: debug directory contents, load config, bound imports, CLR header, COFF symbol table, long section names. Resource string names are not exposed by the numeric lookup API. Delay-import parsing supports auditing; the runtime does not implement delay-load resolution yet.</p><h3 id="tests">Tests</h3><ul><li><code>tests/fixtures.rs</code>: <code>hello.exe</code> (imports from kernel32) and <code>sample.dll</code> (named, NONAME and forwarded exports, TLS callback, DIR64 relocations, unwind data), compiled locally from <code>tests/fixtures/src</code> by <code>scripts/gen-pe-fixtures.ps1</code> (clang + lld, no C runtime). Expected values come from GNU objdump, not from the parser.</li><li><code>tests/malformed.rs</code>: an in-memory PE32+ builder; each test corrupts one field and checks the exact error (headers, alignment, sections, directories, imports, exports, relocations, TLS, exception data, mapped-memory reads).</li><li><code>tests/robustness.rs</code>: every truncation, every header byte mutated to six values, 9000 random multi-byte mutants, and every 4-byte field of the table sections set to boundary values — all accessors are exercised and must not panic (debug build, overflow checks on).</li></ul><h3 id="corpus-sweep">Corpus sweep</h3><p><code>cargo run -p fernt-pe --example pe-sweep -- &lt;dir&gt;</code> parses every <code>.dll/.exe/.sys</code> file in a directory and walks all tables, counting rejections, table errors and panics. It reads files only; nothing is copied into the repository. See <a href="testing.html">testing.md</a> for the last recorded run. <code>pe-dump</code> prints the parse of one file.</p><p><code>cargo run -p fernt-pe-loader --example dependency-audit -- &lt;vendor-dir&gt; &lt;qemu-serial-log&gt; &lt;output.json&gt;</code> compares static and delay imports with the actual <code>winrun --exports</code> manifest emitted in QEMU. It follows vendor exports/forwarders and distinguishes missing DLLs, contracts and symbols. Symbol presence is not a behavioural compatibility test; dynamically requested dependencies are additional. See <a href="research/zen-bringup.html">Zen bring-up</a>.</p><h2 id="loader-implemented-initial-subset">Loader — implemented initial subset</h2><p><code>compatibility/pe-loader</code> provides API set schema v6 parsing, validated image layout and section protection, DIR64 relocations and linking against built-in modules or PE DLLs. Imports by name and ordinal, export forwarding, dependency cycles and failure cleanup are covered by host tests. Hosts may share laid-out images: <code>Host::shared_base</code> suggests where another process placed a module, <code>Host::prepare</code> can fill the reservation with that relocated image (layout and relocation are skipped, imports are still bound per process) and <code>Host::publish</code> offers a freshly relocated image before its imports are bound. <code>winrun</code> implements them with the kernel's shared image sections (<a href="memory.html#shared-executable-images-kernelsrcimagers">memory.md</a>).</p><p><code>compatibility/win32</code> provides the FerNT mapping backend and <code>/bin/winrun</code>: DLL search, initializers, TLS callbacks/templates, PEB/TEB, GS-base and the Windows x64 calling convention. Both console and GUI subsystem programs run in the calling ring-3 process. The executable is loaded from the VFS; unresolved imports fail before entering Windows code. See <a href="windows-compatibility.html">windows-compatibility.md</a> for the tested API surface and limitations. No Microsoft binaries are distributed.</p>
+      </article>
+    </div>
+  </main>
+<footer class="site-footer">
+    <div class="site-width footer-grid">
+      <div class="footer-about">
+        <a class="footer-brand" href="../index.html"><img src="../assets/mark.png" alt="" width="22" height="22"><span>FerNT</span></a>
+        <p data-i18n="footer.tagline">An independent operating system.<br>Made for the curious.</p>
+      </div>
+      <div>
+        <h2 data-i18n="footer.explore">Explore</h2>
+        <a href="../index.html">FerNT</a>
+        <a href="../index.html#download" data-i18n="footer.releases">Downloads</a>
+        <a href="../docs/roadmap.html" data-i18n="footer.roadmap">Roadmap</a>
+        <a href="index.html" data-i18n="footer.docs">Documentation</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.project">Project</h2>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/CONTRIBUTING.md" data-i18n="footer.contribute">Contribute</a>
+        <a href="https://github.com/FerNT-OS/FerNT/issues" data-i18n="footer.issues">Issues</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE" data-i18n="footer.license">MPL-2.0 license</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/TRADEMARK.md" data-i18n="footer.trademark">Trademark &amp; assets</a>
+      </div>
+      <div>
+        <h2 data-i18n="footer.support">Support</h2>
+        <a href="https://github.com/sponsors/v3nn7">GitHub Sponsors</a>
+        <a href="https://ko-fi.com/v3nn7">Ko-fi</a>
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/STATUS.md" data-i18n="footer.status">Project status</a>
+      </div>
+    </div>
+    <div class="site-width footer-bottom">
+      <span data-i18n="footer.copyright">© FerNT contributors · Assets All Rights Reserved</span>
+      <nav class="footer-legal" aria-label="Legal">
+        <a href="https://github.com/FerNT-OS/FerNT/blob/main/LICENSE">MPL-2.0</a>
+        <a href="../index.html" data-i18n="footer.top">Back to top</a>
+      </nav>
+    </div>
+    <div class="site-width footer-note">
+      <p data-i18n="footer.microsoft">Windows is a trademark of the Microsoft group of companies. FerNT is independent and is not affiliated with or endorsed by Microsoft.</p>
+    </div>
+  </footer>
+</body>
+</html>
