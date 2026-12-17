@@ -508,6 +508,333 @@ extern "win64" fn CredFree(p: u64) {
     crate::kernel32::heap_free(p);
 }
 
+// ---- credential protection and lookup ----------------------------------------------------------
+
+const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+const ERROR_INVALID_DATA: u32 = 13;
+const ERROR_NOT_CAPABLE: u32 = 775;
+const CRED_PROTECTION_USER: u32 = 1;
+const CRED_PROTECTION_UNPROTECTED: u32 = 0;
+const CRED_TYPE_GENERIC: u32 = 1;
+const PROTECT_PREFIX: &str = "FERNTPROT1:";
+const PROTECT_ENTROPY: &[u8] = b"fernt-credprotect-v1";
+
+fn b64_encode(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for k in 0..4 {
+            if k <= c.len() {
+                out.push(T[(n >> (18 - 6 * k) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+fn b64_value(c: u8) -> Option<u32> {
+    Some(match c {
+        b'A'..=b'Z' => c - b'A' as u8,
+        b'a'..=b'z' => c - b'a' as u8 + 26,
+        b'0'..=b'9' => c - b'0' as u8 + 52,
+        b'+' => 62,
+        b'/' => 63,
+        _ => return None,
+    } as u32)
+}
+
+fn b64_decode(s: &str) -> Option<Vec<u8>> {
+    let bytes = s.as_bytes();
+    if bytes.len() % 4 != 0 {
+        return None;
+    }
+    let mut out = Vec::new();
+    for c in bytes.chunks(4) {
+        let a = b64_value(c[0])?;
+        let b = b64_value(c[1])?;
+        out.push((a << 2 | b >> 4) as u8);
+        if c[2] != b'=' {
+            let cv = b64_value(c[2])?;
+            out.push((b << 4 | cv >> 2) as u8);
+            if c[3] != b'=' {
+                out.push((cv << 6 | b64_value(c[3])?) as u8);
+            }
+        } else if c[3] != b'=' {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+fn protect_text(plain: &mut Vec<u8>) -> Result<String, u32> {
+    while plain.last() == Some(&0) {
+        plain.pop();
+    }
+    let blob = crate::crypt32::protect_bytes(plain, &[], PROTECT_ENTROPY, false)?;
+    Ok(format!("{PROTECT_PREFIX}{}", b64_encode(&blob)))
+}
+
+fn unprotect_text(text: &str, wide: bool) -> Result<Vec<u8>, u32> {
+    let Some(rest) = text.strip_prefix(PROTECT_PREFIX) else { return Err(ERROR_INVALID_DATA) };
+    let Some(blob) = b64_decode(rest) else { return Err(ERROR_INVALID_DATA) };
+    let (plain, _) = crate::crypt32::unprotect_bytes(&blob, PROTECT_ENTROPY).map_err(|_| ERROR_NOT_CAPABLE)?;
+    if wide && plain.len() % 2 != 0 {
+        return Err(ERROR_INVALID_DATA);
+    }
+    Ok(plain)
+}
+
+/// CredProtectW: encrypts `cchCredentials` Unicode characters with the
+/// user's DPAPI key into a NUL-terminated base64-protected string.
+extern "win64" fn CredProtectW(
+    _as_self: i32,
+    creds: *const u16,
+    cch: u32,
+    out: *mut u16,
+    max_chars: *mut u32,
+    protection: *mut u32,
+) -> i32 {
+    if creds.is_null() || max_chars.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: caller's cch Unicode characters.
+    let units = if cch == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(creds, cch as usize) } };
+    let mut plain: Vec<u8> = units.iter().flat_map(|u| u.to_le_bytes()).collect();
+    let text = match protect_text(&mut plain) {
+        Ok(t) => t,
+        Err(e) => {
+            crate::bcrypt::zeroize(&mut plain);
+            return fail(e, 0);
+        }
+    };
+    crate::bcrypt::zeroize(&mut plain);
+    let out_units: Vec<u16> = text.encode_utf16().chain(core::iter::once(0)).collect();
+    let needed = out_units.len() as u32;
+    if !protection.is_null() {
+        // SAFETY: caller's CRED_PROTECTION_TYPE pointer.
+        unsafe { *protection = CRED_PROTECTION_USER };
+    }
+    // SAFETY: caller's size pointer and optional output buffer.
+    unsafe {
+        if out.is_null() || *max_chars < needed {
+            *max_chars = needed;
+            return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+        }
+        core::ptr::copy_nonoverlapping(out_units.as_ptr(), out, out_units.len());
+        *max_chars = needed;
+    }
+    1
+}
+
+extern "win64" fn CredProtectA(
+    _as_self: i32,
+    creds: *const u8,
+    cch: u32,
+    out: *mut u8,
+    max_chars: *mut u32,
+    protection: *mut u32,
+) -> i32 {
+    if creds.is_null() || max_chars.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: caller's cch bytes.
+    let mut plain =
+        if cch == 0 { Vec::new() } else { unsafe { core::slice::from_raw_parts(creds, cch as usize).to_vec() } };
+    let text = match protect_text(&mut plain) {
+        Ok(t) => t,
+        Err(e) => {
+            crate::bcrypt::zeroize(&mut plain);
+            return fail(e, 0);
+        }
+    };
+    crate::bcrypt::zeroize(&mut plain);
+    let bytes = text.as_bytes();
+    let needed = bytes.len() as u32 + 1;
+    if !protection.is_null() {
+        // SAFETY: caller's CRED_PROTECTION_TYPE pointer.
+        unsafe { *protection = CRED_PROTECTION_USER };
+    }
+    // SAFETY: caller's size pointer and optional output buffer.
+    unsafe {
+        if out.is_null() || *max_chars < needed {
+            *max_chars = needed;
+            return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+        }
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len());
+        *out.add(bytes.len()) = 0;
+        *max_chars = needed;
+    }
+    1
+}
+
+extern "win64" fn CredUnprotectW(
+    _as_self: i32,
+    creds: *const u16,
+    cch: u32,
+    out: *mut u16,
+    max_chars: *mut u32,
+) -> i32 {
+    if creds.is_null() || max_chars.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: caller's cch Unicode characters.
+    let units = if cch == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(creds, cch as usize) } };
+    let units: Vec<u16> = units.iter().copied().take_while(|&u| u != 0).collect();
+    let text = String::from_utf16_lossy(&units);
+    let plain = match unprotect_text(&text, true) {
+        Ok(p) => p,
+        Err(e) => return fail(e, 0),
+    };
+    let out_units: Vec<u16> = plain.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+    let needed = out_units.len() as u32 + 1;
+    // SAFETY: caller's size pointer and optional output buffer.
+    unsafe {
+        if out.is_null() || *max_chars < needed {
+            *max_chars = needed;
+            return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+        }
+        core::ptr::copy_nonoverlapping(out_units.as_ptr(), out, out_units.len());
+        *out.add(out_units.len()) = 0;
+        *max_chars = needed;
+    }
+    1
+}
+
+extern "win64" fn CredUnprotectA(_as_self: i32, creds: *const u8, cch: u32, out: *mut u8, max_chars: *mut u32) -> i32 {
+    if creds.is_null() || max_chars.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: caller's cch bytes.
+    let bytes = if cch == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(creds, cch as usize) } };
+    let bytes: Vec<u8> = bytes.iter().copied().take_while(|&b| b != 0).collect();
+    let text = String::from_utf8_lossy(&bytes);
+    let plain = match unprotect_text(&text, false) {
+        Ok(p) => p,
+        Err(e) => return fail(e, 0),
+    };
+    let needed = plain.len() as u32 + 1;
+    // SAFETY: caller's size pointer and optional output buffer.
+    unsafe {
+        if out.is_null() || *max_chars < needed {
+            *max_chars = needed;
+            return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+        }
+        core::ptr::copy_nonoverlapping(plain.as_ptr(), out, plain.len());
+        *out.add(plain.len()) = 0;
+        *max_chars = needed;
+    }
+    1
+}
+
+extern "win64" fn CredIsProtectedW(creds: *const u16, protection: *mut u32) -> i32 {
+    if creds.is_null() || protection.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: NUL-terminated string.
+    let text = unsafe { path::wide_to_string(creds) }.unwrap_or_default();
+    let ty = if text.starts_with(PROTECT_PREFIX) { CRED_PROTECTION_USER } else { CRED_PROTECTION_UNPROTECTED };
+    // SAFETY: caller's out pointer.
+    unsafe { *protection = ty };
+    1
+}
+
+extern "win64" fn CredIsProtectedA(creds: *const u8, protection: *mut u32) -> i32 {
+    if creds.is_null() || protection.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: NUL-terminated string.
+    let text = unsafe { path::ansi_to_string(creds) }.unwrap_or_default();
+    let ty = if text.starts_with(PROTECT_PREFIX) { CRED_PROTECTION_USER } else { CRED_PROTECTION_UNPROTECTED };
+    // SAFETY: caller's out pointer.
+    unsafe { *protection = ty };
+    1
+}
+
+/// Matches a credential target pattern against a target resource name.
+fn target_score(pattern: &str, target: &str) -> Option<usize> {
+    let p: Vec<char> = pattern.chars().map(|c| c.to_ascii_lowercase()).collect();
+    let t: Vec<char> = target.chars().map(|c| c.to_ascii_lowercase()).collect();
+    let mut dp = alloc::vec![false; t.len() + 1];
+    dp[0] = true;
+    for &pc in &p {
+        if pc == '*' {
+            for j in 1..=t.len() {
+                dp[j] = dp[j] || dp[j - 1];
+            }
+        } else if pc == '?' {
+            for j in (1..=t.len()).rev() {
+                dp[j] = dp[j - 1];
+            }
+            dp[0] = false;
+        } else {
+            for j in (1..=t.len()).rev() {
+                dp[j] = dp[j - 1] && t[j - 1] == pc;
+            }
+            dp[0] = false;
+        }
+    }
+    if !dp[t.len()] {
+        return None;
+    }
+    let literals = p.iter().filter(|&&c| c != '*' && c != '?').count();
+    let exact = !p.iter().any(|&c| c == '*' || c == '?');
+    Some(literals + if exact { 1_000_000 } else { 0 })
+}
+
+fn find_best(target: &str, kind: u32, wide: bool, out: *mut u64) -> i32 {
+    if out.is_null() || kind != CRED_TYPE_GENERIC {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let creds = enumerate_creds(None);
+    let mut best: Option<(usize, usize)> = None;
+    for (i, c) in creds.iter().enumerate() {
+        if c.kind != kind {
+            continue;
+        }
+        let score = target_score(&c.target, target)
+            .or_else(|| (c.alias != c.target).then(|| target_score(&c.alias, target)).flatten());
+        if let Some(score) = score {
+            if best.is_none_or(|(_, s)| score > s) {
+                best = Some((i, score));
+            }
+        }
+    }
+    let Some((index, _)) = best else { return fail(ERROR_NOT_FOUND, 0) };
+    match build_cred(&creds[index], wide) {
+        Some(p) => {
+            // SAFETY: caller's out pointer.
+            unsafe { *out = p };
+            1
+        }
+        None => fail(ERROR_NOT_ENOUGH_MEMORY, 0),
+    }
+}
+
+extern "win64" fn CredFindBestCredentialW(target: *const u16, kind: u32, flags: u32, out: *mut u64) -> i32 {
+    if flags != 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: NUL-terminated target name.
+    let Some(target) = (unsafe { path::wide_to_string(target) }) else {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    };
+    find_best(&target, kind, true, out)
+}
+
+extern "win64" fn CredFindBestCredentialA(target: *const u8, kind: u32, flags: u32, out: *mut u64) -> i32 {
+    if flags != 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: NUL-terminated target name.
+    let Some(target) = (unsafe { path::ansi_to_string(target) }) else {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    };
+    find_best(&target, kind, false, out)
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         CredWriteA,
@@ -518,6 +845,14 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         CredDeleteW,
         CredEnumerateA,
         CredEnumerateW,
+        CredFindBestCredentialA,
+        CredFindBestCredentialW,
+        CredProtectA,
+        CredProtectW,
+        CredUnprotectA,
+        CredUnprotectW,
+        CredIsProtectedA,
+        CredIsProtectedW,
         CredFree
     ]
 }

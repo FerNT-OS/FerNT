@@ -1630,6 +1630,12 @@ enum Prop {
 /// (0, context address) for one in no store.
 static PROPS: Mutex<BTreeMap<(u64, u64), BTreeMap<u32, Prop>>> = Mutex::new(BTreeMap::new());
 
+/// The property IDs explicitly set on a certificate context.
+pub(super) fn prop_ids(ctx: u64) -> Option<Vec<u32>> {
+    let k = prop_key(ctx)?;
+    Some(PROPS.lock().unwrap().get(&k).map(|m| m.keys().copied().collect()).unwrap_or_default())
+}
+
 fn prop_key(ctx: u64) -> Option<(u64, u64)> {
     let h = HANDLES.lock().unwrap();
     let c = h.contexts.get(&ctx)?;

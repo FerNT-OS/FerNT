@@ -1740,6 +1740,494 @@ extern "win64" fn _mbsspn_l(s: *const u8, set: *const u8, loc: u64) -> usize {
     mbsspn_loc(locale::from_ptr(loc), s, set)
 }
 
+fn mb_char_at(loc: Locale, p: *const u8) -> (u32, usize) {
+    // SAFETY: callers pass a pointer inside a NUL-terminated string.
+    let b = unsafe { *p };
+    if b == 0 {
+        return (0, 0);
+    }
+    if loc.utf8(LC_CTYPE) && b >= 0x80 {
+        if let Some((cp, n)) = decode_loc_utf8(p) {
+            return (cp, n.max(1));
+        }
+    }
+    (b as u32, 1)
+}
+
+fn mb_fold(cp: u32) -> u32 {
+    if (b'A' as u32..=b'Z' as u32).contains(&cp) {
+        cp + 32
+    } else {
+        cp
+    }
+}
+
+fn mb_compare(loc: Locale, a: *const u8, b: *const u8, mut limit: usize, ignore_case: bool) -> i32 {
+    let mut x = a;
+    let mut y = b;
+    loop {
+        if limit == 0 {
+            return 0;
+        }
+        let (xc, xn) = mb_char_at(loc, x);
+        let (yc, yn) = mb_char_at(loc, y);
+        let (xc, yc) = if ignore_case { (mb_fold(xc), mb_fold(yc)) } else { (xc, yc) };
+        if xc != yc {
+            return if xc < yc { -1 } else { 1 };
+        }
+        if xc == 0 {
+            return 0;
+        }
+        // SAFETY: the characters are before their terminators.
+        x = unsafe { x.add(xn) };
+        y = unsafe { y.add(yn) };
+        limit -= 1;
+    }
+}
+
+fn mbs_cmp_l(a: *const u8, b: *const u8, count: usize, ignore_case: bool, loc: u64) -> i32 {
+    validate!(!a.is_null() && !b.is_null(), EINVAL, NLSCMPERROR);
+    mb_compare(locale::from_ptr(loc), a, b, count, ignore_case)
+}
+
+extern "win64" fn _mbscmp(a: *const u8, b: *const u8) -> i32 {
+    validate!(!a.is_null() && !b.is_null(), EINVAL, NLSCMPERROR);
+    mb_compare(locale::mb_locale(), a, b, usize::MAX, false)
+}
+
+extern "win64" fn _mbscmp_l(a: *const u8, b: *const u8, loc: u64) -> i32 {
+    mbs_cmp_l(a, b, usize::MAX, false, loc)
+}
+
+extern "win64" fn _mbsicmp(a: *const u8, b: *const u8) -> i32 {
+    validate!(!a.is_null() && !b.is_null(), EINVAL, NLSCMPERROR);
+    mb_compare(locale::mb_locale(), a, b, usize::MAX, true)
+}
+
+extern "win64" fn _mbsicmp_l(a: *const u8, b: *const u8, loc: u64) -> i32 {
+    mbs_cmp_l(a, b, usize::MAX, true, loc)
+}
+
+extern "win64" fn _mbsncmp(a: *const u8, b: *const u8, count: usize) -> i32 {
+    validate!(!a.is_null() && !b.is_null(), EINVAL, NLSCMPERROR);
+    mb_compare(locale::mb_locale(), a, b, count, false)
+}
+
+extern "win64" fn _mbsncmp_l(a: *const u8, b: *const u8, count: usize, loc: u64) -> i32 {
+    mbs_cmp_l(a, b, count, false, loc)
+}
+
+extern "win64" fn _mbsnicmp(a: *const u8, b: *const u8, count: usize) -> i32 {
+    validate!(!a.is_null() && !b.is_null(), EINVAL, NLSCMPERROR);
+    mb_compare(locale::mb_locale(), a, b, count, true)
+}
+
+extern "win64" fn _mbsnicmp_l(a: *const u8, b: *const u8, count: usize, loc: u64) -> i32 {
+    mbs_cmp_l(a, b, count, true, loc)
+}
+
+fn mbsnbcmp_loc(a: *const u8, b: *const u8, count: usize, ignore_case: bool) -> i32 {
+    for i in 0..count {
+        // SAFETY: both strings are readable up to count bytes or their NUL.
+        let mut x = unsafe { *a.add(i) };
+        let mut y = unsafe { *b.add(i) };
+        if ignore_case {
+            x = mbs_lower(x);
+            y = mbs_lower(y);
+        }
+        if x != y {
+            return if x < y { -1 } else { 1 };
+        }
+        if x == 0 {
+            return 0;
+        }
+    }
+    0
+}
+
+extern "win64" fn _mbsnbcmp(a: *const u8, b: *const u8, count: usize) -> i32 {
+    validate!(!a.is_null() && !b.is_null(), EINVAL, NLSCMPERROR);
+    mbsnbcmp_loc(a, b, count, false)
+}
+
+extern "win64" fn _mbsnbcmp_l(a: *const u8, b: *const u8, count: usize, _loc: u64) -> i32 {
+    validate!(!a.is_null() && !b.is_null(), EINVAL, NLSCMPERROR);
+    mbsnbcmp_loc(a, b, count, false)
+}
+
+extern "win64" fn _mbsnlen(s: *const u8, max: usize) -> usize {
+    if s.is_null() {
+        return 0;
+    }
+    mbsnlen_loc(locale::mb_locale(), s, max)
+}
+
+extern "win64" fn _mbsnlen_l(s: *const u8, max: usize, loc: u64) -> usize {
+    if s.is_null() {
+        return 0;
+    }
+    mbsnlen_loc(locale::from_ptr(loc), s, max)
+}
+
+fn mbsnlen_loc(loc: Locale, s: *const u8, max: usize) -> usize {
+    let mut q = s;
+    let mut used = 0usize;
+    let mut count = 0usize;
+    while used < max {
+        // SAFETY: caller buffer of max bytes.
+        if unsafe { *q } == 0 {
+            break;
+        }
+        let n = mb_char_at(loc, q).1.max(1);
+        if n > max - used {
+            break;
+        }
+        // SAFETY: n bytes belong to the character.
+        q = unsafe { q.add(n) };
+        used += n;
+        count += 1;
+    }
+    count
+}
+
+extern "win64" fn _mbscpy(dst: *mut u8, src: *const u8) -> *mut u8 {
+    mbscpy_loc(dst, src)
+}
+
+extern "win64" fn _mbscpy_l(dst: *mut u8, src: *const u8, _loc: u64) -> *mut u8 {
+    mbscpy_loc(dst, src)
+}
+
+fn mbscpy_loc(dst: *mut u8, src: *const u8) -> *mut u8 {
+    validate!(!dst.is_null() && !src.is_null(), EINVAL, core::ptr::null_mut());
+    let mut i = 0usize;
+    loop {
+        // SAFETY: C contract: src is NUL-terminated, dst has room.
+        unsafe {
+            let b = *src.add(i);
+            *dst.add(i) = b;
+            if b == 0 {
+                return dst;
+            }
+        }
+        i += 1;
+    }
+}
+
+extern "win64" fn _mbsncpy(dst: *mut u8, src: *const u8, count: usize) -> *mut u8 {
+    validate!(!dst.is_null() && !src.is_null(), EINVAL, core::ptr::null_mut());
+    mbsncpy_loc(locale::mb_locale(), dst, src, count)
+}
+
+extern "win64" fn _mbsncpy_l(dst: *mut u8, src: *const u8, count: usize, loc: u64) -> *mut u8 {
+    validate!(!dst.is_null() && !src.is_null(), EINVAL, core::ptr::null_mut());
+    mbsncpy_loc(locale::from_ptr(loc), dst, src, count)
+}
+
+fn mbsncpy_loc(loc: Locale, dst: *mut u8, src: *const u8, count: usize) -> *mut u8 {
+    let mut d = dst;
+    let mut s = src;
+    let mut copied = 0usize;
+    while copied < count {
+        // SAFETY: both strings are caller buffers.
+        if unsafe { *s } == 0 {
+            break;
+        }
+        let (_, n) = mb_char_at(loc, s);
+        let n = n.max(1);
+        // SAFETY: d has room for the character; s has n bytes.
+        unsafe {
+            core::ptr::copy_nonoverlapping(s, d, n);
+            d = d.add(n);
+            s = s.add(n);
+        }
+        copied += 1;
+    }
+    while copied < count {
+        // SAFETY: destination has room for the padding NUL.
+        unsafe {
+            *d = 0;
+            d = d.add(1);
+        }
+        copied += 1;
+    }
+    dst
+}
+
+extern "win64" fn _mbscat(dst: *mut u8, src: *const u8) -> *mut u8 {
+    validate!(!dst.is_null() && !src.is_null(), EINVAL, core::ptr::null_mut());
+    mbsncat_loc(locale::mb_locale(), dst, src, usize::MAX)
+}
+
+extern "win64" fn _mbscat_l(dst: *mut u8, src: *const u8, _loc: u64) -> *mut u8 {
+    validate!(!dst.is_null() && !src.is_null(), EINVAL, core::ptr::null_mut());
+    mbsncat_loc(locale::mb_locale(), dst, src, usize::MAX)
+}
+
+extern "win64" fn _mbsncat(dst: *mut u8, src: *const u8, count: usize) -> *mut u8 {
+    validate!(!dst.is_null() && !src.is_null(), EINVAL, core::ptr::null_mut());
+    mbsncat_loc(locale::mb_locale(), dst, src, count)
+}
+
+extern "win64" fn _mbsncat_l(dst: *mut u8, src: *const u8, count: usize, loc: u64) -> *mut u8 {
+    validate!(!dst.is_null() && !src.is_null(), EINVAL, core::ptr::null_mut());
+    mbsncat_loc(locale::from_ptr(loc), dst, src, count)
+}
+
+fn mbsncat_loc(loc: Locale, dst: *mut u8, src: *const u8, count: usize) -> *mut u8 {
+    let mut end = dst;
+    // SAFETY: dst is a NUL-terminated string.
+    while unsafe { *end } != 0 {
+        // SAFETY: not at the terminator.
+        end = unsafe { end.add(1) };
+    }
+    let mut s = src;
+    let mut copied = 0usize;
+    while copied < count {
+        // SAFETY: s is a NUL-terminated string.
+        if unsafe { *s } == 0 {
+            break;
+        }
+        let (_, n) = mb_char_at(loc, s);
+        let n = n.max(1);
+        // SAFETY: destination has room for the appended character.
+        unsafe {
+            core::ptr::copy_nonoverlapping(s, end, n);
+            end = end.add(n);
+            s = s.add(n);
+        }
+        copied += 1;
+    }
+    // SAFETY: destination has room for the terminator.
+    unsafe { *end = 0 };
+    dst
+}
+
+extern "win64" fn _mbsrchr(s: *const u8, c: u32) -> *const u8 {
+    validate!(!s.is_null(), EINVAL, core::ptr::null());
+    mbsrchr_loc(locale::mb_locale(), s, c)
+}
+
+extern "win64" fn _mbsrchr_l(s: *const u8, c: u32, loc: u64) -> *const u8 {
+    validate!(!s.is_null(), EINVAL, core::ptr::null());
+    mbsrchr_loc(locale::from_ptr(loc), s, c)
+}
+
+fn mbsrchr_loc(loc: Locale, s: *const u8, c: u32) -> *const u8 {
+    let mut q = s;
+    let mut found = core::ptr::null();
+    loop {
+        // SAFETY: the caller supplies a NUL-terminated string.
+        let b = unsafe { *q };
+        if b == 0 {
+            return if c == 0 { q } else { found };
+        }
+        let (cp, n) = mb_char_at(loc, q);
+        if cp == c || (c <= 0xff && c as u8 == b) {
+            found = q;
+        }
+        // SAFETY: n is at least one and within the string.
+        q = unsafe { q.add(n.max(1)) };
+    }
+}
+
+extern "win64" fn _mbsstr(h: *const u8, n: *const u8) -> *const u8 {
+    validate!(!h.is_null() && !n.is_null(), EINVAL, core::ptr::null());
+    mbsstr_loc(locale::mb_locale(), h, n)
+}
+
+extern "win64" fn _mbsstr_l(h: *const u8, n: *const u8, loc: u64) -> *const u8 {
+    validate!(!h.is_null() && !n.is_null(), EINVAL, core::ptr::null());
+    mbsstr_loc(locale::from_ptr(loc), h, n)
+}
+
+fn mbsstr_loc(loc: Locale, h: *const u8, n: *const u8) -> *const u8 {
+    if unsafe { *n } == 0 {
+        return h;
+    }
+    let mut q = h;
+    loop {
+        // SAFETY: NUL-terminated haystack.
+        let b = unsafe { *q };
+        if b == 0 {
+            return core::ptr::null();
+        }
+        let mut i = 0usize;
+        let mut match_ = true;
+        loop {
+            // SAFETY: needle is NUL-terminated; haystack stops at NUL.
+            let nb = unsafe { *n.add(i) };
+            if nb == 0 {
+                break;
+            }
+            if unsafe { *q.add(i) } != nb {
+                match_ = false;
+                break;
+            }
+            i += 1;
+        }
+        if match_ {
+            return q;
+        }
+        let (_, step) = mb_char_at(loc, q);
+        // SAFETY: step is at least one byte and within the string.
+        q = unsafe { q.add(step.max(1)) };
+    }
+}
+
+extern "win64" fn _mbsrev(s: *mut u8) -> *mut u8 {
+    validate!(!s.is_null(), EINVAL, core::ptr::null_mut());
+    mbsrev_loc(locale::mb_locale(), s)
+}
+
+extern "win64" fn _mbsrev_l(s: *mut u8, loc: u64) -> *mut u8 {
+    validate!(!s.is_null(), EINVAL, core::ptr::null_mut());
+    mbsrev_loc(locale::from_ptr(loc), s)
+}
+
+fn mbsrev_loc(loc: Locale, s: *mut u8) -> *mut u8 {
+    let mut len = 0usize;
+    // SAFETY: NUL-terminated string.
+    while unsafe { *s.add(len) } != 0 {
+        len += 1;
+    }
+    // SAFETY: len bytes of the string.
+    let orig = unsafe { core::slice::from_raw_parts(s, len) }.to_vec();
+    let mut bounds = Vec::new();
+    let mut at = 0usize;
+    while at < len {
+        let n = mb_char_at(loc, unsafe { s.add(at) }).1.max(1);
+        let end = (at + n).min(len);
+        bounds.push((at, end));
+        at = end;
+    }
+    let mut out = 0usize;
+    for &(a, b) in bounds.iter().rev() {
+        // SAFETY: out + (b - a) <= len.
+        unsafe {
+            core::ptr::copy_nonoverlapping(orig.as_ptr().add(a), s.add(out), b - a);
+        }
+        out += b - a;
+    }
+    s
+}
+
+extern "win64" fn _mbslwr(s: *mut u8) -> *mut u8 {
+    validate!(!s.is_null(), EINVAL, core::ptr::null_mut());
+    mbs_case_loc(s, false)
+}
+
+extern "win64" fn _mbslwr_l(s: *mut u8, _loc: u64) -> *mut u8 {
+    validate!(!s.is_null(), EINVAL, core::ptr::null_mut());
+    mbs_case_loc(s, false)
+}
+
+extern "win64" fn _mbsupr(s: *mut u8) -> *mut u8 {
+    validate!(!s.is_null(), EINVAL, core::ptr::null_mut());
+    mbs_case_loc(s, true)
+}
+
+extern "win64" fn _mbsupr_l(s: *mut u8, _loc: u64) -> *mut u8 {
+    validate!(!s.is_null(), EINVAL, core::ptr::null_mut());
+    mbs_case_loc(s, true)
+}
+
+fn mbs_case_loc(s: *mut u8, upper: bool) -> *mut u8 {
+    let mut p = s;
+    loop {
+        // SAFETY: NUL-terminated string.
+        let b = unsafe { *p };
+        if b == 0 {
+            return s;
+        }
+        let mapped = if upper {
+            if b.is_ascii_lowercase() {
+                b - 32
+            } else {
+                b
+            }
+        } else if b.is_ascii_uppercase() {
+            b + 32
+        } else {
+            b
+        };
+        // SAFETY: within the string.
+        unsafe { *p = mapped };
+        p = unsafe { p.add(1) };
+    }
+}
+
+fn in_mb_set(loc: Locale, set: *const u8, cp: u32, n: usize) -> bool {
+    let mut p = set;
+    loop {
+        // SAFETY: NUL-terminated set.
+        let pb = unsafe { *p };
+        if pb == 0 {
+            return false;
+        }
+        let (pc, pn) = mb_char_at(loc, p);
+        if pc == cp && pn == n {
+            return true;
+        }
+        // SAFETY: pn is at least one and within the set.
+        p = unsafe { p.add(pn.max(1)) };
+    }
+}
+
+extern "win64" fn _mbspbrk(s: *const u8, set: *const u8) -> *const u8 {
+    validate!(!s.is_null() && !set.is_null(), EINVAL, core::ptr::null());
+    mbspbrk_loc(locale::mb_locale(), s, set)
+}
+
+extern "win64" fn _mbspbrk_l(s: *const u8, set: *const u8, loc: u64) -> *const u8 {
+    validate!(!s.is_null() && !set.is_null(), EINVAL, core::ptr::null());
+    mbspbrk_loc(locale::from_ptr(loc), s, set)
+}
+
+fn mbspbrk_loc(loc: Locale, s: *const u8, set: *const u8) -> *const u8 {
+    let mut q = s;
+    loop {
+        // SAFETY: NUL-terminated string.
+        let b = unsafe { *q };
+        if b == 0 {
+            return core::ptr::null();
+        }
+        let (cp, n) = mb_char_at(loc, q);
+        if in_mb_set(loc, set, cp, n) {
+            return q;
+        }
+        // SAFETY: n is at least one and within the string.
+        q = unsafe { q.add(n.max(1)) };
+    }
+}
+
+extern "win64" fn _mbscspn(s: *const u8, set: *const u8) -> usize {
+    validate!(!s.is_null() && !set.is_null(), EINVAL, 0);
+    mbscspn_loc(locale::mb_locale(), s, set)
+}
+
+extern "win64" fn _mbscspn_l(s: *const u8, set: *const u8, loc: u64) -> usize {
+    validate!(!s.is_null() && !set.is_null(), EINVAL, 0);
+    mbscspn_loc(locale::from_ptr(loc), s, set)
+}
+
+fn mbscspn_loc(loc: Locale, s: *const u8, set: *const u8) -> usize {
+    let mut q = s;
+    loop {
+        // SAFETY: NUL-terminated string.
+        let b = unsafe { *q };
+        if b == 0 {
+            return (q as usize) - (s as usize);
+        }
+        let (cp, n) = mb_char_at(loc, q);
+        if in_mb_set(loc, set, cp, n) {
+            return (q as usize) - (s as usize);
+        }
+        // SAFETY: n is at least one and within the string.
+        q = unsafe { q.add(n.max(1)) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1916,6 +2404,59 @@ mod tests {
         let set2 = "A\u{17C}\u{1F600}\0".as_bytes();
         assert_eq!(_mbsspn(u.as_ptr(), set2.as_ptr()), 7);
     }
+
+    #[test]
+    fn legacy_mbs_compare_copy_and_search() {
+        locale_is(false);
+        assert_eq!(_mbscmp(b"abc\0".as_ptr(), b"abd\0".as_ptr()) < 0, true);
+        assert_eq!(_mbsicmp(b"AbC\0".as_ptr(), b"aBc\0".as_ptr()), 0);
+        assert_eq!(_mbsncmp(b"abc\0".as_ptr(), b"abd\0".as_ptr(), 2), 0);
+        assert_eq!(_mbsnicmp(b"ABx\0".as_ptr(), b"abX\0".as_ptr(), 3), 0);
+        assert_eq!(_mbsnicmp(b"ABx\0".as_ptr(), b"aby\0".as_ptr(), 3) < 0, true);
+        assert_eq!(_mbsnbcmp(b"abc\0".as_ptr(), b"abd\0".as_ptr(), 2), 0);
+        assert_eq!(_mbsnlen(b"abcd\0".as_ptr(), 3), 3);
+        let mut buf = [0u8; 16];
+        assert_eq!(_mbscpy(buf.as_mut_ptr(), b"hi\0".as_ptr()), buf.as_mut_ptr());
+        assert_eq!(&buf[..3], b"hi\0");
+        _mbscat(buf.as_mut_ptr(), b"!\0".as_ptr());
+        assert_eq!(&buf[..4], b"hi!\0");
+        let mut pbuf = [b'X'; 8];
+        _mbsncpy(pbuf.as_mut_ptr(), b"ab\0".as_ptr(), 4);
+        assert_eq!(&pbuf[..4], &[b'a', b'b', 0, 0]);
+        let mut catbuf = *b"a\0\0\0\0\0\0\0";
+        _mbsncat(catbuf.as_mut_ptr(), b"bcde\0".as_ptr(), 2);
+        assert_eq!(&catbuf[..4], b"abc\0");
+        assert_eq!(_mbsrchr(b"abcabc\0".as_ptr(), b'b' as u32), unsafe { b"abcabc\0".as_ptr().add(4) });
+        assert_eq!(_mbsrchr(b"abc\0".as_ptr(), 0), unsafe { b"abc\0".as_ptr().add(3) });
+        assert_eq!(_mbsstr(b"abcabc\0".as_ptr(), b"cab\0".as_ptr()), unsafe { b"abcabc\0".as_ptr().add(2) });
+        assert_eq!(_mbspbrk(b"abc\0".as_ptr(), b"xz\0".as_ptr()), core::ptr::null());
+        assert_eq!(_mbspbrk(b"abc\0".as_ptr(), b"cb\0".as_ptr()), unsafe { b"abc\0".as_ptr().add(1) });
+        assert_eq!(_mbscspn(b"abc\0".as_ptr(), b"cx\0".as_ptr()), 2);
+        let mut rev = *b"abcde\0";
+        _mbsrev(rev.as_mut_ptr());
+        assert_eq!(&rev[..6], b"edcba\0");
+        let mut case = *b"AbC\0";
+        _mbslwr(case.as_mut_ptr());
+        assert_eq!(&case[..4], b"abc\0");
+        _mbsupr(case.as_mut_ptr());
+        assert_eq!(&case[..4], b"ABC\0");
+
+        locale_is(true);
+        let multi = "\u{17C}a\u{17C}\0".as_bytes();
+        assert_eq!(_mbscmp(multi.as_ptr(), multi.as_ptr()), 0);
+        assert_eq!(_mbsnlen(multi.as_ptr(), 5), 3);
+        assert_eq!(_mbsrchr(multi.as_ptr(), 0x17C), unsafe { multi.as_ptr().add(3) });
+        // Reverse a two-byte character with an ASCII neighbour.
+        let src = "\u{17C}a\0".as_bytes();
+        let mut rbuf = [0u8; 8];
+        rbuf[..src.len()].copy_from_slice(src);
+        _mbsrev(rbuf.as_mut_ptr());
+        assert_eq!(&rbuf[..src.len()], "a\u{17C}\0".as_bytes());
+        let mut cbuf = [0u8; 8];
+        _mbscpy(cbuf.as_mut_ptr(), "A\u{17C}\0".as_bytes().as_ptr());
+        _mbslwr(cbuf.as_mut_ptr());
+        assert_eq!(&cbuf[..4], "a\u{17C}\0".as_bytes());
+    }
 }
 
 pub fn exports() -> Vec<(&'static str, u64)> {
@@ -1942,6 +2483,40 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         _mbsnbicmp_l,
         _mbsspn,
         _mbsspn_l,
+        _mbscmp,
+        _mbscmp_l,
+        _mbsicmp,
+        _mbsicmp_l,
+        _mbsncmp,
+        _mbsncmp_l,
+        _mbsnicmp,
+        _mbsnicmp_l,
+        _mbsnbcmp,
+        _mbsnbcmp_l,
+        _mbsnlen,
+        _mbsnlen_l,
+        _mbscpy,
+        _mbscpy_l,
+        _mbsncpy,
+        _mbsncpy_l,
+        _mbscat,
+        _mbscat_l,
+        _mbsncat,
+        _mbsncat_l,
+        _mbsrchr,
+        _mbsrchr_l,
+        _mbsstr,
+        _mbsstr_l,
+        _mbsrev,
+        _mbsrev_l,
+        _mbslwr,
+        _mbslwr_l,
+        _mbsupr,
+        _mbsupr_l,
+        _mbspbrk,
+        _mbspbrk_l,
+        _mbscspn,
+        _mbscspn_l,
         mbsrtowcs,
         mbsrtowcs_s,
         mbstowcs,

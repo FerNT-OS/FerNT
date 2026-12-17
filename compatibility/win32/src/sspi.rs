@@ -517,6 +517,7 @@ struct Context {
     package: &'static str,
     _flags: u32,
     complete: bool,
+    user: String,
 }
 
 static CREDS: Mutex<BTreeMap<u64, Cred>> = Mutex::new(BTreeMap::new());
@@ -762,7 +763,10 @@ fn init_context(credential: *mut [u64; 2], context: *mut [u64; 2], input: u64, o
         existing
     } else {
         let id = new_handle();
-        CONTEXTS.lock().unwrap().insert(id, Context { package, _flags: flags, complete: false });
+        CONTEXTS
+            .lock()
+            .unwrap()
+            .insert(id, Context { package, _flags: flags, complete: false, user: cred.user.clone() });
         id
     };
     if context.is_null() {
@@ -873,7 +877,10 @@ fn accept_context(credential: *mut [u64; 2], context: *mut [u64; 2], input: u64,
         existing
     } else {
         let id = new_handle();
-        CONTEXTS.lock().unwrap().insert(id, Context { package, _flags: flags, complete: false });
+        CONTEXTS
+            .lock()
+            .unwrap()
+            .insert(id, Context { package, _flags: flags, complete: false, user: cred.user.clone() });
         set_handle(context, id);
         id
     };
@@ -968,13 +975,78 @@ extern "win64" fn ApplyControlToken(context: *mut [u64; 2], _input: u64) -> SecS
     }
 }
 
-fn query_context_attr(context: *mut [u64; 2], attr: u32, buffer: u64) -> SecStatus {
+const SECPKG_ATTR_NAMES: u32 = 1;
+const SECPKG_ATTR_PACKAGE_INFO: u32 = 10;
+const SECPKG_ATTR_NEGOTIATION_INFO: u32 = 12;
+
+/// Allocates a SecPkgInfo block for the context's package and stores its
+/// pointer at offset 0 of the caller's structure.
+fn put_package_info(buffer: u64, package: &str, wide: bool) -> SecStatus {
+    let mut info = 0u64;
+    let status = query_package(package, &mut info, wide);
+    if status != SEC_E_OK {
+        return status;
+    }
+    let narrow = crate::wow64::is_active();
+    // SAFETY: caller's SecPkgContext_PackageInfo/Names structure has a
+    // pointer-sized field at offset 0.
+    unsafe {
+        if narrow {
+            core::ptr::write_unaligned(buffer as *mut u32, info as u32);
+        } else {
+            core::ptr::write_unaligned(buffer as *mut u64, info);
+        }
+    }
+    SEC_E_OK
+}
+
+fn query_context_attr(context: *mut [u64; 2], attr: u32, buffer: u64, wide: bool) -> SecStatus {
     let Some(id) = context_id(context) else { return SEC_E_INVALID_HANDLE };
     if buffer == 0 {
         return SEC_E_INVALID_PARAMETER;
     }
-    let package = CONTEXTS.lock().unwrap().get(&id).map(|c| c.package).unwrap_or("");
+    let (package, user, complete) = match CONTEXTS.lock().unwrap().get(&id) {
+        Some(c) => (c.package, c.user.clone(), c.complete),
+        None => return SEC_E_INVALID_HANDLE,
+    };
     match attr {
+        SECPKG_ATTR_NAMES => {
+            let name = if user.is_empty() { crate::accounts::current_user_name() } else { user };
+            let bytes = if wide { wide_bytes(&name) } else { ansi_bytes(&name) };
+            let Some(p) = crate::kernel32::heap_alloc(bytes.len(), false) else {
+                return SEC_E_INSUFFICIENT_MEMORY;
+            };
+            // SAFETY: fresh block of bytes.len() bytes.
+            unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), p as *mut u8, bytes.len()) };
+            let narrow = crate::wow64::is_active();
+            // SAFETY: caller's SecPkgContext_Names structure, pointer at 0.
+            unsafe {
+                if narrow {
+                    core::ptr::write_unaligned(buffer as *mut u32, p as u32);
+                } else {
+                    core::ptr::write_unaligned(buffer as *mut u64, p);
+                }
+            }
+            SEC_E_OK
+        }
+        SECPKG_ATTR_PACKAGE_INFO => put_package_info(buffer, package, wide),
+        SECPKG_ATTR_NEGOTIATION_INFO => {
+            let narrow = crate::wow64::is_active();
+            let w = if narrow { 4usize } else { 8usize };
+            let r = put_package_info(buffer, package, wide);
+            if r != SEC_E_OK {
+                return r;
+            }
+            // SAFETY: caller's SecPkgContext_NegotiationInfo has the state
+            // DWORD after the package info pointer.
+            unsafe {
+                core::ptr::write_unaligned(
+                    (buffer + w as u64) as *mut u32,
+                    if complete { 0 } else { 2 }, // COMPLETE / IN_PROGRESS
+                );
+            }
+            SEC_E_OK
+        }
         // SecPkgContext_Sizes: cbMaxToken, cbMaxSignature, cbBlockSize, cbSecurityTrailer.
         SECPKG_ATTR_SIZES => {
             let mut v = [0u32; 4];
@@ -1019,11 +1091,11 @@ fn query_context_attr(context: *mut [u64; 2], attr: u32, buffer: u64) -> SecStat
 }
 
 extern "win64" fn QueryContextAttributesW(context: *mut [u64; 2], attr: u32, buffer: u64) -> SecStatus {
-    query_context_attr(context, attr, buffer)
+    query_context_attr(context, attr, buffer, true)
 }
 
 extern "win64" fn QueryContextAttributesA(context: *mut [u64; 2], attr: u32, buffer: u64) -> SecStatus {
-    query_context_attr(context, attr, buffer)
+    query_context_attr(context, attr, buffer, false)
 }
 
 extern "win64" fn SetContextAttributesW(context: *mut [u64; 2], _attr: u32, _buffer: u64, _size: u32) -> SecStatus {
@@ -1043,32 +1115,35 @@ extern "win64" fn SetContextAttributesA(context: *mut [u64; 2], _attr: u32, _buf
 /// QueryContextAttributesEx*: the Ex form adds a buffer size and accepts the
 /// extended attributes; the attributes understood here are the same ones
 /// query_context_attr implements.
-fn query_context_attr_ex(context: *mut [u64; 2], attr: u32, buffer: u64, size: u32) -> SecStatus {
+fn query_context_attr_ex(context: *mut [u64; 2], attr: u32, buffer: u64, size: u32, wide: bool) -> SecStatus {
     if context_id(context).is_none() {
         return SEC_E_INVALID_HANDLE;
     }
     if buffer == 0 {
         return SEC_E_INVALID_PARAMETER;
     }
+    let w = if crate::wow64::is_active() { 4usize } else { 8usize };
     let needed = match attr {
         SECPKG_ATTR_SIZES => 16usize,
         SECPKG_ATTR_STREAM_SIZES => 20,
         SECPKG_ATTR_FLAGS => 4,
         SECPKG_ATTR_CONNECTION_INFO => 28,
+        SECPKG_ATTR_NAMES | SECPKG_ATTR_PACKAGE_INFO => w,
+        SECPKG_ATTR_NEGOTIATION_INFO => w + 4,
         _ => 0,
     };
     if needed != 0 && (size as usize) < needed {
         return SEC_E_BUFFER_TOO_SMALL;
     }
-    query_context_attr(context, attr, buffer)
+    query_context_attr(context, attr, buffer, wide)
 }
 
 extern "win64" fn QueryContextAttributesExW(context: *mut [u64; 2], attr: u32, buffer: u64, size: u32) -> SecStatus {
-    query_context_attr_ex(context, attr, buffer, size)
+    query_context_attr_ex(context, attr, buffer, size, true)
 }
 
 extern "win64" fn QueryContextAttributesExA(context: *mut [u64; 2], attr: u32, buffer: u64, size: u32) -> SecStatus {
-    query_context_attr_ex(context, attr, buffer, size)
+    query_context_attr_ex(context, attr, buffer, size, false)
 }
 
 fn set_cred_attr(credential: *mut [u64; 2], attr: u32, buffer: u64, size: u32, wide: bool) -> SecStatus {

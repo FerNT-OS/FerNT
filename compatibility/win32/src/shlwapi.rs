@@ -7,6 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 const MAX_PATH: usize = 260;
+const S_FALSE: u32 = 1;
 
 /// # Safety
 /// `p` is a NUL-terminated UTF-16 string.
@@ -1126,6 +1127,11 @@ fn com_call(punk: u64, slot: usize, args: &[u64]) -> u32 {
             3 => unsafe {
                 core::mem::transmute::<u64, extern "win64" fn(u64, u64, u64, u64) -> u32>(f)(punk, a[0], a[1], a[2])
             },
+            4 => unsafe {
+                core::mem::transmute::<u64, extern "win64" fn(u64, u64, u64, u64, u64) -> u32>(f)(
+                    punk, a[0], a[1], a[2], a[3],
+                )
+            },
             _ => 0,
         }
     }
@@ -1204,6 +1210,291 @@ pub fn iunknown_exports() -> Vec<(&'static str, u64)> {
     export_table![IUnknown_AtomicRelease, IUnknown_Set, IUnknown_GetSite, IUnknown_SetSite]
 }
 
+// ---- IStream helpers, QISearch, file/memory streams, association queries ----------------
+
+const STG_E_ACCESSDENIED: u32 = 0x8003_0005;
+const STG_E_FILENOTFOUND: u32 = 0x8003_0002;
+const STG_E_INVALIDFUNCTION: u32 = 0x8003_0001;
+const STG_E_INVALIDPARAMETER: u32 = 0x8003_0057;
+
+extern "win64" fn IStream_Read(pstm: u64, pv: *mut u8, cb: u32) -> u32 {
+    if pstm == 0 {
+        return STG_E_INVALIDPARAMETER;
+    }
+    if cb == 0 {
+        return S_OK;
+    }
+    if pv.is_null() {
+        return 0x8007_0057; // E_INVALIDARG
+    }
+    let mut read = 0u32;
+    let hr = com_call(pstm, 3, &[pv as u64, cb as u64, &mut read as *mut u32 as u64]);
+    if hr != S_OK {
+        return hr;
+    }
+    if read != cb {
+        return E_FAIL;
+    }
+    S_OK
+}
+
+extern "win64" fn IStream_Write(pstm: u64, pv: *const u8, cb: u32) -> u32 {
+    if pstm == 0 {
+        return STG_E_INVALIDPARAMETER;
+    }
+    if cb == 0 {
+        return S_OK;
+    }
+    if pv.is_null() {
+        return 0x8007_0057;
+    }
+    let mut written = 0u32;
+    let hr = com_call(pstm, 4, &[pv as u64, cb as u64, &mut written as *mut u32 as u64]);
+    if hr != S_OK {
+        return hr;
+    }
+    if written != cb {
+        return E_FAIL;
+    }
+    S_OK
+}
+
+extern "win64" fn IStream_Reset(pstm: u64) -> u32 {
+    if pstm == 0 {
+        return STG_E_INVALIDPARAMETER;
+    }
+    // Seek(0, STREAM_SEEK_SET, NULL)
+    com_call(pstm, 5, &[0, 0, 0])
+}
+
+extern "win64" fn IStream_Size(pstm: u64, pui: *mut u64) -> u32 {
+    if pstm == 0 || pui.is_null() {
+        return 0x8007_0057;
+    }
+    let mut stat = [0u8; 80];
+    let hr = com_call(pstm, 12, &[stat.as_mut_ptr() as u64, 0]);
+    if hr != S_OK {
+        return hr;
+    }
+    let at = if crate::wow64::is_active() { 8 } else { 16 };
+    let size = unsafe { core::ptr::read_unaligned(stat.as_ptr().add(at) as *const u64) };
+    unsafe { *pui = size };
+    S_OK
+}
+
+extern "win64" fn IStream_Copy(src: u64, dst: u64, cb: u32) -> u32 {
+    if src == 0 || dst == 0 {
+        return STG_E_INVALIDPARAMETER;
+    }
+    let mut left = cb;
+    let mut buf = [0u8; 4096];
+    while left != 0 {
+        let want = left.min(buf.len() as u32);
+        let mut read = 0u32;
+        let hr = com_call(src, 3, &[buf.as_mut_ptr() as u64, want as u64, &mut read as *mut u32 as u64]);
+        if hr != S_OK && hr != S_FALSE {
+            return hr;
+        }
+        if read == 0 {
+            return E_FAIL;
+        }
+        let mut written = 0u32;
+        let hr = com_call(dst, 4, &[buf.as_ptr() as u64, read as u64, &mut written as *mut u32 as u64]);
+        if hr != S_OK {
+            return hr;
+        }
+        if written != read {
+            return E_FAIL;
+        }
+        left -= read;
+        if read < want {
+            return E_FAIL;
+        }
+    }
+    S_OK
+}
+
+extern "win64" fn QISearch(that: u64, table: *const u8, riid: *const u8, out: *mut u64) -> u32 {
+    if that == 0 || table.is_null() || riid.is_null() || out.is_null() {
+        return 0x8007_0057;
+    }
+    let narrow = crate::wow64::is_active();
+    let want = unsafe { core::slice::from_raw_parts(riid, 16) };
+    let mut at = table as u64;
+    loop {
+        let (piid, off) = unsafe {
+            if narrow {
+                let piid = core::ptr::read_unaligned(at as *const u32) as u64;
+                let off = core::ptr::read_unaligned((at + 4) as *const u32) as u64;
+                (piid, off)
+            } else {
+                let piid = core::ptr::read_unaligned(at as *const u64);
+                let off = core::ptr::read_unaligned((at + 8) as *const u64);
+                (piid, off)
+            }
+        };
+        if piid == 0 {
+            break;
+        }
+        let cand = unsafe { core::slice::from_raw_parts(piid as *const u8, 16) };
+        if cand == want {
+            let ptr = that.wrapping_add(off);
+            com_call(ptr, 1, &[]); // IUnknown::AddRef
+            unsafe {
+                if narrow {
+                    core::ptr::write_unaligned(out as *mut u32, ptr as u32);
+                } else {
+                    *out = ptr;
+                }
+            }
+            return S_OK;
+        }
+        at = at.wrapping_add(if narrow { 8 } else { 16 });
+    }
+    unsafe {
+        if narrow {
+            core::ptr::write_unaligned(out as *mut u32, 0);
+        } else {
+            *out = 0;
+        }
+    }
+    0x8000_4002 // E_NOINTERFACE
+}
+
+extern "win64" fn SHCreateMemStream(init: *const u8, cb: u32) -> u64 {
+    if init.is_null() && cb != 0 {
+        return 0;
+    }
+    let bytes = if cb == 0 {
+        &[][..]
+    } else {
+        // SAFETY: caller supplies cb bytes at init.
+        unsafe { core::slice::from_raw_parts(init, cb as usize) }
+    };
+    let mut out = 0u64;
+    if crate::ole32::create_mem_stream_from_bytes(bytes, &mut out) == S_OK {
+        out
+    } else {
+        0
+    }
+}
+
+fn map_file_error(e: u32) -> u32 {
+    match e {
+        2 | 3 => STG_E_FILENOTFOUND,
+        5 => STG_E_ACCESSDENIED,
+        123 => STG_E_INVALIDFUNCTION,
+        _ => STG_E_INVALIDPARAMETER,
+    }
+}
+
+fn create_stream_on_file_wide(
+    file: *const u16,
+    mode: u32,
+    _attrs: u32,
+    fcreate: i32,
+    template: u64,
+    out: *mut u64,
+) -> u32 {
+    if out.is_null() {
+        return STG_E_INVALIDPARAMETER;
+    }
+    unsafe { *out = 0 };
+    if template != 0 {
+        return STG_E_INVALIDFUNCTION;
+    }
+    if file.is_null() {
+        return STG_E_INVALIDPARAMETER;
+    }
+    if mode & 3 == 3 || mode & 0x0001_0000 != 0 {
+        // STGM_TRANSACTED needs structured storage transactions.
+        return STG_E_INVALIDFUNCTION;
+    }
+    let Some(win) = (unsafe { crate::path::wide_to_string(file) }) else { return STG_E_INVALIDPARAMETER };
+    if win.is_empty() {
+        return STG_E_FILENOTFOUND;
+    }
+    let (fernt, exists) = match kernel32::locate(&win) {
+        Ok(v) => v,
+        Err(e) => return map_file_error(e),
+    };
+    let writable = mode & 3 != 0;
+    let create = fcreate != 0 || mode & 0x0000_1000 != 0;
+    let truncate = mode & 0x0000_1000 != 0;
+    if !exists {
+        if !create || !writable {
+            return STG_E_FILENOTFOUND;
+        }
+        if let Err(e) = os_std::fs::write(&fernt, &[]) {
+            return map_file_error(e.raw_os_error().map_or(5, crate::error::errno_to_win32));
+        }
+    }
+    if let Ok(meta) = os_std::fs::metadata(&fernt) {
+        if meta.is_dir() {
+            return STG_E_ACCESSDENIED;
+        }
+        if writable && !truncate {
+            if let Err(e) = os_std::fs::OpenOptions::new().write(true).open(&fernt) {
+                return map_file_error(e.raw_os_error().map_or(5, crate::error::errno_to_win32));
+            }
+        }
+    }
+    let data = if truncate {
+        Vec::new()
+    } else if exists {
+        match os_std::fs::read(&fernt) {
+            Ok(b) => b,
+            Err(e) => return map_file_error(e.raw_os_error().map_or(5, crate::error::errno_to_win32)),
+        }
+    } else {
+        Vec::new()
+    };
+    if truncate {
+        let _ = os_std::fs::write(&fernt, &[]);
+    }
+    crate::ole32::create_file_stream(&data, fernt, writable, out)
+}
+
+extern "win64" fn SHCreateStreamOnFileW(file: *const u16, mode: u32, out: *mut u64) -> u32 {
+    create_stream_on_file_wide(file, mode, 0, 0, 0, out)
+}
+
+extern "win64" fn SHCreateStreamOnFileA(file: *const u8, mode: u32, out: *mut u64) -> u32 {
+    // SAFETY: NULL or NUL-terminated ANSI path.
+    let wide = unsafe { crate::path::ansi_to_wide(file) };
+    create_stream_on_file_wide(wide.as_ref().map_or(core::ptr::null(), |w| w.as_ptr()), mode, 0, 0, 0, out)
+}
+
+extern "win64" fn SHCreateStreamOnFileEx(
+    file: *const u16,
+    mode: u32,
+    attrs: u32,
+    fcreate: i32,
+    template: u64,
+    out: *mut u64,
+) -> u32 {
+    create_stream_on_file_wide(file, mode, attrs, fcreate, template, out)
+}
+
+extern "win64" fn AssocQueryStringA(
+    _flags: u32,
+    _what: u32,
+    _assoc: *const u8,
+    _extra: *const u8,
+    out: *mut u8,
+    len: *mut u32,
+) -> u32 {
+    if !out.is_null() && !len.is_null() {
+        // SAFETY: caller's buffer of at least one byte when *len > 0.
+        unsafe {
+            if *len > 0 {
+                *out = 0;
+            }
+        }
+    }
+    0x8007_0483 // HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION)
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         PathFindExtensionW,
@@ -1223,6 +1514,17 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         IUnknown_Set,
         IUnknown_GetSite,
         IUnknown_SetSite,
+        IStream_Read,
+        IStream_Write,
+        IStream_Reset,
+        IStream_Size,
+        IStream_Copy,
+        QISearch,
+        SHCreateMemStream,
+        SHCreateStreamOnFileW,
+        SHCreateStreamOnFileA,
+        SHCreateStreamOnFileEx,
+        AssocQueryStringA,
     ]
 }
 

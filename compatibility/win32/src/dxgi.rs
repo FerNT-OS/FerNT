@@ -28,6 +28,7 @@ const DXGI_ERROR_INVALID_CALL: u32 = 0x887A_0001;
 const DXGI_ERROR_NOT_FOUND: u32 = 0x887A_0002;
 const DXGI_ERROR_MORE_DATA: u32 = 0x887A_0003;
 const DXGI_ERROR_UNSUPPORTED: u32 = 0x887A_0004;
+const DXGI_ERROR_SDK_COMPONENT_MISSING: u32 = 0x887A_002D;
 
 const DXGI_FORMAT_UNKNOWN: u32 = 0;
 const DXGI_FORMAT_B8G8R8A8_UNORM: u32 = 87;
@@ -1235,9 +1236,48 @@ pub fn create_factory2(flags: u32, riid: *const Guid, out: *mut u64) -> u32 {
     create_factory1(riid, out)
 }
 
+/// DXGIDeclareAdapterRemovalSupport: the software adapter is never removed,
+/// so the declaration succeeds. Windows requires it to be called before
+/// device creation; there is nothing further to enable on this stack.
+pub fn declare_adapter_removal_support() -> u32 {
+    S_OK
+}
+
+/// DXGIGetDebugInterface1: FerNT has no DXGI debug layer, so a debug object
+/// is unavailable with DXGI_ERROR_SDK_COMPONENT_MISSING rather than a fake
+/// success.
+pub fn get_debug_interface1(flags: u32, riid: *const Guid, out: *mut u64) -> u32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    put(out, 0);
+    if flags != 0 || riid.is_null() {
+        return E_INVALIDARG;
+    }
+    DXGI_ERROR_SDK_COMPONENT_MISSING
+}
+
+/// DXGIDisableVBlankVirtualization: this stack has no vblank virtualization
+/// to disable; the call is a supported no-op.
+pub fn disable_vblank_virtualization() -> u32 {
+    S_OK
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_interface_reports_missing_sdk_component() {
+        let mut debug = 0x1234u64;
+        assert_eq!(get_debug_interface1(0, &IID_IDXGIFactory, &mut debug), DXGI_ERROR_SDK_COMPONENT_MISSING);
+        assert_eq!(debug, 0);
+        assert_eq!(get_debug_interface1(1, &IID_IDXGIFactory, &mut debug), E_INVALIDARG);
+        assert_eq!(get_debug_interface1(0, core::ptr::null(), &mut debug), E_INVALIDARG);
+        assert_eq!(get_debug_interface1(0, &IID_IDXGIFactory, core::ptr::null_mut()), E_POINTER);
+        assert_eq!(declare_adapter_removal_support(), S_OK);
+        assert_eq!(disable_vblank_virtualization(), S_OK);
+    }
 
     #[test]
     fn factory2_creates_swapchain_and_surface() {

@@ -1840,6 +1840,136 @@ extern "win64" fn _rmtmp() -> i32 {
     0
 }
 
+k32fn!(fn create_pipe = "CreatePipe"(read: *mut u64, write: *mut u64, attributes: u64, size: u32) -> i32);
+
+/// Child process handles of streams returned by _popen, keyed by FILE*.
+static POPENS: Mutex<BTreeMap<usize, u64>> = Mutex::new(BTreeMap::new());
+
+fn popen_mode(mode: &[u16]) -> Option<(bool, bool)> {
+    let chars: Vec<char> = mode.iter().take_while(|&&c| c != 0).filter_map(|&c| char::from_u32(c as u32)).collect();
+    let read = match chars.first()? {
+        'r' => true,
+        'w' => false,
+        _ => return None,
+    };
+    let mut text = true;
+    let mut binary = false;
+    let mut tb = false;
+    for &c in chars.iter().skip(1) {
+        match c {
+            'b' if !tb => {
+                binary = true;
+                tb = true;
+            }
+            't' if !tb => {
+                text = true;
+                tb = true;
+            }
+            ' ' => {}
+            _ => return None,
+        }
+    }
+    if binary {
+        text = false;
+    }
+    Some((read, text))
+}
+
+fn popen(command: &[u16], mode: &[u16]) -> *mut File {
+    validate!(!command.is_empty() && mode.first().copied().unwrap_or(0) != 0, EINVAL, core::ptr::null_mut());
+    let Some((read, text)) = popen_mode(mode) else {
+        return invalid(EINVAL, core::ptr::null_mut());
+    };
+    let mut line: Vec<u16> = String::from("cmd.exe /c ").encode_utf16().collect();
+    line.extend_from_slice(command);
+    line.push(0);
+    let mut read_handle = 0u64;
+    let mut write_handle = 0u64;
+    if create_pipe(&mut read_handle, &mut write_handle, 0, 0) == 0 {
+        let e = get_last_error();
+        dosmaperr(e);
+        return core::ptr::null_mut();
+    }
+    let (parent_handle, child_handle) = if read { (read_handle, write_handle) } else { (write_handle, read_handle) };
+    let mut si = [0u8; 104];
+    si[0..4].copy_from_slice(&104u32.to_le_bytes());
+    si[60..64].copy_from_slice(&0x100u32.to_le_bytes()); // STARTF_USESTDHANDLES
+    let off = if read { 88 } else { 80 };
+    si[off..off + 8].copy_from_slice(&child_handle.to_le_bytes());
+    let mut info = [0u64; 4];
+    let ok = crate::process::CreateProcessW(
+        core::ptr::null(),
+        line.as_mut_ptr(),
+        0,
+        0,
+        1,
+        0,
+        0,
+        core::ptr::null(),
+        si.as_ptr(),
+        info.as_mut_ptr(),
+    );
+    if ok == 0 {
+        let e = get_last_error();
+        let _ = crate::objects::close(read_handle);
+        let _ = crate::objects::close(write_handle);
+        dosmaperr(e);
+        return core::ptr::null_mut();
+    }
+    let process = info[0];
+    let _ = crate::objects::close(info[1]);
+    let _ = crate::objects::close(child_handle);
+    let fd = match lowio::alloc_fd(parent_handle, text, false) {
+        Ok(fd) => fd,
+        Err(e) => {
+            let _ = crate::objects::close(parent_handle);
+            let _ = crate::objects::close(process);
+            set_errno(e);
+            return core::ptr::null_mut();
+        }
+    };
+    let mut f = Box::new(File::new());
+    f.fd = fd;
+    f.flags = (if read { READ } else { WRITE }) | ALLOCATED;
+    let stream = register(f);
+    POPENS.lock().unwrap().insert(stream as usize, process);
+    stream
+}
+
+extern "win64" fn _popen(command: *const u8, mode: *const u8) -> *mut File {
+    validate!(!command.is_null() && !mode.is_null(), EINVAL, core::ptr::null_mut());
+    // SAFETY: NUL-terminated ANSI strings.
+    let cmd = fs::widen_path(command);
+    let mode_w = fs::widen_path(mode);
+    popen(&cmd[..cmd.len().saturating_sub(1)], &mode_w)
+}
+
+extern "win64" fn _wpopen(command: *const u16, mode: *const u16) -> *mut File {
+    validate!(!command.is_null() && !mode.is_null(), EINVAL, core::ptr::null_mut());
+    // SAFETY: NUL-terminated wide strings.
+    let cmd = fs::wide_path(command);
+    let mode_w = fs::wide_path(mode);
+    popen(&cmd[..cmd.len().saturating_sub(1)], &mode_w)
+}
+
+extern "win64" fn _pclose(stream: *mut File) -> i32 {
+    if stream.is_null() {
+        return invalid(EINVAL, -1);
+    }
+    let Some(process) = POPENS.lock().unwrap().remove(&(stream as usize)) else {
+        return invalid(EINVAL, -1);
+    };
+    fclose(stream);
+    crate::kernel32::WaitForSingleObject(process, u32::MAX);
+    let mut code = 0u32;
+    let ok = crate::kernel32::GetExitCodeProcess(process, &mut code);
+    let _ = crate::objects::close(process);
+    if ok == 0 {
+        return -1;
+    }
+    code as i32
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     let mut v = export_table![
         __acrt_iob_func,
@@ -1932,6 +2062,9 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         _tempnam,
         _wtempnam,
         _rmtmp,
+        _popen,
+        _wpopen,
+        _pclose,
     ];
     v.extend([
         ("fopen_s", fopen_s_ as *const () as u64),

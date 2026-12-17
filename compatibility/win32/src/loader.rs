@@ -227,16 +227,41 @@ fn builtins() -> Vec<Arc<Builtin>> {
         crate::client64::kernel32_exports(),
     ]
     .concat();
+    let appcore = k32
+        .iter()
+        .filter(|(name, _)| {
+            matches!(
+                *name,
+                "AppPolicyGetProcessTerminationMethod"
+                    | "AppPolicyGetShowDeveloperDiagnostic"
+                    | "AppPolicyGetWindowingModel"
+                    | "AppPolicyGetThreadInitializationType"
+                    | "AppPolicyGetCreateFileAccess"
+                    | "AppPolicyGetClrCompat"
+                    | "AppPolicyGetMediaFoundationCodecLoading"
+                    | "AppPolicyGetLifecycleManagement"
+                    | "GetCurrentPackageFullName"
+                    | "GetCurrentPackageFamilyName"
+                    | "GetCurrentPackageId"
+                    | "GetCurrentPackagePath"
+            )
+        })
+        .copied()
+        .collect();
+    let gdi = [crate::user32::gdi_exports(), crate::apiextra::gdi32_exports()].concat();
     alloc::vec![
         builtin("ntdll.dll", crate::ntdll::exports(), Vec::new()),
         builtin("kernel32.dll", k32.clone(), Vec::new()),
         builtin("kernelbase.dll", k32, Vec::new()),
+        builtin("kernel.appcore.dll", appcore, Vec::new()),
         builtin(
             "user32.dll",
             [crate::user32::exports(), crate::winsta::exports(), crate::clientapi::user32_exports()].concat(),
             Vec::new()
         ),
-        builtin("gdi32.dll", [crate::user32::gdi_exports(), crate::apiextra::gdi32_exports()].concat(), Vec::new()),
+        builtin("winsta.dll", crate::winsta::exports(), Vec::new()),
+        builtin("gdi32.dll", gdi.clone(), Vec::new()),
+        builtin("gdi32full.dll", gdi, Vec::new()),
         builtin(
             "ws2_32.dll",
             [crate::ws2_32::exports(), crate::apiextra::ws2_32_exports()].concat(),
@@ -292,7 +317,7 @@ fn builtins() -> Vec<Arc<Builtin>> {
             [crate::shlwapi::combase_exports(), crate::ole32::exports(), crate::client64::ole32_exports()].concat(),
             Vec::new()
         ),
-        builtin("ucrtbase.dll", crate::ucrt::exports(), Vec::new()),
+        builtin("ucrtbase.dll", [crate::ucrt::exports(), crate::cxxrt::ucrt_exports()].concat(), Vec::new()),
         builtin(
             "shell32.dll",
             [crate::shell32::exports(), crate::commdlg::shell_exports(), crate::client64::shell32_exports()].concat(),
@@ -371,7 +396,9 @@ fn builtins() -> Vec<Arc<Builtin>> {
 /// imports through those fail with "no host".)
 fn schema() -> Vec<u8> {
     let mut b = SchemaBuilder::new();
+    b.add("api-ms-win-core-version-l1-1-0", "version.dll", &[]).expect("version contract");
     b.add("api-ms-win-core-version-l1-1-1", "version.dll", &[]).expect("version contract");
+    b.add("api-ms-win-downlevel-version-l1-1-0", "version.dll", &[]).expect("version contract");
     b.add("api-ms-win-security-base-l1-1-0", "advapi32.dll", &[]).expect("security contract");
     let k32 = [
         "api-ms-win-core-psapi-l1-1-0",
@@ -414,10 +441,82 @@ fn schema() -> Vec<u8> {
     for c in k32 {
         b.add(c, "kernel32.dll", &[("kernel32.dll", "kernelbase.dll")]).expect("valid contract name");
     }
+    let k32_extra = [
+        "api-ms-win-core-synch-l1-2-0",
+        "api-ms-win-core-synch-l1-2-2",
+        "api-ms-win-core-synch-l1-2-3",
+        "api-ms-win-core-processthreads-l1-1-0",
+        "api-ms-win-core-processthreads-l1-1-1",
+        "api-ms-win-core-processthreads-l1-1-2",
+        "api-ms-win-core-processthreads-l1-1-4",
+        "api-ms-win-core-file-l1-1-1",
+        "api-ms-win-core-file-l1-1-2",
+        "api-ms-win-core-file-l1-2-0",
+        "api-ms-win-core-file-l1-2-1",
+        "api-ms-win-core-file-l1-2-2",
+        "api-ms-win-core-file-l1-2-3",
+        "api-ms-win-core-file-l2-1-1",
+        "api-ms-win-core-file-l2-1-2",
+        "api-ms-win-core-file-l2-1-3",
+        "api-ms-win-core-memory-l1-1-0",
+        "api-ms-win-core-memory-l1-1-1",
+        "api-ms-win-core-memory-l1-1-2",
+        "api-ms-win-core-memory-l1-1-3",
+        "api-ms-win-core-memory-l1-1-4",
+        "api-ms-win-core-memory-l1-1-5",
+        "api-ms-win-core-memory-l1-1-6",
+        "api-ms-win-core-memory-l1-1-7",
+        "api-ms-win-core-sysinfo-l1-1-1",
+        "api-ms-win-core-sysinfo-l1-2-0",
+        "api-ms-win-core-sysinfo-l1-2-2",
+        "api-ms-win-core-sysinfo-l1-2-3",
+        "api-ms-win-core-sysinfo-l1-2-4",
+        "api-ms-win-core-sysinfo-l1-2-5",
+        "api-ms-win-core-errorhandling-l1-1-0",
+        "api-ms-win-core-errorhandling-l1-1-1",
+        "api-ms-win-core-errorhandling-l1-1-2",
+        "api-ms-win-core-heap-l1-1-0",
+        "api-ms-win-core-libraryloader-l1-1-0",
+        "api-ms-win-core-libraryloader-l1-1-2",
+        "api-ms-win-core-libraryloader-l1-2-1",
+        "api-ms-win-core-libraryloader-l1-2-2",
+        "api-ms-win-core-libraryloader-l1-2-4",
+        "api-ms-win-core-libraryloader-l1-2-5",
+        "api-ms-win-core-libraryloader-l1-2-6",
+        "api-ms-win-core-processenvironment-l1-2-1",
+        "api-ms-win-core-processenvironment-l1-2-2",
+        "api-ms-win-core-processenvironment-l1-2-3",
+        "api-ms-win-core-string-l2-1-0",
+        "api-ms-win-core-util-l1-1-0",
+        "api-ms-win-core-datetime-l1-1-0",
+        "api-ms-win-core-datetime-l1-1-1",
+        "api-ms-win-core-fibers-l1-1-0",
+        "api-ms-win-core-localization-l1-1-0",
+        "api-ms-win-core-localization-l1-2-2",
+        "api-ms-win-core-localization-l1-2-3",
+        "api-ms-win-core-localization-l1-2-4",
+        "api-ms-win-core-interlocked-l1-1-1",
+        "api-ms-win-core-realtime-l1-1-0",
+        "api-ms-win-core-namedpipe-l1-1-1",
+        "api-ms-win-core-namedpipe-l1-2-0",
+        "api-ms-win-core-threadpool-l1-1-0",
+        "api-ms-win-core-wow64-l1-1-0",
+        "api-ms-win-core-wow64-l1-1-1",
+        "api-ms-win-core-io-l1-1-1",
+        "api-ms-win-downlevel-kernel32-l2-1-0",
+    ];
+    for c in k32_extra {
+        b.add(c, "kernel32.dll", &[("kernel32.dll", "kernelbase.dll")]).expect("valid contract name");
+    }
     b.add("api-ms-win-core-rtlsupport-l1-2-0", "ntdll.dll", &[]).expect("valid contract name");
-    for c in ["api-ms-win-eventing-provider-l1-1-0", "api-ms-win-eventing-consumer-l1-1-0"] {
+    for c in [
+        "api-ms-win-eventing-provider-l1-1-0",
+        "api-ms-win-eventing-consumer-l1-1-0",
+        "api-ms-win-eventing-controller-l1-1-0",
+    ] {
         b.add(c, "advapi32.dll", &[]).expect("valid contract name");
     }
+    b.add("api-ms-win-devices-config-l1-1-1", "cfgmgr32.dll", &[]).expect("valid contract name");
     // The package and AppPolicy queries (the CRT probes l1-1-2).
     for c in [
         "api-ms-win-appmodel-runtime-l1-1-0",
@@ -426,17 +525,54 @@ fn schema() -> Vec<u8> {
     ] {
         b.add(c, "kernel32.dll", &[("kernel32.dll", "kernelbase.dll")]).expect("valid contract name");
     }
-    b.add("api-ms-win-shcore-scaling-l1-1-1", "shcore.dll", &[]).expect("valid contract name");
+    for c in ["api-ms-win-shcore-scaling-l1-1-0", "api-ms-win-shcore-scaling-l1-1-1"] {
+        b.add(c, "shcore.dll", &[]).expect("valid contract name");
+    }
     // The Windows 7 "downlevel" contracts that programs still import.
-    b.add("api-ms-win-downlevel-shell32-l1-1-0", "shell32.dll", &[]).expect("valid contract name");
+    for c in ["api-ms-win-downlevel-shell32-l1-1-0", "api-ms-win-downlevel-shell32-l2-1-0"] {
+        b.add(c, "shell32.dll", &[]).expect("valid contract name");
+    }
+    for c in ["api-ms-win-downlevel-shlwapi-l1-1-0", "api-ms-win-downlevel-shlwapi-l2-1-0"] {
+        b.add(c, "shlwapi.dll", &[]).expect("valid contract name");
+    }
+    for c in [
+        "api-ms-win-downlevel-ole32-l1-1-0",
+        "api-ms-win-core-com-l1-1-0",
+        "api-ms-win-core-com-l1-1-1",
+        "api-ms-win-core-com-l1-1-2",
+        "api-ms-win-core-com-l1-1-3",
+        "api-ms-win-core-com-l2-1-0",
+        "api-ms-win-core-winrt-l1-1-0",
+        "api-ms-win-core-winrt-l1-1-1",
+        "api-ms-win-core-winrt-error-l1-1-0",
+        "api-ms-win-core-winrt-error-l1-1-1",
+        "api-ms-win-core-winrt-object-l1-1-0",
+        "api-ms-win-core-winrt-registration-l1-1-0",
+        "api-ms-win-core-winrt-robuffer-l1-1-0",
+        "api-ms-win-core-winrt-roparameterizediid-l1-1-0",
+        "api-ms-win-core-winrt-string-l1-1-0",
+        "api-ms-win-core-winrt-string-l1-1-1",
+    ] {
+        b.add(c, "combase.dll", &[]).expect("valid contract name");
+    }
+    for c in ["api-ms-win-downlevel-user32-l1-1-0"] {
+        b.add(c, "user32.dll", &[]).expect("valid contract name");
+    }
+    for c in ["api-ms-win-downlevel-gdi32-l1-1-0"] {
+        b.add(c, "gdi32.dll", &[]).expect("valid contract name");
+    }
     b.add("api-ms-win-core-path-l1-1-0", "kernelbase.dll", &[]).expect("valid contract name");
     b.add("api-ms-win-core-rtlsupport-l1-1-0", "ntdll.dll", &[]).expect("valid contract name");
-    b.add("api-ms-win-core-registry-l1-1-0", "advapi32.dll", &[]).expect("valid contract name");
-    b.add("api-ms-win-core-winrt-l1-1-0", "combase.dll", &[]).expect("valid contract name");
+    for c in [
+        "api-ms-win-core-registry-l1-1-0",
+        "api-ms-win-core-registry-l1-1-1",
+        "api-ms-win-core-registry-l1-2-0",
+        "api-ms-win-downlevel-advapi32-l1-1-0",
+    ] {
+        b.add(c, "advapi32.dll", &[]).expect("valid contract name");
+    }
     b.add("api-ms-win-power-base-l1-1-0", "powrprof.dll", &[]).expect("valid contract name");
     b.add("api-ms-win-power-setting-l1-1-0", "powrprof.dll", &[]).expect("valid contract name");
-    b.add("api-ms-win-core-winrt-string-l1-1-0", "combase.dll", &[]).expect("valid contract name");
-    b.add("api-ms-win-core-com-l1-1-0", "combase.dll", &[]).expect("valid contract name");
     for c in [
         "api-ms-win-core-console-l1-1-0",
         "api-ms-win-core-console-l1-1-1",
@@ -475,7 +611,9 @@ fn schema() -> Vec<u8> {
     b.add("api-ms-win-security-cryptoapi-l1-1-0", "crypt32.dll", &[]).expect("valid contract name");
     b.add("ext-ms-win-ntuser-window-l1-1-4", "user32.dll", &[]).expect("valid contract name");
     b.add("ext-ms-win-gdi-dc-l1-2-0", "gdi32.dll", &[]).expect("valid contract name");
-    // The Universal C Runtime.
+    // The Universal C Runtime, including the contracts MSVC executables
+    // use for console I/O, process/thread startup and the CRT's private
+    // helpers.
     for c in [
         "runtime",
         "heap",
@@ -489,6 +627,9 @@ fn schema() -> Vec<u8> {
         "time",
         "utility",
         "multibyte",
+        "conio",
+        "process",
+        "private",
     ] {
         b.add(&alloc::format!("api-ms-win-crt-{c}-l1-1-0"), "ucrtbase.dll", &[]).expect("valid contract name");
     }
@@ -1817,6 +1958,90 @@ pub(crate) fn numeric_resource(module: u64, kind: u16, name: u64) -> Result<Vec<
         let Kind::Pe { file, .. } = &l.linker.modules[index].kind else { return Err(1812) };
         let pe = PeFile::parse_any(file.as_ref()).map_err(|_| 193u32)?;
         pe.resource(kind, Some(name as u16), None).map_err(|_| 1812u32)?.map(|data| data.to_vec()).ok_or(1813)
+    })
+}
+
+/// Resource data of any type and name (numeric or string), copied from a
+/// mapped PE module (0: the program). Used for RT_MANIFEST activation
+/// contexts, which programs often embed as a named or numbered resource.
+pub(crate) fn resource_data(module: u64, kind: &ResId, name: &ResId) -> Result<Vec<u8>, u32> {
+    const ERROR_RESOURCE_DATA_NOT_FOUND: u32 = 1812;
+    const ERROR_RESOURCE_NAME_NOT_FOUND: u32 = 1814;
+    const ERROR_RESOURCE_TYPE_NOT_FOUND: u32 = 1813;
+    with(|l| {
+        let index = if module == 0 { Some(l.exe) } else { module_by_handle(l, module) };
+        let Some(i) = index else { return Err(ERROR_MOD_NOT_FOUND) };
+        let Kind::Pe { size, .. } = &l.linker.modules[i].kind else {
+            return Err(ERROR_RESOURCE_DATA_NOT_FOUND);
+        };
+        let (base, size) = (l.linker.modules[i].base, *size as u64);
+        // SAFETY: a mapped PE image (validated when loaded); the resource
+        // directory entries and data RVA are bounds-checked below.
+        unsafe {
+            let rd16 = |a: u64| core::ptr::read_unaligned(a as *const u16);
+            let rd32 = |a: u64| core::ptr::read_unaligned(a as *const u32);
+            let nt = base + rd32(base + 0x3C) as u64;
+            let opt = nt + 24;
+            let dirs = if rd16(opt) == 0x20B { opt + 112 } else { opt + 96 };
+            let rsrc = rd32(dirs + 8 * 2) as u64;
+            if rsrc == 0 {
+                return Err(ERROR_RESOURCE_DATA_NOT_FOUND);
+            }
+            let root = base + rsrc;
+            let same = |a: &ResId, b: &ResId| match (a, b) {
+                (ResId::Id(x), ResId::Id(y)) => x == y,
+                (ResId::Name(x), ResId::Name(y)) => {
+                    String::from_utf16_lossy(x).to_uppercase() == String::from_utf16_lossy(y).to_uppercase()
+                }
+                _ => false,
+            };
+            let find = |dir: u64, want: &ResId| -> Option<u32> {
+                let n = rd16(dir + 12) as u64 + rd16(dir + 14) as u64;
+                for k in 0..n {
+                    let e = dir + 16 + 8 * k;
+                    let name_field = rd32(e);
+                    let id = if name_field & 0x8000_0000 != 0 {
+                        let s = root + (name_field & 0x7FFF_FFFF) as u64;
+                        let len = rd16(s) as usize;
+                        if len > 4096 {
+                            continue;
+                        }
+                        ResId::Name((0..len).map(|k| rd16(s + 2 + 2 * k as u64)).collect())
+                    } else {
+                        ResId::Id(name_field as u16)
+                    };
+                    if same(&id, want) {
+                        return Some(rd32(e + 4));
+                    }
+                }
+                None
+            };
+            let Some(type_off) = find(root, kind) else { return Err(ERROR_RESOURCE_TYPE_NOT_FOUND) };
+            if type_off & 0x8000_0000 == 0 {
+                return Err(ERROR_RESOURCE_TYPE_NOT_FOUND);
+            }
+            let type_dir = root + (type_off & 0x7FFF_FFFF) as u64;
+            let Some(name_off) = find(type_dir, name) else { return Err(ERROR_RESOURCE_NAME_NOT_FOUND) };
+            if name_off & 0x8000_0000 == 0 {
+                return Err(ERROR_RESOURCE_NAME_NOT_FOUND);
+            }
+            let lang_dir = root + (name_off & 0x7FFF_FFFF) as u64;
+            let languages = rd16(lang_dir + 12) as u64 + rd16(lang_dir + 14) as u64;
+            if languages == 0 {
+                return Err(ERROR_RESOURCE_DATA_NOT_FOUND);
+            }
+            let data_off = rd32(lang_dir + 16 + 4);
+            if data_off & 0x8000_0000 != 0 {
+                return Err(ERROR_RESOURCE_DATA_NOT_FOUND);
+            }
+            let entry = root + data_off as u64;
+            let rva = rd32(entry) as u64;
+            let len = rd32(entry + 4) as u64;
+            if rva.checked_add(len).is_none_or(|end| end > size) || len > 64 * 1024 * 1024 {
+                return Err(ERROR_RESOURCE_DATA_NOT_FOUND);
+            }
+            Ok(core::slice::from_raw_parts((base + rva) as *const u8, len as usize).to_vec())
+        }
     })
 }
 

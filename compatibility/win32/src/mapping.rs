@@ -597,6 +597,58 @@ extern "win64" fn MapViewOfFile3FromApp(
     MapViewOfFile3(section, process, base, offset, len, kind, protect, params, count)
 }
 
+/// FerNT presents one NUMA node (node 0): NUMA_NO_NODE (-1) and node 0 are
+/// the only preferred-node values accepted.
+fn numa_node_ok(node: u32) -> bool {
+    node == 0xFFFF_FFFF || node == 0
+}
+
+extern "win64" fn CreateFileMappingNumaW(
+    file: u64,
+    attributes: u64,
+    protect: u32,
+    high: u32,
+    low: u32,
+    name: *const u16,
+    node: u32,
+) -> u64 {
+    if !numa_node_ok(node) {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    CreateFileMappingW(file, attributes, protect, high, low, name)
+}
+
+extern "win64" fn CreateFileMappingNumaA(
+    file: u64,
+    attributes: u64,
+    protect: u32,
+    high: u32,
+    low: u32,
+    name: *const u8,
+    node: u32,
+) -> u64 {
+    if !numa_node_ok(node) {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    CreateFileMappingA(file, attributes, protect, high, low, name)
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn MapViewOfFileExNuma(
+    section: u64,
+    access: u32,
+    high: u32,
+    low: u32,
+    len: usize,
+    base: u64,
+    node: u32,
+) -> u64 {
+    if !numa_node_ok(node) {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    MapViewOfFileEx(section, access, high, low, len, base)
+}
+
 /// Views are private copies or shared memory: nothing is pending for the
 /// file, so flushing only validates the address.
 extern "win64" fn FlushViewOfFile(addr: u64, len: usize) -> i32 {
@@ -632,6 +684,9 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         UnmapViewOfFile,
         UnmapViewOfFileEx,
         UnmapViewOfFile2,
-        FlushViewOfFile
+        FlushViewOfFile,
+        CreateFileMappingNumaW,
+        CreateFileMappingNumaA,
+        MapViewOfFileExNuma
     ]
 }

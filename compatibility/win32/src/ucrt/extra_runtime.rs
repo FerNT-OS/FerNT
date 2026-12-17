@@ -5,9 +5,45 @@ use super::*;
 use alloc::string::String;
 
 k32fn!(fn sleep = "Sleep"(ms: u32) -> ());
+k32fn!(fn load_library = "LoadLibraryA"(name: *const u8) -> u64);
+k32fn!(fn free_library = "FreeLibrary"(h: u64) -> i32);
+k32fn!(fn get_proc_address = "GetProcAddress"(h: u64, name: *const u8) -> u64);
 
 extern "win64" fn _sleep(ms: u32) {
     sleep(ms);
+}
+
+/// _beep: a tone of the requested frequency and duration on the sound card.
+/// Frequencies outside the PC speaker range and zero durations are silent,
+/// as on Windows.
+extern "win64" fn _beep(freq: u32, duration: u32) {
+    if (37..=32767).contains(&freq) && duration > 0 {
+        crate::winmm::play_tone(freq, duration);
+    }
+}
+
+/// _loaddll: LoadLibraryA for the obsolete CRT loader API.
+extern "win64" fn _loaddll(name: *const u8) -> i64 {
+    validate!(!name.is_null(), EINVAL, 0);
+    load_library(name) as i64
+}
+
+/// _unloaddll: FreeLibrary for the obsolete CRT loader API.
+extern "win64" fn _unloaddll(handle: i64) -> i32 {
+    if handle == 0 {
+        return 0;
+    }
+    free_library(handle as u64)
+}
+
+/// _getdllprocaddr: GetProcAddress by name, or by ordinal when no name is
+/// given (the ordinal goes in the low word of the name argument).
+extern "win64" fn _getdllprocaddr(handle: i64, name: *const u8, ordinal: i64) -> u64 {
+    if handle == 0 {
+        return 0;
+    }
+    let arg = if name.is_null() { (ordinal as u64 & 0xffff) as usize as *const u8 } else { name };
+    get_proc_address(handle as u64, arg)
 }
 
 fn run_command(cmd: &[u16]) -> i32 {
@@ -76,5 +112,9 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         ("_sleep", _sleep as *const () as u64),
         ("system", system as *const () as u64),
         ("_wsystem", _wsystem as *const () as u64),
+        ("_beep", _beep as *const () as u64),
+        ("_loaddll", _loaddll as *const () as u64),
+        ("_unloaddll", _unloaddll as *const () as u64),
+        ("_getdllprocaddr", _getdllprocaddr as *const () as u64),
     ]
 }

@@ -2378,6 +2378,10 @@ struct StreamShared {
     hglobal: u64,
     size: usize,
     delete_on_release: bool,
+    /// When this stream was opened over a file, changes are written back to
+    /// this FerNT path on commit and on release.
+    backing: Option<String>,
+    writable: bool,
 }
 
 #[repr(C)]
@@ -2411,6 +2415,13 @@ fn stream<'a>(this: u64) -> &'a MemStream {
 
 impl Drop for StreamShared {
     fn drop(&mut self) {
+        if self.writable && self.hglobal != 0 {
+            if let Some(path) = &self.backing {
+                // SAFETY: hglobal holds at least self.size bytes.
+                let bytes = unsafe { core::slice::from_raw_parts(self.hglobal as *const u8, self.size) };
+                let _ = os_std::fs::write(path, bytes);
+            }
+        }
         if self.delete_on_release && self.hglobal != 0 {
             kernel32::global_free(self.hglobal);
         }
@@ -2573,7 +2584,18 @@ extern "win64" fn StreamCopyTo(this: u64, dst: u64, cb: u64, pcb_read: *mut u64,
     hr
 }
 
-extern "win64" fn StreamCommit(_this: u64, _flags: u32) -> u32 {
+extern "win64" fn StreamCommit(this: u64, _flags: u32) -> u32 {
+    let s = stream(this);
+    let shared = s.shared.lock().unwrap();
+    if let Some(path) = &shared.backing {
+        if shared.writable && shared.hglobal != 0 {
+            // SAFETY: hglobal holds at least shared.size bytes.
+            let bytes = unsafe { core::slice::from_raw_parts(shared.hglobal as *const u8, shared.size) };
+            if os_std::fs::write(path, bytes).is_err() {
+                return 0x8003_0005; // STG_E_MEDIUMFULL
+            }
+        }
+    }
     S_OK
 }
 
@@ -2614,12 +2636,69 @@ extern "win64" fn StreamClone(this: u64, out: *mut u64) -> u32 {
     S_OK
 }
 
+fn make_mem_stream(
+    h: u64,
+    size: usize,
+    delete_on_release: bool,
+    backing: Option<String>,
+    writable: bool,
+    out: *mut u64,
+) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    let stm = Box::into_raw(Box::new(MemStream {
+        vtbl: &STREAM_VTBL,
+        refs: AtomicU32::new(1),
+        shared: alloc::sync::Arc::new(Mutex::new(StreamShared {
+            hglobal: h,
+            size,
+            delete_on_release,
+            backing,
+            writable,
+        })),
+        pos: Mutex::new(0),
+    })) as u64;
+    // SAFETY: caller's out pointer.
+    unsafe { *out = stm };
+    S_OK
+}
+
+pub(crate) fn create_mem_stream_from_bytes(bytes: &[u8], out: *mut u64) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: caller's out pointer.
+    unsafe { *out = 0 };
+    let Some(h) = kernel32::heap_alloc(bytes.len().max(1), true) else { return E_OUTOFMEMORY };
+    if !bytes.is_empty() {
+        // SAFETY: newly allocated block of at least bytes.len() bytes.
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), h as *mut u8, bytes.len()) };
+    }
+    make_mem_stream(h, bytes.len(), true, None, false, out)
+}
+
+pub(crate) fn create_file_stream(data: &[u8], path: String, writable: bool, out: *mut u64) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: caller's out pointer.
+    unsafe { *out = 0 };
+    let Some(h) = kernel32::heap_alloc(data.len().max(1), true) else { return E_OUTOFMEMORY };
+    if !data.is_empty() {
+        // SAFETY: newly allocated block of at least data.len() bytes.
+        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), h as *mut u8, data.len()) };
+    }
+    make_mem_stream(h, data.len(), true, Some(path), writable, out)
+}
+
 extern "win64" fn CreateStreamOnHGlobal(hglobal: u64, delete_on_release: i32, out: *mut u64) -> u32 {
     if out.is_null() {
         return E_INVALIDARG;
     }
     let (h, size) = if hglobal == 0 {
         let Some(p) = kernel32::heap_alloc(1, true) else {
+            // SAFETY: caller's out pointer.
             unsafe { *out = 0 };
             return E_OUTOFMEMORY;
         };
@@ -2627,18 +2706,7 @@ extern "win64" fn CreateStreamOnHGlobal(hglobal: u64, delete_on_release: i32, ou
     } else {
         (hglobal, kernel32::heap_size(hglobal))
     };
-    let stm = Box::into_raw(Box::new(MemStream {
-        vtbl: &STREAM_VTBL,
-        refs: AtomicU32::new(1),
-        shared: alloc::sync::Arc::new(Mutex::new(StreamShared {
-            hglobal: h,
-            size,
-            delete_on_release: delete_on_release != 0,
-        })),
-        pos: Mutex::new(0),
-    })) as u64;
-    unsafe { *out = stm };
-    S_OK
+    make_mem_stream(h, size, delete_on_release != 0, None, false, out)
 }
 
 extern "win64" fn GetHGlobalFromStream(stm: u64, out: *mut u64) -> u32 {
@@ -4172,6 +4240,67 @@ extern "win64" fn StgIsStorageFile(name: *const u16) -> u32 {
     }
 }
 
+extern "win64" fn CoGetCurrentLogicalThreadId(out: *mut [u8; 16]) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: caller's GUID output.
+    unsafe { *out = logical_thread_id(os_sys::gettid()) };
+    S_OK
+}
+
+extern "win64" fn CoGetCurrentProcess() -> u32 {
+    // A stable, unique value per thread for the life of the process.
+    os_sys::gettid() as u32
+}
+
+extern "win64" fn CoMarshalHresult(stm: u64, hresult: u32) -> u32 {
+    stream_write_bytes(stm, &hresult.to_le_bytes())
+}
+
+extern "win64" fn CoUnmarshalHresult(stm: u64, out: *mut u32) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    let mut bytes = [0u8; 4];
+    let hr = stream_read_bytes(stm, &mut bytes);
+    if hr != S_OK {
+        return hr;
+    }
+    // SAFETY: caller's HRESULT output.
+    unsafe { *out = u32::from_le_bytes(bytes) };
+    S_OK
+}
+
+extern "win64" fn CoDisconnectObject(unk: u64, reserved: u32) -> u32 {
+    if unk == 0 || reserved != 0 {
+        return E_INVALIDARG;
+    }
+    let mut marshal = 0u64;
+    // SAFETY: caller's COM object; QueryInterface is vtable slot 0.
+    let hr = unsafe {
+        let vtbl = *(unk as *const *const u64);
+        if vtbl.is_null() {
+            return E_INVALIDARG;
+        }
+        let qi: extern "win64" fn(u64, *const [u8; 16], *mut u64) -> u32 = core::mem::transmute(*vtbl);
+        qi(unk, &IID_IMARSHAL, &mut marshal)
+    };
+    if hr == S_OK && marshal != 0 {
+        // SAFETY: IMarshal::DisconnectObject is vtable slot 8; Release slot 2.
+        unsafe {
+            let vtbl = *(marshal as *const *const u64);
+            let disconnect: extern "win64" fn(u64, u32) -> u32 = core::mem::transmute(*vtbl.add(8));
+            let release: extern "win64" fn(u64) -> u32 = core::mem::transmute(*vtbl.add(2));
+            let res = disconnect(marshal, 0);
+            release(marshal);
+            return res;
+        }
+    }
+    // No custom marshaler: there are no out-of-process connections to drop.
+    S_OK
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     let mut e = export_table![
         CoTaskMemAlloc,
@@ -4206,6 +4335,11 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         CoIncrementMTAUsage,
         CoDecrementMTAUsage,
         CoGetCallerTID,
+        CoGetCurrentLogicalThreadId,
+        CoGetCurrentProcess,
+        CoMarshalHresult,
+        CoUnmarshalHresult,
+        CoDisconnectObject,
         CLSIDFromString,
         IIDFromString,
         CLSIDFromProgID,

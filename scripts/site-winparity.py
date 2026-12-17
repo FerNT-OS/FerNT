@@ -58,7 +58,9 @@ def main():
         "windows": report["reference"]["windows_version"],
         "x64": arch_block(report, "x64"),
         "x86": arch_block(report, "x86"),
-        "tests": {"programs": len(tests["programs"]), "checks_ok": tests["checks_ok"], "checks_fail": tests["checks_fail"]},
+        "tests": None
+        if tests is None
+        else {"programs": len(tests["programs"]), "checks_ok": tests["checks_ok"], "checks_fail": tests["checks_fail"]},
         "profiles": {name: p["ready_pct"] for name, p in report["profiles"].items()},
     }
     with open(OUT, "w", encoding="utf-8", newline="\n") as f:

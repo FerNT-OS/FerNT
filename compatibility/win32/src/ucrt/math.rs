@@ -273,7 +273,7 @@ pub(super) extern "win64" fn fabs_soft(x: f64) -> f64 {
 }
 
 /// Rounds toward zero by clearing fraction bits.
-pub(super) fn trunc_f(x: f64) -> f64 {
+pub(crate) fn trunc_f(x: f64) -> f64 {
     let e = ((x.to_bits() >> 52) & 0x7FF) as i32 - 1023;
     if e >= 52 {
         return x; // integral, inf or NaN

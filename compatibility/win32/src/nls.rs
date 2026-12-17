@@ -859,50 +859,13 @@ extern "win64" fn GetThreadLocale() -> u32 {
 
 const MUI_LANGUAGE_ID: u32 = 0x4;
 const MUI_LANGUAGE_NAME: u32 = 0x8;
-
-/// The thread's UI languages: no thread sets its own, so they are the
-/// user's, with or without the fallback merges and filters asked for (the
-/// one language needs no fallback and passes every filter).
-extern "win64" fn GetThreadPreferredUILanguages(flags: u32, count: *mut u32, buf: *mut u16, size: *mut u32) -> i32 {
-    const KNOWN: u32 = 0x1 | MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME | 0x10 | 0x20 | 0x40 | 0x100 | 0x200;
-    // One list form at most: both ID and NAME is invalid on every path.
-    if flags & !KNOWN != 0 || flags & (MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME) == (MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME) {
-        return fail(ERROR_INVALID_PARAMETER, 0);
-    }
-    let form = match flags & (MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME) {
-        0 => MUI_LANGUAGE_NAME,
-        f => f,
-    };
-    // MUI_THREAD_LANGUAGES alone: the thread's own list, which is empty
-    // (an empty double-NUL-terminated list). The merge flags add the user
-    // languages to it.
-    if flags & 0x40 != 0 && flags & 0x30 == 0 {
-        if count.is_null() || size.is_null() {
-            return fail(ERROR_INVALID_PARAMETER, 0);
-        }
-        // SAFETY: the caller's out pointers and buffer of `*size` units.
-        unsafe {
-            let room = *size;
-            *count = 0;
-            *size = 2;
-            if !buf.is_null() {
-                if room < 2 {
-                    return fail(ERROR_INSUFFICIENT_BUFFER, 0);
-                }
-                *buf = 0;
-                *buf.add(1) = 0;
-            }
-        }
-        return 1;
-    }
-    GetUserPreferredUILanguages(form, count, buf, size)
-}
+const MUI_KNOWN: u32 = 0x1 | MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME | 0x10 | 0x20 | 0x40 | 0x100 | 0x200;
 
 /// A double-NUL-terminated list with the one UI language.
-extern "win64" fn GetUserPreferredUILanguages(flags: u32, count: *mut u32, buf: *mut u16, size: *mut u32) -> i32 {
+fn ui_language_list(flags: u32, count: *mut u32, buf: *mut u16, size: *mut u32) -> i32 {
     if count.is_null()
         || size.is_null()
-        || flags & !(MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME | 0x40) != 0
+        || flags & !MUI_KNOWN != 0
         || flags & (MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME) == (MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME)
     {
         return fail(ERROR_INVALID_PARAMETER, 0);
@@ -912,7 +875,7 @@ extern "win64" fn GetUserPreferredUILanguages(flags: u32, count: *mut u32, buf: 
     } else {
         &[b'e' as u16, b'n' as u16, b'-' as u16, b'U' as u16, b'S' as u16, 0, 0]
     };
-    // SAFETY: the caller's out pointers and buffer of `*size` units.
+    // SAFETY: the caller's out pointers and buffer of *size units.
     unsafe {
         *count = 1;
         if buf.is_null() || *size == 0 {
@@ -929,6 +892,89 @@ extern "win64" fn GetUserPreferredUILanguages(flags: u32, count: *mut u32, buf: 
     1
 }
 
+/// The thread's UI languages: no thread sets its own, so they are the
+/// user's, with or without the fallback merges and filters asked for (the
+/// one language needs no fallback and passes every filter).
+extern "win64" fn GetThreadPreferredUILanguages(flags: u32, count: *mut u32, buf: *mut u16, size: *mut u32) -> i32 {
+    // One list form at most: both ID and NAME is invalid on every path.
+    if flags & !MUI_KNOWN != 0 || flags & (MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME) == (MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME)
+    {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let form = match flags & (MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME) {
+        0 => MUI_LANGUAGE_NAME,
+        f => f,
+    };
+    // MUI_THREAD_LANGUAGES alone: the thread's own list, which is empty
+    // (an empty double-NUL-terminated list). The merge flags add the user
+    // languages to it.
+    if flags & 0x40 != 0 && flags & 0x30 == 0 {
+        if count.is_null() || size.is_null() {
+            return fail(ERROR_INVALID_PARAMETER, 0);
+        }
+        // SAFETY: the caller's out pointers and buffer of *size units.
+        unsafe {
+            let room = *size;
+            *count = 0;
+            *size = 2;
+            if !buf.is_null() {
+                if room < 2 {
+                    return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+                }
+                *buf = 0;
+                *buf.add(1) = 0;
+            }
+        }
+        return 1;
+    }
+    ui_language_list(form, count, buf, size)
+}
+
+extern "win64" fn GetUserPreferredUILanguages(flags: u32, count: *mut u32, buf: *mut u16, size: *mut u32) -> i32 {
+    ui_language_list(flags, count, buf, size)
+}
+
+/// The system and process preferred UI languages are the user's here.
+extern "win64" fn GetSystemPreferredUILanguages(flags: u32, count: *mut u32, buf: *mut u16, size: *mut u32) -> i32 {
+    ui_language_list(flags, count, buf, size)
+}
+
+extern "win64" fn GetProcessPreferredUILanguages(flags: u32, count: *mut u32, buf: *mut u16, size: *mut u32) -> i32 {
+    ui_language_list(flags, count, buf, size)
+}
+
+fn enum_ui_languages(proc_: u64, flags: u32, lparam: u64, wide: bool) -> i32 {
+    if proc_ == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if flags & !(MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME) != 0
+        || flags & (MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME) == (MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME)
+    {
+        return fail(ERROR_INVALID_FLAGS, 0);
+    }
+    let text = if flags & MUI_LANGUAGE_ID != 0 { "0409" } else { "en-US" };
+    if wide {
+        let mut units: Vec<u16> = text.encode_utf16().collect();
+        units.push(0);
+        if crate::wow64::callback(proc_, &[units.as_ptr() as u64, lparam]) as u32 != 0 {
+            // A stop request just ends the list; the call succeeded.
+        }
+    } else {
+        let mut bytes = text.as_bytes().to_vec();
+        bytes.push(0);
+        crate::wow64::callback(proc_, &[bytes.as_ptr() as u64, lparam]);
+    }
+    1
+}
+
+extern "win64" fn EnumUILanguagesW(proc_: u64, flags: u32, lparam: u64) -> i32 {
+    enum_ui_languages(proc_, flags, lparam, true)
+}
+
+extern "win64" fn EnumUILanguagesA(proc_: u64, flags: u32, lparam: u64) -> i32 {
+    enum_ui_languages(proc_, flags, lparam, false)
+}
+
 const GEOID_US: i32 = 244;
 
 extern "win64" fn GetUserGeoID(class: u32) -> i32 {
@@ -939,11 +985,11 @@ extern "win64" fn GetUserGeoID(class: u32) -> i32 {
     } // GEOCLASS_NATION; GEOID_NOT_AVAILABLE
 }
 
-extern "win64" fn GetGeoInfoW(geo: i32, kind: u32, buf: *mut u16, size: i32, _lang: u16) -> i32 {
+fn geo_text(geo: i32, kind: u32) -> Result<&'static str, u32> {
     if geo != GEOID_US {
-        return fail(ERROR_INVALID_PARAMETER, 0);
+        return Err(ERROR_INVALID_PARAMETER);
     }
-    let v = match kind {
+    Ok(match kind {
         1 => "244",                      // GEO_NATION
         2 => "39.45",                    // GEO_LATITUDE (as Windows reports it)
         3 => "-98.908",                  // GEO_LONGITUDE
@@ -954,9 +1000,37 @@ extern "win64" fn GetGeoInfoW(geo: i32, kind: u32, buf: *mut u16, size: i32, _la
         9 => "United States of America", // GEO_OFFICIALNAME
         12 => "840",                     // GEO_ISO_UN_NUMBER
         13 => "19",                      // GEO_PARENT (Americas)
-        _ => return fail(ERROR_INVALID_FLAGS, 0),
-    };
-    out_count(v, buf, size)
+        _ => return Err(ERROR_INVALID_FLAGS),
+    })
+}
+
+extern "win64" fn GetGeoInfoW(geo: i32, kind: u32, buf: *mut u16, size: i32, _lang: u16) -> i32 {
+    match geo_text(geo, kind) {
+        Ok(v) => out_count(v, buf, size),
+        Err(e) => fail(e, 0),
+    }
+}
+
+extern "win64" fn GetGeoInfoA(geo: i32, kind: u32, buf: *mut u8, size: i32, _lang: u16) -> i32 {
+    match geo_text(geo, kind) {
+        Ok(v) => out_count_a(v, buf, size),
+        Err(e) => fail(e, 0),
+    }
+}
+
+extern "win64" fn GetUserDefaultGeoName(buf: *mut u16, size: i32) -> i32 {
+    out_count("US", buf, size)
+}
+
+extern "win64" fn EnumSystemGeoID(class: u32, parent: i32, proc_: u64) -> i32 {
+    if class != 16 || parent != 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if proc_ == 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    crate::wow64::callback(proc_, &[GEOID_US as u64]);
+    1
 }
 
 const CSTR_LESS_THAN: i32 = 1;
@@ -1508,6 +1582,108 @@ extern "win64" fn EnumSystemLocalesA(proc_: u64, flags: u32) -> i32 {
     1
 }
 
+const NLS_VERSION: u32 = 1;
+const NLS_DEFINED_VERSION: u32 = 1;
+const NLS_VERSION_TYPES: u32 = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x1000 | 0x10000 | 0x20000 | 0x0800_0000;
+
+fn nls_version_valid_type(lctype: u32) -> bool {
+    lctype & !NLS_VERSION_TYPES == 0
+}
+
+fn nls_effective_id(en_us: bool) -> u32 {
+    if en_us {
+        LCID_EN_US
+    } else {
+        LCID_INVARIANT
+    }
+}
+
+unsafe fn write_nls_version_ex(ptr: *mut u8, en_us: bool) -> Result<(), u32> {
+    if ptr.is_null() {
+        return Err(ERROR_INVALID_PARAMETER);
+    }
+    // SAFETY: caller provides NLSVERSIONINFOEX with the size field set.
+    if unsafe { core::ptr::read_unaligned(ptr as *const u32) } != 32 {
+        return Err(ERROR_INVALID_PARAMETER);
+    }
+    // SAFETY: fields of the 32-byte structure.
+    unsafe {
+        core::ptr::write_unaligned(ptr.add(4) as *mut u32, NLS_VERSION);
+        core::ptr::write_unaligned(ptr.add(8) as *mut u32, NLS_DEFINED_VERSION);
+        core::ptr::write_unaligned(ptr.add(12) as *mut u32, nls_effective_id(en_us));
+        core::ptr::write_bytes(ptr.add(16), 0, 16);
+    }
+    Ok(())
+}
+
+unsafe fn write_nls_version(ptr: *mut u8, en_us: bool) -> Result<(), u32> {
+    if ptr.is_null() {
+        return Err(ERROR_INVALID_PARAMETER);
+    }
+    // SAFETY: fields of the 28-byte NLSVERSIONINFO structure.
+    unsafe {
+        core::ptr::write_unaligned(ptr as *mut u32, NLS_VERSION);
+        core::ptr::write_unaligned(ptr.add(4) as *mut u32, NLS_DEFINED_VERSION);
+        core::ptr::write_unaligned(ptr.add(8) as *mut u32, nls_effective_id(en_us));
+        core::ptr::write_bytes(ptr.add(12), 0, 16);
+    }
+    Ok(())
+}
+
+extern "win64" fn GetNLSVersionEx(lctype: u32, name: *const u16, version: *mut u8) -> i32 {
+    if !nls_version_valid_type(lctype) {
+        return fail(ERROR_INVALID_FLAGS, 0);
+    }
+    let Some(en_us) = locale::locale(name) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    // SAFETY: caller provides NLSVERSIONINFOEX.
+    match unsafe { write_nls_version_ex(version, en_us) } {
+        Ok(()) => 1,
+        Err(e) => fail(e, 0),
+    }
+}
+
+extern "win64" fn GetNLSVersion(lctype: u32, lcid: u32, version: *mut u8) -> i32 {
+    if !nls_version_valid_type(lctype) {
+        return fail(ERROR_INVALID_FLAGS, 0);
+    }
+    let Some(en_us) = lcid_locale(lcid) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    // SAFETY: caller provides NLSVERSIONINFO.
+    match unsafe { write_nls_version(version, en_us) } {
+        Ok(()) => 1,
+        Err(e) => fail(e, 0),
+    }
+}
+
+extern "win64" fn IsValidNLSVersion(lctype: u32, name: *const u16, version: *const u8) -> i32 {
+    if !nls_version_valid_type(lctype) {
+        return fail(ERROR_INVALID_FLAGS, 0);
+    }
+    let Some(en_us) = locale::locale(name) else { return fail(ERROR_INVALID_PARAMETER, 0) };
+    if version.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: caller provides NLSVERSIONINFOEX.
+    let (size, nls, defined, effective) = unsafe {
+        (
+            core::ptr::read_unaligned(version as *const u32),
+            core::ptr::read_unaligned(version.add(4) as *const u32),
+            core::ptr::read_unaligned(version.add(8) as *const u32),
+            core::ptr::read_unaligned(version.add(12) as *const u32),
+        )
+    };
+    let guid_zero = unsafe { core::slice::from_raw_parts(version.add(16), 16) }.iter().all(|&b| b == 0);
+    if size == 32
+        && nls == NLS_VERSION
+        && defined == NLS_DEFINED_VERSION
+        && effective == nls_effective_id(en_us)
+        && guid_zero
+    {
+        1
+    } else {
+        fail(ERROR_INVALID_PARAMETER, 0)
+    }
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         GetLocaleInfoW,
@@ -1530,8 +1706,18 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         GetUserPreferredUILanguages,
         IsValidLocaleName,
         GetThreadPreferredUILanguages,
+        GetSystemPreferredUILanguages,
+        GetProcessPreferredUILanguages,
+        EnumUILanguagesW,
+        EnumUILanguagesA,
         GetUserGeoID,
         GetGeoInfoW,
+        GetGeoInfoA,
+        GetUserDefaultGeoName,
+        EnumSystemGeoID,
+        GetNLSVersion,
+        GetNLSVersionEx,
+        IsValidNLSVersion,
         GetDateFormatEx,
         GetDateFormatA,
         GetTimeFormatEx,

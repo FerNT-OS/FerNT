@@ -4989,6 +4989,226 @@ extern "win64" fn SHGetPropertyStoreForWindow(hwnd: u64, riid: *const [u8; 16], 
     window_property_store(hwnd, riid, out)
 }
 
+// ---- extra PROPVARIANT vector helpers ------------------------------------------------------
+
+extern "win64" fn InitPropVariantFromStringAsVector(psz: *const u16, out: *mut u8) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    if psz.is_null() {
+        unsafe { store_pv(out, Pv::default()) };
+        return S_OK;
+    }
+    let units = unsafe { wide_units(psz) };
+    let is_space = |c: u16| c == 0x20 || (0x09..=0x0d).contains(&c);
+    let mut parts: Vec<&[u16]> = Vec::new();
+    for part in units.split(|&c| c == b';' as u16) {
+        let mut a = 0usize;
+        let mut b = part.len();
+        while a < b && is_space(part[a]) {
+            a += 1;
+        }
+        while b > a && is_space(part[b - 1]) {
+            b -= 1;
+        }
+        if a < b {
+            parts.push(&part[a..b]);
+        }
+    }
+    if parts.is_empty() {
+        unsafe { store_pv(out, Pv::default()) };
+        return S_OK;
+    }
+    let ptr_size = if crate::wow64::is_active() { 4 } else { 8 };
+    let arr = match alloc_task(parts.len() * ptr_size) {
+        Ok(p) => p,
+        Err(e) => return e,
+    };
+    unsafe { core::ptr::write_bytes(arr as *mut u8, 0, parts.len() * ptr_size) };
+    for (i, part) in parts.iter().enumerate() {
+        let p = match alloc_wide_string(part) {
+            Ok(p) => p,
+            Err(e) => {
+                for j in 0..i {
+                    let old = unsafe { vec_ptr(arr, j) };
+                    if old != 0 {
+                        CoTaskMemFree(old);
+                    }
+                }
+                CoTaskMemFree(arr);
+                return e;
+            }
+        };
+        unsafe { vec_set_ptr(arr, i, p) };
+    }
+    unsafe {
+        store_pv(out, Pv { vt: VT_LPWSTR | VT_VECTOR, value: 0, count: parts.len() as u32, elems: arr });
+    }
+    S_OK
+}
+
+extern "win64" fn InitPropVariantFromPropVariantVectorElem(propvar: *const u8, idx: u32, out: *mut u8) -> u32 {
+    if propvar.is_null() || out.is_null() {
+        return E_INVALIDARG;
+    }
+    let pv = unsafe { load_pv(propvar) };
+    let elem = match pv_elem_scalar(&pv, idx) {
+        Ok(e) => e,
+        Err(hr) => return hr,
+    };
+    let copy = match unsafe { copy_pv_value(&elem) } {
+        Ok(v) => v,
+        Err(hr) => return hr,
+    };
+    unsafe { store_pv(out, copy) };
+    S_OK
+}
+
+extern "win64" fn InitPropVariantVectorFromPropVariant(src: *const u8, out: *mut u8) -> u32 {
+    if src.is_null() || out.is_null() {
+        return E_INVALIDARG;
+    }
+    let pv = unsafe { load_pv(src) };
+    match pv.vt {
+        VT_EMPTY => {
+            unsafe { store_pv(out, Pv::default()) };
+            S_OK
+        }
+        VT_NULL => {
+            unsafe { store_pv(out, Pv { vt: VT_NULL, value: 0, count: 0, elems: 0 }) };
+            S_OK
+        }
+        VT_LPWSTR | VT_BSTR => {
+            let units = match text_of(&pv) {
+                Ok(Some(u)) => u,
+                Ok(None) => Vec::new(),
+                Err(hr) => return hr,
+            };
+            // A string becomes a semicolon-delimited vector of strings.
+            let is_space = |c: u16| c == 0x20 || (0x09..=0x0d).contains(&c);
+            let mut parts: Vec<&[u16]> = Vec::new();
+            for part in units.split(|&c| c == b';' as u16) {
+                let mut a = 0usize;
+                let mut b = part.len();
+                while a < b && is_space(part[a]) {
+                    a += 1;
+                }
+                while b > a && is_space(part[b - 1]) {
+                    b -= 1;
+                }
+                if a < b {
+                    parts.push(&part[a..b]);
+                }
+            }
+            if parts.is_empty() {
+                unsafe { store_pv(out, Pv::default()) };
+                return S_OK;
+            }
+            let ptr_size = if crate::wow64::is_active() { 4 } else { 8 };
+            let arr = match alloc_task(parts.len() * ptr_size) {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
+            unsafe { core::ptr::write_bytes(arr as *mut u8, 0, parts.len() * ptr_size) };
+            for (i, part) in parts.iter().enumerate() {
+                let p = match alloc_wide_string(part) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        for j in 0..i {
+                            let old = unsafe { vec_ptr(arr, j) };
+                            if old != 0 {
+                                CoTaskMemFree(old);
+                            }
+                        }
+                        CoTaskMemFree(arr);
+                        return e;
+                    }
+                };
+                unsafe { vec_set_ptr(arr, i, p) };
+            }
+            unsafe {
+                store_pv(out, Pv { vt: VT_LPWSTR | VT_VECTOR, value: 0, count: parts.len() as u32, elems: arr });
+            }
+            S_OK
+        }
+        _ if pv.vt & (VT_VECTOR | VT_ARRAY | VT_BYREF) != 0 => match unsafe { copy_pv_value(&pv) } {
+            Ok(v) => {
+                unsafe { store_pv(out, v) };
+                S_OK
+            }
+            Err(hr) => hr,
+        },
+        _ => {
+            let base = pv.vt & VT_TYPEMASK;
+            if is_counted(pv.vt) {
+                return E_INVALIDARG;
+            }
+            let size = if is_pointer_vt(pv.vt) { 0 } else { elem_size(base) };
+            let elem_bytes = if size != 0 {
+                size
+            } else {
+                if crate::wow64::is_active() {
+                    4
+                } else {
+                    8
+                }
+            };
+            let arr = match alloc_task(elem_bytes) {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
+            unsafe { core::ptr::write_bytes(arr as *mut u8, 0, elem_bytes) };
+            let val = pv.value;
+            unsafe {
+                if is_pointer_vt(pv.vt) {
+                    if crate::wow64::is_active() {
+                        core::ptr::write_unaligned(arr as *mut u32, val as u32);
+                    } else {
+                        core::ptr::write_unaligned(arr as *mut u64, val);
+                    }
+                } else {
+                    let copy_bytes = elem_bytes.min(8);
+                    core::ptr::copy_nonoverlapping(&val as *const u64 as *const u8, arr as *mut u8, copy_bytes);
+                }
+                store_pv(out, Pv { vt: pv.vt | VT_VECTOR, value: 0, count: 1, elems: arr });
+            }
+            S_OK
+        }
+    }
+}
+
+extern "win64" fn PropVariantToFileTimeVector(propvar: *const u8, out: u64, size: u32, count: *mut u32) -> u32 {
+    if count.is_null() {
+        return E_POINTER;
+    }
+    unsafe { *count = 0 };
+    if propvar.is_null() {
+        return E_INVALIDARG;
+    }
+    let pv = unsafe { load_pv(propvar) };
+    let n = pv_count(&pv);
+    if n == 0 {
+        return S_OK;
+    }
+    if n > size || out == 0 {
+        return E_INVALIDARG;
+    }
+    for i in 0..n {
+        let elem = match pv_elem_scalar(&pv, i) {
+            Ok(e) => e,
+            Err(hr) => return hr,
+        };
+        if elem.vt != VT_FILETIME {
+            return E_INVALIDARG;
+        }
+        unsafe { core::ptr::write_unaligned((out + (i as usize * 8) as u64) as *mut u64, elem.value) };
+    }
+    unsafe { *count = n };
+    S_OK
+}
+
+pv_vec_alloc!(PropVariantToFileTimeVectorAlloc, PropVariantToFileTimeVector, 8);
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         PSCreateMemoryPropertyStore,
@@ -5015,6 +5235,11 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         VariantToPropVariant,
         PropVariantGetStringElem,
         PropVariantToUInt32Vector,
+        PropVariantToFileTimeVector,
+        PropVariantToFileTimeVectorAlloc,
+        InitPropVariantFromStringAsVector,
+        InitPropVariantFromPropVariantVectorElem,
+        InitPropVariantVectorFromPropVariant,
         PropVariantCopy,
         PropVariantClear,
         InitPropVariantFromGUIDAsString,

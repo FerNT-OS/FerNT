@@ -305,11 +305,6 @@ pub(crate) fn allocate_pidl(path: &str) -> u64 {
     make_pidl(path)
 }
 
-/// ILFree's address, for shell32's ordinal export table (#155).
-pub(crate) fn il_free_address() -> u64 {
-    ILFree as *const () as u64
-}
-
 fn browse(info: u64, wide: bool) -> u64 {
     if info == 0 {
         return 0;
@@ -370,43 +365,159 @@ pub(crate) extern "win64" fn SHBrowseForFolderW(info: u64) -> u64 {
 extern "win64" fn SHBrowseForFolderA(info: u64) -> u64 {
     browse(info, false)
 }
-extern "win64" fn SHGetPathFromIDListW(pidl: u64, out: u64) -> i32 {
-    pidl_path(pidl).is_some_and(|p| unsafe { write_string(out, 260, &path::to_windows(&p), true) }) as i32
-}
-extern "win64" fn SHGetPathFromIDListA(pidl: u64, out: u64) -> i32 {
-    pidl_path(pidl).is_some_and(|p| unsafe { write_string(out, 260, &path::to_windows(&p), false) }) as i32
-}
 extern "win64" fn SHGetPathFromIDListEx(pidl: u64, out: u64, size: u32, _flags: u32) -> i32 {
     pidl_path(pidl).is_some_and(|p| unsafe { write_string(out, size as usize, &path::to_windows(&p), true) }) as i32
 }
-extern "win64" fn ILFree(pidl: u64) {
-    crate::ole32::CoTaskMemFree(pidl);
-}
 
-extern "win64" fn ChooseColorW(cc: u64) -> i32 {
+/// CHOOSECOLORW/A is 72 bytes on x64 and only 36 bytes on a 32-bit caller
+/// (packed(1)). The dialog is cancelled here, so only the size is checked.
+fn choose_color(cc: u64) -> i32 {
     set_error(0);
     if cc == 0 {
         set_error(2); // CDERR_INITIALIZATION
         return 0;
     }
-    if unsafe { teb::get::<u32>(cc, 0) } != 72 {
+    let size = if crate::wow64::is_active() { 36 } else { 72 };
+    if unsafe { teb::get::<u32>(cc, 0) } != size {
         set_error(1); // CDERR_STRUCTSIZE
         return 0;
     }
     0 // cancelled
 }
 
-extern "win64" fn PrintDlgExW(pd: u64) -> u32 {
-    if pd == 0 || unsafe { teb::get::<u32>(pd, 0) } != 136 {
+extern "win64" fn ChooseColorW(cc: u64) -> i32 {
+    choose_color(cc)
+}
+
+extern "win64" fn ChooseColorA(cc: u64) -> i32 {
+    choose_color(cc)
+}
+
+/// The PRINTDLGEXW/A structure: x64 is 136 bytes with flags at 40 and
+/// dwResultAction at 132; the 32-bit (packed) form is 84 bytes with them at
+/// 20 and 80.
+fn print_dlg_ex(pd: u64) -> u32 {
+    let (size, flags_at, result_at) =
+        if crate::wow64::is_active() { (84u32, 20u64, 80u64) } else { (136u32, 40u64, 132u64) };
+    if pd == 0 {
+        return 0x8007_0057; // E_INVALIDARG
+    }
+    if unsafe { teb::get::<u32>(pd, 0) } != size {
         return 0x8007_0057; // E_INVALIDARG
     }
     // PD_RETURNDEFAULT = 0x0400: FerNT has no default printer.
-    if unsafe { teb::get::<u32>(pd, 28) } & 0x0400 != 0 {
+    if unsafe { teb::get::<u32>(pd, flags_at as usize) } & 0x0400 != 0 {
         set_error(0x1008); // PDERR_NODEFAULTPRN
         return 0x8000_4005; // E_FAIL
     }
-    unsafe { teb::put(pd, 128, 0u32) }; // PD_RESULT_CANCEL
+    unsafe { teb::put(pd, result_at as usize, 0u32) }; // PD_RESULT_CANCEL
     0 // S_OK
+}
+
+extern "win64" fn PrintDlgExW(pd: u64) -> u32 {
+    print_dlg_ex(pd)
+}
+
+extern "win64" fn PrintDlgExA(pd: u64) -> u32 {
+    print_dlg_ex(pd)
+}
+
+/// PrintDlgW/A: no printer exists, so PD_RETURNDEFAULT reports
+/// PDERR_NODEFAULTPRN and every other request behaves as a cancelled dialog.
+fn print_dlg(pd: u64) -> i32 {
+    set_error(0);
+    let (size, flags_at) = if crate::wow64::is_active() { (66u32, 20u64) } else { (120u32, 40u64) };
+    if pd == 0 {
+        set_error(2); // CDERR_INITIALIZATION
+        return 0;
+    }
+    if unsafe { teb::get::<u32>(pd, 0) } != size {
+        set_error(1); // CDERR_STRUCTSIZE
+        return 0;
+    }
+    if unsafe { teb::get::<u32>(pd, flags_at as usize) } & 0x0400 != 0 {
+        set_error(0x1008); // PDERR_NODEFAULTPRN
+        return 0;
+    }
+    0 // cancelled, CommDlgExtendedError == 0
+}
+
+extern "win64" fn PrintDlgW(pd: u64) -> i32 {
+    print_dlg(pd)
+}
+
+extern "win64" fn PrintDlgA(pd: u64) -> i32 {
+    print_dlg(pd)
+}
+
+fn file_title(file: &str) -> Option<&str> {
+    if file.is_empty() || file.contains(['*', '[', ']']) {
+        return None;
+    }
+    if file.ends_with(['\\', '/', ':']) {
+        return None;
+    }
+    let start = file.rfind(['\\', '/', ':']).map_or(0, |i| i + 1);
+    let name = &file[start..];
+    if name.is_empty() || name == "." || name == ".." {
+        return None;
+    }
+    Some(name)
+}
+
+/// GetFileTitleW: the display name (path stripped), 0 on success, the
+/// required buffer size (including the terminator) when the buffer is too
+/// small, or a negative value for an invalid name.
+extern "win64" fn GetFileTitleW(file: *const u16, title: *mut u16, cb: u16) -> i16 {
+    if file.is_null() {
+        return -1;
+    }
+    // SAFETY: a NUL-terminated file name from the caller.
+    let Some(full) = (unsafe { path::wide_to_string(file) }) else { return -1 };
+    let Some(name) = file_title(&full) else { return -1 };
+    let units: Vec<u16> = name.encode_utf16().collect();
+    let needed = units.len() + 1;
+    if needed > u16::MAX as usize {
+        return -1;
+    }
+    if title.is_null() {
+        return needed as i16;
+    }
+    if (cb as usize) < needed {
+        return needed as i16;
+    }
+    // SAFETY: the caller's buffer of cb UTF-16 units.
+    unsafe {
+        core::ptr::copy_nonoverlapping(units.as_ptr(), title, units.len());
+        *title.add(units.len()) = 0;
+    }
+    0
+}
+
+extern "win64" fn GetFileTitleA(file: *const u8, title: *mut u8, cb: u16) -> i16 {
+    if file.is_null() {
+        return -1;
+    }
+    // SAFETY: a NUL-terminated ANSI file name.
+    let Some(full) = (unsafe { path::ansi_to_string(file) }) else { return -1 };
+    let Some(name) = file_title(&full) else { return -1 };
+    let bytes = name.as_bytes();
+    let needed = bytes.len() + 1;
+    if needed > u16::MAX as usize {
+        return -1;
+    }
+    if title.is_null() {
+        return needed as i16;
+    }
+    if (cb as usize) < needed {
+        return needed as i16;
+    }
+    // SAFETY: the caller's buffer of cb bytes.
+    unsafe {
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), title, bytes.len());
+        *title.add(bytes.len()) = 0;
+    }
+    0
 }
 
 pub fn exports() -> Vec<(&'static str, u64)> {
@@ -416,19 +527,18 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         GetSaveFileNameW,
         GetSaveFileNameA,
         ChooseColorW,
+        ChooseColorA,
         PrintDlgExW,
+        PrintDlgExA,
+        PrintDlgW,
+        PrintDlgA,
+        GetFileTitleW,
+        GetFileTitleA,
         CommDlgExtendedError
     ]
 }
 pub fn shell_exports() -> Vec<(&'static str, u64)> {
-    export_table![
-        SHBrowseForFolderW,
-        SHBrowseForFolderA,
-        SHGetPathFromIDListW,
-        SHGetPathFromIDListA,
-        SHGetPathFromIDListEx,
-        ILFree
-    ]
+    export_table![SHBrowseForFolderW, SHBrowseForFolderA, SHGetPathFromIDListEx]
 }
 
 // ---- COM IFileOpenDialog / IFileSaveDialog -----------------------------------------------------

@@ -19,6 +19,7 @@ use core::cmp::Ordering;
 
 const ERROR_INVALID_FLAGS: u32 = 1004;
 const LCID_EN_US: u32 = 0x0409;
+const LCID_INVARIANT: u32 = 0x007F;
 
 /// The locale a name denotes: Some(true) for en-US, Some(false) for the
 /// invariant locale.
@@ -944,7 +945,7 @@ const CAL_DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursd
 const CAL_DAYS_ABBR: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const CAL_DAYS_SHORT: [&str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
 
-fn calendar_text(kind: u32) -> String {
+fn calendar_text(kind: u32) -> Option<String> {
     let month_name = |index: usize| CAL_MONTHS.get(index).copied().unwrap_or("");
     let month_abbr = |index: usize| CAL_MONTHS_ABBR.get(index).copied().unwrap_or("");
     let s = match kind {
@@ -966,24 +967,28 @@ fn calendar_text(kind: u32) -> String {
         0x003b => "MMMM yyyy",
         0x003c..=0x0048 => month_name((kind - 0x003c) as usize),
         0x0049..=0x0055 => month_abbr((kind - 0x0049) as usize),
-        _ => "",
+        _ => return None,
     };
-    String::from(s)
+    Some(String::from(s))
 }
 
-fn calendar_number(kind: u32) -> u32 {
+fn calendar_number(kind: u32) -> Option<u32> {
     match kind {
-        0x0030 => 2041,
-        0x0001 => 1,
-        _ => 1,
+        0x0030 => Some(2041),
+        0x0001 => Some(1),
+        _ => None,
     }
+}
+
+fn valid_calendar(calendar: u32) -> bool {
+    matches!(calendar, 0 | 1 | 2)
 }
 
 /// GetCalendarInfoEx: the invariant en-US Gregorian calendar. The FerNT
 /// locale is UTC/en-US; CAL_RETURN_NUMBER returns a DWORD in lpValue.
 extern "win64" fn GetCalendarInfoEx(
-    _locale_name: *const u16,
-    _calendar: u32,
+    locale_name: *const u16,
+    calendar: u32,
     _reserved: *const u16,
     cal_type: u32,
     buf: *mut u16,
@@ -991,15 +996,19 @@ extern "win64" fn GetCalendarInfoEx(
     value: *mut u32,
 ) -> i32 {
     const CAL_RETURN_NUMBER: u32 = 0x2000_0000;
+    if self::locale(locale_name).is_none() || !valid_calendar(calendar) || cch_data < 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
     let kind = cal_type & 0x0000_ffff;
     if cal_type & CAL_RETURN_NUMBER != 0 {
+        let Some(number) = calendar_number(kind) else { return fail(ERROR_INVALID_FLAGS, 0) };
         if !value.is_null() {
             // SAFETY: caller's DWORD out pointer.
-            unsafe { *value = calendar_number(kind) };
+            unsafe { *value = number };
         }
         return 2;
     }
-    let text = calendar_text(kind);
+    let Some(text) = calendar_text(kind) else { return fail(ERROR_INVALID_FLAGS, 0) };
     let r = kernel32::out_w(&text, buf, cch_data.max(0) as u32);
     if cch_data == 0 {
         return r as i32;
@@ -1030,15 +1039,19 @@ extern "win64" fn GetCalendarInfoA(
     value: *mut u32,
 ) -> i32 {
     const CAL_RETURN_NUMBER: u32 = 0x2000_0000;
+    if !valid_calendar(calendar) || cch_data < 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
     let kind = cal_type & 0x0000_ffff;
     if cal_type & CAL_RETURN_NUMBER != 0 {
+        let Some(number) = calendar_number(kind) else { return fail(ERROR_INVALID_FLAGS, 0) };
         if !value.is_null() {
             // SAFETY: caller's DWORD out pointer.
-            unsafe { *value = calendar_number(kind) };
+            unsafe { *value = number };
         }
         return 4;
     }
-    let text = calendar_text(kind);
+    let Some(text) = calendar_text(kind) else { return fail(ERROR_INVALID_FLAGS, 0) };
     let r = kernel32::out_a(&text, buf, cch_data.max(0) as u32);
     if cch_data == 0 {
         return r as i32;
@@ -1053,21 +1066,23 @@ extern "win64" fn GetCalendarInfoA(
 /// callback sees one result for the requested CALTYPE.
 extern "win64" fn EnumCalendarInfoExEx(
     callback: u64,
-    _locale_name: *const u16,
-    _calendar: u32,
+    locale_name: *const u16,
+    calendar: u32,
     _reserved: *const u16,
     cal_type: u32,
     lparam: u64,
 ) -> i32 {
-    if callback == 0 {
+    if callback == 0 || self::locale(locale_name).is_none() || !valid_calendar(calendar) {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
     const CAL_RETURN_NUMBER: u32 = 0x2000_0000;
     let kind = cal_type & 0x0000_ffff;
     let text = if cal_type & CAL_RETURN_NUMBER != 0 {
-        alloc::format!("{}", calendar_number(kind))
+        let Some(n) = calendar_number(kind) else { return fail(ERROR_INVALID_FLAGS, 0) };
+        alloc::format!("{n}")
     } else {
-        calendar_text(kind)
+        let Some(t) = calendar_text(kind) else { return fail(ERROR_INVALID_FLAGS, 0) };
+        t
     };
     let wide: Vec<u16> = text.encode_utf16().chain(core::iter::once(0)).collect();
     let f: extern "win64" fn(*const u16, u32, *const u16, u64) -> i32 =
@@ -1076,10 +1091,62 @@ extern "win64" fn EnumCalendarInfoExEx(
     1
 }
 
-extern "win64" fn EnumTimeFormatsEx(callback: u64, _locale_name: *const u16, flags: u32, lparam: u64) -> i32 {
-    if callback == 0 {
+fn calendar_callback_text(cal_type: u32) -> Result<String, u32> {
+    const CAL_RETURN_NUMBER: u32 = 0x2000_0000;
+    let kind = cal_type & 0x0000_ffff;
+    if cal_type & CAL_RETURN_NUMBER != 0 {
+        calendar_number(kind).map(|n| alloc::format!("{n}")).ok_or(ERROR_INVALID_FLAGS)
+    } else {
+        calendar_text(kind).ok_or(ERROR_INVALID_FLAGS)
+    }
+}
+
+fn lcid_ok(lcid: u32) -> bool {
+    matches!(lcid, 0 | 0x0400 | 0x0800 | 0x0C00 | 0x1400 | LCID_EN_US | LCID_INVARIANT)
+}
+
+fn enum_calendar(proc_: u64, lcid: u32, calendar: u32, cal_type: u32, wide: bool, with_calendar: bool) -> i32 {
+    if proc_ == 0 || !lcid_ok(lcid) || !valid_calendar(calendar) {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
+    let Ok(text) = calendar_callback_text(cal_type) else { return fail(ERROR_INVALID_FLAGS, 0) };
+    if wide {
+        let units: Vec<u16> = text.encode_utf16().chain(core::iter::once(0)).collect();
+        let r = if with_calendar {
+            crate::wow64::callback(proc_, &[units.as_ptr() as u64, 1])
+        } else {
+            crate::wow64::callback(proc_, &[units.as_ptr() as u64])
+        };
+        let _ = r;
+    } else {
+        let bytes: Vec<u8> = text.bytes().chain(core::iter::once(0)).collect();
+        let r = if with_calendar {
+            crate::wow64::callback(proc_, &[bytes.as_ptr() as u64, 1])
+        } else {
+            crate::wow64::callback(proc_, &[bytes.as_ptr() as u64])
+        };
+        let _ = r;
+    }
+    1
+}
+
+extern "win64" fn EnumCalendarInfoW(proc_: u64, lcid: u32, calendar: u32, cal_type: u32) -> i32 {
+    enum_calendar(proc_, lcid, calendar, cal_type, true, false)
+}
+
+extern "win64" fn EnumCalendarInfoA(proc_: u64, lcid: u32, calendar: u32, cal_type: u32) -> i32 {
+    enum_calendar(proc_, lcid, calendar, cal_type, false, false)
+}
+
+extern "win64" fn EnumCalendarInfoExW(proc_: u64, lcid: u32, calendar: u32, cal_type: u32) -> i32 {
+    enum_calendar(proc_, lcid, calendar, cal_type, true, true)
+}
+
+extern "win64" fn EnumCalendarInfoExA(proc_: u64, lcid: u32, calendar: u32, cal_type: u32) -> i32 {
+    enum_calendar(proc_, lcid, calendar, cal_type, false, true)
+}
+
+fn time_format_list(flags: u32) -> Vec<String> {
     const TIME_NOMINUTESORSECONDS: u32 = 0x1;
     const TIME_NOSECONDS: u32 = 0x2;
     const TIME_NOTIMEMARKER: u32 = 0x4;
@@ -1113,20 +1180,10 @@ extern "win64" fn EnumTimeFormatsEx(callback: u64, _locale_name: *const u16, fla
             formats.push(short);
         }
     }
-    let f: extern "win64" fn(*const u16, u64) -> i32 = unsafe { core::mem::transmute(callback as usize) };
-    for text in formats {
-        let wide: Vec<u16> = text.encode_utf16().chain(core::iter::once(0)).collect();
-        if f(wide.as_ptr(), lparam) == 0 {
-            break;
-        }
-    }
-    1
+    formats
 }
 
-extern "win64" fn EnumDateFormatsExEx(callback: u64, _locale_name: *const u16, flags: u32, lparam: u64) -> i32 {
-    if callback == 0 {
-        return fail(ERROR_INVALID_PARAMETER, 0);
-    }
+fn date_format_list(flags: u32) -> Vec<&'static str> {
     const DATE_SHORTDATE: u32 = 0x1;
     const DATE_LONGDATE: u32 = 0x2;
     const DATE_YEARMONTH: u32 = 0x8;
@@ -1148,10 +1205,107 @@ extern "win64" fn EnumDateFormatsExEx(callback: u64, _locale_name: *const u16, f
         formats.push("M/d/yyyy");
         formats.push("dddd, MMMM d, yyyy");
     }
-    let f: extern "win64" fn(*const u16, u32, u64) -> i32 = unsafe { core::mem::transmute(callback as usize) };
-    for text in formats {
+    formats
+}
+
+extern "win64" fn EnumTimeFormatsEx(callback: u64, locale_name: *const u16, flags: u32, lparam: u64) -> i32 {
+    if callback == 0 || self::locale(locale_name).is_none() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    for text in time_format_list(flags) {
         let wide: Vec<u16> = text.encode_utf16().chain(core::iter::once(0)).collect();
-        if f(wide.as_ptr(), 1, lparam) == 0 {
+        if crate::wow64::callback(callback, &[wide.as_ptr() as u64, lparam]) as u32 == 0 {
+            break;
+        }
+    }
+    1
+}
+
+extern "win64" fn EnumTimeFormatsW(callback: u64, lcid: u32, flags: u32) -> i32 {
+    if callback == 0 || !lcid_ok(lcid) {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    for text in time_format_list(flags) {
+        let wide: Vec<u16> = text.encode_utf16().chain(core::iter::once(0)).collect();
+        if crate::wow64::callback(callback, &[wide.as_ptr() as u64]) as u32 == 0 {
+            break;
+        }
+    }
+    1
+}
+
+extern "win64" fn EnumTimeFormatsA(callback: u64, lcid: u32, flags: u32) -> i32 {
+    if callback == 0 || !lcid_ok(lcid) {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    for text in time_format_list(flags) {
+        let bytes: Vec<u8> = text.bytes().chain(core::iter::once(0)).collect();
+        if crate::wow64::callback(callback, &[bytes.as_ptr() as u64]) as u32 == 0 {
+            break;
+        }
+    }
+    1
+}
+
+extern "win64" fn EnumDateFormatsExEx(callback: u64, locale_name: *const u16, flags: u32, lparam: u64) -> i32 {
+    if callback == 0 || self::locale(locale_name).is_none() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    for text in date_format_list(flags) {
+        let wide: Vec<u16> = text.encode_utf16().chain(core::iter::once(0)).collect();
+        if crate::wow64::callback(callback, &[wide.as_ptr() as u64, 1, lparam]) as u32 == 0 {
+            break;
+        }
+    }
+    1
+}
+
+extern "win64" fn EnumDateFormatsW(callback: u64, lcid: u32, flags: u32) -> i32 {
+    if callback == 0 || !lcid_ok(lcid) {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    for text in date_format_list(flags) {
+        let wide: Vec<u16> = text.encode_utf16().chain(core::iter::once(0)).collect();
+        if crate::wow64::callback(callback, &[wide.as_ptr() as u64]) as u32 == 0 {
+            break;
+        }
+    }
+    1
+}
+
+extern "win64" fn EnumDateFormatsA(callback: u64, lcid: u32, flags: u32) -> i32 {
+    if callback == 0 || !lcid_ok(lcid) {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    for text in date_format_list(flags) {
+        let bytes: Vec<u8> = text.bytes().chain(core::iter::once(0)).collect();
+        if crate::wow64::callback(callback, &[bytes.as_ptr() as u64]) as u32 == 0 {
+            break;
+        }
+    }
+    1
+}
+
+extern "win64" fn EnumDateFormatsExW(callback: u64, lcid: u32, flags: u32) -> i32 {
+    if callback == 0 || !lcid_ok(lcid) {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    for text in date_format_list(flags) {
+        let wide: Vec<u16> = text.encode_utf16().chain(core::iter::once(0)).collect();
+        if crate::wow64::callback(callback, &[wide.as_ptr() as u64, 1]) as u32 == 0 {
+            break;
+        }
+    }
+    1
+}
+
+extern "win64" fn EnumDateFormatsExA(callback: u64, lcid: u32, flags: u32) -> i32 {
+    if callback == 0 || !lcid_ok(lcid) {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    for text in date_format_list(flags) {
+        let bytes: Vec<u8> = text.bytes().chain(core::iter::once(0)).collect();
+        if crate::wow64::callback(callback, &[bytes.as_ptr() as u64, 1]) as u32 == 0 {
             break;
         }
     }
@@ -1282,6 +1436,30 @@ extern "win64" fn FindStringOrdinal(
     find_units(&haystack, &needle, flags | if ignore_case != 0 { 1 } else { 0 }, core::ptr::null_mut())
 }
 
+static EMPTY_LOCALE_NAME: [u16; 1] = [0];
+
+fn nls_lcid_name(lcid: u32) -> Option<*const u16> {
+    match lcid {
+        0 | 0x0400 | 0x0800 | 0x0C00 | 0x1400 | LCID_EN_US => Some(core::ptr::null()),
+        LCID_INVARIANT => Some(EMPTY_LOCALE_NAME.as_ptr()),
+        _ => None,
+    }
+}
+
+/// FindNLSString: the LCID form of FindNLSStringEx.
+extern "win64" fn FindNLSString(
+    lcid: u32,
+    flags: u32,
+    source: *const u16,
+    cch_source: i32,
+    value: *const u16,
+    cch_value: i32,
+    found: *mut i32,
+) -> i32 {
+    let Some(name) = nls_lcid_name(lcid) else { return fail(ERROR_INVALID_PARAMETER, -1) };
+    FindNLSStringEx(name, flags, source, cch_source, value, cch_value, found, 0, 0, 0)
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         CompareStringEx,
@@ -1293,9 +1471,20 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         GetCalendarInfoW,
         GetCalendarInfoA,
         EnumCalendarInfoExEx,
+        EnumCalendarInfoW,
+        EnumCalendarInfoA,
+        EnumCalendarInfoExW,
+        EnumCalendarInfoExA,
         EnumTimeFormatsEx,
+        EnumTimeFormatsW,
+        EnumTimeFormatsA,
         EnumDateFormatsExEx,
+        EnumDateFormatsW,
+        EnumDateFormatsA,
+        EnumDateFormatsExW,
+        EnumDateFormatsExA,
         FindNLSStringEx,
+        FindNLSString,
         FindStringOrdinal,
         GetUserDefaultLangID,
         GetUserDefaultUILanguage,

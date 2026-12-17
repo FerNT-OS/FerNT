@@ -1,7 +1,8 @@
-//! Module enumeration of the current Windows process, using real loader
-//! handles. Remote process memory/querying is not supported.
+//! Module and memory enumeration of the current Windows process, using real
+//! loader handles and FerNT's process records. Remote process memory/querying
+//! is not supported.
 #![allow(non_snake_case)]
-use crate::{error::*, kernel32::fail, loader};
+use crate::{error::*, kernel32::fail, loader, teb};
 use alloc::vec::Vec;
 extern "win64" fn K32EnumProcessModules(process: u64, modules: *mut u64, bytes: u32, needed: *mut u32) -> i32 {
     if crate::process::handle_pid(process) != Some(crate::kernel32::pid()) {
@@ -58,13 +59,91 @@ extern "win64" fn K32EnumProcesses(ids: *mut u32, bytes: u32, needed: *mut u32) 
     1
 }
 
+/// Calls a wide-string API into a growing buffer and converts the result to
+/// the ANSI (UTF-8) code page.
+fn wide_call_to_ansi(mut call: impl FnMut(*mut u16, u32) -> u32, buf: *mut u8, size: u32) -> u32 {
+    let mut cap = 1024usize;
+    loop {
+        let mut wide = alloc::vec![0u16; cap];
+        let n = call(wide.as_mut_ptr(), cap as u32);
+        if n != 0 {
+            let s = alloc::string::String::from_utf16_lossy(&wide[..n as usize]);
+            let r = crate::kernel32::out_a(&s, buf, size);
+            if r >= size {
+                return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+            }
+            return r;
+        }
+        if teb::last_error() != ERROR_INSUFFICIENT_BUFFER || cap >= 32768 {
+            return 0;
+        }
+        cap *= 2;
+    }
+}
+
+extern "win64" fn GetMappedFileNameW(process: u64, addr: u64, buf: *mut u16, size: u32) -> u32 {
+    crate::procinfo::K32GetMappedFileNameW(process, addr, buf, size)
+}
+
+extern "win64" fn GetMappedFileNameA(process: u64, addr: u64, buf: *mut u8, size: u32) -> u32 {
+    wide_call_to_ansi(|w, n| GetMappedFileNameW(process, addr, w, n), buf, size)
+}
+
+extern "win64" fn K32GetMappedFileNameA(process: u64, addr: u64, buf: *mut u8, size: u32) -> u32 {
+    GetMappedFileNameA(process, addr, buf, size)
+}
+
+extern "win64" fn GetProcessImageFileNameW(process: u64, buf: *mut u16, size: u32) -> u32 {
+    crate::procinfo::K32GetProcessImageFileNameW(process, buf, size)
+}
+
+extern "win64" fn GetProcessImageFileNameA(process: u64, buf: *mut u8, size: u32) -> u32 {
+    wide_call_to_ansi(|w, n| GetProcessImageFileNameW(process, w, n), buf, size)
+}
+
+extern "win64" fn K32GetProcessImageFileNameA(process: u64, buf: *mut u8, size: u32) -> u32 {
+    GetProcessImageFileNameA(process, buf, size)
+}
+
+extern "win64" fn GetPerformanceInfo(info: *mut u8, cb: u32) -> i32 {
+    crate::procinfo::K32GetPerformanceInfo(info, cb)
+}
+
+extern "win64" fn QueryWorkingSet(process: u64, buf: *mut u8, len: u32) -> i32 {
+    crate::procinfo::K32QueryWorkingSet(process, buf, len)
+}
+
+extern "win64" fn QueryWorkingSetEx(process: u64, buf: *mut u8, len: u32) -> i32 {
+    crate::procinfo::K32QueryWorkingSetEx(process, buf, len)
+}
+
 pub fn kernel_exports() -> Vec<(&'static str, u64)> {
-    export_table![K32EnumProcessModules, K32EnumProcessModulesEx, K32EnumProcesses]
+    export_table![
+        K32EnumProcessModules,
+        K32EnumProcessModulesEx,
+        K32EnumProcesses,
+        K32GetMappedFileNameA,
+        K32GetProcessImageFileNameA,
+        GetMappedFileNameA,
+        GetMappedFileNameW,
+        GetProcessImageFileNameA,
+        GetProcessImageFileNameW,
+        GetPerformanceInfo,
+        QueryWorkingSet,
+        QueryWorkingSetEx
+    ]
 }
 pub fn exports() -> Vec<(&'static str, u64)> {
     alloc::vec![
         ("EnumProcessModules", K32EnumProcessModules as *const () as u64),
         ("EnumProcessModulesEx", K32EnumProcessModulesEx as *const () as u64),
-        ("EnumProcesses", K32EnumProcesses as *const () as u64)
+        ("EnumProcesses", K32EnumProcesses as *const () as u64),
+        ("GetMappedFileNameW", GetMappedFileNameW as *const () as u64),
+        ("GetMappedFileNameA", GetMappedFileNameA as *const () as u64),
+        ("GetProcessImageFileNameW", GetProcessImageFileNameW as *const () as u64),
+        ("GetProcessImageFileNameA", GetProcessImageFileNameA as *const () as u64),
+        ("GetPerformanceInfo", GetPerformanceInfo as *const () as u64),
+        ("QueryWorkingSet", QueryWorkingSet as *const () as u64),
+        ("QueryWorkingSetEx", QueryWorkingSetEx as *const () as u64)
     ]
 }

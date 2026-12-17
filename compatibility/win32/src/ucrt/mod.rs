@@ -73,7 +73,7 @@ mod heap;
 pub(crate) mod libm;
 mod locale;
 mod lowio;
-mod math;
+pub(crate) mod math;
 mod metadata;
 mod multibyte;
 pub(crate) mod printf;

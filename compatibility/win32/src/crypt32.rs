@@ -19,9 +19,11 @@ use os_std::sync::Mutex;
 
 mod encode;
 mod extra;
+mod more;
 #[allow(dead_code)] // exported by the wintrust.dll loader entry once wired
 pub(crate) mod wintrust;
 pub(crate) use encode::{der, der_oid, der_uint};
+pub(crate) use extra::{protect_bytes, unprotect_bytes};
 
 /// rustls-rustcrypto (whose signature verifiers the chain checks use) is
 /// built against getrandom; its randomness is the kernel's CSPRNG.
@@ -482,11 +484,13 @@ struct Store {
     certs: Mutex<Vec<Vec<u8>>>,
     /// A collection's member stores with their priorities, highest first.
     members: Mutex<Vec<(u32, Arc<Store>)>>,
+    /// Store-level properties set with CertSetStoreProperty.
+    props: Mutex<BTreeMap<u32, Vec<u8>>>,
 }
 
 impl Store {
     fn new(certs: Vec<Vec<u8>>) -> Store {
-        Store { certs: Mutex::new(certs), members: Mutex::new(Vec::new()) }
+        Store { certs: Mutex::new(certs), members: Mutex::new(Vec::new()), props: Mutex::new(BTreeMap::new()) }
     }
 }
 
@@ -2015,6 +2019,7 @@ extern "win64" fn CertFreeCertificateChain(chain: u64) {
 pub fn exports() -> Vec<(&'static str, u64)> {
     let mut e = encode::exports();
     e.extend(extra::exports());
+    e.extend(more::exports());
     e.extend(export_table![
         CertCreateCertificateContext,
         CertAddCertificateContextToStore,

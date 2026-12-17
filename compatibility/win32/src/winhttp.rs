@@ -86,12 +86,25 @@ const WINHTTP_OPTION_RECEIVE_TIMEOUT: u32 = 6;
 const WINHTTP_OPTION_HANDLE_TYPE: u32 = 9;
 const WINHTTP_OPTION_SECURITY_FLAGS: u32 = 31;
 const WINHTTP_OPTION_URL: u32 = 34;
+const WINHTTP_OPTION_PROXY: u32 = 38;
 const WINHTTP_OPTION_USER_AGENT: u32 = 41;
 const WINHTTP_OPTION_CONTEXT_VALUE: u32 = 45;
-const WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL: u32 = 133;
-const WINHTTP_OPTION_HTTP_PROTOCOL_USED: u32 = 134;
+const WINHTTP_OPTION_DISABLE_FEATURE: u32 = 63;
+const WINHTTP_OPTION_ENABLE_FEATURE: u32 = 79;
 const WINHTTP_OPTION_REDIRECT_POLICY: u32 = 88;
 const WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS: u32 = 89;
+const WINHTTP_OPTION_DECOMPRESSION: u32 = 118;
+const WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL: u32 = 133;
+const WINHTTP_OPTION_HTTP_PROTOCOL_USED: u32 = 134;
+const WINHTTP_OPTION_REDIRECT_POLICY_NEVER: u32 = 0;
+const WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP: u32 = 1;
+const WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS: u32 = 2;
+const WINHTTP_DISABLE_COOKIES: u32 = 0x1;
+const WINHTTP_DISABLE_REDIRECTS: u32 = 0x2;
+const WINHTTP_DISABLE_AUTHENTICATION: u32 = 0x4;
+const WINHTTP_DISABLE_KEEP_ALIVE: u32 = 0x8;
+const WINHTTP_DISABLE_FEATURES: u32 =
+    WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION | WINHTTP_DISABLE_KEEP_ALIVE;
 const SECURITY_FLAG_IGNORE_ALL: u32 = 0x0000_3300;
 
 /// A verifier that accepts every certificate, used only when a program
@@ -411,6 +424,8 @@ struct Request {
     auth_scheme: u32,
     auth_targets: u32,
     auth_tried: bool,
+    /// WINHTTP_OPTION_DISABLE_FEATURE flags for this request.
+    disabled: u32,
 }
 
 enum Kind {
@@ -438,6 +453,10 @@ struct Obj {
     timeouts: Mutex<[u32; 4]>,
     /// WINHTTP_OPTION_USER_AGENT set after creation.
     user_agent: Mutex<Option<String>>,
+    /// WINHTTP_OPTION_PROXY set on a session after creation.
+    proxy_override: Mutex<Option<(Option<String>, Vec<String>)>>,
+    /// WINHTTP_OPTION_REDIRECT_POLICY.
+    redirect_policy: Mutex<u32>,
     /// The context of the asynchronous operation under way.
     context: AtomicU64,
 }
@@ -446,10 +465,10 @@ static HANDLES: Mutex<BTreeMap<u64, Arc<Obj>>> = Mutex::new(BTreeMap::new());
 static NEXT: AtomicU64 = AtomicU64::new(0x4e70_0010);
 
 fn new_handle(kind: Kind, parent: u64) -> u64 {
-    let (callback, timeouts) = match get(parent) {
-        Some(p) => (*p.callback.lock().unwrap(), *p.timeouts.lock().unwrap()),
+    let (callback, timeouts, redirect_policy) = match get(parent) {
+        Some(p) => (*p.callback.lock().unwrap(), *p.timeouts.lock().unwrap(), *p.redirect_policy.lock().unwrap()),
         // Resolve: none; connect 60 s, send and receive 30 s (WinHTTP's).
-        None => ((0, 0), [0, 60_000, 30_000, 30_000]),
+        None => ((0, 0), [0, 60_000, 30_000, 30_000], WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP),
     };
     let h = NEXT.fetch_add(0x10, Ordering::Relaxed);
     let o = Obj {
@@ -458,6 +477,8 @@ fn new_handle(kind: Kind, parent: u64) -> u64 {
         callback: Mutex::new(callback),
         timeouts: Mutex::new(timeouts),
         user_agent: Mutex::new(None),
+        proxy_override: Mutex::new(None),
+        redirect_policy: Mutex::new(redirect_policy),
         context: AtomicU64::new(0),
     };
     HANDLES.lock().unwrap().insert(h, Arc::new(o));
@@ -473,10 +494,19 @@ fn session_info(o: &Obj) -> (String, u32, Option<String>, Vec<String>) {
     match &o.kind {
         Kind::Session { agent, flags, proxy, bypass } => {
             let agent = o.user_agent.lock().unwrap().clone().unwrap_or_else(|| agent.clone());
-            (agent, *flags, proxy.clone(), bypass.clone())
+            let (proxy, bypass) = match o.proxy_override.lock().unwrap().clone() {
+                Some(v) => v,
+                None => (proxy.clone(), bypass.clone()),
+            };
+            (agent, *flags, proxy, bypass)
         }
         _ => get(o.parent).map_or((String::new(), 0, None, Vec::new()), |p| session_info(&p)),
     }
+}
+
+/// Splits a WinHTTP proxy bypass list ("<local>;*.example.com;10.*").
+fn split_bypass(b: &str) -> Vec<String> {
+    b.split([';', ' ']).map(str::trim).filter(|e| !e.is_empty()).map(String::from).collect()
 }
 
 fn is_async(o: &Obj) -> bool {
@@ -610,9 +640,6 @@ extern "win64" fn WinHttpOpen(
     }
     // SAFETY: NULL or NUL-terminated strings.
     let (agent, proxy, bypass) = unsafe { (ws(agent).unwrap_or_default(), ws(proxy), ws(bypass)) };
-    let split_bypass = |b: &str| -> Vec<String> {
-        b.split([';', ' ']).map(str::trim).filter(|e| !e.is_empty()).map(String::from).collect()
-    };
     let (proxy, bypass) = if access == WINHTTP_ACCESS_TYPE_NAMED_PROXY {
         (proxy.filter(|p| !p.trim().is_empty()), bypass.as_deref().map(split_bypass).unwrap_or_default())
     } else if access == WINHTTP_ACCESS_TYPE_DEFAULT_PROXY || access == WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY {
@@ -700,6 +727,7 @@ extern "win64" fn WinHttpOpenRequest(
         auth_scheme: 0,
         auth_targets: 0,
         auth_tried: false,
+        disabled: 0,
     };
     new_handle(Kind::Request(Mutex::new(r)), connect)
 }
@@ -938,8 +966,89 @@ extern "win64" fn WinHttpSetOption(h: u64, option: u32, buf: *const u8, len: u32
                 _ => Err(ERROR_WINHTTP_INCORRECT_HANDLE_TYPE),
             }
         }
-        // Accepted HTTP/2/3 and redirect policy settings: HTTP/1.1 is used.
-        WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL | WINHTTP_OPTION_REDIRECT_POLICY => Ok(()),
+        WINHTTP_OPTION_REDIRECT_POLICY => {
+            if buf.is_null() {
+                return fail(ERROR_INVALID_PARAMETER, 0);
+            }
+            if len != 4 {
+                return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+            }
+            // SAFETY: the caller's 4-byte policy.
+            let v = unsafe { core::ptr::read_unaligned(buf as *const u32) };
+            if v > WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS {
+                return fail(ERROR_INVALID_PARAMETER, 0);
+            }
+            *o.redirect_policy.lock().unwrap() = v;
+            let all: Vec<(u64, Arc<Obj>)> = HANDLES.lock().unwrap().iter().map(|(&k, v)| (k, v.clone())).collect();
+            for (k, child) in all {
+                if k != h && descends_from(k, h) {
+                    *child.redirect_policy.lock().unwrap() = v;
+                }
+            }
+            Ok(())
+        }
+        WINHTTP_OPTION_PROXY => {
+            if !matches!(o.kind, Kind::Session { .. }) {
+                Err(ERROR_WINHTTP_INCORRECT_HANDLE_TYPE)
+            } else if buf.is_null() || len < 24 {
+                Err(ERROR_INVALID_PARAMETER)
+            } else {
+                // SAFETY: the caller's WINHTTP_PROXY_INFO (24 bytes on x64).
+                let (access, proxy_p, bypass_p): (u32, u64, u64) = unsafe {
+                    (
+                        core::ptr::read_unaligned(buf as *const u32),
+                        core::ptr::read_unaligned(buf.add(8) as *const u64),
+                        core::ptr::read_unaligned(buf.add(16) as *const u64),
+                    )
+                };
+                match access {
+                    WINHTTP_ACCESS_TYPE_NO_PROXY => {
+                        *o.proxy_override.lock().unwrap() = Some((None, Vec::new()));
+                        Ok(())
+                    }
+                    WINHTTP_ACCESS_TYPE_NAMED_PROXY => {
+                        // SAFETY: NULL or a NUL-terminated proxy string.
+                        let proxy = unsafe { ws(proxy_p as *const u16) };
+                        let Some(proxy) = proxy.filter(|s| !s.trim().is_empty()) else {
+                            return fail(ERROR_INVALID_PARAMETER, 0);
+                        };
+                        // SAFETY: NULL or a NUL-terminated bypass list.
+                        let bypass =
+                            unsafe { ws(bypass_p as *const u16) }.map(|s| split_bypass(&s)).unwrap_or_default();
+                        *o.proxy_override.lock().unwrap() = Some((Some(proxy), bypass));
+                        Ok(())
+                    }
+                    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY | WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY => {
+                        let (_, _, ie_proxy, ie_bypass) = ie_settings();
+                        *o.proxy_override.lock().unwrap() =
+                            Some((ie_proxy, ie_bypass.as_deref().map(split_bypass).unwrap_or_default()));
+                        Ok(())
+                    }
+                    _ => Err(ERROR_INVALID_PARAMETER),
+                }
+            }
+        }
+        WINHTTP_OPTION_DISABLE_FEATURE => match request(h) {
+            Err(e) => Err(e),
+            Ok(_) => {
+                if buf.is_null() || len < 4 {
+                    Err(ERROR_INVALID_PARAMETER)
+                } else {
+                    // SAFETY: the caller's 4-byte feature mask.
+                    let v = unsafe { core::ptr::read_unaligned(buf as *const u32) };
+                    if v & !WINHTTP_DISABLE_FEATURES != 0 {
+                        Err(ERROR_INVALID_PARAMETER)
+                    } else {
+                        with_request(&o, |r| {
+                            r.disabled = v;
+                            Ok(())
+                        })
+                    }
+                }
+            }
+        },
+        // Accepted HTTP/2/3 setting: HTTP/1.1 is used.
+        WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL => Ok(()),
         _ => Err(ERROR_WINHTTP_INVALID_OPTION),
     };
     match ok {
@@ -1018,6 +1127,50 @@ extern "win64" fn WinHttpQueryOption(h: u64, option: u32, buf: *mut u8, len: *mu
         WINHTTP_OPTION_USER_AGENT => {
             let (agent, _, _, _) = session_info(&o);
             write_option_text(buf, len, &agent)
+        }
+        WINHTTP_OPTION_REDIRECT_POLICY => {
+            let v = *o.redirect_policy.lock().unwrap();
+            write_option_u32(buf, len, v)
+        }
+        WINHTTP_OPTION_PROXY => {
+            if !matches!(o.kind, Kind::Session { .. }) {
+                return fail(ERROR_WINHTTP_INCORRECT_HANDLE_TYPE, 0);
+            }
+            // SAFETY: the caller's in/out size and buffer.
+            unsafe {
+                if buf.is_null() || *len < 24 {
+                    *len = 24;
+                    return fail(ERROR_INSUFFICIENT_BUFFER, 0);
+                }
+            }
+            let (_, _, proxy, bypass) = session_info(&o);
+            let px = proxy.as_deref().map(global_string).unwrap_or(0);
+            let bp = if bypass.is_empty() { 0 } else { global_string(&bypass.join(";")) };
+            if (proxy.is_some() && px == 0) || (!bypass.is_empty() && bp == 0) {
+                if px != 0 {
+                    kernel32::heap_free(px);
+                }
+                if bp != 0 {
+                    kernel32::heap_free(bp);
+                }
+                return fail(ERROR_NOT_ENOUGH_MEMORY, 0);
+            }
+            // SAFETY: the caller's WINHTTP_PROXY_INFO buffer.
+            unsafe {
+                teb::put(
+                    buf as u64,
+                    0,
+                    if proxy.is_some() { WINHTTP_ACCESS_TYPE_NAMED_PROXY } else { WINHTTP_ACCESS_TYPE_NO_PROXY },
+                );
+                teb::put(buf as u64, 4, 0u32);
+                teb::put(buf as u64, 8, px);
+                teb::put(buf as u64, 16, bp);
+                *len = 24;
+            }
+            1
+        }
+        WINHTTP_OPTION_DISABLE_FEATURE | WINHTTP_OPTION_ENABLE_FEATURE | WINHTTP_OPTION_DECOMPRESSION => {
+            fail(ERROR_INVALID_PARAMETER, 0)
         }
         WINHTTP_OPTION_HTTP_PROTOCOL_USED => write_option_u32(buf, len, 0),
         _ => fail(ERROR_WINHTTP_INVALID_OPTION, 0),
@@ -1124,11 +1277,18 @@ struct Route {
     proxy: Option<String>,
     bypass: Vec<String>,
     timeouts: [u32; 4],
+    redirect_policy: u32,
 }
 
 fn route(o: &Obj) -> Route {
     let (agent, _, proxy, bypass) = session_info(o);
-    Route { agent, proxy, bypass, timeouts: *o.timeouts.lock().unwrap() }
+    Route {
+        agent,
+        proxy,
+        bypass,
+        timeouts: *o.timeouts.lock().unwrap(),
+        redirect_policy: *o.redirect_policy.lock().unwrap(),
+    }
 }
 
 /// Sends the request head and the optional data on a new connection
@@ -1440,7 +1600,11 @@ fn receive_response(r: &mut Request, via: &Route) -> Result<(), u32> {
         };
         // Basic authentication: retry a body-less request once with the
         // credentials WinHttpSetCredentials stored.
-        if (resp.status == 401 || resp.status == 407) && !r.auth_tried && (r.verb == "GET" || r.verb == "HEAD") {
+        if (resp.status == 401 || resp.status == 407)
+            && !r.auth_tried
+            && r.disabled & WINHTTP_DISABLE_AUTHENTICATION == 0
+            && (r.verb == "GET" || r.verb == "HEAD")
+        {
             if let Some((user, pass)) = r.credentials.clone() {
                 let challenge_name = if resp.status == 407 { "Proxy-Authenticate" } else { "WWW-Authenticate" };
                 let challenge = header(&resp.headers, challenge_name).unwrap_or("").to_ascii_lowercase();
@@ -1473,9 +1637,12 @@ fn receive_response(r: &mut Request, via: &Route) -> Result<(), u32> {
         let status = resp.status;
         r.response = Some(resp);
         let (true, Some(loc)) = (redirect, location) else { return Ok(()) };
+        if r.disabled & WINHTTP_DISABLE_REDIRECTS != 0 || via.redirect_policy == WINHTTP_OPTION_REDIRECT_POLICY_NEVER {
+            return Ok(());
+        }
         let target = resolve_location(r, &loc);
         let (secure, host, port, path) = split_url(&target)?;
-        if r.secure && !secure {
+        if r.secure && !secure && via.redirect_policy != WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS {
             return Ok(()); // WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP
         }
         if status == 303 || ((status == 301 || status == 302) && r.verb == "POST") {
@@ -1904,6 +2071,37 @@ fn unescape(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Splits "host", "host:port", "[v6]" or "[v6]:port" with a default port.
+fn split_host_port(hostport: &str, default_port: u16) -> Result<(&str, u16), u32> {
+    if let Some(rest) = hostport.strip_prefix('[') {
+        let Some((host, tail)) = rest.split_once(']') else { return Err(ERROR_WINHTTP_INVALID_URL) };
+        if host.is_empty() {
+            return Err(ERROR_WINHTTP_INVALID_URL);
+        }
+        let host = &hostport[..host.len() + 2];
+        let port = if tail.is_empty() {
+            default_port
+        } else if let Some(p) = tail.strip_prefix(':') {
+            if p.is_empty() {
+                default_port
+            } else {
+                p.parse::<u16>().map_err(|_| ERROR_WINHTTP_INVALID_URL)?
+            }
+        } else {
+            return Err(ERROR_WINHTTP_INVALID_URL);
+        };
+        Ok((host, port))
+    } else {
+        match hostport.rsplit_once(':') {
+            Some((h, p)) if !p.is_empty() => {
+                let port = p.parse::<u16>().map_err(|_| ERROR_WINHTTP_INVALID_URL)?;
+                Ok((h, port))
+            }
+            _ => Ok((hostport.trim_end_matches(':'), default_port)),
+        }
+    }
+}
+
 /// WinHttpCrackUrl: the components of an http(s) URL into URL_COMPONENTS.
 /// A component with a length and no buffer is pointed at in the URL; one
 /// with a buffer is copied (decoded with ICU_DECODE).
@@ -1939,12 +2137,9 @@ extern "win64" fn WinHttpCrackUrl(url: *const u16, len: u32, flags: u32, out: u6
         Some(i) => (Some(&authority[..i]), &authority[i + 1..], rest_at + i + 1),
         None => (None, authority, rest_at),
     };
-    let (host, port) = match hostport.rsplit_once(':') {
-        Some((h, p)) if !p.is_empty() => match p.parse::<u16>() {
-            Ok(v) => (h, v),
-            Err(_) => return fail(ERROR_WINHTTP_INVALID_URL, 0),
-        },
-        _ => (hostport.trim_end_matches(':'), default_port),
+    let (host, port) = match split_host_port(hostport, default_port) {
+        Ok(v) => v,
+        Err(e) => return fail(e, 0),
     };
     if host.is_empty() {
         return fail(ERROR_WINHTTP_INVALID_URL, 0);
@@ -2227,6 +2422,39 @@ extern "win64" fn WinHttpGetIEProxyConfigForCurrentUser(out: u64) -> i32 {
         teb::put(out, 16, s(&proxy));
         teb::put(out, 24, s(&bypass));
     }
+    1
+}
+
+/// WinHttpGetDefaultProxyConfiguration: the default proxy
+/// (WINHTTP_PROXY_INFO) from Internet Settings, the same configuration
+/// WinHttpOpen with WINHTTP_ACCESS_TYPE_DEFAULT_PROXY uses. The returned
+/// strings are GlobalAlloc memory (GlobalFree them).
+extern "win64" fn WinHttpGetDefaultProxyConfiguration(info: *mut u8) -> i32 {
+    if info.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let (_, _, proxy, bypass) = ie_settings();
+    let px = proxy.as_deref().map(global_string).unwrap_or(0);
+    let bp = bypass.as_deref().filter(|s| !s.is_empty()).map(global_string).unwrap_or(0);
+    if (proxy.is_some() && px == 0) || (bypass.as_deref().is_some_and(|s| !s.is_empty()) && bp == 0) {
+        if px != 0 {
+            kernel32::heap_free(px);
+        }
+        if bp != 0 {
+            kernel32::heap_free(bp);
+        }
+        return fail(ERROR_NOT_ENOUGH_MEMORY, 0);
+    }
+    let access = if proxy.is_some() { WINHTTP_ACCESS_TYPE_NAMED_PROXY } else { WINHTTP_ACCESS_TYPE_NO_PROXY };
+    let p = info as u64;
+    // SAFETY: the caller's WINHTTP_PROXY_INFO.
+    unsafe {
+        teb::put(p, 0, access);
+        teb::put(p, 4, 0u32);
+        teb::put(p, 8, px);
+        teb::put(p, 16, bp);
+    }
+    teb::set_last_error(0);
     1
 }
 
@@ -2654,12 +2882,9 @@ extern "win64" fn InternetCrackUrlA(url: *const u8, len: u32, flags: u32, out: u
         Some(i) => (Some(&authority[..i]), &authority[i + 1..], rest_at + i + 1),
         None => (None, authority, rest_at),
     };
-    let (host, port) = match hostport.rsplit_once(':') {
-        Some((h, p)) if !p.is_empty() => match p.parse::<u16>() {
-            Ok(v) => (h, v),
-            Err(_) => return fail(ERROR_WINHTTP_INVALID_URL, 0),
-        },
-        _ => (hostport.trim_end_matches(':'), default_port),
+    let (host, port) = match split_host_port(hostport, default_port) {
+        Ok(v) => v,
+        Err(e) => return fail(e, 0),
     };
     if host.is_empty() {
         return fail(ERROR_WINHTTP_INVALID_URL, 0);
@@ -3037,6 +3262,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         WinHttpCloseHandle,
         WinHttpCrackUrl,
         WinHttpGetIEProxyConfigForCurrentUser,
+        WinHttpGetDefaultProxyConfiguration,
         WinHttpDetectAutoProxyConfigUrl,
         WinHttpGetProxyForUrl,
         WinHttpCreateProxyResolver,

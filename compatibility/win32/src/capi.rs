@@ -169,7 +169,12 @@ struct CryptoKey {
     material: KeyMaterial,
 }
 
-static CONTEXTS: Mutex<BTreeMap<u64, u32>> = Mutex::new(BTreeMap::new());
+struct Context {
+    kind: u32,
+    refs: u32,
+}
+
+static CONTEXTS: Mutex<BTreeMap<u64, Context>> = Mutex::new(BTreeMap::new());
 static HASHES: Mutex<BTreeMap<u64, Hash>> = Mutex::new(BTreeMap::new());
 static KEYS: Mutex<BTreeMap<u64, CryptoKey>> = Mutex::new(BTreeMap::new());
 static NEXT: Mutex<u64> = Mutex::new(0x6c00_0004);
@@ -179,6 +184,23 @@ fn next() -> u64 {
     let h = *n;
     *n += 4;
     h
+}
+
+fn acquire_context(named: bool, kind: u32, flags: u32, out: *mut u64) -> i32 {
+    if out.is_null() || flags & !(CRYPT_VERIFYCONTEXT | CRYPT_SILENT | 0x8 | 0x10 | 0x20) != 0 {
+        return fail(NTE_BAD_FLAGS, 0);
+    }
+    if ![1, 12, 24].contains(&kind) {
+        return fail(NTE_BAD_TYPE, 0);
+    }
+    if flags & CRYPT_VERIFYCONTEXT == 0 || named {
+        return fail(NTE_BAD_KEYSET, 0); // no key containers
+    }
+    let h = next();
+    CONTEXTS.lock().unwrap().insert(h, Context { kind, refs: 1 });
+    // SAFETY: the caller's out pointer.
+    unsafe { *out = h };
+    1
 }
 
 /// Provider types 1 (PROV_RSA_FULL), 12 (PROV_RSA_SCHANNEL) and 24
@@ -191,30 +213,84 @@ extern "win64" fn CryptAcquireContextW(
     kind: u32,
     flags: u32,
 ) -> i32 {
-    if out.is_null() || flags & !(CRYPT_VERIFYCONTEXT | CRYPT_SILENT | 0x8 | 0x10 | 0x20) != 0 {
-        return fail(NTE_BAD_FLAGS, 0);
-    }
-    if ![1, 12, 24].contains(&kind) {
-        return fail(NTE_BAD_TYPE, 0);
-    }
     // SAFETY: NULL or a NUL-terminated name.
     let named = unsafe { path::wide_to_string(container) }.is_some_and(|c| !c.is_empty());
-    if flags & CRYPT_VERIFYCONTEXT == 0 || named {
-        return fail(NTE_BAD_KEYSET, 0); // no key containers
-    }
-    let h = next();
-    CONTEXTS.lock().unwrap().insert(h, kind);
-    // SAFETY: the caller's out pointer.
-    unsafe { *out = h };
-    1
+    acquire_context(named, kind, flags, out)
+}
+
+extern "win64" fn CryptAcquireContextA(
+    out: *mut u64,
+    container: *const u8,
+    _provider: *const u8,
+    kind: u32,
+    flags: u32,
+) -> i32 {
+    // SAFETY: NULL or a NUL-terminated name.
+    let named = unsafe { path::ansi_to_string(container) }.is_some_and(|c| !c.is_empty());
+    acquire_context(named, kind, flags, out)
 }
 
 extern "win64" fn CryptReleaseContext(h: u64, flags: u32) -> i32 {
     if flags != 0 {
         return fail(NTE_BAD_FLAGS, 0);
     }
-    if CONTEXTS.lock().unwrap().remove(&h).is_none() {
-        return fail(NTE_BAD_UID, 0);
+    let mut ctxs = CONTEXTS.lock().unwrap();
+    let Some(ctx) = ctxs.get_mut(&h) else { return fail(NTE_BAD_UID, 0) };
+    ctx.refs -= 1;
+    if ctx.refs == 0 {
+        ctxs.remove(&h);
+    }
+    1
+}
+
+extern "win64" fn CryptContextAddRef(prov: u64, reserved: *mut u32, flags: u32) -> i32 {
+    if flags != 0 || !reserved.is_null() {
+        return fail(NTE_BAD_FLAGS, 0);
+    }
+    let mut ctxs = CONTEXTS.lock().unwrap();
+    match ctxs.get_mut(&prov) {
+        Some(ctx) => {
+            ctx.refs += 1;
+            1
+        }
+        None => fail(NTE_BAD_UID, 0),
+    }
+}
+
+const PP_IMPTYPE: u32 = 3;
+const PP_VERSION: u32 = 5;
+const PP_PROVTYPE: u32 = 16;
+const PP_KEYSTORAGE: u32 = 17;
+const PP_KEYSPEC: u32 = 39;
+
+extern "win64" fn CryptGetProvParam(prov: u64, param: u32, data: *mut u8, len: *mut u32, flags: u32) -> i32 {
+    if len.is_null() || flags != 0 {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let kind = match CONTEXTS.lock().unwrap().get(&prov) {
+        Some(c) => c.kind,
+        None => return fail(NTE_BAD_UID, 0),
+    };
+    let out: Vec<u8> = match param {
+        PP_PROVTYPE => kind.to_le_bytes().to_vec(),
+        PP_IMPTYPE => 2u32.to_le_bytes().to_vec(),    // CRYPT_IMPL_SOFTWARE
+        PP_KEYSTORAGE => 1u32.to_le_bytes().to_vec(), // CRYPT_SEC_DESCR
+        PP_VERSION => (if kind == 1 { 0x0001_0000u32 } else { 0x0002_0000 }).to_le_bytes().to_vec(),
+        PP_KEYSPEC => 3u32.to_le_bytes().to_vec(), // AT_KEYEXCHANGE | AT_SIGNATURE
+        _ => return fail(NTE_BAD_TYPE, 0),
+    };
+    // SAFETY: caller's length pointer and buffer of *len bytes.
+    unsafe {
+        if data.is_null() {
+            *len = out.len() as u32;
+            return 1;
+        }
+        if (*len as usize) < out.len() {
+            *len = out.len() as u32;
+            return fail(ERROR_MORE_DATA, 0);
+        }
+        core::ptr::copy_nonoverlapping(out.as_ptr(), data, out.len());
+        *len = out.len() as u32;
     }
     1
 }
@@ -865,6 +941,59 @@ extern "win64" fn CryptDestroyKey(h: u64) -> i32 {
     }
 }
 
+/// CryptHashSessionKey: folds a symmetric key's raw material into a hash.
+extern "win64" fn CryptHashSessionKey(h: u64, key: u64, flags: u32) -> i32 {
+    if flags != 0 {
+        return fail(NTE_BAD_FLAGS, 0);
+    }
+    let material = match KEYS.lock().unwrap().get(&key) {
+        Some(k) => match &k.material {
+            KeyMaterial::Aes { key, .. } => key.clone(),
+            KeyMaterial::Hmac { key, .. } => key.clone(),
+        },
+        None => return fail(NTE_BAD_KEY, 0),
+    };
+    let mut hashes = HASHES.lock().unwrap();
+    let Some(hash) = hashes.get_mut(&h) else { return fail(NTE_BAD_HASH, 0) };
+    if hash.done.is_some() {
+        return fail(NTE_BAD_HASH_STATE, 0);
+    }
+    hash.state.update(&material);
+    1
+}
+
+extern "win64" fn CryptDuplicateHash(h: u64, reserved: *mut u32, flags: u32, out: *mut u64) -> i32 {
+    if flags != 0 || !reserved.is_null() || out.is_null() {
+        return fail(NTE_BAD_FLAGS, 0);
+    }
+    let clone = match HASHES.lock().unwrap().get(&h) {
+        Some(hash) => {
+            Hash { alg: hash.alg, state: hash.state.clone(), done: hash.done.clone(), hmac_key: hash.hmac_key.clone() }
+        }
+        None => return fail(NTE_BAD_HASH, 0),
+    };
+    let nh = next();
+    HASHES.lock().unwrap().insert(nh, clone);
+    // SAFETY: caller's out pointer.
+    unsafe { *out = nh };
+    1
+}
+
+extern "win64" fn CryptDuplicateKey(key: u64, reserved: *mut u32, flags: u32, out: *mut u64) -> i32 {
+    if flags != 0 || !reserved.is_null() || out.is_null() {
+        return fail(NTE_BAD_FLAGS, 0);
+    }
+    let clone = match KEYS.lock().unwrap().get(&key) {
+        Some(k) => k.clone(),
+        None => return fail(NTE_BAD_KEY, 0),
+    };
+    let nk = next();
+    KEYS.lock().unwrap().insert(nk, clone);
+    // SAFETY: caller's out pointer.
+    unsafe { *out = nk };
+    1
+}
+
 #[allow(clippy::too_many_arguments)]
 extern "win64" fn CryptEncrypt(
     h: u64,
@@ -945,7 +1074,13 @@ pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         CryptGenRandom,
         CryptAcquireContextW,
+        CryptAcquireContextA,
         CryptReleaseContext,
+        CryptContextAddRef,
+        CryptGetProvParam,
+        CryptDuplicateHash,
+        CryptDuplicateKey,
+        CryptHashSessionKey,
         CryptCreateHash,
         CryptHashData,
         CryptGetHashParam,

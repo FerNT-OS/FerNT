@@ -1258,6 +1258,23 @@ extern "win64" fn _wstrtime_s(buf: *mut u16, size: usize) -> i32 {
 
 k32fn!(fn get_local_time = "GetLocalTime"(out: *mut [u16; 8]) -> ());
 
+// Legacy MSVCRT names: time_t is 64-bit on x64, so these are the 64-bit forms.
+extern "win64" fn gmtime(t: *const i64) -> *mut Tm {
+    _gmtime64(t)
+}
+
+extern "win64" fn localtime(t: *const i64) -> *mut Tm {
+    _localtime64(t)
+}
+
+extern "win64" fn ctime(t: *const i64) -> *mut u8 {
+    _ctime64(t)
+}
+
+extern "win64" fn mktime(tm: *mut Tm) -> i64 {
+    _mktime64(tm)
+}
+
 extern "win64" fn _getsystime(out: *mut [u16; 8]) -> u32 {
     if out.is_null() {
         return 0;
@@ -1341,10 +1358,16 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         _wstrtime_s,
         _getsystime,
         _setsystime,
+        gmtime,
+        localtime,
+        ctime,
+        mktime,
+        difftime,
     ]
 }
 
 xmm_abi! {
     _difftime64 => _difftime64_soft [] "movq xmm0, rax";
     _difftime32 => _difftime32_soft [] "movq xmm0, rax";
+    difftime => _difftime64_soft [] "movq xmm0, rax";
 }

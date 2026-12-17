@@ -1077,6 +1077,95 @@ extern "win64" fn GetNamedPipeClientProcessId(h: u64, pid: *mut u32) -> i32 {
     1
 }
 
+const ERROR_BUFFER_OVERFLOW: u32 = 111;
+
+/// GetNamedPipeClientComputerName: FerNT pipes connect processes of one
+/// machine, so the client computer is this computer's NetBIOS name.
+extern "win64" fn GetNamedPipeClientComputerNameW(h: u64, buf: *mut u16, len: u32) -> i32 {
+    let p = match pipe(h) {
+        Ok(p) => p,
+        Err(e) => return fail(e, 0),
+    };
+    if let Err(e) = p.chan() {
+        return fail(e, 0);
+    }
+    if buf.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let name = crate::procinfo::netbios();
+    let units: Vec<u16> = name.encode_utf16().collect();
+    let need = (units.len() + 1) * 2;
+    if (len as usize) < need {
+        return fail(ERROR_BUFFER_OVERFLOW, 0);
+    }
+    // SAFETY: the caller's buffer holds len bytes (checked above).
+    unsafe {
+        core::ptr::copy_nonoverlapping(units.as_ptr(), buf, units.len());
+        *buf.add(units.len()) = 0;
+    }
+    1
+}
+
+extern "win64" fn GetNamedPipeClientComputerNameA(h: u64, buf: *mut u8, len: u32) -> i32 {
+    let p = match pipe(h) {
+        Ok(p) => p,
+        Err(e) => return fail(e, 0),
+    };
+    if let Err(e) = p.chan() {
+        return fail(e, 0);
+    }
+    if buf.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let name = crate::procinfo::netbios();
+    let bytes = name.as_bytes();
+    if (len as usize) <= bytes.len() {
+        return fail(ERROR_BUFFER_OVERFLOW, 0);
+    }
+    // SAFETY: the caller's buffer holds len bytes (checked above).
+    unsafe {
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, bytes.len());
+        *buf.add(bytes.len()) = 0;
+    }
+    1
+}
+
+/// The session id of either end of a local pipe: every FerNT process is in
+/// the single interactive session 1.
+extern "win64" fn GetNamedPipeClientSessionId(h: u64, out: *mut u32) -> i32 {
+    let p = match pipe(h) {
+        Ok(p) => p,
+        Err(e) => return fail(e, 0),
+    };
+    if out.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if let Err(e) = p.chan() {
+        return fail(e, 0);
+    }
+    // SAFETY: the caller's out pointer.
+    unsafe { *out = crate::procinfo::SESSION };
+    1
+}
+
+extern "win64" fn GetNamedPipeServerSessionId(h: u64, out: *mut u32) -> i32 {
+    let p = match pipe(h) {
+        Ok(p) => p,
+        Err(e) => return fail(e, 0),
+    };
+    if out.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    if !p.server {
+        if let Err(e) = p.chan() {
+            return fail(e, 0);
+        }
+    }
+    // SAFETY: the caller's out pointer.
+    unsafe { *out = crate::procinfo::SESSION };
+    1
+}
+
 /// GetNamedPipeInfo: end type, type and read mode bits, buffer sizes and
 /// instance limit of a named pipe handle.
 extern "win64" fn GetNamedPipeInfo(
@@ -1561,6 +1650,10 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         GetNamedPipeInfo,
         GetNamedPipeServerProcessId,
         GetNamedPipeClientProcessId,
+        GetNamedPipeClientComputerNameW,
+        GetNamedPipeClientComputerNameA,
+        GetNamedPipeClientSessionId,
+        GetNamedPipeServerSessionId,
         TransactNamedPipe,
         CallNamedPipeW,
         CallNamedPipeA,

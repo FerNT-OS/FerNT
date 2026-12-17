@@ -2146,6 +2146,132 @@ extern "win64" fn BCryptDeriveKeyPBKDF2(
     STATUS_SUCCESS
 }
 
+// ---- enumeration and provider queries -----------------------------------------------------------
+
+const BCRYPT_CIPHER_OPERATION: u32 = 0x0000_0001;
+const BCRYPT_HASH_OPERATION: u32 = 0x0000_0002;
+const BCRYPT_ASYMMETRIC_ENCRYPTION_OPERATION: u32 = 0x0000_0004;
+const BCRYPT_SECRET_AGREEMENT_OPERATION: u32 = 0x0000_0008;
+const BCRYPT_SIGNATURE_OPERATION: u32 = 0x0000_0010;
+const BCRYPT_KEY_DERIVATION_OPERATION: u32 = 0x0000_0040;
+
+const BCRYPT_CIPHER_INTERFACE: u32 = 1;
+const BCRYPT_HASH_INTERFACE: u32 = 2;
+const BCRYPT_ASYMMETRIC_ENCRYPTION_INTERFACE: u32 = 3;
+const BCRYPT_SECRET_AGREEMENT_INTERFACE: u32 = 4;
+const BCRYPT_SIGNATURE_INTERFACE: u32 = 5;
+const BCRYPT_KEY_DERIVATION_INTERFACE: u32 = 7;
+
+/// The algorithms this provider implements, with interface class and
+/// operation bits.
+const ENUM_ALGORITHMS: &[(&str, u32, u32)] = &[
+    ("MD5", BCRYPT_HASH_INTERFACE, BCRYPT_HASH_OPERATION),
+    ("SHA1", BCRYPT_HASH_INTERFACE, BCRYPT_HASH_OPERATION),
+    ("SHA256", BCRYPT_HASH_INTERFACE, BCRYPT_HASH_OPERATION),
+    ("SHA384", BCRYPT_HASH_INTERFACE, BCRYPT_HASH_OPERATION),
+    ("SHA512", BCRYPT_HASH_INTERFACE, BCRYPT_HASH_OPERATION),
+    ("AES", BCRYPT_CIPHER_INTERFACE, BCRYPT_CIPHER_OPERATION),
+    (
+        "RSA",
+        BCRYPT_ASYMMETRIC_ENCRYPTION_INTERFACE,
+        BCRYPT_ASYMMETRIC_ENCRYPTION_OPERATION | BCRYPT_SIGNATURE_OPERATION,
+    ),
+    ("ECDSA_P256", BCRYPT_SIGNATURE_INTERFACE, BCRYPT_SIGNATURE_OPERATION),
+    ("ECDSA_P384", BCRYPT_SIGNATURE_INTERFACE, BCRYPT_SIGNATURE_OPERATION),
+    ("ECDH_P256", BCRYPT_SECRET_AGREEMENT_INTERFACE, BCRYPT_SECRET_AGREEMENT_OPERATION),
+    ("ECDH_P384", BCRYPT_SECRET_AGREEMENT_INTERFACE, BCRYPT_SECRET_AGREEMENT_OPERATION),
+    ("HKDF", BCRYPT_KEY_DERIVATION_INTERFACE, BCRYPT_KEY_DERIVATION_OPERATION),
+    ("PBKDF2", BCRYPT_KEY_DERIVATION_INTERFACE, BCRYPT_KEY_DERIVATION_OPERATION),
+];
+
+/// BCryptGetFipsAlgorithmMode: FerNT's algorithms are not FIPS-validated
+/// and no FIPS mode is enabled, so the answer is FALSE.
+extern "win64" fn BCryptGetFipsAlgorithmMode(enabled: *mut u8) -> NtStatus {
+    if enabled.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    // SAFETY: caller's BOOLEAN out pointer.
+    unsafe { *enabled = 0 };
+    STATUS_SUCCESS
+}
+
+/// BCryptEnumAlgorithms: the supported algorithms matching the requested
+/// operation mask, in one buffer freed by BCryptFreeBuffer.
+extern "win64" fn BCryptEnumAlgorithms(operations: u32, count: *mut u32, list: *mut *mut u8, flags: u32) -> NtStatus {
+    if count.is_null() || list.is_null() || flags != 0 {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let chosen: Vec<(&str, u32, u32)> =
+        ENUM_ALGORITHMS.iter().copied().filter(|(_, _, ops)| operations == 0 || ops & operations != 0).collect();
+    let names: usize = chosen.iter().map(|(n, _, _)| (n.len() + 1) * 2).sum();
+    let entry_size = 16usize;
+    let Some(base) = crate::kernel32::heap_alloc(entry_size * chosen.len() + names, true) else {
+        return STATUS_NO_MEMORY;
+    };
+    let mut at = entry_size * chosen.len();
+    for (i, (name, class, _ops)) in chosen.iter().enumerate() {
+        let e = base + (i * entry_size) as u64;
+        let units: Vec<u16> = name.encode_utf16().chain(core::iter::once(0)).collect();
+        let name_bytes = units.len() * 2;
+        // SAFETY: fresh block; entry and string offsets are in bounds.
+        unsafe {
+            core::ptr::write_unaligned(e as *mut u64, base + at as u64);
+            core::ptr::write_unaligned((e + 8) as *mut u32, *class);
+            core::ptr::write_unaligned((e + 12) as *mut u32, 0);
+            core::ptr::copy_nonoverlapping(units.as_ptr() as *const u8, (base + at as u64) as *mut u8, name_bytes);
+        }
+        at += name_bytes;
+    }
+    // SAFETY: caller's out pointers.
+    unsafe {
+        *count = chosen.len() as u32;
+        *list = base as *mut u8;
+    }
+    STATUS_SUCCESS
+}
+
+/// BCryptEnumProviders: the software primitive provider implements every
+/// algorithm FerNT supports.
+extern "win64" fn BCryptEnumProviders(alg_id: *const u16, count: *mut u32, list: *mut *mut u8, flags: u32) -> NtStatus {
+    if alg_id.is_null() || count.is_null() || list.is_null() || flags != 0 {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let Some(name) = wide(alg_id) else { return STATUS_INVALID_PARAMETER };
+    if let Err(e) = algorithm(&name) {
+        return e;
+    }
+    const PROVIDER: &str = "Microsoft Primitive Provider";
+    let units: Vec<u16> = PROVIDER.encode_utf16().chain(core::iter::once(0)).collect();
+    let string_bytes = units.len() * 2;
+    let Some(base) = crate::kernel32::heap_alloc(8 + string_bytes, true) else {
+        return STATUS_NO_MEMORY;
+    };
+    // SAFETY: fresh block: one BCRYPT_PROVIDER_NAME { pszProviderName } plus
+    // the UTF-16 provider name.
+    unsafe {
+        core::ptr::write_unaligned(base as *mut u64, base + 8);
+        core::ptr::copy_nonoverlapping(units.as_ptr() as *const u8, (base + 8) as *mut u8, string_bytes);
+        *count = 1;
+        *list = base as *mut u8;
+    }
+    STATUS_SUCCESS
+}
+
+/// The inner NCrypt key handle of a BCrypt key-pair handle, for crypt32.
+pub(crate) fn keypair_ncrypt_handle(h: u64) -> Option<u64> {
+    match OBJECTS.lock().unwrap().get(&h) {
+        Some(Object::KeyPair(n)) => Some(*n),
+        _ => None,
+    }
+}
+
+/// Imports a public or private key blob as a BCrypt key-pair handle; used
+/// by CryptImportPublicKeyInfoEx2.
+pub(crate) fn import_key_pair_handle(kind: &str, data: &[u8]) -> Result<u64, NtStatus> {
+    let h = crate::ncrypt::bcrypt_import_pair(kind, data).map_err(from_ntecrypt)?;
+    Ok(insert(Object::KeyPair(h)))
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         BCryptOpenAlgorithmProvider,
@@ -2177,6 +2303,9 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         BCryptDestroySecret,
         BCryptDeriveKeyPBKDF2,
         BCryptKeyDerivation,
+        BCryptGetFipsAlgorithmMode,
+        BCryptEnumAlgorithms,
+        BCryptEnumProviders,
     ]
 }
 

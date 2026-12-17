@@ -1704,6 +1704,22 @@ extern "win64" fn gethostname(buf: *mut u8, len: i32) -> i32 {
     0
 }
 
+/// GetHostNameW: this machine's host name as UTF-16 (length in WCHARs,
+/// including the terminator).
+extern "win64" fn GetHostNameW(name: *mut u16, namelen: i32) -> i32 {
+    let host = host_name();
+    let units: Vec<u16> = host.encode_utf16().collect();
+    if name.is_null() || namelen <= 0 || (namelen as usize) < units.len() + 1 {
+        return err(WSAEFAULT, SOCKET_ERROR);
+    }
+    // SAFETY: the caller's buffer of namelen WCHARs.
+    unsafe {
+        core::ptr::copy_nonoverlapping(units.as_ptr(), name, units.len());
+        *name.add(units.len()) = 0;
+    }
+    0
+}
+
 /// The addrinfo layouts: ADDRINFOA/W (48 bytes) and ADDRINFOEXW/A (72).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AddrInfoKind {
@@ -2165,6 +2181,32 @@ pub(crate) extern "win64" fn freeaddrinfo(mut p: u64) {
         crate::kernel32::heap_free(p);
         p = next;
     }
+}
+
+/// WSASocketA: the ANSI form of WSASocketW. A WSAPROTOCOL_INFOA (372
+/// bytes) is widened so provider catalog entries and cross-process
+/// duplicates work identically.
+extern "win64" fn WSASocketA(af: i32, kind: i32, proto: i32, info: *const u8, group: u32, flags: u32) -> u64 {
+    if info.is_null() {
+        return WSASocketW(af, kind, proto, info, group, flags);
+    }
+    if !started() {
+        return err(WSANOTINITIALISED, INVALID_SOCKET);
+    }
+    let mut wide = [0u8; PROTOCOL_INFO_SIZE];
+    // SAFETY: the caller's 372-byte WSAPROTOCOL_INFOA.
+    unsafe {
+        core::ptr::copy_nonoverlapping(info, wide.as_mut_ptr(), 116);
+        let name = core::slice::from_raw_parts(info.add(116), 256);
+        let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+        let text = String::from_utf8_lossy(&name[..end]);
+        for (i, unit) in text.encode_utf16().take(255).enumerate() {
+            let b = unit.to_le_bytes();
+            wide[116 + i * 2] = b[0];
+            wide[117 + i * 2] = b[1];
+        }
+    }
+    WSASocketW(af, kind, proto, wide.as_ptr(), group, flags)
 }
 
 /// WSASocketW: a plain socket. Overlapped I/O is not offered (calls block
@@ -2941,6 +2983,63 @@ extern "win64" fn inet_ntop(af: i32, src: *const u8, dst: *mut u8, size: usize) 
     dst as u64
 }
 
+/// InetPtonW: the wide form of inet_pton. Unlike the ANSI function, the
+/// wide variant reports WSAEINVAL on malformed text, as on Windows.
+extern "win64" fn InetPtonW(af: i32, src: *const u16, dst: *mut u8) -> i32 {
+    if src.is_null() || dst.is_null() {
+        return err(WSAEFAULT, -1);
+    }
+    // SAFETY: a NUL-terminated wide string.
+    let Some(text) = (unsafe { crate::path::wide_to_string(src) }) else { return err(WSAEFAULT, -1) };
+    let bytes: Vec<u8> = match af {
+        a if a == AF_INET as i32 => match text.parse::<core::net::Ipv4Addr>() {
+            Ok(a) => a.octets().to_vec(),
+            Err(_) => return err(WSAEINVAL, 0),
+        },
+        AF_INET6 => match text.parse::<core::net::Ipv6Addr>() {
+            Ok(a) => a.octets().to_vec(),
+            Err(_) => return err(WSAEINVAL, 0),
+        },
+        _ => return err(WSAEAFNOSUPPORT, -1),
+    };
+    // SAFETY: the caller's in_addr / in6_addr.
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len()) };
+    1
+}
+
+/// InetNtopW: the wide form of inet_ntop; size is in WCHARs.
+extern "win64" fn InetNtopW(af: i32, src: *const u8, dst: *mut u16, size: usize) -> u64 {
+    if src.is_null() || dst.is_null() {
+        return err(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: the caller's in_addr (4 bytes) / in6_addr (16 bytes).
+    let text = unsafe {
+        match af {
+            a if a == AF_INET as i32 => {
+                let mut b = [0u8; 4];
+                core::ptr::copy_nonoverlapping(src, b.as_mut_ptr(), 4);
+                alloc::format!("{}", core::net::Ipv4Addr::from(b))
+            }
+            AF_INET6 => {
+                let mut b = [0u8; 16];
+                core::ptr::copy_nonoverlapping(src, b.as_mut_ptr(), 16);
+                alloc::format!("{}", core::net::Ipv6Addr::from(b))
+            }
+            _ => return err(WSAEAFNOSUPPORT, 0),
+        }
+    };
+    let units: Vec<u16> = text.encode_utf16().collect();
+    if size < units.len() + 1 {
+        return err(ERROR_INVALID_PARAMETER, 0);
+    }
+    // SAFETY: the caller's buffer of size WCHARs.
+    unsafe {
+        core::ptr::copy_nonoverlapping(units.as_ptr(), dst, units.len());
+        *dst.add(units.len()) = 0;
+    }
+    dst as u64
+}
+
 /// The catalog: one base provider each for TCP and UDP over IPv4, both
 /// served by FerNT's own stack. No layered (LSP) providers exist.
 const PROVIDER_ID: [u8; 16] = *b"FerNT-Winsock2\0\0";
@@ -3000,6 +3099,49 @@ extern "win64" fn WSAEnumProtocolsW(filter: *const i32, buf: *mut u8, len: *mut 
     }
     for (i, &(kind, proto)) in entries.iter().enumerate() {
         protocol_info(buf as u64 + (i * PROTOCOL_INFO_SIZE) as u64, kind, proto);
+    }
+    entries.len() as i32
+}
+
+/// WSAPROTOCOL_INFOA (372 bytes) of catalog entry (kind, protocol):
+/// the common fields plus an ANSI protocol name.
+fn protocol_info_ansi(p: u64, kind: i32, proto: i32) {
+    let mut wide = [0u8; PROTOCOL_INFO_SIZE];
+    protocol_info(wide.as_mut_ptr() as u64, kind, proto);
+    // SAFETY: the caller's 372-byte WSAPROTOCOL_INFOA.
+    unsafe {
+        core::ptr::write_bytes(p as *mut u8, 0, 372);
+        core::ptr::copy_nonoverlapping(wide.as_ptr(), p as *mut u8, 116);
+        let name = if kind == SOCK_STREAM { "FerNT TCP/IP [TCP/IP]" } else { "FerNT TCP/IP [UDP/IP]" };
+        core::ptr::copy_nonoverlapping(name.as_ptr(), (p + 116) as *mut u8, name.len());
+    }
+}
+
+/// WSAEnumProtocolsA: the ANSI catalog of the TCP and UDP over IPv4
+/// providers FerNT implements.
+extern "win64" fn WSAEnumProtocolsA(filter: *const i32, buf: *mut u8, len: *mut u32) -> i32 {
+    if len.is_null() {
+        return err(WSAEFAULT, SOCKET_ERROR);
+    }
+    let wanted = |proto: i32| -> bool {
+        if filter.is_null() {
+            return true;
+        }
+        // SAFETY: the caller's zero-terminated protocol list.
+        unsafe { (0..).map(|i| *filter.add(i)).take_while(|&v| v != 0).any(|v| v == proto) }
+    };
+    let entries: Vec<(i32, i32)> =
+        [(SOCK_STREAM, IPPROTO_TCP), (SOCK_DGRAM, 17)].into_iter().filter(|&(_, p)| wanted(p)).collect();
+    let need = (entries.len() * 372) as u32;
+    // SAFETY: the caller's buffer length.
+    unsafe {
+        if buf.is_null() || *len < need {
+            *len = need;
+            return err(WSAENOBUFS, SOCKET_ERROR);
+        }
+    }
+    for (i, &(kind, proto)) in entries.iter().enumerate() {
+        protocol_info_ansi(buf as u64 + (i * 372) as u64, kind, proto);
     }
     entries.len() as i32
 }
@@ -3368,6 +3510,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         getprotobyname,
         getprotobynumber,
         gethostname,
+        GetHostNameW,
         getaddrinfo,
         freeaddrinfo,
         GetAddrInfoW,
@@ -3390,6 +3533,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         WSAAddressToStringW,
         WSAAddressToStringA,
         WSASocketW,
+        WSASocketA,
         WSAIoctl,
         WSASend,
         WSASendTo,
@@ -3399,7 +3543,10 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         WSARecvMsg,
         inet_pton,
         inet_ntop,
+        InetPtonW,
+        InetNtopW,
         WSAEnumProtocolsW,
+        WSAEnumProtocolsA,
         WSCEnumProtocols,
         WSCGetProviderInfo,
         WSCGetProviderPath,

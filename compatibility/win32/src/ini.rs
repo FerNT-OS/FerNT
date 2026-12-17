@@ -231,6 +231,157 @@ fn profile_int(text: &str) -> u32 {
 
 /// The integer value of `key` in `section`, `default` when the file,
 /// section or key is missing.
+
+pub extern "win64" fn GetPrivateProfileStringA(
+    section: *const u8,
+    key: *const u8,
+    default: *const u8,
+    buf: *mut u8,
+    size: u32,
+    file: *const u8,
+) -> u32 {
+    if buf.is_null() || size == 0 {
+        return 0;
+    }
+    // SAFETY: Windows contract: NUL-terminated strings or null.
+    let s = unsafe { path::ansi_to_wide(section) };
+    let k = unsafe { path::ansi_to_wide(key) };
+    let d = unsafe { path::ansi_to_wide(default) };
+    let f = unsafe { path::ansi_to_wide(file) };
+    let ptr = |v: &Option<Vec<u16>>| v.as_ref().map_or(core::ptr::null(), |w| w.as_ptr());
+    let mut wide = alloc::vec![0u16; size as usize];
+    let n = GetPrivateProfileStringW(ptr(&s), ptr(&k), ptr(&d), wide.as_mut_ptr(), size, ptr(&f)) as usize;
+    let mut out = Vec::new();
+    if s.is_none() || k.is_none() {
+        // NUL-separated list (section names or keys).
+        let mut start = 0usize;
+        for i in 0..n {
+            if wide[i] == 0 {
+                if i > start {
+                    let part = String::from_utf16_lossy(&wide[start..i]);
+                    out.extend_from_slice(part.as_bytes());
+                    out.push(0);
+                }
+                start = i + 1;
+            }
+        }
+        if start < n {
+            let part = String::from_utf16_lossy(&wide[start..n]);
+            out.extend_from_slice(part.as_bytes());
+            out.push(0);
+        }
+    } else {
+        let text = String::from_utf16_lossy(&wide[..n]);
+        out.extend_from_slice(text.as_bytes());
+    }
+    let cap = size as usize - 1;
+    let take = out.len().min(cap);
+    // SAFETY: caller's buffer of size bytes; take < size.
+    unsafe {
+        core::ptr::copy_nonoverlapping(out.as_ptr(), buf, take);
+        *buf.add(take) = 0;
+    }
+    if take < out.len() {
+        crate::teb::set_last_error(ERROR_MORE_DATA);
+    }
+    take as u32
+}
+
+fn win_ini() -> Vec<u16> {
+    "win.ini".encode_utf16().chain(core::iter::once(0)).collect()
+}
+
+pub extern "win64" fn GetProfileStringW(
+    section: *const u16,
+    key: *const u16,
+    default: *const u16,
+    buf: *mut u16,
+    size: u32,
+) -> u32 {
+    let file = win_ini();
+    GetPrivateProfileStringW(section, key, default, buf, size, file.as_ptr())
+}
+
+pub extern "win64" fn GetProfileStringA(
+    section: *const u8,
+    key: *const u8,
+    default: *const u8,
+    buf: *mut u8,
+    size: u32,
+) -> u32 {
+    let file: Vec<u16> = "win.ini".encode_utf16().chain(core::iter::once(0)).collect();
+    let s = unsafe { path::ansi_to_wide(section) };
+    let k = unsafe { path::ansi_to_wide(key) };
+    let d = unsafe { path::ansi_to_wide(default) };
+    let ptr = |v: &Option<Vec<u16>>| v.as_ref().map_or(core::ptr::null(), |w| w.as_ptr());
+    if buf.is_null() || size == 0 {
+        return 0;
+    }
+    let mut wide = alloc::vec![0u16; size as usize];
+    let n = GetPrivateProfileStringW(ptr(&s), ptr(&k), ptr(&d), wide.as_mut_ptr(), size, file.as_ptr()) as usize;
+    let text = String::from_utf16_lossy(&wide[..n]);
+    let bytes = text.as_bytes();
+    let take = bytes.len().min(size as usize - 1);
+    unsafe {
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, take);
+        *buf.add(take) = 0;
+    }
+    if take < bytes.len() {
+        crate::teb::set_last_error(ERROR_MORE_DATA);
+    }
+    take as u32
+}
+
+pub extern "win64" fn GetProfileIntW(section: *const u16, key: *const u16, default: i32) -> u32 {
+    let file = win_ini();
+    GetPrivateProfileIntW(section, key, default, file.as_ptr())
+}
+
+pub extern "win64" fn GetProfileIntA(section: *const u8, key: *const u8, default: i32) -> u32 {
+    let file: Vec<u16> = "win.ini".encode_utf16().chain(core::iter::once(0)).collect();
+    let s = unsafe { path::ansi_to_wide(section) };
+    let k = unsafe { path::ansi_to_wide(key) };
+    let ptr = |v: &Option<Vec<u16>>| v.as_ref().map_or(core::ptr::null(), |w| w.as_ptr());
+    GetPrivateProfileIntW(ptr(&s), ptr(&k), default, file.as_ptr())
+}
+
+pub extern "win64" fn WriteProfileStringW(section: *const u16, key: *const u16, value: *const u16) -> i32 {
+    let file = win_ini();
+    WritePrivateProfileStringW(section, key, value, file.as_ptr())
+}
+
+pub extern "win64" fn WriteProfileStringA(section: *const u8, key: *const u8, value: *const u8) -> i32 {
+    let file: Vec<u16> = "win.ini".encode_utf16().chain(core::iter::once(0)).collect();
+    let s = unsafe { path::ansi_to_wide(section) };
+    let k = unsafe { path::ansi_to_wide(key) };
+    let v = unsafe { path::ansi_to_wide(value) };
+    let ptr = |x: &Option<Vec<u16>>| x.as_ref().map_or(core::ptr::null(), |w| w.as_ptr());
+    WritePrivateProfileStringW(ptr(&s), ptr(&k), ptr(&v), file.as_ptr())
+}
+
+pub extern "win64" fn GetProfileSectionW(section: *const u16, buf: *mut u16, size: u32) -> u32 {
+    let file = win_ini();
+    GetPrivateProfileSectionW(section, buf, size, file.as_ptr())
+}
+
+pub extern "win64" fn GetProfileSectionA(section: *const u8, buf: *mut u8, size: u32) -> u32 {
+    const WIN_INI_A: &[u8] = b"win.ini\0";
+    get_section_a(section, buf, size, WIN_INI_A.as_ptr(), false)
+}
+
+pub extern "win64" fn WriteProfileSectionW(section: *const u16, string: *const u16) -> i32 {
+    let file = win_ini();
+    WritePrivateProfileSectionW(section, string, file.as_ptr())
+}
+
+pub extern "win64" fn WriteProfileSectionA(section: *const u8, string: *const u8) -> i32 {
+    let file: Vec<u16> = "win.ini".encode_utf16().chain(core::iter::once(0)).collect();
+    let s = unsafe { path::ansi_to_wide(section) };
+    let v = unsafe { path::ansi_to_wide(string) };
+    let ptr = |x: &Option<Vec<u16>>| x.as_ref().map_or(core::ptr::null(), |w| w.as_ptr());
+    WritePrivateProfileSectionW(ptr(&s), ptr(&v), file.as_ptr())
+}
+
 pub extern "win64" fn GetPrivateProfileIntW(
     section: *const u16,
     key: *const u16,
@@ -619,6 +770,17 @@ pub extern "win64" fn GetPrivateProfileStructA(
 
 pub fn extra_exports() -> Vec<(&'static str, u64)> {
     export_table![
+        GetPrivateProfileStringA,
+        GetProfileStringW,
+        GetProfileStringA,
+        GetProfileIntW,
+        GetProfileIntA,
+        WriteProfileStringW,
+        WriteProfileStringA,
+        GetProfileSectionW,
+        GetProfileSectionA,
+        WriteProfileSectionW,
+        WriteProfileSectionA,
         GetPrivateProfileSectionW,
         GetPrivateProfileSectionNamesW,
         WritePrivateProfileSectionW,
