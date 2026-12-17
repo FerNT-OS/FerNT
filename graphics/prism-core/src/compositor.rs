@@ -246,6 +246,7 @@ struct Window {
     min_w: u32,
     min_h: u32,
     maximized: bool,
+    fullscreen: bool,
     minimized: bool,
     snap: Option<SnapZone>,
     restore: Rect,
@@ -267,7 +268,7 @@ impl Window {
     }
 
     fn title_height(&self) -> u32 {
-        if self.decorated {
+        if !self.fullscreen && self.decorated {
             theme::TITLE_HEIGHT
         } else {
             0
@@ -313,6 +314,9 @@ impl Window {
         }
         if self.minimized {
             s |= proto::state::MINIMIZED;
+        }
+        if self.fullscreen {
+            s |= proto::state::FULLSCREEN;
         }
         s
     }
@@ -1096,6 +1100,7 @@ impl Compositor {
             min_w: min_w.max(if decorated { 160 } else { 1 }),
             min_h: min_h.max(if decorated { 48 } else { 1 }),
             maximized: false,
+            fullscreen: false,
             minimized: false,
             snap: None,
             restore: rect,
@@ -1298,21 +1303,30 @@ impl Compositor {
                 if immovable {
                     return;
                 }
-                let t = w.title_height();
-                let nw = if resizable { width.max(w.min_w).min(wa.w) } else { w.rect.w };
-                let nh = if resizable { height.max(w.min_h).min(wa.h.saturating_sub(t)) } else { w.rect.h };
-                let py = if y == -1 {
-                    w.rect.y
-                } else if y >= 0 {
-                    y.max(wa.y + t as i32)
+                let fullscreen = x <= 0 && y <= 0 && width >= screen.w && height >= screen.h;
+                w.fullscreen = fullscreen;
+                if fullscreen {
+                    w.rect = Rect::new(0, 0, screen.w, screen.h);
                 } else {
-                    y
-                };
-                w.rect = Rect::new(if x == -1 { w.rect.x } else { x }, py, nw.max(1), nh.max(1));
+                    let t = w.title_height();
+                    let nw = if resizable { width.max(w.min_w).min(wa.w) } else { w.rect.w };
+                    let nh = if resizable { height.max(w.min_h).min(wa.h.saturating_sub(t)) } else { w.rect.h };
+                    let py = if y == -1 {
+                        w.rect.y
+                    } else if y >= 0 {
+                        y.max(wa.y + t as i32)
+                    } else {
+                        y
+                    };
+                    w.rect = Rect::new(if x == -1 { w.rect.x } else { x }, py, nw.max(1), nh.max(1));
+                }
             }
         }
         let (rw, rh, states) = (w.rect.w, w.rect.h, w.states(false));
         let new = w.bounds();
+        if role == Role::Normal {
+            self.list_dirty = true;
+        }
         let work_area_changed = role == Role::Panel && self.work_area() != wa;
         self.damage.add(old, screen);
         self.damage.add(new, screen);
@@ -1444,6 +1458,7 @@ impl Compositor {
             return;
         }
         let old = w.bounds();
+        w.fullscreen = false;
         if on {
             w.minimized = false;
             if !w.maximized && w.snap.is_none() {
@@ -1483,6 +1498,7 @@ impl Compositor {
         if !w.maximized && w.snap.is_none() {
             w.restore = w.rect;
         }
+        w.fullscreen = false;
         let t = w.title_height();
         w.minimized = false;
         w.maximized = false;

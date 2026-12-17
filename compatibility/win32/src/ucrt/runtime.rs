@@ -169,6 +169,10 @@ extern "win64" fn _crt_atexit(f: u64) -> i32 {
     _register_onexit_function(table_ptr(false), f)
 }
 
+pub(crate) fn register_onexit(f: u64) -> i32 {
+    _crt_atexit(f)
+}
+
 extern "win64" fn _crt_at_quick_exit(f: u64) -> i32 {
     _register_onexit_function(table_ptr(true), f)
 }

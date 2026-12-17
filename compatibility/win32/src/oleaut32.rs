@@ -1528,6 +1528,30 @@ extern "win64" fn LoadRegTypeLib(
     TYPE_E_LIBNOTREGISTERED
 }
 
+extern "win64" fn RegisterTypeLib(_typelib: u64, path: *const u16, _help_dir: *const u16) -> u32 {
+    if path.is_null() {
+        return E_INVALIDARG;
+    }
+    // No type-library reader/registry store exists in winrun yet.
+    TYPE_E_CANTLOADLIBRARY
+}
+
+extern "win64" fn UnRegisterTypeLib(guid: *const [u8; 16], _major: u16, _minor: u16, _lcid: u32, _syskind: u32) -> u32 {
+    if guid.is_null() {
+        return E_INVALIDARG;
+    }
+    TYPE_E_LIBNOTREGISTERED
+}
+
+extern "win64" fn GetRecordInfoFromTypeInfo(_typeinfo: u64, out: *mut u64) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    // SAFETY: caller's out pointer.
+    unsafe { *out = 0 };
+    E_NOTIMPL
+}
+
 extern "win64" fn QueryPathOfRegTypeLib(
     _guid: *const u8,
     _ver_major: u16,
@@ -2618,6 +2642,64 @@ extern "win64" fn VarCyFromBool(v_in: i16, out: u64) -> u32 {
     variant_out(src.as_ptr(), 0x0409, 0, VT_CY, out)
 }
 
+extern "win64" fn VarCyFromDec(v_in: *const u8, out: *mut i64) -> u32 {
+    if v_in.is_null() || out.is_null() {
+        return E_INVALIDARG;
+    }
+    // DECIMAL: wReserved u16, scale u8, sign u8, Hi32 u32, Lo64 u64.
+    let scale = unsafe { *v_in.add(2) } as u32;
+    let negative = unsafe { *v_in.add(3) } & 0x80 != 0;
+    let hi = unsafe { core::ptr::read_unaligned(v_in.add(4) as *const u32) } as u128;
+    let lo = unsafe { core::ptr::read_unaligned(v_in.add(8) as *const u64) } as u128;
+    let mag = (hi << 64) | lo;
+    let mut pow10 = 1u128;
+    if scale > 28 {
+        return DISP_E_OVERFLOW;
+    }
+    for _ in 0..scale {
+        if let Some(p) = pow10.checked_mul(10) {
+            pow10 = p;
+        } else {
+            return DISP_E_OVERFLOW;
+        }
+    }
+    let scaled = if scale <= 4 {
+        let mut m = 1u128;
+        for _ in scale..4 {
+            m = m.saturating_mul(10);
+        }
+        match mag.checked_mul(m) {
+            Some(v) => v,
+            None => return DISP_E_OVERFLOW,
+        }
+    } else {
+        let div = pow10 / 10_000;
+        let q = mag / div;
+        let r = mag % div;
+        if r.saturating_mul(2) >= div {
+            q.saturating_add(1)
+        } else {
+            q
+        }
+    };
+    let max = if negative { (i64::MAX as u128) + 1 } else { i64::MAX as u128 };
+    if scaled > max {
+        return DISP_E_OVERFLOW;
+    }
+    let v = if negative {
+        if scaled == (i64::MAX as u128) + 1 {
+            i64::MIN
+        } else {
+            -(scaled as i64)
+        }
+    } else {
+        scaled as i64
+    };
+    // SAFETY: caller's CY output.
+    unsafe { *out = v };
+    S_OK
+}
+
 extern "win64" fn VarCyFromDate(v_in: f64, out: u64) -> u32 {
     let src = make_num_variant(VT_DATE, (|v: f64| v.to_bits())(v_in));
     variant_out(src.as_ptr(), 0x0409, 0, VT_CY, out)
@@ -3091,6 +3173,9 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         CreateDispTypeInfo,
         LoadRegTypeLib,
         QueryPathOfRegTypeLib,
+        RegisterTypeLib,
+        UnRegisterTypeLib,
+        GetRecordInfoFromTypeInfo,
         CreateStdDispatch,
         OleCreatePropertyFrame,
         OleCreatePropertyFrameIndirect,
@@ -3248,6 +3333,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         VarCyFromR8,
         VarCyFromBool,
         VarCyFromDate,
+        VarCyFromDec,
         VarDateFromI1,
         VarDateFromUI1,
         VarDateFromI2,
@@ -3476,16 +3562,27 @@ pub fn ordinals() -> Vec<(u16, u64)> {
         (32, f(CreateStdDispatch as *const ())),
         (77, f(SafeArrayGetVartype as *const ())),
         (17, f(SafeArrayGetDim as *const ())),
+        (18, f(SafeArrayGetElemsize as *const ())),
+        (37, f(SafeArrayAllocData as *const ())),
+        (41, f(SafeArrayAllocDescriptorEx as *const ())),
+        (44, f(SafeArraySetRecordInfo as *const ())),
         (161, f(LoadTypeLib as *const ())),
         (185, f(VariantTimeToSystemTime as *const ())),
         (277, f(VarUI4FromStr as *const ())),
         (314, f(VarBstrCmp as *const ())),
         (162, f(LoadRegTypeLib as *const ())),
+        (163, f(RegisterTypeLib as *const ())),
+        (164, f(QueryPathOfRegTypeLib as *const ())),
+        (183, f(LoadTypeLibEx as *const ())),
+        (186, f(UnRegisterTypeLib as *const ())),
         (411, f(SafeArrayCreateVector as *const ())),
         (417, f(OleCreatePropertyFrame as *const ())),
         (149, f(SysStringByteLen as *const ())),
         (150, f(SysAllocStringByteLen as *const ())),
         (200, f(GetErrorInfo as *const ())),
+        (202, f(CreateErrorInfo as *const ())),
+        (228, f(VarCyFromDec as *const ())),
+        (323, f(GetRecordInfoFromTypeInfo as *const ())),
         (201, f(SetErrorInfo as *const ())),
         (327, f(SetOaNoCache as *const ())),
     ]

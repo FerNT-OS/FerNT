@@ -1472,6 +1472,14 @@ pub fn exports() -> Vec<(&'static str, u64)> {
     ]
 }
 
+/// The thread token calls also exported by kernel32.dll.
+pub fn kernel32_exports() -> Vec<(&'static str, u64)> {
+    alloc::vec![
+        ("OpenThreadToken", OpenThreadToken as *const () as u64),
+        ("SetThreadToken", SetThreadToken as *const () as u64),
+    ]
+}
+
 /// The NT names of the token calls above, for ntdll's export table.
 pub fn ntdll_exports() -> Vec<(&'static str, u64)> {
     export_table![

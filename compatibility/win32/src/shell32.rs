@@ -144,7 +144,10 @@ const FOLDERS: &[Folder] = &[
 
 /// The profile directory as a Windows path.
 fn profile() -> String {
-    let home = os_std::env::var("HOME").unwrap_or_else(|_| String::from("/Users/user"));
+    let home = os_std::env::var("HOME")
+        .ok()
+        .filter(|h| !h.is_empty() && h != "/")
+        .unwrap_or_else(|| String::from("/Users/user"));
     let home = home.trim_end_matches('/');
     path::to_windows(if home.is_empty() { "/" } else { home })
 }

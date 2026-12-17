@@ -689,3 +689,279 @@ pub(super) extern "win64" fn RtlUnwind32(target: u64, _ip: u64, record: u64, _va
         crate::kernel32::heap_free(p);
     }
 }
+
+// ---- host layout adapters for API-specific 32-bit structures ------------------------
+
+/// RtlFirstEntrySList: x86 SLIST_HEADER holds the first entry in its low word.
+pub(super) extern "win64" fn FirstEntrySList32(h: u64) -> u64 {
+    slist(h).map_or(0, |a| (a.load(Ordering::Acquire) as u32) as u64)
+}
+
+/// Reads a NULL-terminated x86 array of 4-byte pointers as an x64 pointer array.
+fn widen_ptr_array(ptr: u64) -> Vec<u64> {
+    let mut out = Vec::new();
+    if ptr == 0 {
+        return out;
+    }
+    for i in 0..4096u64 {
+        // SAFETY: the guest supplied a NUL-terminated pointer array.
+        let p = unsafe { core::ptr::read_unaligned((ptr + 4 * i) as *const u32) } as u64;
+        if p == 0 {
+            break;
+        }
+        out.push(p);
+    }
+    out.push(0);
+    out
+}
+
+/// ReportEventA: the strings argument is an array of 4-byte ANSI pointers.
+#[allow(non_snake_case, clippy::too_many_arguments)]
+pub(super) extern "win64" fn ReportEventA32(
+    h: u64,
+    kind: u16,
+    category: u16,
+    id: u32,
+    user: u64,
+    count: u16,
+    size: u32,
+    strings: u64,
+    data: u64,
+    orig: u64,
+) -> i32 {
+    let widened: Vec<u64> = if strings == 0 {
+        Vec::new()
+    } else {
+        (0..count as usize)
+            .map(|i| {
+                // SAFETY: the caller's array of count 4-byte string pointers.
+                (unsafe { core::ptr::read_unaligned((strings + 4 * i as u64) as *const u32) }) as u64
+            })
+            .collect()
+    };
+    let p = if strings == 0 { 0 } else { widened.as_ptr() as u64 };
+    super::invoke_host(orig, &[h, kind as u64, category as u64, id as u64, user, count as u64, size as u64, p, data])
+        as i32
+}
+
+/// wvsprintfW/A: format directly from the x86 variadic argument pointer.
+pub(super) extern "win64" fn WvsprintfW32(out: u64, fmt: u64, args: u64) -> i32 {
+    crate::user32::wsprintf32(true, out as u32, fmt as u32, args as u32 as *const u32)
+}
+
+pub(super) extern "win64" fn WvsprintfA32(out: u64, fmt: u64, args: u64) -> i32 {
+    crate::user32::wsprintf32(false, out as u32, fmt as u32, args as u32 as *const u32)
+}
+
+/// PathFindOnPathW/A: dirs is an x86 NULL-terminated array of 4-byte string pointers.
+pub(super) extern "win64" fn PathFindOnPathW32(file: u64, dirs: u64, orig: u64) -> i32 {
+    let widened = widen_ptr_array(dirs);
+    let p = if dirs == 0 { 0 } else { widened.as_ptr() as u64 };
+    super::invoke_host(orig, &[file, p]) as i32
+}
+
+pub(super) extern "win64" fn PathFindOnPathA32(file: u64, dirs: u64, orig: u64) -> i32 {
+    let widened = widen_ptr_array(dirs);
+    let p = if dirs == 0 { 0 } else { widened.as_ptr() as u64 };
+    super::invoke_host(orig, &[file, p]) as i32
+}
+
+/// HttpOpenRequestW/A: the accept argument is an x86 array of 4-byte string pointers.
+#[allow(non_snake_case, clippy::too_many_arguments)]
+pub(super) extern "win64" fn HttpOpenRequestW32(
+    connect: u64,
+    verb: u64,
+    object: u64,
+    version: u64,
+    referrer: u64,
+    accept: u64,
+    flags: u32,
+    context: u64,
+    orig: u64,
+) -> u64 {
+    let widened = widen_ptr_array(accept);
+    let p = if accept == 0 { 0 } else { widened.as_ptr() as u64 };
+    super::invoke_host(orig, &[connect, verb, object, version, referrer, p, flags as u64, context])
+}
+
+#[allow(non_snake_case, clippy::too_many_arguments)]
+pub(super) extern "win64" fn HttpOpenRequestA32(
+    connect: u64,
+    verb: u64,
+    object: u64,
+    version: u64,
+    referrer: u64,
+    accept: u64,
+    flags: u32,
+    context: u64,
+    orig: u64,
+) -> u64 {
+    let widened = widen_ptr_array(accept);
+    let p = if accept == 0 { 0 } else { widened.as_ptr() as u64 };
+    super::invoke_host(orig, &[connect, verb, object, version, referrer, p, flags as u64, context])
+}
+
+fn widen_handle_list(count: u32, handles: u64) -> (Vec<u64>, u64) {
+    if count == 0 || handles == 0 {
+        return (Vec::new(), handles);
+    }
+    let mut out = Vec::with_capacity(count as usize);
+    for i in 0..count as usize {
+        // SAFETY: the caller's array of count 4-byte handles.
+        let h = unsafe { core::ptr::read_unaligned((handles + 4 * i as u64) as *const u32) };
+        out.push((h as i32) as i64 as u64);
+    }
+    let p = out.as_ptr() as u64;
+    (out, p)
+}
+
+/// CoWaitForMultipleHandles/Objects: the handles array is an x86 handle array.
+#[allow(non_snake_case)]
+pub(super) extern "win64" fn CoWaitForMultipleHandles32(
+    flags: u32,
+    timeout: u32,
+    count: u32,
+    handles: u64,
+    index_out: u64,
+    orig: u64,
+) -> u32 {
+    let (wide, p) = widen_handle_list(count, handles);
+    let _ = &wide;
+    super::invoke_host(orig, &[flags as u64, timeout as u64, count as u64, p, index_out]) as u32
+}
+
+#[allow(non_snake_case)]
+pub(super) extern "win64" fn CoWaitForMultipleObjects32(
+    flags: u32,
+    timeout: u32,
+    count: u32,
+    handles: u64,
+    index_out: u64,
+    orig: u64,
+) -> u32 {
+    let (wide, p) = widen_handle_list(count, handles);
+    let _ = &wide;
+    super::invoke_host(orig, &[flags as u64, timeout as u64, count as u64, p, index_out]) as u32
+}
+
+/// GetWriteWatch: addresses is an x86 array of 4-byte page addresses.
+#[allow(non_snake_case)]
+pub(super) extern "win64" fn GetWriteWatch32(
+    flags: u32,
+    base: u64,
+    size: usize,
+    addresses: u64,
+    count: u64,
+    granularity: u64,
+    orig: u64,
+) -> u32 {
+    if count == 0 {
+        return super::invoke_host(orig, &[flags as u64, base, size as u64, addresses, count, granularity]) as u32;
+    }
+    // SAFETY: count points at the OutWide temporary initialized from the guest.
+    let cap = unsafe { core::ptr::read_unaligned(count as *const u64) } as usize;
+    let mut wide = if addresses != 0 { alloc::vec![0u64; cap] } else { Vec::new() };
+    let a_ptr = if addresses != 0 { wide.as_mut_ptr() as u64 } else { 0 };
+    let r = super::invoke_host(orig, &[flags as u64, base, size as u64, a_ptr, count, granularity]) as u32;
+    if r == 0 && addresses != 0 {
+        // SAFETY: count points at the OutWide temporary; the host wrote up to cap entries.
+        let n = (unsafe { core::ptr::read_unaligned(count as *const u64) } as usize).min(cap);
+        for i in 0..n {
+            // SAFETY: the caller's array of cap 4-byte addresses.
+            unsafe { core::ptr::write_unaligned((addresses + 4 * i as u64) as *mut u32, wide[i] as u32) };
+        }
+    }
+    r
+}
+
+/// NtWaitForMultipleObjects/ZwWaitForMultipleObjects: x86 handle array.
+pub(super) extern "win64" fn NtWaitForMultipleObjects32(
+    count: u32,
+    handles: u64,
+    wait_type: u32,
+    alertable: u8,
+    timeout: u64,
+    orig: u64,
+) -> u32 {
+    let (wide, p) = widen_handle_list(count, handles);
+    let _ = &wide;
+    super::invoke_host(orig, &[count as u64, p, wait_type as u64, alertable as u64, timeout]) as u32
+}
+
+/// WSAWaitForMultipleEvents: the events array is an x86 handle array.
+pub(super) extern "win64" fn WSAWaitForMultipleEvents32(
+    n: u32,
+    events: u64,
+    all: i32,
+    ms: u32,
+    alertable: i32,
+    orig: u64,
+) -> u32 {
+    let (wide, p) = widen_handle_list(n, events);
+    let _ = &wide;
+    super::invoke_host(orig, &[n as u64, p, all as i64 as u64, ms as u64, alertable as i64 as u64]) as u32
+}
+
+/// SHGetStockIconInfo: SHSTOCKICONINFO is 544 bytes on x64 (hIcon at 8,
+/// indices at 16/20, path at 24) and 536 bytes on x86 (hIcon at 4,
+/// indices at 8/12, path at 16).
+pub(super) extern "win64" fn SHGetStockIconInfo32(id: i32, flags: u32, info: u64, orig: u64) -> u32 {
+    const E_INVALIDARG: u32 = 0x8007_0057;
+    const X86_SIZE: u32 = 536;
+    const X64_SIZE: u32 = 544;
+    if info == 0 {
+        return E_INVALIDARG;
+    }
+    // SAFETY: the caller's SHSTOCKICONINFO starts with cbSize.
+    if unsafe { core::ptr::read_unaligned(info as *const u32) } != X86_SIZE {
+        return E_INVALIDARG;
+    }
+    let mut wide = [0u8; X64_SIZE as usize];
+    wide[..4].copy_from_slice(&X64_SIZE.to_le_bytes());
+    let r = super::invoke_host(orig, &[id as i64 as u64, flags as u64, wide.as_mut_ptr() as u64]) as u32;
+    if r == 0 {
+        // SAFETY: the caller's 536-byte SHSTOCKICONINFO.
+        unsafe {
+            core::ptr::write_unaligned(info as *mut u32, X86_SIZE);
+            let hicon = u32::from_le_bytes(wide[8..12].try_into().unwrap());
+            core::ptr::write_unaligned((info + 4) as *mut u32, hicon);
+            let sys = i32::from_le_bytes(wide[16..20].try_into().unwrap());
+            core::ptr::write_unaligned((info + 8) as *mut i32, sys);
+            let icon = i32::from_le_bytes(wide[20..24].try_into().unwrap());
+            core::ptr::write_unaligned((info + 12) as *mut i32, icon);
+            core::ptr::copy_nonoverlapping(wide[24..].as_ptr(), (info + 16) as *mut u8, 520);
+        }
+    }
+    r
+}
+
+/// GetMenuBarInfo: guest MENUBARINFO is 36 bytes (hMenu at 20, hwndMenu
+/// at 24, flags at 28/32); host uses 48 bytes (hMenu at 24, hwndMenu at
+/// 32, flags at 40/44).
+#[allow(non_snake_case)]
+pub(super) extern "win64" fn GetMenuBarInfo32(hwnd: u64, id_object: i32, id_item: i32, mbi: u64, orig: u64) -> i32 {
+    if mbi == 0 {
+        return super::invoke_host(orig, &[hwnd, id_object as i64 as u64, id_item as i64 as u64, 0]) as i32;
+    }
+    // SAFETY: the caller's MENUBARINFO starts with cbSize.
+    let cb = unsafe { core::ptr::read_unaligned(mbi as *const u32) };
+    if cb < 36 {
+        return super::invoke_host(orig, &[hwnd, id_object as i64 as u64, id_item as i64 as u64, mbi]) as i32;
+    }
+    let mut wide = [0u8; 48];
+    wide[0..4].copy_from_slice(&48u32.to_le_bytes());
+    let r = super::invoke_host(orig, &[hwnd, id_object as i64 as u64, id_item as i64 as u64, wide.as_mut_ptr() as u64])
+        as i32;
+    if r != 0 {
+        let rd32 = |off: usize| u32::from_le_bytes(wide[off..off + 4].try_into().unwrap());
+        // SAFETY: the caller's MENUBARINFO has at least 36 bytes (cbSize).
+        unsafe {
+            core::ptr::copy_nonoverlapping(wide.as_ptr().add(4), (mbi + 4) as *mut u8, 16);
+            core::ptr::write_unaligned((mbi + 20) as *mut u32, rd32(24));
+            core::ptr::write_unaligned((mbi + 24) as *mut u32, rd32(32));
+            core::ptr::write_unaligned((mbi + 28) as *mut u32, rd32(40));
+            core::ptr::write_unaligned((mbi + 32) as *mut u32, rd32(44));
+        }
+    }
+    r
+}

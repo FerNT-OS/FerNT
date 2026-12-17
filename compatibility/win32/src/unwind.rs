@@ -50,6 +50,46 @@ struct Dynamic {
 
 static DYNAMIC: Mutex<Vec<Dynamic>> = Mutex::new(Vec::new());
 
+struct CallbackTable {
+    table: u64,
+    base: u64,
+    end: u64,
+    callback: u64,
+    context: u64,
+}
+
+static CALLBACK_TABLES: Mutex<Vec<CallbackTable>> = Mutex::new(Vec::new());
+
+/// RtlInstallFunctionTableCallback: the callback returns the
+/// RUNTIME_FUNCTION covering the control PC, or null.
+pub fn install_callback(table: u64, base: u64, length: u32, callback: u64, context: u64) -> bool {
+    if table & 3 != 3 || base == 0 || length == 0 || callback == 0 {
+        return false;
+    }
+    let end = match base.checked_add(length as u64) {
+        Some(e) => e,
+        None => return false,
+    };
+    let mut list = CALLBACK_TABLES.lock().unwrap();
+    if let Some(entry) = list.iter_mut().find(|e| e.table == table) {
+        *entry = CallbackTable { table, base, end, callback, context };
+    } else {
+        list.push(CallbackTable { table, base, end, callback, context });
+    }
+    true
+}
+
+pub fn delete_callback(table: u64) -> bool {
+    let mut list = CALLBACK_TABLES.lock().unwrap();
+    match list.iter().position(|e| e.table == table) {
+        Some(i) => {
+            list.remove(i);
+            true
+        }
+        None => false,
+    }
+}
+
 fn rd<T: Copy>(addr: u64) -> T {
     // SAFETY: addresses inside mapped images or the stack being unwound.
     unsafe { core::ptr::read_unaligned(addr as *const T) }
@@ -123,10 +163,23 @@ pub fn lookup(pc: u64) -> Option<(u64, u64)> {
         }
         return Some((e, base));
     }
-    let d = DYNAMIC.lock().unwrap();
-    d.iter()
-        .filter(|t| pc >= t.low && pc < t.high)
-        .find_map(|t| search(t.table, t.count, t.base, pc).map(|e| (e, t.base)))
+    {
+        let d = DYNAMIC.lock().unwrap();
+        if let Some(hit) = d
+            .iter()
+            .filter(|t| pc >= t.low && pc < t.high)
+            .find_map(|t| search(t.table, t.count, t.base, pc).map(|e| (e, t.base)))
+        {
+            return Some(hit);
+        }
+    }
+    let cb = {
+        let c = CALLBACK_TABLES.lock().unwrap();
+        c.iter().find(|t| pc >= t.base && pc < t.end).map(|t| (t.base, t.callback, t.context))
+    }?;
+    let f: extern "win64" fn(u64, u64) -> u64 = unsafe { core::mem::transmute(cb.1 as usize) };
+    let entry = f(pc, cb.2);
+    (entry != 0).then_some((entry, cb.0))
 }
 
 extern "win64" fn RtlLookupFunctionEntry(pc: u64, base: *mut u64, _history: u64) -> u64 {
@@ -195,6 +248,9 @@ extern "win64" fn RtlDeleteGrowableFunctionTable(handle: u64) {
 }
 
 extern "win64" fn RtlDeleteFunctionTable(table: u64) -> u8 {
+    if delete_callback(table) {
+        return 1;
+    }
     let mut d = DYNAMIC.lock().unwrap();
     match d.iter().position(|t| t.table == table) {
         Some(i) => {

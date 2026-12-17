@@ -27,6 +27,7 @@ pub fn group(windows: &[WindowInfo], processes: &[Process]) -> Vec<WindowInfo> {
         if let Some((_, entry)) = groups.iter_mut().find(|(k, _)| *k == key) {
             let active = (entry.flags | window.flags) & state::ACTIVATED;
             let minimized = (entry.flags & window.flags) & state::MINIMIZED;
+            let fullscreen = (entry.flags | window.flags) & state::FULLSCREEN;
             // The parent's main window stays the click target and title,
             // even if a child window happened to be announced first.
             if (!window.title.is_empty(), parent == Some(window.pid))
@@ -34,7 +35,10 @@ pub fn group(windows: &[WindowInfo], processes: &[Process]) -> Vec<WindowInfo> {
             {
                 *entry = window.clone();
             }
-            entry.flags = (entry.flags & !(state::ACTIVATED | state::MINIMIZED)) | active | minimized;
+            entry.flags = (entry.flags & !(state::ACTIVATED | state::MINIMIZED | state::FULLSCREEN))
+                | active
+                | minimized
+                | fullscreen;
         } else {
             groups.push((key, window.clone()));
         }

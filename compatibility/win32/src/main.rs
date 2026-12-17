@@ -28,6 +28,7 @@ macro_rules! export_table {
 
 mod accounts;
 mod actctx;
+mod amsi;
 mod apc;
 mod apiextra;
 mod atlthunk;
@@ -67,6 +68,7 @@ mod locale;
 mod mapping;
 mod mem;
 mod minordlls;
+mod mpr;
 mod msi;
 mod namespace;
 mod ncrypt;
@@ -89,6 +91,7 @@ mod propsys;
 mod psapi;
 mod registry;
 mod rtl;
+mod safer;
 mod scm;
 mod security;
 mod seh;
@@ -118,6 +121,7 @@ mod wevtapi;
 mod winhttp;
 mod winmm;
 mod winsta;
+mod wldp;
 mod wow64;
 mod ws2_32;
 mod xinput;
@@ -275,7 +279,10 @@ fn main() -> i32 {
     }
     // The profile variables every Windows process has, matching shell32's
     // known folders (the profile is $HOME).
-    let home = os_std::env::var("HOME").unwrap_or_else(|_| String::from("/Users/user"));
+    let home = os_std::env::var("HOME")
+        .ok()
+        .filter(|h| !h.is_empty() && h != "/")
+        .unwrap_or_else(|| String::from("/Users/user"));
     let home = home.trim_end_matches('/');
     let profile = path::to_windows(if home.is_empty() { "/" } else { home });
     let base = profile.trim_end_matches('\\');

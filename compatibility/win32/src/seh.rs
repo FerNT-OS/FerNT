@@ -14,7 +14,7 @@
 #![allow(non_snake_case)]
 use crate::exceptions::{apply_all, Context, Record};
 use crate::{loader, teb, unwind};
-use alloc::{boxed::Box, collections::BTreeMap};
+use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use core::arch::global_asm;
 use fernt_abi::fault::Context as NativeContext;
 use os_std::sync::Mutex;
@@ -57,17 +57,26 @@ struct Outstanding {
     original: Box<Context>,
 }
 
-static OUTSTANDING: Mutex<BTreeMap<u64, Outstanding>> = Mutex::new(BTreeMap::new());
+static OUTSTANDING: Mutex<BTreeMap<u64, Vec<Outstanding>>> = Mutex::new(BTreeMap::new());
 
 pub fn begin(native: *mut NativeContext, context: &Context) {
     OUTSTANDING
         .lock()
         .unwrap()
-        .insert(os_sys::gettid(), Outstanding { native: native as usize, original: Box::new(*context) });
+        .entry(os_sys::gettid())
+        .or_default()
+        .push(Outstanding { native: native as usize, original: Box::new(*context) });
 }
 
 pub fn end() {
-    OUTSTANDING.lock().unwrap().remove(&os_sys::gettid());
+    let tid = os_sys::gettid();
+    let mut map = OUTSTANDING.lock().unwrap();
+    if let Some(stack) = map.get_mut(&tid) {
+        stack.pop();
+        if stack.is_empty() {
+            map.remove(&tid);
+        }
+    }
 }
 
 fn die(why: &str, status: u32) -> ! {
@@ -221,7 +230,15 @@ fn unwind_to(target_frame: u64, target_ip: u64, record: *mut Record, retval: u64
 /// Continues at `ctx`: through the kernel when this thread's exception
 /// delivery is still outstanding, otherwise directly.
 fn restore_raw(ctx: Context) -> ! {
-    let pending = OUTSTANDING.lock().unwrap().remove(&os_sys::gettid());
+    let tid = os_sys::gettid();
+    let pending = {
+        let mut map = OUTSTANDING.lock().unwrap();
+        let popped = map.get_mut(&tid).and_then(|stack| stack.pop());
+        if popped.is_some() && map.get(&tid).is_some_and(|stack| stack.is_empty()) {
+            map.remove(&tid);
+        }
+        popped
+    };
     if let Some(o) = pending {
         // SAFETY: the kernel's saved frame of this thread's delivery.
         let n = unsafe { &mut *(o.native as *mut NativeContext) };
@@ -523,7 +540,8 @@ extern "win64" fn fernt_unwind_ex(
     retval: u64,
     caller: *const Context,
 ) -> ! {
-    let pending = OUTSTANDING.lock().unwrap().get(&os_sys::gettid()).map(|o| *o.original);
+    let pending =
+        OUTSTANDING.lock().unwrap().get(&os_sys::gettid()).and_then(|stack| stack.last()).map(|o| *o.original);
     // SAFETY: the context captured by the entry thunk.
     let start = pending.unwrap_or_else(|| unsafe { *caller });
     unwind_to(target_frame, target_ip, record, retval, start)
@@ -550,7 +568,12 @@ pub(crate) extern "win64" fn RtlRestoreContext(ctx: *const Context, record: *con
 /// The language handler of C `__try` blocks. HandlerData is a SCOPE_TABLE:
 /// a count, then (begin, end, filter or handler, target) RVAs per scope;
 /// target 0 marks a `__finally` block.
-extern "win64" fn __C_specific_handler(rec: *mut Record, frame: u64, ctx: *mut Context, d: *mut Dispatcher) -> u32 {
+pub(crate) extern "win64" fn __C_specific_handler(
+    rec: *mut Record,
+    frame: u64,
+    ctx: *mut Context,
+    d: *mut Dispatcher,
+) -> u32 {
     type Filter = extern "win64" fn(*mut [u64; 2], u64) -> i32;
     type Termination = extern "win64" fn(u8, u64);
     // SAFETY: the dispatcher's structures and the image's scope table.
@@ -595,6 +618,10 @@ extern "win64" fn __C_specific_handler(rec: *mut Record, frame: u64, ctx: *mut C
         }
     }
     1
+}
+
+pub(crate) fn specific_handler_address() -> u64 {
+    __C_specific_handler as *const () as u64
 }
 
 pub fn ntdll_exports() -> alloc::vec::Vec<(&'static str, u64)> {

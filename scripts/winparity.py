@@ -566,10 +566,10 @@ class FerNT:
             for ident in re.findall(r"[A-Za-z_][\w:]*", m.group(1)):
                 nm = ident.split("::")[-1]
                 out[nm] = nm
-        for m in re.finditer(r'\(\s*"(\w+)"\s*,\s*([\w:]+)\s+as\b', text):
+        for m in re.finditer(r'\(\s*"([^"\\]+)"\s*,\s*([\w:]+)\s+as\b', text):
             out[m.group(1)] = m.group(2).split("::")[-1]
         # ("Name", crate::m::getter()): exported, the function behind it is not visible.
-        for m in re.finditer(r'\(\s*"(\w+)"\s*,\s*[\w:]+?(\w+)\s*\(\s*\)\s*\)', text):
+        for m in re.finditer(r'\(\s*"([^"\\]+)"\s*,\s*[\w:]+?(\w+)\s*\(\s*\)\s*\)', text):
             out.setdefault(m.group(1), m.group(2))
         # Named aliases in a loop, such as MSVCRT's decorated C++ operators.
         for m in re.finditer(r'for\s+(\w+)\s+in\s+\[([^\]]*)\]\s*\{\s*\w+\.push\(\(\s*\1\s*,\s*(\w+)\s*\)\)\s*;\s*\}', text, re.S):

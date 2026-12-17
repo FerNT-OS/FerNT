@@ -190,6 +190,8 @@ struct Win {
     /// Place in the Z order among this process's windows: higher is nearer
     /// the top (see `raise`).
     z: u64,
+    /// Scroll positions for SB_HORZ, SB_VERT and SB_CTL.
+    scroll_pos: [i32; 3],
 }
 
 impl Win {
@@ -370,6 +372,8 @@ struct Dc {
     path: GdiPath,
     /// Selected palette handle (0: default system palette).
     palette: u64,
+    /// SetLayout flags (LAYOUT_RTL and friends).
+    layout: u32,
 }
 
 struct Gui {
@@ -1782,6 +1786,7 @@ fn create_window(
                 props: BTreeMap::new(),
                 menu: if style & WS_CHILD == 0 && g.menus.contains_key(&menu) { menu } else { 0 },
                 z: next_z(),
+                scroll_pos: [0; 3],
             },
         );
         Ok(hwnd)
@@ -5350,6 +5355,7 @@ fn new_dc(g: &mut Gui, hwnd: u64, paint: Rect) -> u64 {
             saved: Vec::new(),
             path: GdiPath::default(),
             palette: 0,
+            layout: 0,
         },
     );
     h
@@ -9747,6 +9753,44 @@ extern "win64" fn EnumDisplayMonitors(_dc: u64, _clip: *const u8, proc_: u64, da
     TRUE
 }
 
+extern "win64" fn SetScrollPos(hwnd: u64, bar: i32, pos: i32, redraw: i32) -> i32 {
+    if !(0..=2).contains(&bar) {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    let old = with(|g| {
+        let Some(w) = g.windows.get_mut(&hwnd) else { return fail(ERROR_INVALID_WINDOW_HANDLE, 0) };
+        core::mem::replace(&mut w.scroll_pos[bar as usize], pos)
+    });
+    if redraw != 0 && with(|g| g.windows.contains_key(&hwnd)) {
+        InvalidateRect(hwnd, core::ptr::null(), FALSE);
+    }
+    old
+}
+
+extern "win64" fn GetScrollPos(hwnd: u64, bar: i32) -> i32 {
+    if !(0..=2).contains(&bar) {
+        return fail(ERROR_INVALID_PARAMETER, 0);
+    }
+    with(|g| {
+        let Some(w) = g.windows.get(&hwnd) else { return fail(ERROR_INVALID_WINDOW_HANDLE, 0) };
+        w.scroll_pos[bar as usize]
+    })
+}
+
+extern "win64" fn SetLayout(dc: u64, layout: u32) -> u32 {
+    if layout & !0xF != 0 {
+        return 0xffff_ffff;
+    }
+    with(|g| {
+        let Some(d) = g.dcs.get_mut(&dc) else { return 0xffff_ffff };
+        core::mem::replace(&mut d.layout, layout)
+    })
+}
+
+extern "win64" fn GetLayout(dc: u64) -> u32 {
+    with(|g| g.dcs.get(&dc).map_or(0xffff_ffff, |d| d.layout))
+}
+
 pub fn exports() -> Vec<(&'static str, u64)> {
     export_table![
         RegisterClassA,
@@ -9781,6 +9825,8 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         SendDlgItemMessageA,
         GetDlgCtrlID,
         SetWindowRgn,
+        SetScrollPos,
+        GetScrollPos,
         CheckDlgButton,
         CreateDialogParamW,
         DialogBoxParamW,
@@ -10162,6 +10208,8 @@ pub fn gdi_exports() -> Vec<(&'static str, u64)> {
         StartPage,
         EndPage,
         AbortDoc,
+        SetLayout,
+        GetLayout,
     ]
     .into_iter()
     .chain(gdi::exports())

@@ -59,6 +59,10 @@ pub(crate) static CTRL_HANDLERS: Mutex<(Vec<u64>, bool)> = Mutex::new((Vec::new(
 /// whether Ctrl+C is ignored. The handlers run for the console control
 /// events the program raises (GenerateConsoleCtrlEvent); FerNT's terminal
 /// sends Windows programs none of its own.
+extern "win64" fn SetConsoleCtrlHandlerW(handler: u64, add: Bool) -> Bool {
+    SetConsoleCtrlHandler(handler, add)
+}
+
 extern "win64" fn SetConsoleCtrlHandler(handler: u64, add: Bool) -> Bool {
     let mut h = CTRL_HANDLERS.lock().unwrap();
     if handler == 0 {
@@ -848,6 +852,7 @@ pub fn kernel32_exports() -> Vec<(&'static str, u64)> {
         ReadConsoleA,
         ReadConsoleW,
         SetConsoleCtrlHandler,
+        SetConsoleCtrlHandlerW,
         IsValidCodePage,
         LCMapStringW,
         LCMapStringA,

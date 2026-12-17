@@ -565,6 +565,18 @@ fn comm(h: u64) -> Bool {
     fail(ERROR_INVALID_FUNCTION, FALSE)
 }
 
+extern "win64" fn GetConsoleModeW(h: u64, mode: *mut u32) -> Bool {
+    GetConsoleMode(h, mode)
+}
+
+extern "win64" fn SetConsoleModeW(h: u64, mode: u32) -> Bool {
+    SetConsoleMode(h, mode)
+}
+
+extern "win64" fn GetConsoleScreenBufferInfoW(h: u64, out: *mut u8) -> Bool {
+    GetConsoleScreenBufferInfo(h, out)
+}
+
 extern "win64" fn GetConsoleMode(h: u64, mode: *mut u32) -> Bool {
     let current = match objects::get(h) {
         Some(Object::Console(c)) => {
@@ -5972,6 +5984,75 @@ extern "win64" fn GetXStateFeaturesMask(context: *mut u8, mask: *mut u64) -> Boo
     TRUE
 }
 
+fn copy_context_range(dest: *mut u8, src: *const u8, from: usize, to: usize) {
+    // SAFETY: both contexts are valid CONTEXT-sized buffers supplied by the caller.
+    unsafe { core::ptr::copy_nonoverlapping(src.add(from), dest.add(from), to - from) };
+}
+
+extern "win64" fn CopyContext(dest: *mut u8, flags: u32, src: *const u8) -> Bool {
+    if dest.is_null() || src.is_null() || flags & CONTEXT_AMD64 == 0 {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    let fields = flags & !CONTEXT_AMD64;
+    if fields & 0x1 != 0 {
+        copy_context_range(dest, src, 0x38, 0x48);
+        copy_context_range(dest, src, 0x98, 0xa8);
+        copy_context_range(dest, src, 0xf8, 0x100);
+    }
+    if fields & 0x2 != 0 {
+        copy_context_range(dest, src, 0x78, 0xf8);
+        copy_context_range(dest, src, 0x98, 0xa8);
+    }
+    if fields & 0x4 != 0 {
+        copy_context_range(dest, src, 0x38, 0x44);
+    }
+    if fields & 0x8 != 0 {
+        copy_context_range(dest, src, 0x34, 0x38);
+        copy_context_range(dest, src, 0x100, 0x300);
+        copy_context_range(dest, src, 0x300, 0x4a0);
+    }
+    if fields & 0x10 != 0 {
+        copy_context_range(dest, src, 0x48, 0x78);
+        copy_context_range(dest, src, 0x4a8, 0x4d0);
+    }
+    if flags & CONTEXT_XSTATE == CONTEXT_XSTATE {
+        match (context_xstate_area(src as u64), context_xstate_area(dest as u64)) {
+            (Some((sxh, slen)), Some((dxh, dlen))) => {
+                let n = slen.min(dlen) as usize;
+                // SAFETY: both validated XSAVE areas lie inside their contexts.
+                unsafe { core::ptr::copy_nonoverlapping(sxh as *const u8, dxh as *mut u8, n) };
+            }
+            _ => return fail(ERROR_INVALID_PARAMETER, FALSE),
+        }
+    }
+    TRUE
+}
+
+extern "win64" fn GetThreadIOPendingFlag(thread: u64, pending: *mut i32) -> Bool {
+    if pending.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    if thread != 0 && crate::kernel32::thread_object(crate::kernel32::GetThreadId(thread) as u32).is_none() {
+        return fail(ERROR_INVALID_HANDLE, FALSE);
+    }
+    // SAFETY: caller's BOOL out pointer.
+    unsafe { *pending = 0 };
+    TRUE
+}
+
+extern "win64" fn GetCurrentProcessorNumberEx(out: *mut u8) {
+    if out.is_null() {
+        return;
+    }
+    let cpu = os_sys::cpu_info().map_or(0, |(_, cpu)| cpu) as u8;
+    // SAFETY: the caller's PROCESSOR_NUMBER (Group u16, Number u8, Reserved u8).
+    unsafe {
+        core::ptr::write_unaligned(out as *mut u16, 0);
+        *out.add(2) = cpu;
+        *out.add(3) = 0;
+    }
+}
+
 // Lock-free SLIST operations (same x64 layout as rtl.rs): a header is two
 // 64-bit words updated by one CMPXCHG16B.
 //
@@ -6244,17 +6325,6 @@ extern "win64" fn RaiseFailFastException(record: *const u8, _context: *const u8,
     os_std::process::exit(code as i32)
 }
 
-struct FunctionTableCallback {
-    table: u64,
-    base: u64,
-    length: u32,
-    callback: u64,
-    context: u64,
-}
-
-#[allow(dead_code)]
-static FUNCTION_TABLE_CALLBACKS: Mutex<Vec<FunctionTableCallback>> = Mutex::new(Vec::new());
-
 /// Registers a dynamic unwind callback for the range [base, base + length).
 /// The two low bits of table must be set, as on Windows.
 extern "win64" fn RtlInstallFunctionTableCallback(
@@ -6265,19 +6335,7 @@ extern "win64" fn RtlInstallFunctionTableCallback(
     context: u64,
     _out_of_process_dll: *const u16,
 ) -> u8 {
-    if table & 3 != 3 || base == 0 || length == 0 {
-        return 0;
-    }
-    let mut list = FUNCTION_TABLE_CALLBACKS.lock().unwrap();
-    if let Some(entry) = list.iter_mut().find(|e| e.table == table) {
-        entry.base = base;
-        entry.length = length;
-        entry.callback = callback;
-        entry.context = context;
-    } else {
-        list.push(FunctionTableCallback { table, base, length, callback, context });
-    }
-    1
+    crate::unwind::install_callback(table, base, length, callback, context) as u8
 }
 
 // ---- API-set query and delay-load helpers ---------------------------------------------
@@ -6566,7 +6624,9 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         GetStdHandle,
         SetStdHandle,
         GetConsoleMode,
+        GetConsoleModeW,
         SetConsoleMode,
+        SetConsoleModeW,
         GetConsoleCP,
         GetConsoleOutputCP,
         SetConsoleOutputCP,
@@ -6611,6 +6671,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
         VirtualUnlock,
         AllocConsole,
         GetConsoleScreenBufferInfo,
+        GetConsoleScreenBufferInfoW,
         SetConsoleTextAttribute,
         GetCommState,
         SetCommState,
@@ -6841,6 +6902,9 @@ pub fn exports() -> Vec<(&'static str, u64)> {
     ]);
     exports.extend(export_table![
         GetEnabledXStateFeatures,
+        CopyContext,
+        GetCurrentProcessorNumberEx,
+        GetThreadIOPendingFlag,
         GetLargePageMinimum,
         GetNumaProcessorNodeEx,
         GetProcessGroupAffinity,
@@ -6890,6 +6954,7 @@ pub fn exports() -> Vec<(&'static str, u64)> {
     exports.extend(crate::process::exports());
     exports.extend(crate::seh::ntdll_exports());
     exports.push(("OpenProcessToken", crate::tokens::OpenProcessToken as *const () as u64));
+    exports.extend(crate::tokens::kernel32_exports());
     // The unsuffixed lstr* names are the ANSI ones in kernel32's table.
     for (name, f) in [
         ("lstrcpy", lstrcpyA as *const () as u64),

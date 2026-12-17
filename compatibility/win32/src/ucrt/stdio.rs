@@ -1278,6 +1278,14 @@ extern "win64" fn _unlock_file(f: *mut File) {
     }
 }
 
+pub(crate) fn legacy_file_lock(f: *mut u8) {
+    _lock_file(f as *mut File);
+}
+
+pub(crate) fn legacy_file_unlock(f: *mut u8) {
+    _unlock_file(f as *mut File);
+}
+
 extern "win64" fn __p__commode() -> u64 {
     COMMODE.as_ptr() as u64
 }

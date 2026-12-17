@@ -46,7 +46,7 @@ function Wait-Pattern([string]$Log, [string]$Pattern, [int]$Seconds, $Proc) {
 
 $usb = Join-Path $BuildDir $channel.UsbImage
 # init.args is one kernel option: no spaces in these values.
-$auto = 'setup,--auto,--disk,vda,--confirm-erase,vda,--hostname,fernt-test,--user,tester,--full-name,Tester,--password,secret1,--reboot'
+$auto = 'setup,--auto,--disk,vda,--confirm-erase,vda,--accept-risk,--hostname,fernt-test,--user,tester,--full-name,Tester,--password,secret1,--reboot'
 if ($Zen) { $auto += ',--zen' }
 if (-not $SkipBuild) {
     & (Join-Path $PSScriptRoot 'build.ps1') -Live -Cmdline "live init.args=$auto" | Out-Host

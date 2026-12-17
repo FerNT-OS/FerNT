@@ -41,19 +41,14 @@ pub fn validate_inheritable(p: u64) -> Result<bool, u32> {
     if p == 0 {
         return Ok(false);
     }
+    let narrow = crate::wow64::is_active();
+    let size = if narrow { 12 } else { 24 };
+    if crate::sysext::is_bad_read(p, size) {
+        return Err(ERROR_INVALID_PARAMETER);
+    }
     let q = p as *const u8;
-    let sd = if crate::wow64::is_active() {
-        if unsafe { rd::<u32>(q, 0) } != 12 {
-            return Err(ERROR_INVALID_PARAMETER);
-        }
-        unsafe { rd::<u32>(q, 4) as u64 }
-    } else {
-        if unsafe { rd::<u32>(q, 0) } != 24 {
-            return Err(ERROR_INVALID_PARAMETER);
-        }
-        unsafe { rd::<u64>(q, 8) }
-    };
-    if sd != 0 && !grants_everyone(sd) {
+    let sd = if narrow { unsafe { rd::<u32>(q, 4) as u64 } } else { unsafe { rd::<u64>(q, 8) } };
+    if sd != 0 && (crate::sysext::is_bad_read(sd, 48) || !grants_everyone(sd)) {
         if crate::VERBOSE.load(core::sync::atomic::Ordering::Relaxed) {
             // SAFETY: the caller's descriptor (its first 48 bytes).
             let head = unsafe { core::slice::from_raw_parts(sd as *const u8, 48) };
